@@ -348,12 +348,63 @@ function finalizeStreaming(content: string, hasTools: boolean): void {
   scrollToBottom()
 }
 
-function addToolChip(name: string, args: string, status: 'start' | 'done', output?: string): void {
+function esc(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function addConfirmationCard(id: string, name: string, args: string): void {
+  if (!messagesEl) return
+  dropEmptyState()
+
+  const card = document.createElement('div')
+  card.className = 'confirm-card'
+
+  const title = document.createElement('div')
+  title.className = 'confirm-title'
+  title.innerHTML = `Deepe просит разрешение: <code>${esc(name)}</code>`
+
+  const body = document.createElement('pre')
+  body.className = 'confirm-body'
+  try {
+    body.textContent = JSON.stringify(JSON.parse(args), null, 2)
+  } catch {
+    body.textContent = args
+  }
+
+  const row = document.createElement('div')
+  row.className = 'confirm-actions'
+  const yes = document.createElement('button')
+  yes.className = 'confirm-yes'
+  yes.textContent = 'Разрешить'
+  const no = document.createElement('button')
+  no.className = 'confirm-no'
+  no.textContent = 'Отклонить'
+
+  const finish = (approved: boolean): void => {
+    window.deepe.chatConfirm(id, approved)
+    card.classList.add(approved ? 'approved' : 'declined')
+    yes.disabled = true
+    no.disabled = true
+    const note = document.createElement('div')
+    note.className = 'confirm-note'
+    note.textContent = approved ? 'Разрешено' : 'Отклонено'
+    card.append(note)
+  }
+
+  yes.addEventListener('click', () => finish(true))
+  no.addEventListener('click', () => finish(false))
+  row.append(yes, no)
+  card.append(title, body, row)
+  messagesEl.append(card)
+  scrollToBottom()
+}
+
+function addToolChip(name: string, args: string, status: 'start' | 'done' | 'denied', output?: string): void {
   if (!messagesEl) return
   dropEmptyState()
   const chip = document.createElement('div')
   chip.className = `tool-chip ${status}`
-  const icon = status === 'start' ? '⚙' : '✓'
+  const icon = status === 'start' ? '⚙' : status === 'denied' ? '✕' : '✓'
   let parsed = args
   try {
     const obj = JSON.parse(args) as Record<string, unknown>
@@ -653,8 +704,14 @@ function handleChatEvent(type: string, payload: Record<string, unknown>): void {
       if (streamingBubble) finalizeStreaming('', false)
       const name = String(payload.name ?? '')
       const args = String(payload.args ?? '')
-      const status = payload.status === 'done' ? 'done' : 'start'
+      const rawStatus = String(payload.status ?? 'start')
+      const status: 'start' | 'done' | 'denied' =
+        rawStatus === 'done' ? 'done' : rawStatus === 'denied' ? 'denied' : 'start'
       addToolChip(name, args, status, String(payload.output ?? ''))
+      break
+    }
+    case 'confirm': {
+      addConfirmationCard(String(payload.id ?? ''), String(payload.name ?? ''), String(payload.args ?? ''))
       break
     }
     case 'done': {

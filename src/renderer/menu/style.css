@@ -111,3 +111,11 @@ button.danger:hover {
   padding: 4px 8px 2px;
   border-top: 1px solid rgba(139, 92, 246, 0.14);
 }
+
+.balance {
+  font-size: 10.5px;
+  color: #a8a2c6;
+  padding: 0 8px 8px;
+  border-bottom: 1px solid rgba(139, 92, 246, 0.14);
+  margin-bottom: 4px;
+}

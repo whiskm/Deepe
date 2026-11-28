@@ -2,7 +2,8 @@ import { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, s
 import { writeFileSync } from 'node:fs'
 import { get, loadSettings, resetAll, setValue, bundle } from './settings'
 import { getState, loadState, saveState } from './state'
-import { createSession, deleteSession, initChat, listSessions, readSession, sendMessage, stopGeneration, switchSession } from './chat'
+import { createSession, deleteSession, initChat, listSessions, readSession, resolveConfirmation, sendMessage, stopGeneration, switchSession } from './chat'
+import { fetchBalance } from './balance'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
   DOT_WINDOW,
@@ -503,6 +504,8 @@ function registerIpc(): void {
     }
   })
   ipcMain.on('chat:stop', () => stopGeneration())
+  ipcMain.on('chat:confirm', (_e, id: string, approved: boolean) => resolveConfirmation(id, Boolean(approved)))
+  ipcMain.handle('balance:get', (_e, force: boolean) => fetchBalance(Boolean(force)))
 
   ipcMain.on('app:working', (_e, value: boolean) => setWorking(Boolean(value)))
   ipcMain.on('presence:activity', () => touchActivity())

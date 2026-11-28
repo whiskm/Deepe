@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from '
 import { join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
-import { streamCompletion, type ChatMessage, type ToolCall, type Usage, LlmError } from './llm'
-import { runTool, toolsSchema } from './tools'
+import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
+import { runTool, takeScreenshot, toolIsDangerous, toolsSchema } from './tools'
 
 export interface StoredMessage {
   role: 'user' | 'assistant' | 'tool'
@@ -32,6 +32,57 @@ let onBusyChange: BusyHandler = () => {}
 let activeSessionId: string | null = null
 let abortController: AbortController | null = null
 let busy = false
+
+const pendingConfirmations = new Map<string, (approved: boolean) => void>()
+
+export function resolveConfirmation(id: string, approved: boolean): void {
+  const resolver = pendingConfirmations.get(id)
+  if (!resolver) return
+  pendingConfirmations.delete(id)
+  resolver(approved)
+}
+
+function needsConfirmation(name: string): boolean {
+  const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
+  if (policy === 'never') return false
+  if (policy === 'always') return true
+  return toolIsDangerous(name)
+}
+
+function requestConfirmation(
+  sessionId: string,
+  call: ToolCall,
+  signal: AbortSignal
+): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    const id = call.id
+    const timer = setTimeout(() => {
+      if (pendingConfirmations.delete(id)) resolvePromise(false)
+    }, 120000)
+    pendingConfirmations.set(id, (approved) => {
+      clearTimeout(timer)
+      resolvePromise(approved)
+    })
+    if (process.env['DEEPE_AUTO_APPROVE']) {
+      setTimeout(() => resolveConfirmation(id, true), 900)
+    }
+    const onAbort = (): void => {
+      const resolver = pendingConfirmations.get(id)
+      if (resolver) {
+        pendingConfirmations.delete(id)
+        clearTimeout(timer)
+        resolver(false)
+      }
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    emit('chat:confirm', {
+      sessionId,
+      id,
+      name: call.function.name,
+      args: call.function.arguments
+    })
+  })
+}
 
 export function initChat(emitter: Emitter, busyHandler: BusyHandler): void {
   emit = emitter
@@ -174,12 +225,12 @@ function systemPrompt(): string {
   ].join('\n')
 }
 
-function buildContext(all: StoredMessage[]): ChatMessage[] {
+function buildContext(all: StoredMessage[], extra: ChatMessage[] = []): ChatMessage[] {
   const limit = Number(get<number>('model.historyMessages') ?? 30)
   const sliced = all.slice(-Math.max(2, limit))
   const firstUser = sliced.findIndex((m) => m.role === 'user')
   const trimmed = firstUser > 0 ? sliced.slice(firstUser) : sliced
-  return [{ role: 'system', content: systemPrompt() }, ...trimmed.map(toApiMessage)]
+  return [{ role: 'system', content: systemPrompt() }, ...trimmed.map(toApiMessage), ...extra]
 }
 
 function friendlyError(err: unknown): string {
@@ -199,17 +250,20 @@ function friendlyError(err: unknown): string {
 
 async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl: string, signal: AbortSignal): Promise<void> {
   const maxSteps = Math.max(1, Number(get<number>('agent.maxSteps') ?? 12))
+  const visionModel = String(get<string>('model.visionModel') ?? 'deepseek-flash')
+  const extra: ChatMessage[] = []
   let lastUsage: Usage = {}
 
   for (let step = 0; step < maxSteps; step++) {
     if (signal.aborted) return
     const all = readSession(sessionId)
-    const messages = buildContext(all)
+    const hasImages = extra.some((m) => Array.isArray(m.content))
+    const messages = buildContext(all, extra)
 
     const result = await streamCompletion({
       baseUrl,
       apiKey,
-      model,
+      model: hasImages ? visionModel : model,
       messages,
       tools: toolsSchema(),
       temperature: Number(get<number>('model.temperature') ?? 0.7),
@@ -237,25 +291,67 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
 
     for (const call of result.toolCalls) {
       if (signal.aborted) return
+      const toolName = call.function.name
+
+      if (needsConfirmation(toolName)) {
+        const approved = await requestConfirmation(sessionId, call, signal)
+        if (signal.aborted) return
+        if (!approved) {
+          const denied: StoredMessage = {
+            role: 'tool',
+            content: 'Пользователь отклонил выполнение инструмента.',
+            tool_call_id: call.id,
+            name: toolName,
+            ts: Date.now()
+          }
+          appendMessage(sessionId, denied)
+          emit('chat:tool', {
+            sessionId,
+            status: 'denied',
+            name: toolName,
+            args: call.function.arguments,
+            output: 'отклонено пользователем'
+          })
+          continue
+        }
+      }
+
       emit('chat:tool', {
         sessionId,
         status: 'start',
-        name: call.function.name,
+        name: toolName,
         args: call.function.arguments
       })
-      const output = await runTool(call.function.name, call.function.arguments)
+      const output = await runTool(toolName, call.function.arguments)
+
+      if (toolName === 'screen_capture') {
+        const png = takeScreenshot()
+        if (png) {
+          const dataUrl = `data:image/png;base64,${png.toString('base64')}`
+          const parts: ContentPart[] = [
+            { type: 'text', text: 'Вот текущий снимок экрана пользователя.' },
+            { type: 'image_url', image_url: { url: dataUrl } }
+          ]
+          extra.push({ role: 'user', content: parts })
+          while (extra.filter((m) => Array.isArray(m.content)).length > 2) {
+            const index = extra.findIndex((m) => Array.isArray(m.content))
+            if (index >= 0) extra.splice(index, 1)
+          }
+        }
+      }
+
       const toolMessage: StoredMessage = {
         role: 'tool',
         content: output,
         tool_call_id: call.id,
-        name: call.function.name,
+        name: toolName,
         ts: Date.now()
       }
       appendMessage(sessionId, toolMessage)
       emit('chat:tool', {
         sessionId,
         status: 'done',
-        name: call.function.name,
+        name: toolName,
         args: call.function.arguments,
         output: output.slice(0, 600)
       })

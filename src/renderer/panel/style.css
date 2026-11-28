@@ -305,6 +305,91 @@ body {
   background: rgba(74, 222, 128, 0.07);
 }
 
+.tool-chip.denied {
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.25);
+  background: rgba(244, 63, 94, 0.08);
+}
+
+.confirm-card {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(251, 191, 36, 0.08);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+}
+
+.confirm-card.approved {
+  border-color: rgba(74, 222, 128, 0.35);
+}
+
+.confirm-card.declined {
+  border-color: rgba(244, 63, 94, 0.35);
+}
+
+.confirm-title {
+  font-size: 12px;
+  color: #fde68a;
+}
+
+.confirm-title code {
+  color: #fcd34d;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+}
+
+.confirm-body {
+  margin: 0;
+  max-height: 140px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.32);
+  color: #e6dfc4;
+  font-size: 10.5px;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.confirm-actions button {
+  padding: 7px 12px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-family: inherit;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.confirm-yes {
+  background: rgba(74, 222, 128, 0.18);
+  border-color: rgba(74, 222, 128, 0.4);
+  color: #bbf7d0;
+}
+
+.confirm-no {
+  background: rgba(244, 63, 94, 0.14);
+  border-color: rgba(244, 63, 94, 0.35);
+  color: #fda4af;
+}
+
+.confirm-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.confirm-note {
+  font-size: 10.5px;
+  color: #a49dc7;
+}
+
 .bubble-error {
   max-width: 92%;
   padding: 8px 11px;

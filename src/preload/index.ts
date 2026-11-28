@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AppStatus,
+  BalanceInfo,
   ChatEvent,
   ChatSessionMeta,
   DeepeApi,
@@ -62,6 +63,8 @@ const api: DeepeApi = {
   chatSend: (text) => ipcRenderer.invoke('chat:send', text) as Promise<{ ok: boolean; error?: string }>,
   chatStop: () => ipcRenderer.send('chat:stop'),
   chatDelete: (id) => ipcRenderer.invoke('chat:delete', id) as Promise<void>,
+  chatConfirm: (id, approved) => ipcRenderer.send('chat:confirm', id, approved),
+  getBalance: (force) => ipcRenderer.invoke('balance:get', Boolean(force)) as Promise<BalanceInfo>,
   onChatEvent: (cb) => {
     ipcRenderer.on('chat:event', (_e, event: ChatEvent) => cb(event))
   }

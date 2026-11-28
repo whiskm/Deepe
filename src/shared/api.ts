@@ -39,6 +39,15 @@ export interface ChatEvent {
   payload: Record<string, unknown>
 }
 
+export interface BalanceInfo {
+  ok: boolean
+  total?: string
+  currency?: string
+  available?: boolean
+  error?: string
+  fetchedAt: number
+}
+
 export interface DeepeApi {
   getSettings(): Promise<SettingsBundle>
   setSetting(key: string, value: string | number | boolean): Promise<SettingsBundle>
@@ -74,5 +83,7 @@ export interface DeepeApi {
   chatSend(text: string): Promise<{ ok: boolean; error?: string }>
   chatStop(): void
   chatDelete(id: string): Promise<void>
+  chatConfirm(id: string, approved: boolean): void
+  getBalance(force?: boolean): Promise<BalanceInfo>
   onChatEvent(cb: (event: ChatEvent) => void): void
 }

@@ -1,3 +1,5 @@
+import { desktopCapturer, screen } from 'electron'
+import { exec } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { isAbsolute, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
@@ -6,10 +8,59 @@ export interface ToolDef {
   name: string
   description: string
   parameters: Record<string, unknown>
+  dangerous?: boolean
   run: (args: Record<string, unknown>) => Promise<string>
 }
 
 const MAX_RESULT = 20000
+
+const BLOCKED = [
+  /\bdel\b/i,
+  /\berase\b/i,
+  /\brd\b/i,
+  /\brmdir\b/i,
+  /\bformat\b/i,
+  /\bshutdown\b/i,
+  /\brestart-computer\b/i,
+  /\btaskkill\b/i,
+  /\bdiskpart\b/i,
+  /\bmkfs\b/i,
+  /\bremove-item\b/i,
+  /\brm\s+-rf\b/i,
+  /\breg\s+delete\b/i,
+  /\bnet\s+user\b/i,
+  /\bcipher\s+\/w\b/i
+]
+
+const READONLY = [
+  /^dir\b/i,
+  /^ls\b/i,
+  /^type\b/i,
+  /^cat\b/i,
+  /^get-childitem\b/i,
+  /^get-content\b/i,
+  /^get-location\b/i,
+  /^pwd\b/i,
+  /^where\b/i,
+  /^whereis\b/i,
+  /^whoami\b/i,
+  /^echo\b/i,
+  /^ipconfig\b/i,
+  /^systeminfo\b/i,
+  /^hostname\b/i,
+  /^node\s+--version\b/i,
+  /^git\s+status\b/i,
+  /^git\s+log\b/i,
+  /^git\s+diff\b/i
+]
+
+let lastScreenshot: Buffer | null = null
+
+export function takeScreenshot(): Buffer | null {
+  const shot = lastScreenshot
+  lastScreenshot = null
+  return shot
+}
 
 function allowedDirs(): string[] {
   const raw = String(get<string>('agent.allowedDirs') ?? '')
@@ -45,6 +96,22 @@ function htmlToText(html: string): string {
     .trim()
 }
 
+function runShell(command: string, cwd: string, timeoutMs: number): Promise<string> {
+  return new Promise((resolvePromise) => {
+    exec(
+      command,
+      { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        const parts: string[] = []
+        if (stdout && stdout.trim()) parts.push(stdout.trim())
+        if (stderr && stderr.trim()) parts.push(`stderr:\n${stderr.trim()}`)
+        if (error) parts.push(`код выхода: ${error.code ?? 'ошибка'}`)
+        resolvePromise(truncate(parts.join('\n\n') || '(пустой вывод)'))
+      }
+    )
+  })
+}
+
 export const TOOLS: ToolDef[] = [
   {
     name: 'get_time',
@@ -57,9 +124,7 @@ export const TOOLS: ToolDef[] = [
     description: 'Показать содержимое папки. Возвращает имена файлов и папок с размерами.',
     parameters: {
       type: 'object',
-      properties: {
-        path: { type: 'string', description: 'Абсолютный путь к папке' }
-      },
+      properties: { path: { type: 'string', description: 'Абсолютный путь к папке' } },
       required: ['path'],
       additionalProperties: false
     },
@@ -112,13 +177,68 @@ export const TOOLS: ToolDef[] = [
     }
   },
   {
+    name: 'write_file',
+    description: 'Создать или перезаписать текстовый файл. Требует подтверждения пользователя.',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Абсолютный путь к файлу' },
+        content: { type: 'string', description: 'Новый текст файла' },
+        append: { type: 'boolean', description: 'Дописать в конец вместо перезаписи' }
+      },
+      required: ['path', 'content'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const path = String(args.path ?? '')
+      const content = String(args.content ?? '')
+      const append = Boolean(args.append)
+      if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
+      if (!isAllowed(path)) return `Доступ к файлу запрещён настройками: ${path}`
+      if (content.length > 2 * 1024 * 1024) return 'Слишком большой файл для записи.'
+      await fs.mkdir(resolve(path, '..'), { recursive: true })
+      if (append) await fs.appendFile(path, content, 'utf8')
+      else await fs.writeFile(path, content, 'utf8')
+      return `${append ? 'Дописано в' : 'Записано в'} ${path} (${content.length} символов).`
+    }
+  },
+  {
+    name: 'shell_run',
+    description:
+      'Выполнить команду в командной строке Windows. Возвращает stdout и stderr. Требует подтверждения.',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Команда для cmd.exe или PowerShell' },
+        cwd: { type: 'string', description: 'Рабочая папка (абсолютный путь)' }
+      },
+      required: ['command'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const command = String(args.command ?? '').trim()
+      if (!command) return 'Пустая команда.'
+      const mode = String(get<string>('agent.shellMode') ?? 'readonly')
+      if (mode === 'off') return 'Командная строка запрещена в настройках Deepe.'
+      if (BLOCKED.some((pattern) => pattern.test(command))) return 'Команда заблокирована политикой безопасности Deepe.'
+      if (mode === 'readonly' && !READONLY.some((pattern) => pattern.test(command))) {
+        return 'Включён режим «только чтение»: разрешены лишь безопасные команды (dir, type, git status и т.п.).'
+      }
+      const cwdArg = String(args.cwd ?? '').trim()
+      const dirs = allowedDirs()
+      const cwd = cwdArg && isAllowed(cwdArg) ? cwdArg : dirs[0] || process.env.USERPROFILE || process.cwd()
+      const timeoutMs = Math.min(600, Math.max(5, Number(get<number>('agent.commandTimeoutSec') ?? 60))) * 1000
+      return runShell(command, cwd, timeoutMs)
+    }
+  },
+  {
     name: 'web_fetch',
     description: 'Скачать страницу по URL и вернуть её текст без HTML-разметки.',
     parameters: {
       type: 'object',
-      properties: {
-        url: { type: 'string', description: 'Полный http(s)-адрес' }
-      },
+      properties: { url: { type: 'string', description: 'Полный http(s)-адрес' } },
       required: ['url'],
       additionalProperties: false
     },
@@ -134,6 +254,35 @@ export const TOOLS: ToolDef[] = [
       const body = contentType.includes('json') ? raw : htmlToText(raw)
       return truncate(`HTTP ${res.status} ${url}\n\n${body}`)
     }
+  },
+  {
+    name: 'screen_capture',
+    description:
+      'Сделать снимок экрана, чтобы увидеть, что сейчас на мониторе. Используй, когда пользователь просит посмотреть на экран или объяснить ошибку.',
+    parameters: {
+      type: 'object',
+      properties: {
+        display: { type: 'number', description: 'Номер монитора, начиная с 1 (по умолчанию 1)' }
+      },
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const index = Math.max(0, Number(args.display ?? 1) - 1)
+      const displays = screen.getAllDisplays()
+      const target = displays[index] ?? screen.getPrimaryDisplay()
+      const scale = Math.min(2, target.scaleFactor || 1)
+      const size = {
+        width: Math.round(target.size.width * scale),
+        height: Math.round(target.size.height * scale)
+      }
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size })
+      const source = sources.find((s) => String(s.display_id) === String(target.id)) ?? sources[0]
+      if (!source) return 'Не удалось получить изображение экрана.'
+      const png = source.thumbnail.toPNG()
+      lastScreenshot = png
+      const s = source.thumbnail.getSize()
+      return `Снимок экрана готов (${s.width}×${s.height}).`
+    }
   }
 ]
 
@@ -142,6 +291,10 @@ export function toolsSchema(): unknown[] {
     type: 'function',
     function: { name: tool.name, description: tool.description, parameters: tool.parameters }
   }))
+}
+
+export function toolIsDangerous(name: string): boolean {
+  return Boolean(TOOLS.find((t) => t.name === name)?.dangerous)
 }
 
 export async function runTool(name: string, rawArgs: string): Promise<string> {

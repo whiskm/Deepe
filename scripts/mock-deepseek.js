@@ -14,6 +14,70 @@ function sse(res) {
   return (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`)
 }
 
+function textOf(message) {
+  if (!message) return ''
+  if (typeof message.content === 'string') return message.content
+  if (Array.isArray(message.content)) {
+    return message.content
+      .map((part) => (part.type === 'text' ? part.text : '[image]'))
+      .join(' ')
+  }
+  return ''
+}
+
+function lastUserText(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'user') return textOf(m)
+  }
+  return ''
+}
+
+function toolCall(res, name, args) {
+  const send = sse(res)
+  send({
+    choices: [
+      {
+        index: 0,
+        delta: {
+          role: 'assistant',
+          tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name, arguments: '' } }]
+        }
+      }
+    ]
+  })
+  send({
+    choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args } }] } }]
+  })
+  send({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })
+  send({
+    choices: [],
+    usage: { prompt_tokens: 90, completion_tokens: 8, total_tokens: 98, prompt_cache_hit_tokens: 0 }
+  })
+  res.write('data: [DONE]\n\n')
+  res.end()
+}
+
+function answer(res, words) {
+  const send = sse(res)
+  send({ choices: [{ index: 0, delta: { role: 'assistant', content: '' } }] })
+  let i = 0
+  const timer = setInterval(() => {
+    if (i >= words.length) {
+      clearInterval(timer)
+      send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
+      send({
+        choices: [],
+        usage: { prompt_tokens: 420, completion_tokens: 24, total_tokens: 444, prompt_cache_hit_tokens: 0 }
+      })
+      res.write('data: [DONE]\n\n')
+      res.end()
+      return
+    }
+    send({ choices: [{ index: 0, delta: { content: words[i++] } }] })
+  }, 70)
+}
+
 const server = http.createServer((req, res) => {
   if (req.method !== 'POST') {
     res.writeHead(404)
@@ -31,49 +95,68 @@ const server = http.createServer((req, res) => {
     }
     const messages = payload.messages ?? []
     const last = messages[messages.length - 1]
-    const send = sse(res)
-    console.log('[mock] request, last role:', last && last.role, 'model:', payload.model)
+    const userText = lastUserText(messages)
+    const hasImage = messages.some(
+      (m) => Array.isArray(m.content) && m.content.some((part) => part.type === 'image_url')
+    )
+    console.log(
+      '[mock] last role:',
+      last && last.role,
+      '| model:',
+      payload.model,
+      '| image:',
+      hasImage,
+      '| user:',
+      userText.slice(0, 60)
+    )
 
-    if (last && last.role === 'tool') {
-      const words = ['Проверила', ' время:', ' ', new Date().toLocaleTimeString('ru-RU'), '. ', 'Всё', ' работает.']
-      send({ choices: [{ index: 0, delta: { role: 'assistant', content: '' } }] })
-      let i = 0
-      const timer = setInterval(() => {
-        if (i >= words.length) {
-          clearInterval(timer)
-          send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
-          send({
-            choices: [],
-            usage: { prompt_tokens: 120, completion_tokens: 12, total_tokens: 132, prompt_cache_hit_tokens: 0 }
-          })
-          res.write('data: [DONE]\n\n')
-          res.end()
-          return
-        }
-        send({ choices: [{ index: 0, delta: { content: words[i++] } }] })
-      }, 90)
+    if (hasImage) {
+      answer(res, [
+        'Вижу',
+        ' экран',
+        '. ',
+        'На',
+        ' нём',
+        ' открыта',
+        ' панель',
+        ' Deepe',
+        ' — картинка дошла до модели.'
+      ])
       return
     }
 
-    send({
-      choices: [
-        {
-          index: 0,
-          delta: {
-            role: 'assistant',
-            tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'get_time', arguments: '' } }]
-          }
-        }
-      ]
-    })
-    send({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{}' } }] } }] })
-    send({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })
-    send({
-      choices: [],
-      usage: { prompt_tokens: 90, completion_tokens: 8, total_tokens: 98, prompt_cache_hit_tokens: 0 }
-    })
-    res.write('data: [DONE]\n\n')
-    res.end()
+    if (last && last.role === 'tool') {
+      if (last.name === 'screen_capture') {
+        answer(res, [
+          'Вижу',
+          ' экран',
+          '. ',
+          'На',
+          ' нём',
+          ' открыта',
+          ' панель',
+          ' Deepe',
+          hasImage ? ' — картинка дошла до модели.' : ' — но картинка не пришла.'
+        ])
+        return
+      }
+      if (last.name === 'shell_run') {
+        answer(res, ['Команда', ' выполнена', '. ', 'Вывод', ' получила', ' и', ' передаю', ' его', ' тебе.'])
+        return
+      }
+      answer(res, ['Проверила', ' время:', ' ', new Date().toLocaleTimeString('ru-RU'), '. ', 'Всё', ' работает.'])
+      return
+    }
+
+    if (/экран/i.test(userText)) {
+      toolCall(res, 'screen_capture', '{"display":1}')
+      return
+    }
+    if (/команд|консоль|shell/i.test(userText)) {
+      toolCall(res, 'shell_run', JSON.stringify({ command: 'dir' }))
+      return
+    }
+    toolCall(res, 'get_time', '{}')
   })
 })
 
