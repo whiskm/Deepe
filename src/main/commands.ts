@@ -11,6 +11,7 @@ export type AppAction =
   | 'pilot_stop'
   | 'version'
   | 'animations_all'
+  | 'input_diag'
 
 export interface AppCommand {
   action: AppAction
@@ -51,6 +52,11 @@ export function parseAppCommand(raw: string): AppCommand | null {
   if (!text) return null
 
   if (/^(версия|version)$/.test(text)) return { action: 'version', reply: '' }
+
+  // «проверь управление пк»: диагностика helper без кликов, отчёт прямо в чат
+  if (/^(проверь|проверить|протестируй|диагностика|тест)\s.{0,24}(управлени|ввод|мыш|клик|пилот|pilot)/.test(text)) {
+    return { action: 'input_diag', reply: '' }
+  }
 
   // «покажи все анимации» без модели: мгновенно и бесплатно; про отдельные анимации решает модель
   if (/^(покажи|показать|проиграй|продемонстрируй|show)\s+(мне\s+)?(все|всё|all)\s+(свои\s+|твои\s+)?(анимации|эмоции|позы|animations)$/.test(text)) {

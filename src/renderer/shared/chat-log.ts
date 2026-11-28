@@ -1,5 +1,6 @@
 import type { StoredChatMessage } from '../../shared/api'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
+import { maskApiKeyInText } from '../../shared/keys'
 
 type ChipStatus = 'start' | 'done' | 'denied'
 
@@ -80,10 +81,14 @@ export class ChatLog {
     this.append(row, force)
   }
 
-  /** Своё сообщение показываем сразу, повтор из main потом пропускаем. */
+  /** Есть ли сохранённый ключ API: от этого зависит, как маскируется ключ, вставленный в чат. */
+  hasKey = true
+
+  /** Своё сообщение показываем сразу, повтор из main потом пропускаем. Вставленный ключ — только маской. */
   echoUser(text: string, image = false): void {
-    this.addUser(text, image)
-    this.localEcho = { text, at: Date.now() }
+    const shown = maskApiKeyInText(text, this.hasKey)
+    this.addUser(shown, image)
+    this.localEcho = { text: shown, at: Date.now() }
   }
 
   cancelEcho(): void {

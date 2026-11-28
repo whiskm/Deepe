@@ -59,6 +59,24 @@ export async function fetchBalance(force = false): Promise<BalanceInfo> {
   }
 }
 
+/** Проверка ключа, вставленного в чат, до сохранения: запрос баланса с этим ключом. */
+export async function checkApiKey(key: string): Promise<{ ok: boolean; status?: number; total?: string; currency?: string; error?: string }> {
+  const base = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com').trim().replace(/\/+$/, '')
+  try {
+    const res = await fetch(`${base}/user/balance`, {
+      headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000)
+    })
+    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` }
+    const data = (await res.json().catch(() => ({}))) as { balance_infos?: Array<{ currency?: string; total_balance?: string }> }
+    const info = data.balance_infos?.[0]
+    return { ok: true, status: res.status, total: info?.total_balance, currency: info?.currency }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return { ok: false, error: /timeout|abort/i.test(message) ? 'сервер не ответил за 10 секунд' : 'нет связи с сервером' }
+  }
+}
+
 export function cachedBalance(): BalanceInfo | null {
   return cached
 }

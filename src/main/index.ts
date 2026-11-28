@@ -18,6 +18,7 @@ import {
   listSessions,
   readSession,
   resolveConfirmation,
+  sendLocalAssistant,
   sendLocalExchange,
   sendMessage,
   setAttachment,
@@ -26,14 +27,16 @@ import {
   switchSession
 } from './chat'
 import { parseAppCommand } from './commands'
-import { fetchBalance } from './balance'
+import { checkApiKey, fetchBalance } from './balance'
+import { hasApiKey, saveApiKey } from './secrets'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, setAnimationHandler, setAppControlHandler } from './tools'
+import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setAppControlHandler } from './tools'
 import { buildShowcase } from '../shared/animations'
+import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
@@ -305,7 +308,7 @@ function createShield(): BrowserWindow {
   })
   shield.setAlwaysOnTop(true, 'screen-saver')
   // щит только рисует рамку; ввод пользователя блокирует helper, клики Deepe проходят насквозь
-  shield.setIgnoreMouseEvents(true, { forward: true })
+  shield.setIgnoreMouseEvents(true)
   loadPage(shield, 'shield')
   attachShield(shield)
   shield.on('closed', () => {
@@ -710,6 +713,57 @@ function runAppAction(action: string, source: 'user' | 'agent' = 'user'): string
     default:
       return 'Не знаю такую команду.'
   }
+}
+
+const KEY_GREETING = [
+  'Привет! Я Дипи 👋 Чтобы мы могли поговорить, мне нужен API-ключ DeepSeek.',
+  '',
+  `1. Открой [platform.deepseek.com/api_keys](${API_KEYS_URL}) и нажми «Create new API key».`,
+  '2. Скопируй ключ (он начинается с `sk-`) и вставь его сюда, в поле ниже, обычным сообщением.',
+  '',
+  'Ключ сохранится зашифрованным только на этом компьютере. В историю чата и модели он не попадёт.'
+].join('\n')
+
+const NEED_KEY_REPLY = `Я пока без ключа и не могу ответить 🙈 Вставь сюда API-ключ DeepSeek (начинается с \`sk-\`), и начнём. Взять его: [platform.deepseek.com/api_keys](${API_KEYS_URL})`
+
+/** Первый запуск без ключа: Дипи просыпается, открывает диалог и сама просит ключ. */
+function startKeyOnboarding(): void {
+  if (hasApiKey() || getState().keyGreeted) return
+  saveState({ keyGreeted: true })
+  setTimeout(() => {
+    if (hasApiKey()) return
+    if (presence !== 'awake') wake()
+    sendLocalAssistant(KEY_GREETING)
+    setTimeout(() => {
+      openPopup()
+      chibiMode('greet')
+    }, 900)
+  }, 1200)
+}
+
+/** Ключ из сообщения: проверяем запросом баланса, сохраняем, в чате остаётся маска. */
+async function acceptKeyFromChat(value: string, key: string): Promise<{ ok: boolean; sessionId?: string; local?: boolean; error?: string }> {
+  const hadKey = hasApiKey()
+  const masked = maskApiKeyInText(value, hadKey)
+  const check = await checkApiKey(key)
+  let reply: string
+  if (check.ok) {
+    saveApiKey(key)
+    void fetchBalance(true)
+    const balance = check.total ? ` На балансе ${check.total} ${check.currency ?? ''}.`.trimEnd() : ''
+    reply = `${hadKey ? 'Новый ключ принят' : 'Ключ принят'} ✅${balance} Теперь можем общаться: спрашивай что угодно!`
+    chibiMode('happy')
+  } else if (check.status === 401 || check.status === 403) {
+    reply = `DeepSeek не принял этот ключ (HTTP ${check.status}). Проверь, что он скопирован целиком, и пришли ещё раз. Ключи здесь: [platform.deepseek.com/api_keys](${API_KEYS_URL})`
+    chibiMode('confused')
+  } else {
+    // сеть или нестандартный Base URL: ключ сохраняем, проверка случится на первом запросе
+    saveApiKey(key)
+    reply = `Ключ сохранила, но проверить не вышло (${check.error ?? 'неизвестная ошибка'}). Попробуй что-нибудь спросить.`
+  }
+  broadcastSettings()
+  const result = sendLocalExchange(masked, reply)
+  return { ok: true, sessionId: result.sessionId, local: true }
 }
 
 /** Проигрывает анимации по очереди (просьба из чата). Возвращает текст для модели и пользователя. */
@@ -1134,10 +1188,25 @@ function registerIpc(): void {
   ipcMain.handle('chat:new', () => createSession())
   ipcMain.handle('chat:load', (_e, id: string) => ({ meta: switchSession(String(id)), messages: readSession(String(id)), busy: isBusy() }))
   ipcMain.handle('chat:delete', (_e, id: string) => deleteSession(String(id)))
-  ipcMain.handle('chat:send', (_e, text: string) => {
+  ipcMain.handle('chat:send', async (_e, text: string) => {
     const value = String(text ?? '')
     touchActivity()
+    // ключ, вставленный прямо в чат, сохраняем и в историю/модель не отправляем
+    const pastedKey = findApiKey(value, hasApiKey())
+    if (pastedKey) {
+      if (isBusy()) return { ok: false, error: 'Подожди, пока я закончу, и пришли ключ ещё раз.' }
+      return await acceptKeyFromChat(value, pastedKey)
+    }
     const command = hasAttachment() ? null : parseAppCommand(value)
+    if (command?.action === 'input_diag' && !isBusy()) {
+      try {
+        const report = await inputDiagnosticsReport()
+        const result = sendLocalExchange(value.trim(), report)
+        return { ok: true, sessionId: result.sessionId, local: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
     if (command && !isBusy()) {
       try {
         const reply = runAppAction(command.action, 'user') || command.reply
@@ -1146,6 +1215,11 @@ function registerIpc(): void {
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
+    }
+    if (!hasApiKey()) {
+      // без ключа модель недоступна: Дипи сама объясняет, что делать (быстрые команды выше работают и без ключа)
+      const result = sendLocalExchange(value.trim() || 'Снимок экрана', NEED_KEY_REPLY)
+      return { ok: true, sessionId: result.sessionId, local: true }
     }
     try {
       const result = sendMessage(value)
@@ -1408,6 +1482,7 @@ if (!gotLock) {
       sendPointState()
     }
 
+    startKeyOnboarding()
     runDevHooks()
   })
 

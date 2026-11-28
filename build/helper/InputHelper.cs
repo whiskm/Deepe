@@ -1,40 +1,49 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-// Deepe input helper: блокирует ввод пользователя и вводит команды от приложения.
-// Протокол: построчно через stdin/stdout.
+// Deepe input helper v3: блокирует ввод пользователя и вводит команды от приложения.
+// Протокол: построчно через stdin/stdout. Перед командой можно поставить номер запроса: "@12 click 25 1065 left 1".
 //   block 1 | block 0
 //   move X Y
-//   click X Y [left|right]
-//   dblclick X Y
+//   click X Y [left|right] [count] [force]   — count 2 = двойной клик; force = кликать даже в окно Deepe
+//   dblclick X Y                              — старая форма двойного клика
 //   type <base64 UTF-8>
-//   key <VK>
+//   key <VK> [ctrl+alt+shift+win]
 //   scroll <delta>
-//   where
+//   where | diag
 //   panic <VK> <ctrl 0|1> <alt 0|1> <shift 0|1>   — аварийная комбинация (VK 0 — выключить)
 //   quit
-// Ответы: {"event":"ready"...}, {"event":"tab"}, {"event":"panic"}, {"event":"pos","x":..}, {"event":"error",...}
-// Во время блокировки глобальные хоткеи Windows не срабатывают (клавиши глотает хук),
-// поэтому аварийную комбинацию ловит сам helper.
+// Координаты — физические пиксели виртуального экрана (процесс DPI-aware, Per-Monitor V2).
+// На каждую команду (кроме quit) приходит {"event":"result","id":N,"cmd":...,"ok":...} с диагностикой.
+// Асинхронные события: {"event":"ready"...}, {"event":"tab"}, {"event":"panic"}.
 class InputHelper
 {
+    const int VERSION = 3;
+
     const int WH_KEYBOARD_LL = 13;
     const int WH_MOUSE_LL = 14;
 
     const uint WM_KEYDOWN = 0x0100;
     const uint WM_KEYUP = 0x0101;
+    const uint WM_CHAR = 0x0102;
     const uint WM_SYSKEYDOWN = 0x0104;
     const uint WM_SYSKEYUP = 0x0105;
     const uint WM_LBUTTONDOWN = 0x0201;
     const uint WM_LBUTTONUP = 0x0202;
+    const uint WM_LBUTTONDBLCLK = 0x0203;
     const uint WM_RBUTTONDOWN = 0x0204;
     const uint WM_RBUTTONUP = 0x0205;
     const uint WM_MBUTTONDOWN = 0x0207;
     const uint WM_MBUTTONUP = 0x0208;
     const uint WM_MOUSEWHEEL = 0x020A;
+
+    const uint MK_LBUTTON = 0x0001;
+    const uint MK_RBUTTON = 0x0002;
 
     const uint LLKHF_INJECTED = 0x10;
     const uint LLMHF_INJECTED = 0x01;
@@ -43,163 +52,114 @@ class InputHelper
     const uint INPUT_MOUSE = 0;
     const uint INPUT_KEYBOARD = 1;
 
+    const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     const uint KEYEVENTF_KEYUP = 0x0002;
     const uint KEYEVENTF_UNICODE = 0x0004;
 
     const uint MOUSEEVENTF_MOVE = 0x0001;
-    const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
     const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     const uint MOUSEEVENTF_LEFTUP = 0x0004;
     const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
     const uint MOUSEEVENTF_RIGHTUP = 0x0010;
     const uint MOUSEEVENTF_WHEEL = 0x0800;
+    const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+    const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+
+    const int SM_CXSCREEN = 0;
+    const int SM_CYSCREEN = 1;
+    const int SM_XVIRTUALSCREEN = 76;
+    const int SM_YVIRTUALSCREEN = 77;
+    const int SM_CXVIRTUALSCREEN = 78;
+    const int SM_CYVIRTUALSCREEN = 79;
 
     delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
 
     [StructLayout(LayoutKind.Sequential)]
-    struct KBDLLHOOKSTRUCT
-    {
-        public uint vkCode;
-        public uint scanCode;
-        public uint flags;
-        public uint time;
-        public IntPtr dwExtraInfo;
-    }
+    struct KBDLLHOOKSTRUCT { public uint vkCode; public uint scanCode; public uint flags; public uint time; public IntPtr dwExtraInfo; }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct MSLLHOOKSTRUCT
-    {
-        public POINT pt;
-        public uint mouseData;
-        public uint flags;
-        public uint time;
-        public IntPtr dwExtraInfo;
-    }
+    struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData; public uint flags; public uint time; public IntPtr dwExtraInfo; }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct POINT
-    {
-        public int x;
-        public int y;
-    }
+    struct POINT { public int x; public int y; }
+
+    // На x64: MOUSEINPUT 32 байта, INPUT 40 байт (union выровнен на 8). Размер проверяется при старте.
+    [StructLayout(LayoutKind.Sequential)]
+    struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct MOUSEINPUT
-    {
-        public int dx;
-        public int dy;
-        public uint mouseData;
-        public uint dwFlags;
-        public uint time;
-        public IntPtr dwExtraInfo;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct KEYBDINPUT
-    {
-        public ushort wVk;
-        public ushort wScan;
-        public uint dwFlags;
-        public uint time;
-        public IntPtr dwExtraInfo;
-    }
+    struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
 
     [StructLayout(LayoutKind.Explicit)]
-    struct INPUTUNION
+    struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct INPUT { public uint type; public INPUTUNION u; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int left; public int top; public int right; public int bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct GUITHREADINFO
     {
-        [FieldOffset(0)] public MOUSEINPUT mi;
-        [FieldOffset(0)] public KEYBDINPUT ki;
+        public int cbSize; public uint flags; public IntPtr hwndActive; public IntPtr hwndFocus; public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner; public IntPtr hwndMoveSize; public IntPtr hwndCaret; public RECT rcCaret;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct INPUT
-    {
-        public uint type;
-        public INPUTUNION u;
-    }
+    struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
 
-    [StructLayout(LayoutKind.Sequential)]
-    struct RECT
-    {
-        public int left;
-        public int top;
-        public int right;
-        public int bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct MONITORINFO
-    {
-        public int cbSize;
-        public RECT rcMonitor;
-        public RECT rcWork;
-        public uint dwFlags;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct MSG
-    {
-        public IntPtr hwnd;
-        public uint message;
-        public IntPtr wParam;
-        public IntPtr lParam;
-        public uint time;
-        public POINT pt;
-    }
-
-    [DllImport("user32.dll", SetLastError = true)]
-    static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
-
-    [DllImport("user32.dll")]
-    static extern bool UnhookWindowsHookEx(IntPtr hhk);
-
-    [DllImport("user32.dll")]
-    static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("kernel32.dll")]
-    static extern IntPtr GetModuleHandle(string lpModuleName);
-
-    [DllImport("user32.dll")]
-    static extern int GetSystemMetrics(int index);
-
-    [DllImport("user32.dll")]
-    static extern IntPtr GetForegroundWindow();
-
-    [DllImport("user32.dll")]
-    static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
-
-    [DllImport("user32.dll")]
-    static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
-
-    [DllImport("user32.dll")]
-    static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
-
-    [DllImport("user32.dll")]
-    static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
-
-    [DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
-
-    [DllImport("user32.dll")]
-    static extern bool IsWindowVisible(IntPtr hWnd);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    static extern bool SetCursorPos(int x, int y);
-
-    [DllImport("user32.dll")]
-    static extern bool GetCursorPos(out POINT pt);
-
-    [DllImport("user32.dll")]
-    static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-
-    [DllImport("user32.dll")]
-    static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
-
-    [DllImport("user32.dll")]
-    static extern bool TranslateMessage(ref MSG lpMsg);
-
-    [DllImport("user32.dll")]
-    static extern IntPtr DispatchMessage(ref MSG lpMsg);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string lpModuleName);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT pt);
+    [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hWnd, ref POINT p);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern uint GetDoubleClickTime();
+    [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO info);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr hDesktop);
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool GetUserObjectInformation(IntPtr hObj, int index, StringBuilder info, int length, out int needed);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("shcore.dll")] static extern int SetProcessDpiAwareness(int value);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hWnd);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returned);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+    [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+    [DllImport("user32.dll")] static extern bool TranslateMessage(ref MSG lpMsg);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG lpMsg);
 
     static HookProc _kbProc;
     static HookProc _msProc;
@@ -213,17 +173,210 @@ class InputHelper
     static volatile bool _panicCtrl = false;
     static volatile bool _panicAlt = false;
     static volatile bool _panicShift = false;
+    static uint _ownerPid = 0;
+    static string _dpiMode = "unaware";
+    static int _selfIl = -1;
+    static readonly object _outLock = new object();
+
+    /* ------------------------------ вывод ------------------------------ */
 
     static void Emit(string json)
     {
-        Console.Out.WriteLine(json);
-        Console.Out.Flush();
+        lock (_outLock)
+        {
+            Console.Out.WriteLine(json);
+            Console.Out.Flush();
+        }
     }
 
     static string Escape(string s)
     {
-        return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        StringBuilder sb = new StringBuilder(s.Length + 8);
+        foreach (char c in s)
+        {
+            if (c == '\\') sb.Append("\\\\");
+            else if (c == '"') sb.Append("\\\"");
+            else if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4"));
+            else sb.Append(c);
+        }
+        return sb.ToString();
     }
+
+    /// Простой построитель JSON-объекта (без зависимостей).
+    class Json
+    {
+        readonly StringBuilder sb = new StringBuilder("{");
+        bool first = true;
+        void Key(string k) { if (!first) sb.Append(','); first = false; sb.Append('"').Append(k).Append("\":"); }
+        public Json Str(string k, string v) { Key(k); sb.Append('"').Append(Escape(v ?? "")).Append('"'); return this; }
+        public Json Int(string k, long v) { Key(k); sb.Append(v.ToString(CultureInfo.InvariantCulture)); return this; }
+        public Json Bool(string k, bool v) { Key(k); sb.Append(v ? "true" : "false"); return this; }
+        public Json Pt(string k, POINT p) { Key(k); sb.Append('[').Append(p.x).Append(',').Append(p.y).Append(']'); return this; }
+        public Json Raw(string k, string json) { Key(k); sb.Append(json); return this; }
+        public override string ToString() { return sb.ToString() + "}"; }
+    }
+
+    static Json Result(int id, string cmd)
+    {
+        return new Json().Str("event", "result").Int("id", id).Str("cmd", cmd);
+    }
+
+    /* ------------------------------ окружение ------------------------------ */
+
+    static void EnableDpiAwareness()
+    {
+        // Per-Monitor V2: координаты и метрики в физических пикселях на всех мониторах
+        try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) { _dpiMode = "per-monitor-v2"; return; } }
+        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { }
+        try { if (SetProcessDpiAwareness(2) == 0) { _dpiMode = "per-monitor"; return; } }
+        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { }
+        try { if (SetProcessDPIAware()) _dpiMode = "system"; } catch { }
+    }
+
+    static int IntegrityOfToken(IntPtr process)
+    {
+        IntPtr token;
+        if (!OpenProcessToken(process, 0x0008, out token)) return -1;
+        try
+        {
+            int length;
+            GetTokenInformation(token, 25, IntPtr.Zero, 0, out length);
+            if (length <= 0) return -1;
+            IntPtr buffer = Marshal.AllocHGlobal(length);
+            try
+            {
+                if (!GetTokenInformation(token, 25, buffer, length, out length)) return -1;
+                IntPtr sid = Marshal.ReadIntPtr(buffer);
+                int count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+                return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1)));
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+        finally { CloseHandle(token); }
+    }
+
+    /// Уровень целостности процесса: -2 — процесс не открыть (обычно он выше нас), -1 — неизвестно.
+    static int IntegrityOfPid(uint pid)
+    {
+        if (pid == 0) return -1;
+        IntPtr process = OpenProcess(0x1000, false, pid);
+        if (process == IntPtr.Zero) return -2;
+        try { return IntegrityOfToken(process); }
+        finally { CloseHandle(process); }
+    }
+
+    static string IlName(int rid)
+    {
+        if (rid == -2) return "denied";
+        if (rid < 0) return "unknown";
+        if (rid >= 0x4000) return "system";
+        if (rid >= 0x3000) return "high";
+        if (rid >= 0x2000) return "medium";
+        if (rid >= 0x1000) return "low";
+        return "untrusted";
+    }
+
+    static string InputDesktop(out bool available)
+    {
+        IntPtr desk = OpenInputDesktop(0, false, 0x0001);
+        if (desk == IntPtr.Zero)
+        {
+            available = false;
+            return "unavailable:" + Marshal.GetLastWin32Error();
+        }
+        available = true;
+        try
+        {
+            StringBuilder name = new StringBuilder(256);
+            int needed;
+            return GetUserObjectInformation(desk, 2, name, name.Capacity * 2, out needed) ? name.ToString() : "?";
+        }
+        finally { CloseDesktop(desk); }
+    }
+
+    static string ClassOf(IntPtr hwnd)
+    {
+        StringBuilder sb = new StringBuilder(256);
+        GetClassName(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    static string TitleOf(IntPtr hwnd)
+    {
+        StringBuilder sb = new StringBuilder(256);
+        GetWindowText(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    static string ProcessName(uint pid)
+    {
+        try { return Process.GetProcessById((int)pid).ProcessName; } catch { return ""; }
+    }
+
+    class WindowInfo
+    {
+        public IntPtr hwnd;
+        public IntPtr root;
+        public uint pid;
+        public int il;
+        public string json;
+    }
+
+    static WindowInfo Describe(IntPtr hwnd)
+    {
+        WindowInfo w = new WindowInfo();
+        w.hwnd = hwnd;
+        w.root = hwnd == IntPtr.Zero ? IntPtr.Zero : GetAncestor(hwnd, 2);
+        if (w.root == IntPtr.Zero) w.root = hwnd;
+        GetWindowThreadProcessId(hwnd, out w.pid);
+        w.il = IntegrityOfPid(w.pid);
+        w.json = new Json()
+            .Str("cls", ClassOf(hwnd))
+            .Str("rootCls", ClassOf(w.root))
+            .Str("title", TitleOf(w.root))
+            .Int("pid", w.pid)
+            .Str("exe", ProcessName(w.pid))
+            .Str("il", IlName(w.il))
+            .ToString();
+        return w;
+    }
+
+    static string ScreenJson()
+    {
+        return "[" + GetSystemMetrics(SM_XVIRTUALSCREEN) + "," + GetSystemMetrics(SM_YVIRTUALSCREEN) + "," +
+               GetSystemMetrics(SM_CXVIRTUALSCREEN) + "," + GetSystemMetrics(SM_CYVIRTUALSCREEN) + "]";
+    }
+
+    static uint SystemDpi()
+    {
+        try { return GetDpiForSystem(); } catch { return 0; }
+    }
+
+    /// Общая диагностика для каждого ответа: рабочий стол, права, DPI, экран, активное окно.
+    static bool AddEnvironment(Json r, out WindowInfo fg)
+    {
+        bool deskOk;
+        r.Str("desktop", InputDesktop(out deskOk));
+        r.Str("selfIl", IlName(_selfIl));
+        r.Str("dpiMode", _dpiMode);
+        r.Int("dpi", SystemDpi());
+        r.Raw("screen", ScreenJson());
+        fg = Describe(GetForegroundWindow());
+        r.Raw("fg", fg.json);
+        return deskOk;
+    }
+
+    static bool Uipi(WindowInfo w)
+    {
+        // Windows молча отбрасывает ввод в окна с более высоким уровнем целостности (UIPI)
+        // процесс не открылся (il = -2): уровень неизвестен, пробуем ввести, итог покажет SendInput
+        if (_selfIl < 0 || w.il < 0) return false;
+        return w.il > _selfIl;
+    }
+
+    /* ------------------------------ хуки блокировки ------------------------------ */
 
     static void TrackModifiers(uint vk, bool down)
     {
@@ -276,6 +429,17 @@ class InputHelper
         return CallNextHookEx(_msHook, nCode, wParam, lParam);
     }
 
+    /* ------------------------------ ввод ------------------------------ */
+
+    static int _lastError = 0;
+
+    static uint SendOne(INPUT input)
+    {
+        uint sent = SendInput(1, new INPUT[] { input }, Marshal.SizeOf(typeof(INPUT)));
+        if (sent == 0) _lastError = Marshal.GetLastWin32Error();
+        return sent;
+    }
+
     static INPUT Mouse(uint flags, int data)
     {
         INPUT input = new INPUT();
@@ -285,145 +449,443 @@ class InputHelper
         return input;
     }
 
-    static void Send(INPUT[] inputs)
+    static readonly HashSet<int> ExtendedKeys = new HashSet<int>
     {
-        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+        0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0x90, 0xA3, 0xA5
+    };
+
+    static INPUT Key(ushort vk, bool up)
+    {
+        INPUT input = new INPUT();
+        input.type = INPUT_KEYBOARD;
+        input.u.ki.wVk = vk;
+        input.u.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+        input.u.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (ExtendedKeys.Contains(vk) ? KEYEVENTF_EXTENDEDKEY : 0);
+        return input;
     }
 
-    static void MoveTo(int x, int y)
+    static INPUT Unicode(char ch, bool up)
     {
-        int width = GetSystemMetrics(0);
-        int height = GetSystemMetrics(1);
-        if (width <= 1 || height <= 1) return;
-        int ax = (int)Math.Round(x * 65535.0 / (width - 1));
-        int ay = (int)Math.Round(y * 65535.0 / (height - 1));
+        INPUT input = new INPUT();
+        input.type = INPUT_KEYBOARD;
+        input.u.ki.wVk = 0;
+        input.u.ki.wScan = ch;
+        input.u.ki.dwFlags = KEYEVENTF_UNICODE | (up ? KEYEVENTF_KEYUP : 0);
+        return input;
+    }
+
+    static int Abs(int x, int origin, int size)
+    {
+        return (int)Math.Round((x - origin) * 65535.0 / Math.Max(1, size - 1));
+    }
+
+    /// Курсор в точку: SendInput (абсолютные 0..65535 по виртуальному экрану), проверка, при промахе SetCursorPos.
+    static string MoveTo(int x, int y, out POINT after, out bool reached)
+    {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
         INPUT input = new INPUT();
         input.type = INPUT_MOUSE;
-        input.u.mi.dx = ax;
-        input.u.mi.dy = ay;
-        input.u.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
-        Send(new INPUT[] { input });
+        input.u.mi.dx = Abs(x, vx, vw);
+        input.u.mi.dy = Abs(y, vy, vh);
+        input.u.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        uint sent = SendOne(input);
+        Thread.Sleep(20);
+        GetCursorPos(out after);
+        string method = "sendinput";
+        if (sent == 0 || Math.Abs(after.x - x) > 1 || Math.Abs(after.y - y) > 1)
+        {
+            bool ok = SetCursorPos(x, y);
+            if (!ok) _lastError = Marshal.GetLastWin32Error();
+            Thread.Sleep(15);
+            GetCursorPos(out after);
+            method = sent == 0 ? "setcursorpos" : "sendinput+setcursorpos";
+        }
+        reached = Math.Abs(after.x - x) <= 1 && Math.Abs(after.y - y) <= 1;
+        return method;
     }
 
-    static void Click(string button)
+    static bool IsShellWindow(string cls)
     {
-        if (button == "right")
+        return cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || cls == "Progman" || cls == "WorkerW" ||
+               cls == "Windows.UI.Core.CoreWindow" || cls == "NotifyIconOverflowWindow" || cls == "#32768";
+    }
+
+    /// Вывести окно на передний план (Electron и часть приложений иначе съедают первый клик на активацию).
+    static bool ForceForeground(IntPtr hwnd)
+    {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == hwnd) return true;
+        uint ignored;
+        uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out ignored);
+        uint me = GetCurrentThreadId();
+        bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+        BringWindowToTop(hwnd);
+        bool ok = SetForegroundWindow(hwnd);
+        if (attached) AttachThreadInput(me, fgThread, false);
+        return ok || GetForegroundWindow() == hwnd;
+    }
+
+    static IntPtr MakeLParam(int lo, int hi)
+    {
+        return new IntPtr((hi << 16) | (lo & 0xFFFF));
+    }
+
+    static void HandleMove(int id, int x, int y)
+    {
+        Json r = Result(id, "move");
+        WindowInfo fg;
+        bool deskOk = AddEnvironment(r, out fg);
+        POINT before;
+        GetCursorPos(out before);
+        r.Pt("target", new POINT { x = x, y = y }).Pt("before", before);
+        if (!deskOk)
         {
-            Send(new INPUT[] { Mouse(MOUSEEVENTF_RIGHTDOWN, 0), Mouse(MOUSEEVENTF_RIGHTUP, 0) });
+            Emit(r.Bool("ok", false).Str("reason", "desktop").ToString());
+            return;
         }
-        else
+        _lastError = 0;
+        POINT after;
+        bool reached;
+        string method = MoveTo(x, y, out after, out reached);
+        WindowInfo under = Describe(WindowFromPoint(after));
+        r.Pt("after", after).Str("method", method).Bool("reached", reached).Int("err", _lastError).Raw("under", under.json);
+        Emit(r.Bool("ok", reached).Str("reason", reached ? "" : "position").ToString());
+    }
+
+    static void HandleClick(int id, int x, int y, string button, int count, bool force)
+    {
+        Json r = Result(id, "click");
+        WindowInfo fg;
+        bool deskOk = AddEnvironment(r, out fg);
+        POINT before;
+        GetCursorPos(out before);
+        r.Pt("target", new POINT { x = x, y = y }).Pt("before", before).Str("button", button).Int("count", count);
+        if (!deskOk)
         {
-            Send(new INPUT[] { Mouse(MOUSEEVENTF_LEFTDOWN, 0), Mouse(MOUSEEVENTF_LEFTUP, 0) });
+            Emit(r.Bool("ok", false).Str("reason", "desktop").ToString());
+            return;
+        }
+
+        _lastError = 0;
+        POINT after;
+        bool reached;
+        string move = MoveTo(x, y, out after, out reached);
+        r.Pt("after", after).Str("move", move).Bool("reached", reached);
+
+        WindowInfo under = Describe(WindowFromPoint(after));
+        r.Raw("under", under.json);
+        if (!force && _ownerPid != 0 && under.pid == _ownerPid)
+        {
+            // под курсором окно самого Deepe (щит или виджет): приложение спрячет его и повторит с force
+            Emit(r.Bool("ok", false).Str("reason", "owner").ToString());
+            return;
+        }
+        if (Uipi(under))
+        {
+            Emit(r.Bool("ok", false).Str("reason", "uipi").ToString());
+            return;
+        }
+
+        string rootCls = ClassOf(under.root);
+        if (button == "left" && under.root != IntPtr.Zero && under.root != fg.root && !IsShellWindow(rootCls))
+        {
+            r.Bool("focused", ForceForeground(under.root));
+            Thread.Sleep(80);
+        }
+
+        uint downFlag = button == "right" ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN;
+        uint upFlag = button == "right" ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
+        int expected = count * 2;
+        int sent = 0;
+        int gap = (int)Math.Min(120, Math.Max(40, GetDoubleClickTime() / 4));
+        for (int k = 0; k < count; k++)
+        {
+            if (k > 0) Thread.Sleep(gap);
+            sent += (int)SendOne(Mouse(downFlag, 0));
+            Thread.Sleep(40);
+            sent += (int)SendOne(Mouse(upFlag, 0));
+        }
+
+        string method = "sendinput";
+        if (sent < expected)
+        {
+            // SendInput отказал: запасные пути. mouse_event проверить нельзя, PostMessage — хотя бы доставка в очередь окна
+            for (int k = 0; k < count; k++)
+            {
+                if (k > 0) Thread.Sleep(gap);
+                mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
+                Thread.Sleep(40);
+                mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+            }
+            POINT client = after;
+            ScreenToClient(under.hwnd, ref client);
+            IntPtr lp = MakeLParam(client.x, client.y);
+            uint mk = button == "right" ? MK_RBUTTON : MK_LBUTTON;
+            uint msgDown = button == "right" ? WM_RBUTTONDOWN : WM_LBUTTONDOWN;
+            uint msgUp = button == "right" ? WM_RBUTTONUP : WM_LBUTTONUP;
+            bool posted = PostMessage(under.hwnd, msgDown, new IntPtr(mk), lp) && PostMessage(under.hwnd, msgUp, IntPtr.Zero, lp);
+            if (count > 1 && button == "left")
+            {
+                posted = PostMessage(under.hwnd, WM_LBUTTONDBLCLK, new IntPtr(MK_LBUTTON), lp) && PostMessage(under.hwnd, WM_LBUTTONUP, IntPtr.Zero, lp) && posted;
+            }
+            method = posted ? "mouse_event+postmessage" : "mouse_event";
+        }
+        Thread.Sleep(60);
+        WindowInfo fgAfter = Describe(GetForegroundWindow());
+        r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method).Raw("fgAfter", fgAfter.json);
+        Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
+    }
+
+    static ushort ModifierVk(string name)
+    {
+        switch (name)
+        {
+            case "ctrl": case "control": return 0x11;
+            case "alt": return 0x12;
+            case "shift": return 0x10;
+            case "win": case "meta": return 0x5B;
+            default: return 0;
         }
     }
 
-    static void TypeText(string text)
+    static void HandleKey(int id, ushort vk, string mods)
     {
-        foreach (char ch in text)
+        Json r = Result(id, "key");
+        WindowInfo fg;
+        bool deskOk = AddEnvironment(r, out fg);
+        r.Int("vk", vk).Str("mods", mods);
+        if (!deskOk)
         {
-            INPUT down = new INPUT();
-            down.type = INPUT_KEYBOARD;
-            down.u.ki.wVk = 0;
-            down.u.ki.wScan = ch;
-            down.u.ki.dwFlags = KEYEVENTF_UNICODE;
+            Emit(r.Bool("ok", false).Str("reason", "desktop").ToString());
+            return;
+        }
+        if (Uipi(fg))
+        {
+            Emit(r.Bool("ok", false).Str("reason", "uipi").ToString());
+            return;
+        }
+        List<ushort> modifiers = new List<ushort>();
+        foreach (string part in (mods ?? "").ToLowerInvariant().Split(new char[] { '+', ',' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            ushort m = ModifierVk(part.Trim());
+            if (m != 0 && !modifiers.Contains(m)) modifiers.Add(m);
+        }
+        _lastError = 0;
+        int sent = 0;
+        int expected = 2 + modifiers.Count * 2;
+        foreach (ushort m in modifiers) { sent += (int)SendOne(Key(m, false)); Thread.Sleep(15); }
+        sent += (int)SendOne(Key(vk, false));
+        Thread.Sleep(35);
+        sent += (int)SendOne(Key(vk, true));
+        for (int i = modifiers.Count - 1; i >= 0; i--) { Thread.Sleep(15); sent += (int)SendOne(Key(modifiers[i], true)); }
 
-            INPUT up = new INPUT();
-            up.type = INPUT_KEYBOARD;
-            up.u.ki.wVk = 0;
-            up.u.ki.wScan = ch;
-            up.u.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+        string method = "sendinput";
+        if (sent < expected)
+        {
+            foreach (ushort m in modifiers) keybd_event((byte)m, (byte)MapVirtualKey(m, 0), 0, UIntPtr.Zero);
+            uint ext = ExtendedKeys.Contains(vk) ? KEYEVENTF_EXTENDEDKEY : 0;
+            keybd_event((byte)vk, (byte)MapVirtualKey(vk, 0), ext, UIntPtr.Zero);
+            Thread.Sleep(35);
+            keybd_event((byte)vk, (byte)MapVirtualKey(vk, 0), ext | KEYEVENTF_KEYUP, UIntPtr.Zero);
+            for (int i = modifiers.Count - 1; i >= 0; i--) keybd_event((byte)modifiers[i], (byte)MapVirtualKey(modifiers[i], 0), KEYEVENTF_KEYUP, UIntPtr.Zero);
+            method = "keybd_event";
+        }
+        r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method);
+        Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
+    }
 
-            Send(new INPUT[] { down, up });
+    static IntPtr FocusedControl(IntPtr fg)
+    {
+        uint ignored;
+        uint thread = GetWindowThreadProcessId(fg, out ignored);
+        GUITHREADINFO info = new GUITHREADINFO();
+        info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (thread != 0 && GetGUIThreadInfo(thread, ref info) && info.hwndFocus != IntPtr.Zero) return info.hwndFocus;
+        return fg;
+    }
+
+    static void HandleType(int id, string text)
+    {
+        Json r = Result(id, "type");
+        WindowInfo fg;
+        bool deskOk = AddEnvironment(r, out fg);
+        r.Int("chars", text.Length);
+        if (!deskOk)
+        {
+            Emit(r.Bool("ok", false).Str("reason", "desktop").ToString());
+            return;
+        }
+        if (Uipi(fg))
+        {
+            Emit(r.Bool("ok", false).Str("reason", "uipi").ToString());
+            return;
+        }
+        _lastError = 0;
+        int sent = 0, expected = 0, posted = 0;
+        IntPtr focus = IntPtr.Zero;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (ch == '\r') continue;
+            expected += 2;
+            int got;
+            if (ch == '\n') got = (int)SendOne(Key(0x0D, false)) + (int)SendOne(Key(0x0D, true));
+            else if (ch == '\t') got = (int)SendOne(Key(0x09, false)) + (int)SendOne(Key(0x09, true));
+            else got = (int)SendOne(Unicode(ch, false)) + (int)SendOne(Unicode(ch, true));
+            sent += got;
+            if (got < 2)
+            {
+                // запасной путь: символ прямо в окно с фокусом
+                if (focus == IntPtr.Zero) focus = FocusedControl(GetForegroundWindow());
+                if (PostMessage(focus, WM_CHAR, new IntPtr(ch == '\n' ? '\r' : ch), new IntPtr(1))) posted += 1;
+            }
             Thread.Sleep(8);
         }
+        r.Int("sent", sent).Int("expected", expected).Int("posted", posted).Int("err", _lastError)
+            .Str("method", posted > 0 ? "sendinput+wm_char" : "sendinput");
+        Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
 
-    static void KeyPress(ushort vk)
+    static void HandleScroll(int id, int delta)
     {
-        INPUT down = new INPUT();
-        down.type = INPUT_KEYBOARD;
-        down.u.ki.wVk = vk;
-        down.u.ki.dwFlags = 0;
+        Json r = Result(id, "scroll");
+        WindowInfo fg;
+        bool deskOk = AddEnvironment(r, out fg);
+        POINT pos;
+        GetCursorPos(out pos);
+        WindowInfo under = Describe(WindowFromPoint(pos));
+        r.Int("delta", delta).Pt("at", pos).Raw("under", under.json);
+        if (!deskOk)
+        {
+            Emit(r.Bool("ok", false).Str("reason", "desktop").ToString());
+            return;
+        }
+        if (Uipi(under))
+        {
+            Emit(r.Bool("ok", false).Str("reason", "uipi").ToString());
+            return;
+        }
+        _lastError = 0;
+        int sent = (int)SendOne(Mouse(MOUSEEVENTF_WHEEL, delta));
+        string method = "sendinput";
+        if (sent == 0)
+        {
+            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, (uint)delta, UIntPtr.Zero);
+            method = "mouse_event";
+        }
+        r.Int("sent", sent).Int("expected", 1).Int("err", _lastError).Str("method", method);
+        Emit(r.Bool("ok", sent == 1).Str("reason", sent == 1 ? "" : "sendinput").ToString());
+    }
 
-        INPUT up = new INPUT();
-        up.type = INPUT_KEYBOARD;
-        up.u.ki.wVk = vk;
-        up.u.ki.dwFlags = KEYEVENTF_KEYUP;
+    /// Полная проверка окружения без кликов: пустое движение мыши через SendInput и SetCursorPos на месте.
+    static void HandleDiag(int id)
+    {
+        Json r = Result(id, "diag");
+        WindowInfo fg;
+        bool deskOk = AddEnvironment(r, out fg);
+        POINT pos;
+        GetCursorPos(out pos);
+        r.Int("version", VERSION).Int("inputSize", Marshal.SizeOf(typeof(INPUT))).Int("ptr", IntPtr.Size)
+            .Bool("hookKeyboard", _kbHook != IntPtr.Zero).Bool("hookMouse", _msHook != IntPtr.Zero).Bool("blocking", _blocking)
+            .Int("primaryW", GetSystemMetrics(SM_CXSCREEN)).Int("primaryH", GetSystemMetrics(SM_CYSCREEN)).Pt("cursor", pos)
+            .Raw("under", Describe(WindowFromPoint(pos)).json);
+        _lastError = 0;
+        INPUT nudge = Mouse(MOUSEEVENTF_MOVE, 0);
+        int sent = (int)SendOne(nudge);
+        bool setOk = SetCursorPos(pos.x, pos.y);
+        int setErr = setOk ? 0 : Marshal.GetLastWin32Error();
+        POINT after;
+        GetCursorPos(out after);
+        r.Int("sendInputTest", sent).Int("err", _lastError).Bool("setCursorPos", setOk).Int("setCursorErr", setErr).Pt("cursorAfter", after);
+        bool ok = deskOk && sent == 1 && setOk;
+        Emit(r.Bool("ok", ok).Str("reason", !deskOk ? "desktop" : sent != 1 ? "sendinput" : !setOk ? "setcursorpos" : "").ToString());
+    }
 
-        Send(new INPUT[] { down, up });
+    /* ------------------------------ команды ------------------------------ */
+
+    static int ParseInt(string s)
+    {
+        return int.Parse(s, NumberStyles.Integer, CultureInfo.InvariantCulture);
     }
 
     static void Handle(string line)
     {
-        string[] parts = line.Trim().Split(new char[] { ' ' }, 3);
+        // все части через пробел; раньше строка резалась на 3 части и «click X Y left» падал на int.Parse("Y left")
+        string[] parts = line.Trim().Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0) return;
-        string cmd = parts[0].ToLowerInvariant();
-
-        switch (cmd)
+        int id = 0;
+        int at = 0;
+        if (parts[0].StartsWith("@"))
         {
-            case "block":
-                _blocking = parts.Length > 1 && parts[1].Trim() == "1";
-                break;
-            case "move":
-                if (parts.Length > 2)
+            id = ParseInt(parts[0].Substring(1));
+            at = 1;
+        }
+        if (parts.Length <= at) return;
+        string cmd = parts[at].ToLowerInvariant();
+        string[] a = new string[parts.Length - at - 1];
+        Array.Copy(parts, at + 1, a, 0, a.Length);
+
+        try
+        {
+            switch (cmd)
+            {
+                case "block":
+                    _blocking = a.Length > 0 && a[0] == "1";
+                    Emit(Result(id, "block").Bool("ok", true).Bool("blocking", _blocking).ToString());
+                    break;
+                case "move":
+                    HandleMove(id, ParseInt(a[0]), ParseInt(a[1]));
+                    break;
+                case "click":
                 {
-                    MoveTo(int.Parse(parts[1]), int.Parse(parts[2]));
-                    Emit("{\"event\":\"moved\"}");
+                    string button = a.Length > 2 && a[2].ToLowerInvariant() == "right" ? "right" : "left";
+                    int count = a.Length > 3 ? Math.Max(1, Math.Min(3, ParseInt(a[3]))) : 1;
+                    bool force = Array.IndexOf(a, "force") >= 0;
+                    HandleClick(id, ParseInt(a[0]), ParseInt(a[1]), button, count, force);
+                    break;
                 }
-                break;
-            case "click":
-                if (parts.Length > 2)
+                case "dblclick":
+                    HandleClick(id, ParseInt(a[0]), ParseInt(a[1]), "left", 2, Array.IndexOf(a, "force") >= 0);
+                    break;
+                case "type":
+                    HandleType(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")));
+                    break;
+                case "key":
+                    HandleKey(id, (ushort)ParseInt(a[0]), a.Length > 1 ? a[1] : "");
+                    break;
+                case "scroll":
+                    HandleScroll(id, ParseInt(a[0]));
+                    break;
+                case "panic":
+                    _panicVk = a.Length > 0 ? ParseInt(a[0]) : 0;
+                    _panicCtrl = a.Length > 1 && a[1] == "1";
+                    _panicAlt = a.Length > 2 && a[2] == "1";
+                    _panicShift = a.Length > 3 && a[3] == "1";
+                    Emit(Result(id, "panic").Bool("ok", true).ToString());
+                    break;
+                case "where":
                 {
-                    MoveTo(int.Parse(parts[1]), int.Parse(parts[2]));
-                    Thread.Sleep(60);
-                    Click(parts.Length > 3 ? parts[3].Trim() : "left");
+                    POINT p;
+                    GetCursorPos(out p);
+                    Emit("{\"event\":\"pos\",\"id\":" + id + ",\"x\":" + p.x + ",\"y\":" + p.y + "}");
+                    break;
                 }
-                break;
-            case "dblclick":
-                if (parts.Length > 2)
-                {
-                    MoveTo(int.Parse(parts[1]), int.Parse(parts[2]));
-                    Thread.Sleep(60);
-                    Click("left");
-                    Thread.Sleep(80);
-                    Click("left");
-                }
-                break;
-            case "type":
-                if (parts.Length > 1)
-                {
-                    string payload = parts.Length > 2 ? parts[1] + " " + parts[2] : parts[1];
-                    TypeText(Encoding.UTF8.GetString(Convert.FromBase64String(payload.Trim())));
-                }
-                break;
-            case "key":
-                if (parts.Length > 1) KeyPress(ushort.Parse(parts[1]));
-                break;
-            case "scroll":
-                if (parts.Length > 1) Send(new INPUT[] { Mouse(MOUSEEVENTF_WHEEL, int.Parse(parts[1])) });
-                break;
-            case "setpos":
-                bool setOk = SetCursorPos(int.Parse(parts[1]), int.Parse(parts[2]));
-                Emit("{\"event\":\"setpos\",\"ok\":" + (setOk ? "true" : "false") + ",\"err\":" + Marshal.GetLastWin32Error() + "}");
-                break;
-            case "panic":
-                if (parts.Length > 1)
-                {
-                    string[] pv = line.Trim().Split(new char[] { (char)32 });
-                    _panicVk = pv.Length > 1 ? int.Parse(pv[1]) : 0;
-                    _panicCtrl = pv.Length > 2 && pv[2] == "1";
-                    _panicAlt = pv.Length > 3 && pv[3] == "1";
-                    _panicShift = pv.Length > 4 && pv[4] == "1";
-                }
-                break;
-            case "where":
-                POINT p;
-                GetCursorPos(out p);
-                Emit("{\"event\":\"pos\",\"x\":" + p.x + ",\"y\":" + p.y + "}");
-                break;
-            case "quit":
-                Environment.Exit(0);
-                break;
+                case "diag":
+                    HandleDiag(id);
+                    break;
+                case "quit":
+                    Environment.Exit(0);
+                    break;
+                default:
+                    Emit(Result(id, cmd).Bool("ok", false).Str("reason", "unknown-command").ToString());
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            // ошибка разбора или WinAPI: ответ всё равно приходит, приложение не считает команду выполненной
+            Emit(Result(id, cmd).Bool("ok", false).Str("reason", "exception").Str("message", ex.GetType().Name + ": " + ex.Message).ToString());
         }
     }
 
@@ -456,10 +918,7 @@ class InputHelper
                              rect.left <= info.rcMonitor.left + 2 && rect.top <= info.rcMonitor.top + 2;
             }
 
-            StringBuilder sb = new StringBuilder(256);
-            GetWindowText(hwnd, sb, sb.Capacity);
-            string title = sb.ToString();
-
+            string title = TitleOf(hwnd);
             if (fullscreen != lastFullscreen || title != lastTitle)
             {
                 lastFullscreen = fullscreen;
@@ -479,16 +938,20 @@ class InputHelper
     static void Main(string[] args)
     {
         try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }
+        EnableDpiAwareness();
+        int owner = Array.IndexOf(args, "--owner");
+        if (owner >= 0 && owner + 1 < args.Length) uint.TryParse(args[owner + 1], out _ownerPid);
+        try { _selfIl = IntegrityOfToken(GetCurrentProcess()); } catch { _selfIl = -1; }
+
         if (Array.IndexOf(args, "--watch") >= 0)
         {
             Emit("{\"event\":\"ready\",\"watch\":true}");
             WatchForeground();
             return;
         }
-        if (Array.IndexOf(args, "--selftest") >= 0)
+        if (Array.IndexOf(args, "--selftest") >= 0 || Array.IndexOf(args, "--diag") >= 0)
         {
-            bool simple = SetCursorPos(500, 500);
-            Emit("{\"event\":\"selftest\",\"ok\":" + (simple ? "true" : "false") + ",\"err\":" + Marshal.GetLastWin32Error() + "}");
+            HandleDiag(0);
             return;
         }
         bool noHooks = Array.IndexOf(args, "--no-hooks") >= 0;
@@ -501,9 +964,10 @@ class InputHelper
             _msHook = SetWindowsHookEx(WH_MOUSE_LL, _msProc, module, 0);
         }
 
-        Emit("{\"event\":\"ready\",\"version\":2,\"keyboard\":" + (_kbHook != IntPtr.Zero ? "true" : "false") +
-             ",\"mouse\":" + (_msHook != IntPtr.Zero ? "true" : "false") +
-             ",\"pid\":" + Process.GetCurrentProcess().Id + "}");
+        Emit(new Json().Str("event", "ready").Int("version", VERSION)
+            .Bool("keyboard", _kbHook != IntPtr.Zero).Bool("mouse", _msHook != IntPtr.Zero)
+            .Int("pid", Process.GetCurrentProcess().Id).Str("dpiMode", _dpiMode).Str("il", IlName(_selfIl))
+            .Int("inputSize", Marshal.SizeOf(typeof(INPUT))).ToString());
 
         Thread reader = new Thread(delegate()
         {

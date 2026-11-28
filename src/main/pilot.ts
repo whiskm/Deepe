@@ -97,6 +97,8 @@ function showShield(): void {
   const right = Math.max(...displays.map((d) => d.bounds.x + d.bounds.width))
   const bottom = Math.max(...displays.map((d) => d.bounds.y + d.bounds.height))
   shield.setBounds({ x: left, y: top, width: right - left, height: bottom - top })
+  // щит не должен ловить клики, в том числе синтетические: прозрачность для мыши ставим при каждом показе
+  shield.setIgnoreMouseEvents(true)
   shield.showInactive()
   shield.setAlwaysOnTop(true, 'screen-saver')
   shield.webContents.send('shield:state', { active: true })
@@ -146,6 +148,18 @@ export function exitPilot(reason = 'user'): void {
   logPilot({ event: 'exit', reason })
   pilotStop()
   notify({ active: false, reason })
+}
+
+/** Выполнить действие со спрятанным щитом (клик попал в окно Deepe). Щит возвращается, если pilot ещё идёт. */
+export async function withShieldHidden<T>(fn: () => Promise<T>): Promise<T> {
+  const visible = Boolean(shield && !shield.isDestroyed() && shield.isVisible())
+  if (visible) shield!.hide()
+  try {
+    if (visible) await new Promise((resolve) => setTimeout(resolve, 80))
+    return await fn()
+  } finally {
+    if (visible && active) showShield()
+  }
 }
 
 export function togglePilot(): void {

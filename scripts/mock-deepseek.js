@@ -168,6 +168,12 @@ function answer(res, words) {
 
 const server = http.createServer((req, res) => {
   if (req.method === 'GET' && req.url && req.url.startsWith('/user/balance')) {
+    // ключ со словом bad изображает неверный ключ: так проверяется вставка ключа прямо в чат
+    if (/bad/i.test(String(req.headers.authorization || ''))) {
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'Authentication Fails', type: 'authentication_error' } }))
+      return
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ is_available: true, balance_infos: [{ currency: 'USD', total_balance: '4.20' }] }))
     return

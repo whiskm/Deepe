@@ -802,6 +802,16 @@ export function sendLocalExchange(text: string, reply: string): { sessionId: str
   return { sessionId: session.id }
 }
 
+/** Сообщение от Deepe без запроса к модели (приветствие при первом запуске). */
+export function sendLocalAssistant(reply: string): { sessionId: string } {
+  const session = ensureSession()
+  const assistantMessage: StoredMessage = { role: 'assistant', content: reply, ts: Date.now() }
+  appendMessage(session.id, assistantMessage)
+  emit('chat:assistant', { sessionId: session.id, message: assistantMessage })
+  emit('chat:done', { sessionId: session.id, local: true })
+  return { sessionId: session.id }
+}
+
 export function sendMessage(text: string): { sessionId: string } {
   let trimmed = text.trim()
   if (!trimmed && !pendingAttachment) throw new Error('Пустое сообщение')

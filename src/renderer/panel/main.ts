@@ -456,7 +456,7 @@ function chatEmptyState(): HTMLElement {
       'hello-sub',
       hasKey
         ? 'Спроси что угодно — я читаю файлы, ищу в интернете, смотрю на экран и умею управлять ПК.'
-        : 'Чтобы я заговорила, вставь API-ключ DeepSeek: Настройки → Модель.'
+        : 'Чтобы я заговорила, вставь API-ключ DeepSeek прямо сюда, в поле ниже (или в Настройки → Модель).'
     )
   )
   const go = el('button', 'tool-btn', hasKey ? 'Начать диалог' : 'Открыть настройки')
@@ -524,7 +524,9 @@ function renderChat(): void {
   eye.addEventListener('click', () => window.deepe.chatCaptureScreen())
   const input = el('textarea')
   input.rows = 1
-  input.placeholder = `Сообщение для ${characterName(values)}…`
+  const keySet = String(values['model.apiKey'] ?? '').length > 0
+  input.placeholder = keySet ? `Сообщение для ${characterName(values)}…` : 'Вставь сюда API-ключ DeepSeek (sk-…)'
+  log.hasKey = keySet
   input.addEventListener('input', () => {
     input.style.height = 'auto'
     input.style.height = `${Math.min(110, input.scrollHeight)}px`
@@ -980,6 +982,10 @@ function applyBundle(bundle: SettingsBundle): void {
   brandName.textContent = name
   brandLogo.textContent = name.slice(0, 1).toUpperCase()
   document.title = name
+  // ключ вставили прямо в чат: поле ввода и маскирование сразу знают об этом
+  const keySet = String(values['model.apiKey'] ?? '').length > 0
+  if (log) log.hasKey = keySet
+  if (composerInput) composerInput.placeholder = keySet ? `Сообщение для ${name}…` : 'Вставь сюда API-ключ DeepSeek (sk-…)'
 }
 
 window.deepe.onSettings((bundle) => {

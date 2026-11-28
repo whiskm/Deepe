@@ -3,7 +3,8 @@ import { exec, execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
-import { input } from './input'
+import { input, inputLogPath, type InputOutcome, type WindowDiag } from './input'
+import { withShieldHidden } from './pilot'
 import { lastForeground } from './watcher'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
 
@@ -277,12 +278,9 @@ export function setAnimationHandler(handler: (names: string[], seconds: number) 
 
 const ANIMATION_CATALOG = ANIMATIONS.map((a) => `${a.name} (${a.ru})`).join('; ')
 
-/** Координаты снимка → координаты экрана (DIP основного монитора, в них работает helper). */
+/** Координаты снимка → логические координаты экрана (DIP); в физические пиксели их переводит input.ts. */
 function toScreen(x: number, y: number): { x: number; y: number; error?: string } {
   if (!shotMapping) return { x, y }
-  if (!shotMapping.primary) {
-    return { x, y, error: 'Управление мышью работает только на основном мониторе. Сделай screen_capture с display: 1.' }
-  }
   return {
     x: shotMapping.offsetX + x / shotMapping.scale,
     y: shotMapping.offsetY + y / shotMapping.scale
@@ -290,6 +288,78 @@ function toScreen(x: number, y: number): { x: number; y: number; error?: string 
 }
 
 const HELPER_MISSING = 'Управление ПК недоступно: helper не запустился.'
+
+function windowLabel(w?: WindowDiag): string {
+  if (!w) return '?'
+  const title = w.title ? `«${w.title.slice(0, 60)}»` : 'без заголовка'
+  const exe = w.exe ? `, ${w.exe}.exe` : ''
+  return `${title} (${w.cls || w.rootCls || '?'}${exe})`
+}
+
+const INPUT_REASONS: Record<string, string> = {
+  desktop: 'Windows сейчас не принимает ввод: открыт защищённый рабочий стол (экран блокировки, запрос UAC или Ctrl+Alt+Del).',
+  uipi: 'окно запущено с правами администратора, а Deepe без них. Windows молча отбрасывает такой ввод (UIPI). Нужно запустить Deepe от имени администратора.',
+  sendinput: 'SendInput не принял события.',
+  position: 'курсор не встал в нужную точку.',
+  owner: 'под курсором окно самого Deepe.',
+  timeout: 'helper не ответил вовремя.',
+  'old-helper': 'старая версия helper, нужна v3 (пересобери build/helper/deepe-input.exe).',
+  exception: 'ошибка внутри helper.'
+}
+
+/** Текст для модели: доставлено ли действие и что было под курсором. Без «готово», если ввод не прошёл. */
+function describeInput(action: string, outcome: InputOutcome): string {
+  if (outcome.missing) return HELPER_MISSING
+  const r = outcome.result ?? { event: 'result' }
+  const parts: string[] = []
+  if (outcome.ok) {
+    const count = r.expected ? `, событий ${r.sent}/${r.expected}` : ''
+    parts.push(`${action}: ввод доставлен в Windows (${r.method ?? 'sendinput'}${count}).`)
+  } else {
+    parts.push(`${action}: НЕ выполнено, ${INPUT_REASONS[String(r.reason ?? '')] ?? `причина: ${r.reason ?? 'неизвестна'}.`}`)
+    if (r.err) parts.push(`Код ошибки Windows: ${r.err}.`)
+    if (r.message) parts.push(String(r.message).slice(0, 200))
+  }
+  if (r.reached === false && r.target && r.after) {
+    parts.push(`Курсор встал в (${r.after.join(', ')}) вместо (${r.target.join(', ')}) в физических пикселях.`)
+  }
+  if (r.under) parts.push(`Под курсором: ${windowLabel(r.under)}.`)
+  if (r.fgAfter && r.fgAfter.title !== r.fg?.title) parts.push(`Активное окно теперь: ${windowLabel(r.fgAfter)}.`)
+  else if (r.fg) parts.push(`Активное окно: ${windowLabel(r.fg)}.`)
+  parts.push(
+    outcome.ok
+      ? 'Доставка не гарантирует реакцию программы: проверь результат новым screen_capture.'
+      : 'Не говори пользователю, что действие выполнено. Подробности в журнале input.log.'
+  )
+  return parts.join(' ')
+}
+
+/** Читаемый отчёт о том, может ли Deepe управлять этим компьютером (команда «проверь управление»). */
+export async function inputDiagnosticsReport(): Promise<string> {
+  if (process.platform !== 'win32') return 'Управление ПК работает только в Windows.'
+  const outcome = await input.diagnose()
+  if (outcome.missing) return `${HELPER_MISSING} Файл: build/helper/deepe-input.exe или resources/helper.`
+  const r = (outcome.result ?? { event: 'result' }) as Record<string, unknown> & { under?: WindowDiag; fg?: WindowDiag }
+  const mark = (ok: boolean): string => (ok ? '✅' : '❌')
+  const desktop = String(r.desktop ?? '?')
+  const screenBox = Array.isArray(r.screen) ? (r.screen as number[]) : []
+  const sent = Number(r.sendInputTest ?? 0)
+  const lines = [
+    `**Проверка управления ПК** (helper v${r.version ?? '?'})`,
+    `- ${mark(!desktop.startsWith('unavailable'))} Рабочий стол ввода: ${desktop}`,
+    `- ${mark(sent === 1)} SendInput (пустое движение мыши): ${sent}/1${r.err ? `, код ${r.err}` : ''}`,
+    `- ${mark(r.setCursorPos === true)} SetCursorPos на месте курсора${r.setCursorErr ? `, код ${r.setCursorErr}` : ''}`,
+    `- ${mark(r.hookKeyboard === true && r.hookMouse === true)} Хуки блокировки: клавиатура ${r.hookKeyboard ? 'да' : 'нет'}, мышь ${r.hookMouse ? 'да' : 'нет'}`,
+    `- ${mark(Number(r.inputSize) === (Number(r.ptr) === 8 ? 40 : 28))} Структура INPUT: ${r.inputSize} байт, указатель ${r.ptr} байт`,
+    `- Права Deepe: ${r.selfIl ?? '?'}; DPI: ${r.dpi ?? '?'} (${r.dpiMode ?? '?'}); экран: ${screenBox.length === 4 ? `${screenBox[2]}×${screenBox[3]} с (${screenBox[0]}, ${screenBox[1]})` : '?'}`,
+    `- Курсор: ${Array.isArray(r.cursor) ? (r.cursor as number[]).join(', ') : '?'}; под ним: ${windowLabel(r.under)}`,
+    `- Активное окно: ${windowLabel(r.fg)}${r.fg?.il === 'high' ? ' ⚠️ запущено от администратора: клики в него Windows отбросит' : ''}`,
+    `- Журнал команд: \`${inputLogPath()}\``
+  ]
+  if (!outcome.ok) lines.push('', `Итог: ❌ ${INPUT_REASONS[String(r.reason ?? '')] ?? String(r.reason ?? 'неизвестная причина')}`)
+  else lines.push('', 'Итог: ✅ Windows принимает ввод от Deepe. Если клик всё равно не срабатывает, пришли input.log.')
+  return lines.join('\n')
+}
 
 interface SearchResult {
   title: string
@@ -674,8 +744,7 @@ export const TOOLS: ToolDef[] = [
       if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
       const p = toScreen(x, y)
       if (p.error) return p.error
-      if (!(await input.move(p.x, p.y))) return HELPER_MISSING
-      return `Курсор перемещён в (${Math.round(x)}, ${Math.round(y)}).`
+      return describeInput(`Курсор в (${Math.round(x)}, ${Math.round(y)})`, await input.move(p.x, p.y))
     }
   },
   {
@@ -700,9 +769,14 @@ export const TOOLS: ToolDef[] = [
       if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
       const p = toScreen(x, y)
       if (p.error) return p.error
-      const ok = args.double ? await input.doubleClick(p.x, p.y) : await input.click(p.x, p.y, button)
-      if (!ok) return HELPER_MISSING
-      return `${args.double ? 'Двойной клик' : 'Клик'} (${Math.round(x)}, ${Math.round(y)}).`
+      const count = args.double ? 2 : 1
+      let outcome = await input.click(p.x, p.y, button, count)
+      if (outcome.result?.reason === 'owner') {
+        // под курсором оказался щит или виджет Deepe: прячем щит на время клика и кликаем насквозь
+        outcome = await withShieldHidden(() => input.click(p.x, p.y, button, count, true))
+      }
+      const label = `${count === 2 ? 'Двойной клик' : button === 'right' ? 'Правый клик' : 'Клик'} (${Math.round(x)}, ${Math.round(y)})`
+      return describeInput(label, outcome)
     }
   },
   {
@@ -721,8 +795,7 @@ export const TOOLS: ToolDef[] = [
       const text = String(args.text ?? '')
       if (!text) return 'Пустой текст.'
       if (text.length > 2000) return 'Слишком длинный текст для ввода (максимум 2000 символов).'
-      if (!(await input.type(text))) return HELPER_MISSING
-      return `Введено ${text.length} символов.`
+      return describeInput(`Ввод ${text.length} символов`, await input.type(text))
     }
   },
   {
@@ -732,7 +805,12 @@ export const TOOLS: ToolDef[] = [
     parameters: {
       type: 'object',
       properties: {
-        vk: { type: 'number', description: 'Виртуальный код клавиши' }
+        vk: { type: 'number', description: 'Виртуальный код клавиши' },
+        modifiers: {
+          type: 'array',
+          items: { type: 'string', enum: ['ctrl', 'alt', 'shift', 'win'] },
+          description: 'Зажать вместе с клавишей: ["ctrl"] + 67 — копировать, ["ctrl"] + 86 — вставить, ["alt"] + 115 — закрыть окно'
+        }
       },
       required: ['vk'],
       additionalProperties: false
@@ -740,8 +818,9 @@ export const TOOLS: ToolDef[] = [
     run: async (args) => {
       const vk = Number(args.vk)
       if (!Number.isFinite(vk) || vk < 1 || vk > 255) return 'Нужен код клавиши от 1 до 255.'
-      if (!(await input.key(vk))) return HELPER_MISSING
-      return `Нажата клавиша VK ${Math.round(vk)}.`
+      const modifiers = Array.isArray(args.modifiers) ? args.modifiers.map((m) => String(m)) : []
+      const label = `Клавиша ${modifiers.length > 0 ? `${modifiers.join('+')}+` : ''}VK ${Math.round(vk)}`
+      return describeInput(label, await input.key(vk, modifiers))
     }
   },
   {
@@ -759,8 +838,7 @@ export const TOOLS: ToolDef[] = [
     run: async (args) => {
       const delta = Number(args.delta ?? 0)
       if (!Number.isFinite(delta)) return 'Нужно число.'
-      if (!(await input.scroll(delta))) return HELPER_MISSING
-      return `Прокручено на ${Math.round(delta)}.`
+      return describeInput(`Прокрутка на ${Math.round(delta)}`, await input.scroll(delta))
     }
   },
   {
@@ -816,7 +894,14 @@ export const TOOLS: ToolDef[] = [
         primary: target.id === primary.id
       }
       void saveScreenshot(jpeg)
-      return `Снимок экрана готов (${s.width}×${s.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.`
+      // курсор на снимке не рисуется: сообщаем его место словами, чтобы модель видела, куда он встал
+      const cursor = screen.getCursorScreenPoint()
+      const b = target.bounds
+      const inside = cursor.x >= b.x && cursor.x < b.x + b.width && cursor.y >= b.y && cursor.y < b.y + b.height
+      const cursorNote = inside
+        ? ` Курсор мыши (на снимке не нарисован) сейчас в (${Math.round((cursor.x - b.x) * shotMapping.scale)}, ${Math.round((cursor.y - b.y) * shotMapping.scale)}).`
+        : ' Курсор мыши сейчас на другом мониторе.'
+      return `Снимок экрана готов (${s.width}×${s.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.${cursorNote}`
     }
   }
 ]
