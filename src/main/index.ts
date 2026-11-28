@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, Notification, Tray, globalShortcut, ipcMain, nativeImage, screen, shell } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { get, loadSettings, resetAll, setValue, bundle } from './settings'
+import { get, getValues, loadSettings, resetAll, setValue, bundle } from './settings'
 import { getState, loadState, saveState } from './state'
 import { createSession, deleteSession, initChat, listSessions, readSession, resolveConfirmation, sendMessage, setLimitsListener, stopGeneration, switchSession } from './chat'
 import { fetchBalance } from './balance'
@@ -9,6 +9,7 @@ import { computeState, resetCounters, setPassword, type LimitState } from './lim
 import { byModel, dailyTotals, exportCsv, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
+import { fallAsleep, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
   DOT_WINDOW,
@@ -243,6 +244,7 @@ function handleForeground(info: { fullscreen: boolean; title: string }): void {
     chibi?.hide()
     point?.hide()
     presence = 'hidden'
+    fallAsleep()
     broadcastPresence()
     rebuildTray()
     console.log('[foreground] auto-hide for fullscreen:', info.title)
@@ -275,6 +277,7 @@ function wake(): void {
   presence = 'awake'
   autoHidden = false
   point?.hide()
+  wakeUp()
   hideMenu()
   if (chibi && !chibi.isVisible()) chibi.showInactive()
   if (chibi && wasAsleep) chibi.webContents.send('mode', 'wake')
@@ -288,6 +291,7 @@ function goSleep(): void {
   if (presence !== 'awake') return
   presence = 'asleep'
   working = false
+  fallAsleep()
   chibi?.webContents.send('mode', 'sleep')
   const target = chibi
   setTimeout(() => {
@@ -393,18 +397,23 @@ function setWorking(value: boolean): void {  working = value
 }
 
 function trayImage(): Electron.NativeImage {
-  const img = nativeImage.createFromDataURL(`data:image/png;base64,${TRAY_B64}`)
-  return img.resize({ width: 16, height: 16 })
+  return nativeImage.createFromDataURL(`data:image/png;base64,${TRAY_B64}`)
 }
 
 function rebuildTray(): void {
   if (!tray) {
-    tray = new Tray(trayImage())
-    tray.setToolTip('Deepe')
-    tray.on('click', () => {
-      if (presence === 'awake') openPanel('chat')
-      else wake()
-    })
+    try {
+      tray = new Tray(trayImage())
+      tray.setToolTip('Deepe')
+      tray.on('click', () => {
+        if (presence === 'awake') openPanel('chat')
+        else wake()
+      })
+    } catch (err) {
+      console.error('[tray] cannot create tray icon', err)
+      tray = null
+      return
+    }
   }
   const statusText = working ? 'Работаю…' : presence === 'awake' ? 'На экране' : 'Сплю в углу'
   tray.setContextMenu(
@@ -509,6 +518,9 @@ function runDevHooks(): void {
     setTimeout(() => handleForeground({ fullscreen: true, title: 'fake fullscreen' }), 1500)
     setTimeout(() => handleForeground({ fullscreen: false, title: 'fake window' }), 4000)
   }
+  if (process.env['DEEPE_SLEEP_AFTER']) {
+    setTimeout(() => goSleep(), Number(process.env['DEEPE_SLEEP_AFTER']))
+  }
   const devMode = process.env['DEEPE_MODE']
   if (devMode) {
     setTimeout(() => {
@@ -531,6 +543,16 @@ function runDevHooks(): void {
   if (!target) return
   setTimeout(() => {
     void (async () => {
+      const evalCode = process.env['DEEPE_EVAL']
+      if (evalCode && panel && !panel.isDestroyed()) {
+        try {
+          const result = await panel.webContents.executeJavaScript(evalCode)
+          console.log('[dev] eval result:', String(result).slice(0, 500))
+          await new Promise((resolve) => setTimeout(resolve, 500))
+        } catch (err) {
+          console.error('[dev] eval failed', err)
+        }
+      }
       const dumpPath = process.env['DEEPE_DUMP_COMPOSER']
       if (dumpPath && panel && !panel.isDestroyed()) {
         try {
@@ -565,7 +587,9 @@ function runDevHooks(): void {
             ? menu
             : process.env['DEEPE_CAPTURE_TARGET'] === 'shield'
               ? shield
-              : chibi
+              : process.env['DEEPE_CAPTURE_TARGET'] === 'point'
+                ? point
+                : chibi
       if (!which || which.isDestroyed()) return
       try {
         const image = await which.webContents.capturePage()
@@ -665,6 +689,19 @@ function registerIpc(): void {
     limits: computeState()
   }))
   ipcMain.handle('stats:daily', (_e, days: number) => dailyTotals(Math.min(60, Math.max(7, Number(days) || 14))))
+  ipcMain.handle('stats:activity', () => activityStats())
+  ipcMain.handle('settings:export', () => {
+    try {
+      const dir = join(app.getPath('userData'), 'exports')
+      mkdirSync(dir, { recursive: true })
+      const stamp = new Date().toISOString().slice(0, 10)
+      const file = join(dir, `deepe-settings-${stamp}.json`)
+      writeFileSync(file, JSON.stringify({ version: 1, exportedAt: Date.now(), values: getValues() }, null, 2), 'utf8')
+      return { ok: true, path: file }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
   ipcMain.handle('stats:export', () => {
     try {
       const dir = join(app.getPath('userData'), 'exports')
@@ -785,6 +822,7 @@ if (!gotLock) {
 
   app.on('will-quit', () => {
     if (cursorTimer) clearInterval(cursorTimer)
+    persistActivity()
     shutdownPilot()
     stopForegroundWatcher()
     globalShortcut.unregisterAll()

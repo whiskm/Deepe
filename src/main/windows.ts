@@ -28,8 +28,12 @@ export function chibiSize(): { width: number; height: number } {
   const limit = maxArea()
   if (width * height > limit) {
     const k = Math.sqrt(limit / (width * height))
-    width = Math.round(width * k)
-    height = Math.round(height * k)
+    width = Math.floor(width * k)
+    height = Math.floor(height * k)
+  }
+  while (width * height > limit) {
+    width -= 1
+    height = Math.floor((width * BASE_H) / BASE_W)
   }
   return { width, height }
 }

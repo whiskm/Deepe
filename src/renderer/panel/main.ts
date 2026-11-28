@@ -214,6 +214,11 @@ function renderSettings(): void {
         values = bundle.values
         sections = bundle.sections
         renderSettings()
+        const notice = document.createElement('div')
+        notice.className = 'preset-notice'
+        notice.textContent = `Применён пресет «${label}»`
+        content.prepend(notice)
+        window.setTimeout(() => notice.remove(), 2600)
       })
     })
     presetRow.append(button)
@@ -227,10 +232,14 @@ function renderSettings(): void {
     const q = query.trim().toLowerCase()
     let shown = 0
     for (const section of sections) {
-      const fields = section.fields.filter(
-        (f) => !q || f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q)
-      )
-      if (fields.length === 0) continue
+      const sectionMatches =
+        !q ||
+        section.title.toLowerCase().includes(q) ||
+        (section.description ?? '').toLowerCase().includes(q)
+      const fields = sectionMatches
+        ? section.fields
+        : section.fields.filter((f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q))
+      if (fields.length === 0 && !sectionMatches) continue
       shown += fields.length
 
       const card = document.createElement('div')
@@ -270,6 +279,14 @@ function renderSettings(): void {
 
     const resetRow = document.createElement('div')
     resetRow.className = 'reset-row'
+    const exportBtn = document.createElement('button')
+    exportBtn.className = 'tool-btn'
+    exportBtn.textContent = 'Экспорт настроек'
+    exportBtn.addEventListener('click', () => {
+      void window.deepe.settingsExport().then((res) => {
+        if (res.ok && res.path) window.deepe.showItem(res.path)
+      })
+    })
     const reset = document.createElement('button')
     reset.className = 'btn-secondary'
     reset.textContent = 'Сбросить все настройки'
@@ -292,7 +309,7 @@ function renderSettings(): void {
         renderSettings()
       })
     })
-    resetRow.append(reset)
+    resetRow.append(exportBtn, reset)
     list.append(resetRow)
   }
 
@@ -304,21 +321,46 @@ function renderSettings(): void {
 /* ------------------------------- чат ------------------------------- */
 
 function mdToHtml(text: string): string {
-  const escape = (s: string): string =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const escape = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const blocks: string[] = []
-  let work = text.replace(/```[a-zA-Z]*\n?([\s\S]*?)```/g, (_m, code: string) => {
+  const withPlaceholders = text.replace(/```[a-zA-Z]*\n?([\s\S]*?)```/g, (_m, code: string) => {
     blocks.push(`<pre><code>${escape(code.replace(/\n$/, ''))}</code></pre>`)
     return `\u0000${blocks.length - 1}\u0000`
   })
-  work = escape(work)
-  work = work.replace(/`([^`\n]+)`/g, '<code>$1</code>')
-  work = work.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-  work = work.replace(/(^|\n)[-•]\s+(.+)/g, '$1<li>$2</li>')
-  work = work.replace(/(<li>[\s\S]*?<\/li>)\n?(?=[^<]|$)/g, '$1')
-  work = work.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => blocks[Number(i)] ?? '')
-  work = work.replace(/\n/g, '<br>')
-  return work
+
+  const inline = (line: string): string => {
+    let out = escape(line)
+    out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    return out
+  }
+
+  const lines = withPlaceholders.split('\n')
+  const html: string[] = []
+  let listOpen = false
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd()
+    if (/^\s*[-•]\s+/.test(line)) {
+      if (!listOpen) {
+        html.push('<ul>')
+        listOpen = true
+      }
+      html.push(`<li>${inline(line.replace(/^\s*[-•]\s+/, ''))}</li>`)
+      continue
+    }
+    if (listOpen) {
+      html.push('</ul>')
+      listOpen = false
+    }
+    if (line.trim().length === 0) {
+      html.push('<br>')
+      continue
+    }
+    html.push(`${inline(line)}<br>`)
+  }
+  if (listOpen) html.push('</ul>')
+
+  return html.join('').replace(/\u0000(\d+)\u0000/g, (_m, i: string) => blocks[Number(i)] ?? '')
 }
 
 function scrollToBottom(): void {
@@ -647,6 +689,10 @@ function toggleHistory(anchor: HTMLElement): void {
   }
   const overlay = document.createElement('div')
   overlay.className = 'history-overlay'
+  const overlayHead = document.createElement('div')
+  overlayHead.className = 'history-head'
+  overlayHead.textContent = 'История диалогов'
+  overlay.append(overlayHead)
   for (const session of sessions) {
     const item = document.createElement('div')
     item.className = 'history-item'
@@ -839,10 +885,18 @@ function limitRow(label: string, percent: number, spent: number, limit: number):
 async function renderStats(): Promise<void> {
   content.innerHTML = ''
 
-  const [data, balance] = await Promise.all([window.deepe.statsSummary(), window.deepe.getBalance()])
+  const [data, balance, activity] = await Promise.all([
+    window.deepe.statsSummary(),
+    window.deepe.getBalance(),
+    window.deepe.statsActivity()
+  ])
 
   const grid = document.createElement('div')
   grid.className = 'stat-grid'
+  const minutes = (ms: number): string => {
+    if (ms < 60_000) return `${Math.max(0, Math.round(ms / 1000))} с`
+    return `${Math.round(ms / 60000)} мин`
+  }
   grid.append(
     statCard('Потрачено сегодня', formatUsd(data.today.cost), `${data.today.requests} запросов`),
     statCard('За неделю', formatUsd(data.week.cost)),
@@ -851,7 +905,9 @@ async function renderStats(): Promise<void> {
       'Баланс DeepSeek',
       balance.ok ? `${balance.total} ${balance.currency}` : '—',
       balance.ok ? (balance.available ? 'доступен' : 'недостаточно средств') : 'ключ или сеть'
-    )
+    ),
+    statCard('На экране сегодня', minutes(activity.awakeMs), `${activity.wakeups} пробуждений`),
+    statCard('В управлении ПК', minutes(activity.pilotMs))
   )
   content.append(grid)
 

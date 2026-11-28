@@ -44,6 +44,22 @@ function setStops(id: string, colors: string[]): void {
   })
 }
 
+function readStops(id: string): string[] {
+  return Array.from(svg.querySelectorAll<SVGStopElement>(`#${id} stop`)).map(
+    (stop) => stop.getAttribute('stop-color') ?? '#000000'
+  )
+}
+
+const originalStops: Record<string, string[]> = {
+  hair: readStops('hair'),
+  crown: readStops('crown'),
+  skin: readStops('skin')
+}
+
+function restoreArtColors(): void {
+  for (const [id, colors] of Object.entries(originalStops)) setStops(id, colors)
+}
+
 function apply(bundle: SettingsBundle): void {
   values = bundle.values
   const hair = String(values['character.hairColor'] ?? '#4B5BBF')
@@ -56,13 +72,18 @@ function apply(bundle: SettingsBundle): void {
   root.style.setProperty('--float-speed', String(num('character.breathSpeed', 1)))
   root.style.opacity = String(num('character.opacity', 1))
 
-  setStops('hair', [mix(hair, 'black', 0.35), hair, mix(hair, 'white', 0.5)])
-  setStops('skin', [
-    mix(skin, 'black', 0.1),
-    mix(skin, 'white', 0.35),
-    mix(skin, 'white', 0.45),
-    mix(skin, 'black', 0.05)
-  ])
+  if (flag('character.themeColors', false)) {
+    setStops('hair', [mix(hair, 'black', 0.35), hair, mix(hair, 'white', 0.5)])
+    setStops('crown', [mix(hair, 'white', 0.25), hair, mix(hair, 'black', 0.15), mix(hair, 'white', 0.35)])
+    setStops('skin', [
+      mix(skin, 'black', 0.1),
+      mix(skin, 'white', 0.35),
+      mix(skin, 'white', 0.45),
+      mix(skin, 'black', 0.05)
+    ])
+  } else {
+    restoreArtColors()
+  }
   svg.style.filter = flag('character.shadow', true) ? '' : 'none'
 }
 

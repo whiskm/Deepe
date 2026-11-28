@@ -52,6 +52,7 @@ export const SCHEMA: SectionDef[] = [
       { key: 'character.hairColor', label: 'Цвет волос', type: 'color', default: '#8B5CF6' },
       { key: 'character.outfitColor', label: 'Цвет одежды', type: 'color', default: '#6D4AFF' },
       { key: 'character.accentColor', label: 'Акцентный цвет', type: 'color', default: '#C4B5FD' },
+      { key: 'character.themeColors', label: 'Перекрашивать волосы и кожу', type: 'boolean', default: false, help: 'По умолчанию арт остаётся авторским' },
       { key: 'character.breathSpeed', label: 'Скорость дыхания', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1 },
       { key: 'character.blinkMin', label: 'Моргание: пауза мин, с', type: 'range', min: 1, max: 8, step: 0.1, default: 2.4 },
       { key: 'character.blinkMax', label: 'Моргание: пауза макс, с', type: 'range', min: 2, max: 15, step: 0.1, default: 7 },

@@ -260,7 +260,8 @@ body {
 }
 
 .bubble-assistant ul {
-  margin: 4px 0 4px 16px;
+  margin: 4px 0 4px 6px;
+  padding-left: 14px;
 }
 
 .bubble-assistant strong {
@@ -515,14 +516,48 @@ body {
 .history-overlay {
   position: fixed;
   z-index: 50;
-  width: 262px;
-  max-height: 280px;
+  width: 250px;
+  max-height: 300px;
   overflow-y: auto;
-  background: #191231;
+  background: rgba(25, 18, 49, 0.98);
   border: 1px solid rgba(139, 92, 246, 0.35);
   border-radius: 12px;
   padding: 6px;
   box-shadow: 0 18px 40px rgba(8, 3, 24, 0.6);
+  backdrop-filter: blur(12px);
+}
+
+.history-head {
+  padding: 6px 8px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: #8f89ad;
+  border-bottom: 1px solid rgba(139, 92, 246, 0.14);
+  margin-bottom: 4px;
+}
+
+.preset-notice {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 11px;
+  color: #c9c1ec;
+  background: rgba(74, 222, 128, 0.1);
+  border: 1px solid rgba(74, 222, 128, 0.25);
+  animation: noticeIn 0.2s ease-out;
+}
+
+@keyframes noticeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .history-item {
@@ -755,7 +790,8 @@ input[type='checkbox']:checked::after {
 
 .reset-row {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  gap: 8px;
   padding: 6px 2px 4px;
 }
 

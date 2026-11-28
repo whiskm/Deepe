@@ -167,6 +167,31 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    if (/медленно/i.test(userText)) {
+      const slow = sse(res)
+      slow({ choices: [{ index: 0, delta: { role: 'assistant', content: '' } }] })
+      let n = 0
+      const timer = setInterval(() => {
+        if (n >= 60) {
+          clearInterval(timer)
+          slow({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
+          res.write('data: [DONE]\n\n')
+          res.end()
+          return
+        }
+        slow({ choices: [{ index: 0, delta: { content: `слово${n} ` } }] })
+        n += 1
+      }, 250)
+      return
+    }
+
+    if (/код|markdown/i.test(userText)) {
+      answer(res, [
+        'Вот пример:\n\n```js\nconst x = 1\nconsole.log(x)\n```\n\n- пункт один\n- пункт два\n\n**жирный** и `код`.'
+      ])
+      return
+    }
+
     if (/экран/i.test(userText)) {
       toolCall(res, 'screen_capture', '{"display":1}')
       return

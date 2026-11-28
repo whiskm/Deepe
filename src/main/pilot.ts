@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { app } from 'electron'
 import { get } from './settings'
 import { input } from './input'
+import { pilotStart, pilotStop } from './activity'
 
 export interface PilotState {
   active: boolean
@@ -83,6 +84,7 @@ export async function enterPilot(reason = 'agent'): Promise<boolean> {
   })
 
   logPilot({ event: 'enter', reason })
+  pilotStart()
   notify({ active: true, reason })
   return true
 }
@@ -100,6 +102,7 @@ export function exitPilot(reason = 'user'): void {
     shield.webContents.send('shield:state', { active: false })
   }
   logPilot({ event: 'exit', reason })
+  pilotStop()
   notify({ active: false, reason })
 }
 

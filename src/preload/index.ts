@@ -78,6 +78,9 @@ const api: DeepeApi = {
     ipcRenderer.invoke('stats:daily', days) as Promise<Array<{ date: string; cost: number; requests: number }>>,
   statsExport: () =>
     ipcRenderer.invoke('stats:export') as Promise<{ ok: boolean; path?: string; rows?: number; error?: string }>,
+  statsActivity: () =>
+    ipcRenderer.invoke('stats:activity') as Promise<{ awakeMs: number; pilotMs: number; wakeups: number }>,
+  settingsExport: () => ipcRenderer.invoke('settings:export') as Promise<{ ok: boolean; path?: string; error?: string }>,
   showItem: (path) => ipcRenderer.send('shell:showItem', path),
   pilotState: () => ipcRenderer.invoke('pilot:state') as Promise<{ active: boolean }>,
   pilotToggle: () => ipcRenderer.send('pilot:toggle'),

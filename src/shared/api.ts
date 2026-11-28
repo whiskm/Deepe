@@ -137,6 +137,8 @@ export interface DeepeApi {
   statsSummary(): Promise<StatsSummary>
   statsDaily(days: number): Promise<Array<{ date: string; cost: number; requests: number }>>
   statsExport(): Promise<{ ok: boolean; path?: string; rows?: number; error?: string }>
+  statsActivity(): Promise<{ awakeMs: number; pilotMs: number; wakeups: number }>
+  settingsExport(): Promise<{ ok: boolean; path?: string; error?: string }>
   showItem(path: string): void
   pilotState(): Promise<{ active: boolean }>
   pilotToggle(): void
