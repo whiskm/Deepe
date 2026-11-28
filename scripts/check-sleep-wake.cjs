@@ -2,7 +2,6 @@
 const assert = require('node:assert/strict')
 const { mkdtempSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
-const { setTimeout: delay } = require('node:timers/promises')
 const { app, BrowserWindow, Tray } = require('electron')
 
 const root = resolve(__dirname, '..')
@@ -18,6 +17,19 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
 }))
 
 let menu
+let finishSleep
+const schedule = global.setTimeout
+// Drive the application's own hide callback once the first sleep frame is rendered.
+global.setTimeout = function (callback, ms, ...args) {
+  const timer = schedule(callback, ms, ...args)
+  if (ms === 4 * 60000) {
+    finishSleep = () => {
+      clearTimeout(timer)
+      callback(...args)
+    }
+  }
+  return timer
+}
 const setMenu = Tray.prototype.setContextMenu
 Tray.prototype.setContextMenu = function (next) {
   menu = next
@@ -30,7 +42,7 @@ async function waitFor(check, message, timeout = 10000, interval = 50) {
   do {
     const result = await check()
     if (result) return result
-    await delay(interval)
+    await new Promise(resolve => schedule(resolve, interval))
   } while (Date.now() < end)
   throw new Error(message)
 }
@@ -52,7 +64,10 @@ async function checkSleepWake() {
   `), 'Sleep effect never appeared')
   assert.deepEqual(state, { mode: 'sleep', visiblePose: 'sleep' })
 
-  await waitFor(() => !pet.isVisible(), 'Mascot did not hide after sleep', 245000, 250)
+  assert.ok(finishSleep, 'Missing four-minute sleep timer')
+  global.setTimeout = schedule
+  finishSleep()
+  await waitFor(() => !pet.isVisible(), 'Mascot did not hide after sleep')
   const wake = menu.items.find(item => item.label === 'Разбудить')
   assert.ok(wake, 'Missing tray wake action')
   wake.click()
