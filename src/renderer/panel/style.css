@@ -576,6 +576,10 @@ body {
   background: rgba(139, 92, 246, 0.07);
 }
 
+.section-head .tool-btn {
+  margin-left: auto;
+}
+
 .section-title {
   font-size: 12.5px;
   font-weight: 700;
@@ -867,5 +871,37 @@ input[type='checkbox']:checked::after {
 
 .model-row span:last-child {
   color: #9c96bb;
+}
+
+.chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 88px;
+  padding: 10px 12px 4px;
+}
+
+.chart-col {
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  height: 100%;
+}
+
+.chart-bar {
+  width: 100%;
+  min-height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, #c4b5fd, #6d4aff);
+  opacity: 0.92;
+  transition: height 0.3s ease;
+}
+
+.chart-labels {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 12px 6px;
+  font-size: 10px;
+  color: #8f89ad;
 }
 

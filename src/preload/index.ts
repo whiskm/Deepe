@@ -73,6 +73,11 @@ const api: DeepeApi = {
   limitsReset: (password) =>
     ipcRenderer.invoke('limits:reset', password) as Promise<{ ok: boolean; error?: string; state: LimitState }>,
   statsSummary: () => ipcRenderer.invoke('stats:summary') as Promise<StatsSummary>,
+  statsDaily: (days) =>
+    ipcRenderer.invoke('stats:daily', days) as Promise<Array<{ date: string; cost: number; requests: number }>>,
+  statsExport: () =>
+    ipcRenderer.invoke('stats:export') as Promise<{ ok: boolean; path?: string; rows?: number; error?: string }>,
+  showItem: (path) => ipcRenderer.send('shell:showItem', path),
   pilotState: () => ipcRenderer.invoke('pilot:state') as Promise<{ active: boolean }>,
   pilotToggle: () => ipcRenderer.send('pilot:toggle'),
   onPilot: (cb) => {

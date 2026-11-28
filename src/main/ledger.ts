@@ -138,3 +138,57 @@ export function byModel(since: number): Array<{ model: string; cost: number; req
 export function recent(n = 5): SpendEntry[] {
   return entriesSince(0).slice(-n).reverse()
 }
+
+export interface DailyTotal {
+  date: string
+  cost: number
+  requests: number
+}
+
+export function dailyTotals(days = 14): DailyTotal[] {
+  const entries = entriesSince(0)
+  const now = new Date()
+  const out: DailyTotal[] = []
+  for (let i = days - 1; i >= 0; i--) {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i)
+    const start = day.getTime()
+    const end = start + 86_400_000
+    let cost = 0
+    let requests = 0
+    for (const entry of entries) {
+      if (entry.ts >= start && entry.ts < end) {
+        cost += entry.costUsd
+        requests += 1
+      }
+    }
+    out.push({
+      date: `${String(day.getMonth() + 1).padStart(2, '0')}.${String(day.getDate()).padStart(2, '0')}`,
+      cost: Number(cost.toFixed(6)),
+      requests
+    })
+  }
+  return out
+}
+
+export function exportCsv(filePath: string): number {
+  const entries = entriesSince(0)
+  const header = 'ts,iso,model,kind,tokens_in,tokens_out,cache_hit,cost_usd'
+  const lines = entries.map((entry) =>
+    [
+      entry.ts,
+      new Date(entry.ts).toISOString(),
+      entry.model,
+      entry.kind,
+      entry.tokensIn,
+      entry.tokensOut,
+      entry.cacheHit,
+      entry.costUsd
+    ].join(',')
+  )
+  writeCsv(filePath, [header, ...lines].join('\n'))
+  return entries.length
+}
+
+function writeCsv(filePath: string, content: string): void {
+  writeFileSync(filePath, content, 'utf8')
+}

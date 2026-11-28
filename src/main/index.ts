@@ -1,12 +1,14 @@
-import { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, screen } from 'electron'
-import { writeFileSync } from 'node:fs'
+import { app, BrowserWindow, Menu, Notification, Tray, globalShortcut, ipcMain, nativeImage, screen, shell } from 'electron'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { get, loadSettings, resetAll, setValue, bundle } from './settings'
 import { getState, loadState, saveState } from './state'
 import { createSession, deleteSession, initChat, listSessions, readSession, resolveConfirmation, sendMessage, setLimitsListener, stopGeneration, switchSession } from './chat'
 import { fetchBalance } from './balance'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
-import { byModel, monthStart, recent, summary } from './ledger'
+import { byModel, dailyTotals, exportCsv, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPilotChange, shutdownPilot, togglePilot } from './pilot'
+import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
   DOT_WINDOW,
@@ -35,6 +37,7 @@ let working = false
 let sleepTimer: NodeJS.Timeout | null = null
 let cursorTimer: NodeJS.Timeout | null = null
 let lastActivity = Date.now()
+let autoHidden = false
 let pendingPanelView: PanelView = 'chat'
 let dragTimer: NodeJS.Timeout | null = null
 let dragOrigin = { x: 0, y: 0, t: 0 }
@@ -63,6 +66,13 @@ function sendChatEvent(channel: string, payload: unknown): void {
       setTimeout(() => {
         if (chibi && !chibi.isDestroyed() && presence === 'awake') chibi.webContents.send('mode', 'awake')
       }, 1600)
+      if (Boolean(get('ui.toasts')) && (!panel || !panel.isVisible() || !panel.isFocused())) {
+        try {
+          new Notification({ title: 'Deepe', body: 'Задача выполнена' }).show()
+        } catch (err) {
+          console.error('[toast] failed', err)
+        }
+      }
     } else if (type === 'error') {
       chibi.webContents.send('mode', 'error')
       setTimeout(() => {
@@ -224,6 +234,25 @@ function lastActivityAt(): number {
   return lastActivity
 }
 
+function handleForeground(info: { fullscreen: boolean; title: string }): void {
+  if (!Boolean(get('presence.autoHideFullscreen'))) return
+  if (isPilotActive()) return
+
+  if (info.fullscreen && presence === 'awake' && !autoHidden) {
+    autoHidden = true
+    chibi?.hide()
+    point?.hide()
+    presence = 'hidden'
+    broadcastPresence()
+    rebuildTray()
+    console.log('[foreground] auto-hide for fullscreen:', info.title)
+  } else if (!info.fullscreen && autoHidden) {
+    autoHidden = false
+    wake()
+    console.log('[foreground] fullscreen ended, waking up')
+  }
+}
+
 function touchActivity(): void {
   lastActivity = Date.now()
 }
@@ -244,6 +273,7 @@ function wake(): void {
   if (!chibi || chibi.isDestroyed()) createChibi()
   const wasAsleep = presence !== 'awake'
   presence = 'awake'
+  autoHidden = false
   point?.hide()
   hideMenu()
   if (chibi && !chibi.isVisible()) chibi.showInactive()
@@ -475,6 +505,16 @@ function runDevHooks(): void {
       void enterPilot('dev')
     }, 900)
   }
+  if (process.env['DEEPE_FAKE_FULLSCREEN']) {
+    setTimeout(() => handleForeground({ fullscreen: true, title: 'fake fullscreen' }), 1500)
+    setTimeout(() => handleForeground({ fullscreen: false, title: 'fake window' }), 4000)
+  }
+  const devMode = process.env['DEEPE_MODE']
+  if (devMode) {
+    setTimeout(() => {
+      if (chibi && !chibi.isDestroyed()) chibi.webContents.send('mode', devMode)
+    }, 900)
+  }
 
   const testMessage = process.env['DEEPE_TEST_MESSAGE']
   if (testMessage) {
@@ -593,6 +633,22 @@ function registerIpc(): void {
     recent: recent(5),
     limits: computeState()
   }))
+  ipcMain.handle('stats:daily', (_e, days: number) => dailyTotals(Math.min(60, Math.max(7, Number(days) || 14))))
+  ipcMain.handle('stats:export', () => {
+    try {
+      const dir = join(app.getPath('userData'), 'exports')
+      mkdirSync(dir, { recursive: true })
+      const stamp = new Date().toISOString().slice(0, 10)
+      const file = join(dir, `deepe-stats-${stamp}.csv`)
+      const rows = exportCsv(file)
+      return { ok: true, path: file, rows }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+  ipcMain.handle('shell:showItem', (_e, filePath: string) => {
+    shell.showItemInFolder(filePath)
+  }) 
   ipcMain.handle('pilot:state', () => ({ active: isPilotActive() }))
   ipcMain.on('pilot:toggle', () => togglePilot())
 
@@ -666,6 +722,9 @@ if (!gotLock) {
     createPanel()
     createShield()
 
+    startForegroundWatcher()
+    onForeground(handleForeground)
+
     onPilotChange((state) => {
       for (const w of BrowserWindow.getAllWindows()) {
         if (!w.isDestroyed()) w.webContents.send('pilot:state', state)
@@ -696,6 +755,7 @@ if (!gotLock) {
   app.on('will-quit', () => {
     if (cursorTimer) clearInterval(cursorTimer)
     shutdownPilot()
+    stopForegroundWatcher()
     globalShortcut.unregisterAll()
   })
 }

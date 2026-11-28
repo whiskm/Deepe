@@ -134,6 +134,9 @@ export interface DeepeApi {
   limitsSetPassword(password: string): Promise<{ ok: boolean; error?: string }>
   limitsReset(password: string): Promise<{ ok: boolean; error?: string; state: LimitState }>
   statsSummary(): Promise<StatsSummary>
+  statsDaily(days: number): Promise<Array<{ date: string; cost: number; requests: number }>>
+  statsExport(): Promise<{ ok: boolean; path?: string; rows?: number; error?: string }>
+  showItem(path: string): void
   pilotState(): Promise<{ active: boolean }>
   pilotToggle(): void
   onPilot(cb: (state: { active: boolean }) => void): void

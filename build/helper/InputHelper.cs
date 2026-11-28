@@ -113,6 +113,24 @@ class InputHelper
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    struct RECT
+    {
+        public int left;
+        public int top;
+        public int right;
+        public int bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     struct MSG
     {
         public IntPtr hwnd;
@@ -137,6 +155,27 @@ class InputHelper
 
     [DllImport("user32.dll")]
     static extern int GetSystemMetrics(int index);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+    [DllImport("user32.dll")]
+    static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+
+    [DllImport("user32.dll")]
+    static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll", SetLastError = true)]
     static extern bool SetCursorPos(int x, int y);
@@ -349,8 +388,64 @@ class InputHelper
         }
     }
 
+    static void WatchForeground()
+    {
+        bool lastFullscreen = false;
+        string lastTitle = "";
+        Timer timer = new Timer(delegate(object state)
+        {
+            IntPtr hwnd = GetForegroundWindow();
+            if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd)) return;
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == (uint)Process.GetCurrentProcess().Id) return;
+
+            RECT rect;
+            if (!GetWindowRect(hwnd, out rect)) return;
+
+            IntPtr monitor = MonitorFromWindow(hwnd, 2);
+            MONITORINFO info = new MONITORINFO();
+            info.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            bool fullscreen = false;
+            if (GetMonitorInfo(monitor, ref info))
+            {
+                int mw = info.rcMonitor.right - info.rcMonitor.left;
+                int mh = info.rcMonitor.bottom - info.rcMonitor.top;
+                int ww = rect.right - rect.left;
+                int wh = rect.bottom - rect.top;
+                fullscreen = ww >= mw - 4 && wh >= mh - 4 &&
+                             rect.left <= info.rcMonitor.left + 2 && rect.top <= info.rcMonitor.top + 2;
+            }
+
+            StringBuilder sb = new StringBuilder(256);
+            GetWindowText(hwnd, sb, sb.Capacity);
+            string title = sb.ToString();
+
+            if (fullscreen != lastFullscreen || title != lastTitle)
+            {
+                lastFullscreen = fullscreen;
+                lastTitle = title;
+                Emit("{\"event\":\"fg\",\"fullscreen\":" + (fullscreen ? "true" : "false") +
+                     ",\"title\":\"" + Escape(title) + "\"}");
+            }
+        }, null, 2000, 2000);
+        string line;
+        while ((line = Console.In.ReadLine()) != null)
+        {
+            if (line.Trim() == "quit") break;
+        }
+        timer.Dispose();
+    }
+
     static void Main(string[] args)
     {
+        try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }
+        if (Array.IndexOf(args, "--watch") >= 0)
+        {
+            Emit("{\"event\":\"ready\",\"watch\":true}");
+            WatchForeground();
+            return;
+        }
         if (Array.IndexOf(args, "--selftest") >= 0)
         {
             bool simple = SetCursorPos(500, 500);

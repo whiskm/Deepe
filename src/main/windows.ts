@@ -2,8 +2,8 @@ import { BrowserWindow, screen } from 'electron'
 import { join } from 'node:path'
 import { get } from './settings'
 
-export const BASE_W = 220
-export const BASE_H = 240
+export const BASE_W = 240
+export const BASE_H = 262
 export const DOT_WINDOW = 30
 
 export function preloadPath(): string {

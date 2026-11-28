@@ -813,6 +813,57 @@ async function renderStats(): Promise<void> {
   )
   content.append(grid)
 
+  const daily = await window.deepe.statsDaily(14)
+  const chartCard = document.createElement('div')
+  chartCard.className = 'section'
+  const chartHead = document.createElement('div')
+  chartHead.className = 'section-head'
+  const chartTitle = document.createElement('div')
+  chartTitle.className = 'section-title'
+  chartTitle.textContent = 'Траты за 14 дней'
+  const exportStatus = document.createElement('div')
+  exportStatus.className = 'pw-msg'
+  const exportBtn = document.createElement('button')
+  exportBtn.className = 'tool-btn'
+  exportBtn.textContent = 'Экспорт CSV'
+  exportBtn.addEventListener('click', () => {
+    void window.deepe.statsExport().then((res) => {
+      if (res.ok && res.path) {
+        exportStatus.textContent = `Сохранено ${res.rows ?? 0} записей — открываю папку`
+        window.deepe.showItem(res.path)
+      } else {
+        exportStatus.textContent = res.error ?? 'Не удалось экспортировать'
+      }
+    })
+  })
+  chartHead.append(chartTitle, exportBtn)
+
+  const chart = document.createElement('div')
+  chart.className = 'chart'
+  const maxCost = Math.max(0.0000001, ...daily.map((d) => d.cost))
+  for (const day of daily) {
+    const col = document.createElement('div')
+    col.className = 'chart-col'
+    const bar = document.createElement('div')
+    bar.className = 'chart-bar'
+    const height = Math.max(3, Math.round((day.cost / maxCost) * 78))
+    bar.style.height = `${height}px`
+    bar.title = `${day.date}: $${day.cost.toFixed(6)} · ${day.requests} запр.`
+    col.append(bar)
+    chart.append(col)
+  }
+
+  const labels = document.createElement('div')
+  labels.className = 'chart-labels'
+  const first = document.createElement('span')
+  first.textContent = daily[0]?.date ?? ''
+  const last = document.createElement('span')
+  last.textContent = daily[daily.length - 1]?.date ?? ''
+  labels.append(first, last)
+
+  chartCard.append(chartHead, chart, labels, exportStatus)
+  content.append(chartCard)
+
   const limitsCard = document.createElement('div')
   limitsCard.className = 'section'
   const head = document.createElement('div')

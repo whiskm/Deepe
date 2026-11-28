@@ -1,0 +1,138 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" viewBox="0 0 600 656" width="1200" height="1312" role="img" aria-labelledby="title desc">
+  <title id="title">deepe · Дипи</title>
+  <desc id="desc">Девочка-кит с синими волосами, заколкой-звездой и ушками-плавниками машет рукой. Векторная иллюстрация на прозрачном фоне.</desc>
+  <defs>
+    <linearGradient id="hair" x1="0" y1="0" x2=".3" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#3e52a8"/><stop offset=".57" stop-color="#545abe"/><stop offset="1" stop-color="#83caff"/></linearGradient>
+    <linearGradient id="crown" x2=".7" y2="1"><stop stop-color="#8299ee"/><stop offset=".3" stop-color="#555eb9"/><stop offset=".78" stop-color="#454fa3"/><stop offset="1" stop-color="#707bd4"/></linearGradient>
+    <linearGradient id="tailblue" x2=".8" y2="1"><stop stop-color="#515bb3"/><stop offset=".6" stop-color="#34428f"/><stop offset="1" stop-color="#788bdb"/></linearGradient>
+    <linearGradient id="uniform" x2=".7" y2="1"><stop stop-color="#fff9ed"/><stop offset=".6" stop-color="#fff5e8"/><stop offset="1" stop-color="#eadddd"/></linearGradient>
+    <linearGradient id="skin" x2=".2" y2="1"><stop stop-color="#f9c1b5"/><stop offset=".42" stop-color="#ffe5d8"/><stop offset=".85" stop-color="#ffebdc"/><stop offset="1" stop-color="#fbd1c4"/></linearGradient>
+    <linearGradient id="iris" x2="0" y2="1"><stop stop-color="#242756"/><stop offset=".43" stop-color="#3d55ad"/><stop offset=".78" stop-color="#5896e6"/><stop offset="1" stop-color="#90dff5"/></linearGradient>
+    <linearGradient id="silk" x2="1" y2="1"><stop stop-color="#9bd5fc"/><stop offset=".48" stop-color="#6a98e4"/><stop offset="1" stop-color="#5266bc"/></linearGradient>
+    <linearGradient id="gold" x2=".8" y2="1"><stop stop-color="#fff3a5"/><stop offset=".55" stop-color="#ffd26d"/><stop offset="1" stop-color="#efa541"/></linearGradient>
+    <radialGradient id="blush"><stop stop-color="#f399a1" stop-opacity=".66"/><stop offset="1" stop-color="#f494a7" stop-opacity="0"/></radialGradient>
+  </defs>
+  <g fill="none" stroke="#303361" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" inkscape:groupmode="layer" inkscape:label="Дипи">
+    <g id="tail" inkscape:groupmode="layer" inkscape:label="Китовый хвост"><title>Китовый хвост</title>
+      <path fill="url(#tailblue)" d="M157 471Q210 472 269 468Q310 457 353 478C382 494 398 503 423 496Q449 489 459 465Q470 448 454 442C434 436 424 424 424 402Q423 381 431 374Q434 372 436 381C449 386 463 385 476 393Q493 403 494 420Q505 406 522 409C540 411 554 418 567 409Q571 410 565 425Q559 448 537 457Q524 463 495 465Q486 465 482 480Q473 521 438 543Q398 568 348 549Q312 536 266 519L158 496Z"/>
+      <path fill="#859be7" stroke="none" d="M469 472Q465 511 431 535Q392 561 345 543Q334 540 325 536Q375 546 414 526Q449 508 469 472ZM500 456Q540 453 559 436Q544 462 502 462Z"/>
+      <path fill="#adb8ff" stroke="none" d="M438 387q8 1 12 5q-4 2-10-1zM455 393q7 0 10 4q-6 1-10-4z"/>
+    </g>
+    <g id="legs" inkscape:groupmode="layer" inkscape:label="Ноги и туфли"><title>Ноги и туфли</title>
+      <path fill="url(#skin)" d="M204 513Q221 507 251 518L236 570Q234 580 232 588L189 591Q188 574 196 548Z"/>
+      <path fill="url(#skin)" d="M278 521L329 513Q337 544 341 569L341 593L299 593Q291 572 278 521Z"/>
+      <path fill="#f3b7ac" stroke="none" d="M202 526l46 0-5 15q-29 2-43-6zM282 529l48-4 3 12q-22 9-48 5z"/>
+      <path fill="#fff7e9" d="M189 573Q211 582 236 572L232 598Q210 609 190 597Q185 589 189 573ZM294 573Q318 581 340 570Q344 584 340 597Q317 605 299 597Z"/>
+      <path fill="#4e5aa7" d="M188 590Q190 602 201 599Q203 586 217 587Q228 586 235 598Q246 601 247 617L246 627Q227 644 188 631Q180 628 183 615Q182 599 188 590ZM299 594Q304 585 317 587Q329 587 336 599Q341 599 342 590Q347 596 346 611L346 625Q325 642 287 632Q279 631 282 618Q284 601 299 594Z"/>
+      <path fill="#fff5e4" d="M183 620Q211 630 246 619L247 628Q225 643 187 631Q182 629 183 620ZM282 621Q314 630 346 616L346 626Q322 642 286 633Q281 632 282 627Z"/>
+      <path fill="#fff5e9" stroke="none" d="M207 605q11-6 23-3l2 3q-13-2-24 4zM209 611q12-5 23-3l1 3q-12-1-22 4zM297 602q13-4 25 2l-1 3q-14-4-25-1zM296 608q12-3 24 2l-1 3q-11-3-24-1z"/>
+    </g>
+    <g id="skirt" inkscape:groupmode="layer" inkscape:label="Юбка"><title>Юбка</title>
+      <path fill="#3d438c" d="M186 449Q260 445 342 454L368 521Q312 543 254 536Q205 538 167 518L146 497Z"/>
+      <path fill="#515ca6" d="M182 460L210 461L183 522Q162 518 146 497Z"/>
+      <path fill="#50599e" d="M222 463L252 470L246 532Q225 534 201 526Z"/>
+      <path fill="#4b5298" d="M278 473L300 471L300 537Q290 539 274 536Z"/>
+      <path fill="#424986" d="M327 465L344 461L368 521L351 526Z"/>
+      <path fill="#292c62" stroke="none" d="M150 496q56-23 104-7q57 16 104 13l-12-33-156-13z" opacity=".32"/>
+    </g>
+    <g id="far-hand" inkscape:groupmode="layer" inkscape:label="Опущенная рука"><title>Опущенная рука</title>
+      <path fill="url(#skin)" d="M392 425Q401 425 406 437Q410 442 425 446Q431 447 430 450Q430 453 421 452Q428 456 424 459Q422 462 408 457Q410 464 407 466Q404 468 398 461L393 460Q389 457 384 450Z"/>
+    </g>
+    <g id="sailor-smock" inkscape:groupmode="layer" inkscape:label="Матроска"><title>Матроска</title>
+      <path fill="url(#uniform)" d="M230 304Q248 293 273 296L316 294Q341 294 356 311Q366 320 370 345L380 369Q406 390 404 406Q404 430 388 446Q374 461 360 449L355 443Q355 460 364 480L363 488Q337 497 311 500Q267 505 227 488Q194 473 158 476Q149 468 150 452Q146 433 172 418C151 416 136 400 135 378Q133 357 153 337L178 329Q191 313 216 314Z"/>
+      <path fill="#dfd2db" stroke="none" d="M146 388Q168 411 200 388Q186 404 171 415Q153 410 146 398ZM186 422Q205 413 227 372Q218 400 203 419Q195 433 191 448L180 446Q180 435 186 422ZM363 407Q371 399 376 378Q383 389 378 411L367 438ZM249 449Q267 461 284 470Q306 473 330 461Q310 477 283 481ZM349 452l10 27-17 4z"/>
+      <path fill="#fff9ee" d="M160 465Q195 457 233 473Q273 491 308 485Q337 481 359 473L364 487Q327 502 294 501Q267 500 225 484Q190 470 158 476Z"/>
+      <path d="M175 417Q204 395 229 359M372 421q-8 11-9 22" stroke="#696384" stroke-width="1.6"/>
+      <path fill="#35396b" d="M380 432L399 417Q404 423 405 434Q401 450 383 460L369 465L364 451Q376 445 380 432Z"/>
+      <path d="M368 457Q390 451 402 428M371 462Q390 457 403 439" stroke="#fff1d9" stroke-width="2.6"/>
+      <path fill="url(#skin)" d="M265 277L314 269Q307 284 321 301Q313 316 291 325Q270 314 256 300Z"/>
+      <path fill="#3c417b" d="M243 298Q255 295 269 299L291 333Q304 318 318 293Q336 293 353 308L366 326L347 363L307 347L299 356L287 346L254 353L238 313Z"/>
+      <path fill="#fff4de" stroke="none" d="M267 302Q288 305 315 300L301 324L291 335Z"/>
+      <path d="M271 309Q291 311 309 308M276 316q13 0 27-2" stroke="#44487c" stroke-width="3"/>
+      <path d="M246 311l14 32q14-7 26-6M354 312l-17 37-26-9" stroke="#fff7e5" stroke-width="3"/>
+      <path d="M249 308l14 30q12-6 20-6M349 310l-15 32-20-7" stroke="#fff7e5" stroke-width="1.35"/>
+      <g id="neckerchief"><path fill="url(#silk)" d="M290 349Q272 355 263 372Q250 387 250 418Q263 409 280 405Q293 401 299 362Z"/>
+      <path fill="url(#silk)" d="M297 352Q309 362 314 381Q317 404 303 430Q297 424 286 408Q281 400 284 388Z"/>
+      <path fill="url(#silk)" d="M284 345Q294 340 306 345L309 353L304 364L291 361L284 356Z"/>
+      <path d="M292 366q-11 19-13 31M299 369q8 21 6 35" stroke="#4e71c7" stroke-width="1.5"/></g>
+      <path fill="#fff7e7" stroke="#5a5981" stroke-width="1.8" d="M318 371l28 2-1 23-13 7-14-7Z"/>
+      <path d="M322 375l20 1-1 17-9 5-10-4Z" stroke="#aaa0ad" stroke-width="1" stroke-dasharray="2.4 2.4"/>
+      <path fill="#efb64b" stroke="none" d="M337 379l1.5 5 4.7 1-4.6 1.4-1.6 5-1.3-5-4.7-1.2 4.8-1.3z"/>
+    </g>
+    <g id="hair-back" inkscape:groupmode="layer" inkscape:label="Волосы · задние пряди"><title>Волосы · задние пряди</title>
+      <path fill="url(#hair)" d="M150 154Q165 104 232 77Q324 43 389 112Q430 149 425 205Q455 221 461 248Q468 269 449 279Q457 261 447 246Q453 276 435 292Q425 302 412 302Q426 291 422 279Q407 291 400 303Q398 312 405 315Q389 330 374 318Q365 311 367 300Q357 310 362 318Q349 312 348 297Q334 301 326 292Q311 293 301 286L256 290Q245 304 233 302Q244 321 223 327Q208 333 196 321Q186 317 185 307Q181 326 165 331Q150 334 143 323Q124 334 113 315Q129 323 130 310Q114 307 116 294Q105 308 109 293Q110 280 124 267Q116 263 110 272Q108 255 123 242Q132 226 127 210Q122 180 150 154Z"/>
+      <path fill="#37448f" stroke="none" d="M162 181Q140 229 152 259Q164 282 143 306Q146 288 138 285Q129 285 126 302Q120 286 132 267Q142 252 138 235ZM389 182Q421 184 422 216Q422 234 438 250Q446 261 435 280Q442 259 422 248Q428 270 409 282Q418 259 400 250Q383 232 389 182Z"/>
+      <path d="M145 265q-20 25-12 39M158 281q6 19-8 31M203 293q17 4 13 20M427 230q28 25 22 42M407 255q10 20-4 32" stroke="#555db0" stroke-width="2"/>
+    </g>
+    <g id="fins" inkscape:groupmode="layer" inkscape:label="Ушки-плавники"><title>Ушки-плавники</title>
+      <g id="fin-left"><path fill="#4c57a6" d="M157 204Q147 189 132 196Q117 200 102 213Q87 225 73 236Q63 244 72 250Q95 266 115 261Q124 268 133 257Q145 258 155 245Z"/>
+      <path fill="#aebeee" stroke="none" d="M70 246Q90 254 102 249Q114 254 127 246Q138 245 150 233L144 250Q138 256 131 254Q124 261 116 258Q104 264 91 258Q76 255 70 246Z"/></g>
+      <g id="fin-right"><path fill="#4955a2" d="M380 147Q394 137 411 145Q437 156 451 165Q463 172 480 177Q495 183 485 192Q474 201 459 201Q451 211 438 208Q419 219 398 200Z"/>
+      <path fill="#aebeee" stroke="none" d="M401 184Q418 200 432 196Q444 201 455 194Q470 195 486 183Q489 190 480 194Q468 201 457 199Q450 208 439 205Q422 214 409 202Z"/></g>
+    </g>
+    <g id="face" inkscape:groupmode="layer" inkscape:label="Лицо"><title>Лицо</title>
+      <path fill="url(#skin)" d="M195 154Q230 112 287 115Q339 108 365 145Q389 176 379 212Q377 244 353 265Q331 285 292 292Q257 301 227 284Q194 272 187 241Q176 195 195 154Z"/>
+      <ellipse cx="225" cy="263" rx="20" ry="10" fill="url(#blush)" stroke="none" transform="rotate(-10 225 263)"/>
+      <ellipse cx="357" cy="235" rx="20" ry="10" fill="url(#blush)" stroke="none" transform="rotate(-10 357 235)"/>
+      <path d="M217 267l1-4m4 3 1-4m4 3 1-4m123-24 1-4m4 3 1-4m4 3 1-4" stroke="#da8e96" stroke-width="1.3"/>
+      <path d="M279 243q1-3 4-3" stroke="#d9a196" stroke-width="1.35"/>
+    </g>
+    <g id="eyes" inkscape:groupmode="layer" inkscape:label="Глаза и брови"><title>Глаза и брови</title>
+      <g id="eye-left" transform="rotate(-12 244 231)">
+        <path fill="#fff6ee" d="M212 228Q213 201 235 200Q254 196 265 212Q274 225 269 244Q261 261 239 259Q218 259 212 245Z" stroke="none"/>
+        <ellipse cx="244" cy="232.5" rx="18.8" ry="25" fill="url(#iris)" stroke="#42417a" stroke-width="1.2"/>
+        <ellipse cx="244" cy="228.5" rx="7" ry="10.7" fill="#2b3777" stroke="none"/>
+        <path fill="#98dffa" stroke="none" d="M232 248q2-10 9-9 4 1 6 7 4-6 10-4 3 5-4 10-11 8-21-4Z"/>
+        <circle cx="238" cy="215" r="5.2" fill="#fffdf4" stroke="none"/><circle cx="245" cy="211" r="2" fill="white" stroke="none"/><circle cx="254" cy="237" r="1.9" fill="#d5f3ff" stroke="none"/>
+        <path fill="#322a4f" stroke="none" d="M208 206q4 5 8 5l-2-9 8 6q12-12 27-9 14 2 20 17-11-12-24-12-21-1-26 18-3 10 0 19-11-6-10-19l-5-4 6 0Z"/>
+      </g>
+      <g id="eye-right" transform="rotate(-12 336 204)">
+        <path fill="#fff6ee" stroke="none" d="M307 199Q311 176 330 175Q353 172 361 190Q371 208 358 224Q343 239 322 229Q309 222 307 211Z"/>
+        <ellipse cx="335" cy="205" rx="18.5" ry="24.4" fill="url(#iris)" stroke="#44417e" stroke-width="1.2"/>
+        <ellipse cx="335" cy="201.5" rx="7" ry="10.4" fill="#2b3777" stroke="none"/>
+        <path fill="#92def7" stroke="none" d="M323 220q3-9 8-8 6 1 7 8 4-6 10-5 2 7-5 11-12 7-20-6Z"/>
+        <circle cx="329" cy="188.5" r="5.2" fill="#fffdf4" stroke="none"/><circle cx="337" cy="185" r="2" fill="white" stroke="none"/><circle cx="344" cy="209" r="1.8" fill="#e3f7ff" stroke="none"/>
+        <path fill="#322a4f" stroke="none" d="M305 197q5-22 26-25 13-2 23 4l6-5-1 7 8-3-5 7q6 8 4 19-4-12-13-18-21-14-39 1Z"/>
+      </g>
+      <path d="M210 189q9-9 18-9m94-13q11-6 22-4" stroke="#785471" stroke-width="2.3"/>
+    </g>
+    <g id="mouth" inkscape:groupmode="layer" inkscape:label="Улыбка"><title>Улыбка</title>
+      <path fill="#bd6773" stroke="#854f61" stroke-width="1.5" d="M282 254Q295 247 309 245Q314 247 312 257Q311 268 303 273Q295 278 288 269Q283 262 282 254Z"/>
+      <path fill="#f39b9a" stroke="none" d="M287 263q10-9 25-8-1 11-9 17-8 6-16-9Z"/>
+      <path d="M284 254q5-3 9-3" stroke="#ffe1cc" stroke-width="2"/>
+    </g>
+    <g id="hair-front" inkscape:groupmode="layer" inkscape:label="Волосы · чёлка и локоны"><title>Волосы · чёлка и локоны</title>
+      <path fill="url(#crown)" d="M254 61Q257 22 231 12Q207 4 185 17Q163 30 157 58Q169 36 192 33Q221 25 237 40Q245 48 246 64Z"/>
+      <path fill="#8c9ded" stroke="none" d="M161 49Q170 25 194 17Q213 10 226 16Q185 13 161 49Z"/>
+      <path fill="url(#crown)" d="M246 61Q215 53 185 75Q155 98 133 137Q115 161 111 186Q107 199 114 199Q122 180 138 162Q126 186 133 212Q139 241 159 249Q173 269 199 280Q215 289 230 274Q213 269 209 255Q202 227 205 208Q203 183 223 161Q223 181 239 200Q254 218 280 219Q266 211 264 205Q278 218 298 211Q288 205 288 201Q306 197 311 167Q315 146 310 128Q333 142 350 164Q364 184 368 206Q375 228 361 243Q378 246 390 229Q404 207 406 180Q407 134 386 107Q364 75 326 59Q282 42 254 60Z"/>
+      <path fill="url(#hair)" d="M137 160Q121 205 145 251Q156 273 176 278Q191 285 208 279Q195 288 179 289Q184 303 202 297Q214 292 222 276Q221 292 229 299Q240 309 229 321Q226 327 218 327Q223 318 216 313Q218 324 206 327Q186 329 178 314Q171 300 155 294Q137 285 142 271Q142 262 152 259Q137 254 133 240Q124 204 137 160Z"/>
+      <path fill="url(#hair)" d="M373 150Q392 171 397 198Q406 229 386 248Q381 254 371 257Q381 258 395 249Q414 235 415 216Q423 243 409 264Q400 278 385 283Q376 286 377 293Q379 301 389 298Q397 295 398 286Q404 305 391 311Q383 315 375 308Q377 317 390 319Q375 326 361 313Q348 302 350 284Q349 270 365 254Q379 236 375 215Q373 193 364 177Z"/>
+      <path fill="#748ce0" stroke="none" d="M123 173Q156 105 197 83Q157 99 142 141ZM164 126Q178 96 205 81Q193 95 177 120ZM257 65Q290 49 328 68Q291 58 264 69Z"/>
+      <path fill="#333e8c" stroke="none" opacity=".64" d="M177 136Q165 192 183 229Q174 219 169 207Q170 239 183 253Q155 228 156 199Q157 156 177 136ZM277 82Q302 97 307 129Q311 155 303 178Q308 125 291 104Z"/>
+      <path fill="#8d9ae7" stroke="none" d="M234 99Q230 145 243 179Q252 204 272 214Q249 208 236 185Q225 161 229 130Z" opacity=".66"/>
+      <path fill="#a1d6ff" stroke="none" d="M150 260Q160 279 181 281Q177 286 165 283Q151 275 150 260ZM186 293Q199 296 209 288Q201 304 192 303Q181 302 180 295ZM366 271Q354 289 369 303Q357 299 355 290Q354 281 366 271ZM382 282Q399 276 407 262Q402 278 393 283Q386 286 382 291Z"/>
+      <g fill="#8fbcff" stroke="none" opacity=".87" transform="rotate(-10 254 125)">
+        <path d="M239 119q1-8 7-4l5 5q6-4 12-1 9 6 6 13-4 11-14 11-9-1-13-12z"/>
+        <ellipse cx="233" cy="127" rx="2.5" ry="6"/><ellipse cx="274" cy="123" rx="2.8" ry="6.5"/><ellipse cx="281" cy="121" rx="1.8" ry="4.5"/>
+      </g>
+      <path fill="#a7c7ff" stroke="none" d="M162 128q4-9 9-10-1 7-7 12zM169 118q3-7 8-10 0 5-6 11zM326 64q8 0 12 4-7 1-12-4zM340 71q4-1 7 2-3 2-7-2z"/>
+      <path d="M213 89q-33 38-37 79m67-99q-27 13-43 37m60-35q17-1 31 8m35 30q20 12 29 33m-173 53q3 24 18 42m201-91q8 27 4 49" stroke="#3f478f" stroke-width="1.55"/>
+    </g>
+    <g id="star-clip" inkscape:groupmode="layer" inkscape:label="Заколка-звезда"><title>Заколка-звезда</title>
+      <path fill="#354081" stroke="none" d="M351 98l13 15 18 3q4 1 1 5l-11 11 2 17q0 6-5 2l-13-12-17-1q-4 0-1-4l12-14z"/>
+      <path fill="url(#gold)" stroke="#855e42" stroke-width="2" d="M349 99Q349 92 354 96L365 111L382 114Q388 115 384 120L372 130L373 146Q374 153 369 148L357 134L341 133Q336 132 340 128L351 117Z"/>
+      <path d="M353 100l7 16 18 2M359 122l11 21" stroke="#fff1a5" stroke-width="2"/>
+    </g>
+    <g id="waving-hand" inkscape:groupmode="layer" inkscape:label="Приветственный жест"><title>Приветственный жест</title>
+      <path fill="url(#uniform)" d="M148 348Q153 340 150 329Q166 342 183 315Q192 312 197 321Q204 335 195 349Q184 362 169 365Q151 365 148 348Z"/>
+      <path fill="#36396c" d="M150 326Q158 330 162 329Q179 326 185 312L195 321Q193 340 177 349Q166 355 151 351Q146 345 150 326Z"/>
+      <path d="M150 343Q173 351 190 326M150 349Q173 356 193 333" stroke="#fff2de" stroke-width="2.2"/>
+      <path fill="url(#skin)" stroke="#674c64" stroke-width="1.8" d="M153 328Q147 325 145 320Q143 317 146 315L153 316L142 310Q137 306 140 302Q142 299 146 301L155 306L147 297Q145 293 148 291Q151 288 155 292L162 300L159 290Q159 285 163 284Q166 283 169 288L175 300Q176 302 178 301L181 296Q184 293 187 295Q190 297 187 302L182 313Q180 323 172 328Q162 335 153 328Z"/>
+      <path d="M154 315q5-1 9 2" stroke="#dfa298" stroke-width="1.3"/>
+    </g>
+    <g id="motion-marks" fill="#ffd36f" stroke="#efb452" stroke-width="1.2" inkscape:groupmode="layer" inkscape:label="Штрихи приветствия"><title>Штрихи приветствия</title>
+      <path d="M98 300l-11-15q-2-2-5 1l-2 3 15 13zM91 310l-22-9-3 7 23 6zM89 321l-19 5 3 6 16-9z"/>
+    </g>
+  </g>
+</svg>
