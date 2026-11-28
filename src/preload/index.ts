@@ -17,6 +17,7 @@ const api: DeepeApi = {
   getSettings: () => ipcRenderer.invoke('settings:get') as Promise<SettingsBundle>,
   setSetting: (key, value) => ipcRenderer.invoke('settings:set', key, value) as Promise<SettingsBundle>,
   resetSettings: () => ipcRenderer.invoke('settings:reset') as Promise<SettingsBundle>,
+  applyPreset: (name) => ipcRenderer.invoke('settings:applyPreset', name) as Promise<SettingsBundle>,
   getStatus: () => ipcRenderer.invoke('app:status') as Promise<AppStatus>,
   onSettings: (cb) => {
     ipcRenderer.on('settings:changed', (_e, bundle: SettingsBundle) => cb(bundle))

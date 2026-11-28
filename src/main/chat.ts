@@ -28,6 +28,11 @@ export interface SessionMeta {
   count: number
 }
 
+interface SessionRecord extends SessionMeta {
+  summary?: string
+  summaryUpTo?: number
+}
+
 type Emitter = (channel: string, payload: unknown) => void
 type BusyHandler = (busy: boolean) => void
 
@@ -136,6 +141,19 @@ function writeIndex(list: SessionMeta[]): void {
   }
 }
 
+function readRecords(): SessionRecord[] {
+  return readIndex() as SessionRecord[]
+}
+
+function updateSummary(id: string, summary: string, upTo: number): void {
+  const records = readRecords()
+  const record = records.find((r) => r.id === id)
+  if (!record) return
+  record.summary = summary
+  record.summaryUpTo = upTo
+  writeIndex(records)
+}
+
 export function listSessions(): SessionMeta[] {
   return readIndex().sort((a, b) => b.updatedAt - a.updatedAt)
 }
@@ -227,21 +245,27 @@ function systemPrompt(): string {
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean)
-  return [
+  const parts = [
     base,
     `Сейчас: ${now}.`,
     dirs.length > 0 ? `Разрешённые папки: ${dirs.join('; ')}.` : 'Доступ к файлам не настроен.',
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
     'Для доступа к файлам, интернету и времени используй инструменты, а не догадки.'
-  ].join('\n')
+  ]
+  const notes = String(get<string>('memory.notes') ?? '').trim()
+  if (Boolean(get<boolean>('memory.enabled')) && notes) {
+    parts.push(`Что я знаю о пользователе:\n${notes.slice(0, 3000)}`)
+  }
+  return parts.join('\n')
 }
 
-function buildContext(all: StoredMessage[], extra: ChatMessage[] = []): ChatMessage[] {
+function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string): ChatMessage[] {
   const limit = Number(get<number>('model.historyMessages') ?? 30)
   const sliced = all.slice(-Math.max(2, limit))
   const firstUser = sliced.findIndex((m) => m.role === 'user')
   const trimmed = firstUser > 0 ? sliced.slice(firstUser) : sliced
-  return [{ role: 'system', content: systemPrompt() }, ...trimmed.map(toApiMessage), ...extra]
+  const system = summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()
+  return [{ role: 'system', content: system }, ...trimmed.map(toApiMessage), ...extra]
 }
 
 function friendlyError(err: unknown): string {
@@ -259,17 +283,94 @@ function friendlyError(err: unknown): string {
   return String(err)
 }
 
+function isRetriable(err: unknown): boolean {
+  if (err instanceof LlmError) return err.status === 0 || err.status === 429 || err.status >= 500
+  if (err instanceof TypeError) return true
+  return false
+}
+
+async function compactIfNeeded(
+  sessionId: string,
+  apiKey: string,
+  baseUrl: string,
+  model: string,
+  signal: AbortSignal
+): Promise<void> {
+  const threshold = Math.max(20, Number(get<number>('model.compactAfter') ?? 60))
+  const all = readSession(sessionId)
+  if (all.length <= threshold) return
+
+  const record = readRecords().find((r) => r.id === sessionId)
+  const upTo = Number(record?.summaryUpTo ?? 0)
+  const keep = 20
+  if (all.length - upTo <= keep + 8) return
+
+  const chunk = all.slice(upTo, all.length - keep)
+  if (chunk.length < 6) return
+
+  const transcript = chunk
+    .map((m) => `${m.role}: ${(m.content ?? '').slice(0, 1200)}`)
+    .join('\n')
+    .slice(0, 16000)
+
+  const prompt = record?.summary
+    ? `Предыдущая сводка:\n${record.summary}\n\nНовый фрагмент диалога:\n${transcript}\n\nОбнови сводку: 5–10 предложений, сохрани факты, решения, пути к файлам и договорённости.`
+    : `Фрагмент диалога:\n${transcript}\n\nСожми в 5–10 предложений: факты, решения, пути к файлам, договорённости.`
+
+  const result = await streamCompletion({
+    baseUrl,
+    apiKey,
+    model,
+    messages: [
+      { role: 'system', content: 'Ты сжимаешь диалог в память. Пиши по-русски, кратко и по фактам, без воды.' },
+      { role: 'user', content: prompt }
+    ],
+    temperature: 0.2,
+    maxTokens: 700,
+    signal
+  })
+
+  const summary = result.content.trim()
+  if (!summary) return
+
+  const cost = estimateCost(model, result.usage)
+  if (cost > 0) {
+    recordSpend({
+      ts: Date.now(),
+      model,
+      kind: 'chat',
+      tokensIn: Number(result.usage.prompt_tokens ?? 0),
+      tokensOut: Number(result.usage.completion_tokens ?? 0),
+      cacheHit: Number(result.usage.prompt_cache_hit_tokens ?? 0),
+      costUsd: cost,
+      sessionId,
+      label: 'compact'
+    })
+    onLimitsChange(computeState())
+  }
+
+  updateSummary(sessionId, summary, all.length - keep)
+  emit('chat:notice', { sessionId, message: 'Старую часть диалога свернула в краткую сводку.' })
+}
+
 async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl: string, signal: AbortSignal): Promise<void> {
   const maxSteps = Math.max(1, Number(get<number>('agent.maxSteps') ?? 12))
   const visionModel = String(get<string>('model.visionModel') ?? 'deepseek-flash')
   const extra: ChatMessage[] = []
   let lastUsage: Usage = {}
 
+  try {
+    await compactIfNeeded(sessionId, apiKey, baseUrl, model, signal)
+  } catch (err) {
+    console.error('[chat] compaction failed', err)
+  }
+
   for (let step = 0; step < maxSteps; step++) {
     if (signal.aborted) return
     const all = readSession(sessionId)
     const hasImages = extra.some((m) => Array.isArray(m.content))
-    const messages = buildContext(all, extra)
+    const summary = readRecords().find((r) => r.id === sessionId)?.summary
+    const messages = buildContext(all, extra, summary)
 
     const budget = checkBudget()
     if (!budget.allowed) {
@@ -279,21 +380,37 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
     }
     if (budget.warning) emit('chat:notice', { sessionId, message: budget.warning })
 
-    const result = await streamCompletion({
-      baseUrl,
-      apiKey,
-      model: hasImages ? visionModel : model,
-      messages,
-      tools: toolsSchema(),
-      temperature: Number(get<number>('model.temperature') ?? 0.7),
-      maxTokens: Number(get<number>('model.maxTokens') ?? 4096),
-      signal,
-      onDelta: (text) => emit('chat:delta', { sessionId, text }),
-      onReasoning: (text) => emit('chat:reasoning', { sessionId, text })
-    })
+    const usedModel = hasImages ? visionModel : model
+    let result: Awaited<ReturnType<typeof streamCompletion>> | null = null
+    let emitted = false
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        result = await streamCompletion({
+          baseUrl,
+          apiKey,
+          model: usedModel,
+          messages,
+          tools: toolsSchema(),
+          temperature: Number(get<number>('model.temperature') ?? 0.7),
+          maxTokens: Number(get<number>('model.maxTokens') ?? 4096),
+          signal,
+          onDelta: (text) => {
+            emitted = true
+            emit('chat:delta', { sessionId, text })
+          },
+          onReasoning: (text) => emit('chat:reasoning', { sessionId, text })
+        })
+        break
+      } catch (err) {
+        if (emitted || attempt === 2 || !isRetriable(err) || signal.aborted) throw err
+        emit('chat:notice', { sessionId, message: 'Связь с API прервалась — пробую ещё раз.' })
+        await new Promise((resolve) => setTimeout(resolve, 900 * (attempt + 1)))
+      }
+    }
+    if (!result) throw new Error('Модель не ответила')
     lastUsage = result.usage
 
-    const usedModel = hasImages ? visionModel : model
     const cost = estimateCost(usedModel, result.usage)
     if (cost > 0) {
       recordSpend({

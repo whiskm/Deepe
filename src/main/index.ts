@@ -579,6 +579,29 @@ function runDevHooks(): void {
   }, Number(process.env['DEEPE_CAPTURE_DELAY'] ?? 2200))
 }
 
+const PRESETS: Record<string, Record<string, string | number | boolean>> = {
+  safe: {
+    'agent.confirmations': 'always',
+    'agent.shellMode': 'off',
+    'limits.enabled': true,
+    'limits.dailyUsd': 0.1,
+    'limits.weeklyUsd': 1,
+    'agent.autoReturnSec': 30
+  },
+  balanced: {
+    'agent.confirmations': 'dangerous',
+    'agent.shellMode': 'readonly',
+    'limits.enabled': false,
+    'agent.autoReturnSec': 60
+  },
+  max: {
+    'agent.confirmations': 'never',
+    'agent.shellMode': 'full',
+    'limits.enabled': false,
+    'agent.autoReturnSec': 120
+  }
+}
+
 function registerIpc(): void {
   ipcMain.handle('settings:get', () => bundle())
   ipcMain.handle('settings:set', (_e, key: string, value: string | number | boolean) => {
@@ -589,6 +612,14 @@ function registerIpc(): void {
   ipcMain.handle('settings:reset', () => {
     resetAll()
     applySettings()
+    return bundle()
+  })
+  ipcMain.handle('settings:applyPreset', (_e, name: string) => {
+    const preset = PRESETS[String(name)]
+    if (preset) {
+      for (const [key, value] of Object.entries(preset)) setValue(key, value)
+      applySettings()
+    }
     return bundle()
   })
   ipcMain.handle('app:status', (): AppStatus => {

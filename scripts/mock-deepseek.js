@@ -110,6 +110,25 @@ const server = http.createServer((req, res) => {
       userText.slice(0, 60)
     )
 
+    const systemText = String((messages[0] && messages[0].content) || '')
+    if (systemText.includes('знаю о пользователе')) {
+      const idx = systemText.indexOf('знаю о пользователе')
+      console.log('[mock] memory notes in system prompt:', systemText.slice(idx, idx + 80).replace(/\n/g, ' '))
+    }
+
+    if (/ретрай/i.test(userText) && !global.__failOnce) {
+      global.__failOnce = true
+      console.log('[mock] simulated 500')
+      res.writeHead(500, { 'Content-Type': 'application/json' })
+      res.end('{"error":"simulated failure"}')
+      return
+    }
+
+    if (/сожми|обнови сводку|сводк/i.test(userText)) {
+      answer(res, ['Сводка:', ' пользователь', ' спрашивал', ' время', ' и', ' файлы', '.', ' Договорились', ' помочь', ' с', ' проектом.'])
+      return
+    }
+
     if (hasImage) {
       answer(res, [
         'Вижу',

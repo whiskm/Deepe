@@ -194,6 +194,32 @@ function renderSettings(): void {
   search.placeholder = 'Поиск по настройкам…'
   content.append(search)
 
+  const presetRow = document.createElement('div')
+  presetRow.className = 'preset-row'
+  const presetLabel = document.createElement('span')
+  presetLabel.className = 'preset-label'
+  presetLabel.textContent = 'Пресеты:'
+  presetRow.append(presetLabel)
+  const presets: Array<[string, string]> = [
+    ['safe', 'Безопасно'],
+    ['balanced', 'Баланс'],
+    ['max', 'Максимум']
+  ]
+  for (const [id, label] of presets) {
+    const button = document.createElement('button')
+    button.className = 'tool-btn'
+    button.textContent = label
+    button.addEventListener('click', () => {
+      void window.deepe.applyPreset(id).then((bundle) => {
+        values = bundle.values
+        sections = bundle.sections
+        renderSettings()
+      })
+    })
+    presetRow.append(button)
+  }
+  content.append(presetRow)
+
   const list = document.createElement('div')
 
   const rebuild = (query: string): void => {
@@ -427,6 +453,18 @@ function addToolChip(name: string, args: string, status: 'start' | 'done' | 'den
   chip.textContent = `${icon} ${name} ${parsed}`.trim()
   if (status === 'done' && output) chip.title = output
   messagesEl.append(chip)
+  scrollToBottom()
+}
+
+function addNotice(message: string): void {
+  if (!messagesEl) return
+  const row = document.createElement('div')
+  row.className = 'msg msg-system'
+  const bubble = document.createElement('div')
+  bubble.className = 'bubble-notice'
+  bubble.textContent = message
+  row.append(bubble)
+  messagesEl.append(row)
   scrollToBottom()
 }
 
@@ -739,6 +777,10 @@ function handleChatEvent(type: string, payload: Record<string, unknown>): void {
       setBusyUi(false)
       if (streamingBubble) finalizeStreaming(streamingText, false)
       addError(String(payload.message ?? 'Ошибка'))
+      break
+    }
+    case 'notice': {
+      addNotice(String(payload.message ?? ''))
       break
     }
     default:

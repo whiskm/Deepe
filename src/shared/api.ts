@@ -97,6 +97,7 @@ export interface DeepeApi {
   getSettings(): Promise<SettingsBundle>
   setSetting(key: string, value: string | number | boolean): Promise<SettingsBundle>
   resetSettings(): Promise<SettingsBundle>
+  applyPreset(name: string): Promise<SettingsBundle>
   getStatus(): Promise<AppStatus>
   onSettings(cb: (bundle: SettingsBundle) => void): void
   onPresence(cb: (p: Presence) => void): void
