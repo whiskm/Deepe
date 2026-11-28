@@ -141,6 +141,7 @@ async function init(): Promise<void> {
       maxTextures: 12
     })
     await mascot.ready
+    ;(window as unknown as { __deepeMascot?: DeepeMascotInstance }).__deepeMascot = mascot
     play(currentMode === 'idle' ? 'idle' : currentMode)
   } catch (err) {
     console.error('[chibi] mascot init failed', err)
@@ -210,10 +211,12 @@ mascotEl.addEventListener('pointermove', (e) => {
   }
 })
 
-window.deepe.onDragDelta((delta) => {
+window.deepe.onDragDelta((dx) => {
   if (!mascot) return
+  // инерция: рука уходит влево — тело отстаёт вправо (и наоборот)
+  const strength = Math.max(-16, Math.min(16, dx))
   try {
-    mascot.dragMove(delta)
+    mascot.dragMove(-strength)
   } catch {
     /* ignore */
   }
