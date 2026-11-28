@@ -23,6 +23,10 @@ pnpm build        # сборка main/preload/renderer в out/
 pnpm typecheck    # проверка типов
 ```
 
+После `pnpm build` команда `pnpm exec electron scripts/check-sleep-wake.cjs` проверяет
+на Windows первый кадр сна с zZz, скрытие через четыре минуты и открытие диалога
+первым кликом после пробуждения из трея. Проверка использует временный профиль.
+
 ## Сборка приложения
 
 ```powershell

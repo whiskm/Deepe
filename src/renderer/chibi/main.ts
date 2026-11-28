@@ -38,6 +38,8 @@ let values: Record<string, string | number | boolean> = {}
 let mascot: DeepeMascotInstance | null = null
 /** фоновое состояние (имя позы плеера): idle, sleep, thinking, read, … */
 let hidden = false
+let receivedPresence = false
+let receivedMode = false
 let base = 'idle'
 let hovered = false
 let lowLimit = false
@@ -250,20 +252,30 @@ window.deepe.onSettings(apply)
 /* ------------------------------ инициализация ------------------------------ */
 
 async function init(): Promise<void> {
+  const status = await window.deepe.getStatus()
+  if (!receivedPresence) hidden = status.presence === 'hidden'
+  if (!receivedMode) {
+    if (status.presence !== 'awake') base = 'sleep'
+    else if (status.pilot) base = 'pilot'
+    else if (status.busy) base = 'thinking'
+  }
   if (!hasWebGL2() || !window.DeepeMascot) {
     initFallback()
     return
   }
   try {
-    mascot = new window.DeepeMascot(mascotEl, {
+    const player = new window.DeepeMascot(mascotEl, {
       base: assetBase,
+      initialState: effectiveBase(),
       padding: [10, 16, 4, 16],
       lookAtPointer: false,
       autoIdle: true,
       shadow: false,
       maxTextures: 12
     })
-    await mascot.ready
+    // До ready входящие режимы обновляют base, не меняя незагруженные слои плеера.
+    await player.ready
+    mascot = player
     ;(window as unknown as { __deepeMascot?: DeepeMascotInstance }).__deepeMascot = mascot
     applyMascotOptions()
     showBase()
@@ -275,24 +287,21 @@ async function init(): Promise<void> {
   }
 }
 
-void init()
-
 /* ------------------------------ режимы ------------------------------ */
 
 window.deepe.onPresence((presence) => {
+  receivedPresence = true
   hidden = presence === 'hidden'
-  if (hidden) mascot?.pause()
-  else mascot?.resume()
-})
-
-void window.deepe.getStatus().then((status) => {
-  hidden = status.presence === 'hidden'
-  if (status.presence !== 'awake') setBase('sleep')
-  else if (status.pilot) setBase('pilot')
-  else if (status.busy) setBase('thinking')
+  if (hidden) {
+    finishPointer(null)
+    mascot?.pause()
+  } else {
+    mascot?.resume()
+  }
 })
 
 window.deepe.onMode((mode) => {
+  receivedMode = true
   if (mode === 'wake') {
     base = 'idle'
     if (mascot) mascot.persist = 'idle'
@@ -307,6 +316,8 @@ window.deepe.onMode((mode) => {
   }
   setBase(BASE_MAP[mode] ?? mode)
 })
+
+void init()
 
 /* ------------------------------ взгляд ------------------------------ */
 
@@ -335,9 +346,10 @@ let down: { sx: number; sy: number; dragging: boolean; id: number } | null = nul
 function finishPointer(e: PointerEvent | null): void {
   if (!down) return
   if (e && e.pointerId !== down.id) return
-  const { sx, sy, dragging } = down
+  const { sx, sy, dragging, id } = down
   const dist = e ? Math.hypot(e.screenX - sx, e.screenY - sy) : 99
   down = null
+  if (mascotEl.hasPointerCapture(id)) mascotEl.releasePointerCapture(id)
   root.classList.remove('dragging')
   window.deepe.dragEnd()
   try {
@@ -358,7 +370,8 @@ function finishPointer(e: PointerEvent | null): void {
 }
 
 mascotEl.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || !e.isPrimary || down) return
+  if (e.button !== 0 || !e.isPrimary) return
+  if (down) finishPointer(null)
   e.preventDefault()
   down = { sx: e.screenX, sy: e.screenY, dragging: false, id: e.pointerId }
   try {
@@ -401,9 +414,11 @@ window.deepe.onDragDelta((dx) => {
 })
 
 mascotEl.addEventListener('pointerup', (e) => finishPointer(e))
-mascotEl.addEventListener('pointercancel', () => finishPointer(null))
-mascotEl.addEventListener('lostpointercapture', () => {
-  if (down) finishPointer(null)
+mascotEl.addEventListener('pointercancel', (e) => {
+  if (down?.id === e.pointerId) finishPointer(null)
+})
+mascotEl.addEventListener('lostpointercapture', (e) => {
+  if (down?.id === e.pointerId && !mascotEl.hasPointerCapture(e.pointerId)) finishPointer(null)
 })
 
 document.addEventListener('visibilitychange', () => {
