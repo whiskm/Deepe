@@ -775,6 +775,18 @@ body {
   border-top: 1px solid rgba(139, 92, 246, 0.09);
 }
 
+.field.wide {
+  grid-template-columns: 1fr;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.field.wide textarea {
+  max-width: none;
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .field-label {
   font-size: 12px;
   color: #d6d0ee;

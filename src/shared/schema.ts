@@ -105,13 +105,14 @@ export const SCHEMA: SectionDef[] = [
     title: 'Память',
     description: 'Что Deepe помнит о тебе между разговорами.',
     fields: [
-      { key: 'memory.enabled', label: 'Учитывать заметки о тебе', type: 'boolean', default: true },
+      { key: 'memory.enabled', label: 'Помнить между чатами', type: 'boolean', default: true, help: 'Попроси «запомни, что…», и Deepe будет знать это в каждом новом диалоге' },
+      { key: 'memory.auto', label: 'Запоминать самой', type: 'boolean', default: true, help: 'Deepe сама сохраняет устойчивые факты: имя, предпочтения, проекты. Пароли и ключи не сохраняет' },
       {
         key: 'memory.notes',
-        label: 'Заметки о тебе',
+        label: 'Что Deepe помнит',
         type: 'textarea',
         default: '',
-        help: 'Факты и предпочтения, которые Deepe будет учитывать в каждом диалоге'
+        help: 'Краткая выжимка, по факту на строку. Можно править вручную. Больше ~1800 символов сжимается моделью'
       }
     ]
   },

@@ -6,6 +6,7 @@ import { get } from './settings'
 import { ANIMATIONS as APP_ANIMATIONS } from './commands'
 import { helperPath, input, inputLogPath, type InputOutcome, type WindowDiag } from './input'
 import { withShieldHidden } from './pilot'
+import { clearMemory, forget, listMemory, memoryEnabled, remember } from './memory'
 import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
@@ -304,6 +305,8 @@ const INPUT_REASONS: Record<string, string> = {
   sendinput: 'SendInput не принял события.',
   position: 'курсор не встал в нужную точку.',
   owner: 'под курсором окно самого Deepe.',
+  reclaimed: 'пользователь нажал TAB и забрал управление. Больше не управляй ПК в этой задаче, спроси пользователя.',
+  hooks: 'не удалось заблокировать мышь и клавиатуру пользователя.',
   timeout: 'helper не ответил вовремя.',
   'old-helper': 'старая версия helper, нужна v3 (пересобери build/helper/deepe-input.exe).',
   exception: 'ошибка внутри helper.'
@@ -524,6 +527,29 @@ export const TOOLS: ToolDef[] = [
       if (!action) return 'Не указано действие.'
       if (!appControlHandler) return 'Управление интерфейсом сейчас недоступно.'
       return await appControlHandler(action)
+    }
+  },
+  {
+    name: 'memory',
+    description:
+      'Долговременная память о пользователе, общая для всех чатов. remember — сохранить короткий факт (одно предложение от третьего лица), ' +
+      'forget — забыть факты по ключевым словам, list — показать всё, clear — забыть всё (только по прямой просьбе пользователя).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['remember', 'forget', 'list', 'clear'] },
+        text: { type: 'string', description: 'Для remember: факт. Для forget: о чём забыть' }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const action = String(args.action ?? '')
+      const text = String(args.text ?? '')
+      if (action === 'remember') return remember(text)
+      if (action === 'forget') return forget(text)
+      if (action === 'clear') return clearMemory()
+      return listMemory()
     }
   },
   {
@@ -947,7 +973,8 @@ export async function captureScreenNow(): Promise<Screenshot | null> {
 }
 
 export function toolsSchema(): unknown[] {
-  return TOOLS.map((tool) => ({
+  // выключенная память: модель и не видит инструмента
+  return TOOLS.filter((tool) => tool.name !== 'memory' || memoryEnabled()).map((tool) => ({
     type: 'function',
     function: { name: tool.name, description: tool.description, parameters: tool.parameters }
   }))

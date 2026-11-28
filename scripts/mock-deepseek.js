@@ -241,6 +241,11 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    if (systemText.includes('сжимаешь память')) {
+      // сжатие памяти: оставляем первые 5 фактов, как сделала бы модель
+      reply([userText.split('\n').slice(0, 5).join('\n')])
+      return
+    }
     if (/сожми|обнови сводку|сводк/i.test(userText)) {
       answer(res, ['Сводка:', ' пользователь', ' спрашивал', ' время', ' и', ' файлы', '.', ' Договорились', ' помочь', ' с', ' проектом.'])
       return
@@ -280,6 +285,19 @@ const server = http.createServer((req, res) => {
         answer(res, ['Команда', ' выполнена', '. ', 'Вывод', ' получила', ' и', ' передаю', ' его', ' тебе.'])
         return
       }
+      if (last.name === 'ui_move' && /дважды/i.test(userText)) {
+        // второй шаг управления: проверка, что после TAB агент не забирает управление обратно
+        toolCalls(res, [['ui_click', JSON.stringify({ x: 320, y: 320 })]], thinking)
+        return
+      }
+      if (last.name === 'ui_move' || last.name === 'ui_click') {
+        reply(['Ответ', ' инструмента: ', String(last.content).slice(0, 160)])
+        return
+      }
+      if (last.name === 'memory') {
+        reply(['Готово. ', String(last.content).slice(0, 200)], 'happy')
+        return
+      }
       if (last.name === 'show_animation') {
         reply(['Смотри', ' — ', String(last.content).slice(0, 80)], 'happy')
         return
@@ -307,6 +325,23 @@ const server = http.createServer((req, res) => {
         slow({ choices: [{ index: 0, delta: { content: `слово${n} ` } }] })
         n += 1
       }, 250)
+      return
+    }
+
+    // память между чатами: «запомни, что …», «забудь …», «что ты обо мне помнишь»
+    const rememberMatch = /^запомни[,:]?\s*(?:что\s+)?(.+)$/i.exec(userText.trim())
+    if (rememberMatch) {
+      toolCalls(res, [['memory', JSON.stringify({ action: 'remember', text: rememberMatch[1] })]], thinking)
+      return
+    }
+    const forgetMatch = /^забудь[,:]?\s*(?:про|о|об|что)?\s*(.+)$/i.exec(userText.trim())
+    if (forgetMatch) {
+      toolCalls(res, [['memory', JSON.stringify(/^вс[её]$/i.test(forgetMatch[1]) ? { action: 'clear' } : { action: 'forget', text: forgetMatch[1] })]], thinking)
+      return
+    }
+    if (/что ты (обо мне )?помнишь/i.test(userText)) {
+      const block = systemText.split('Что ты помнишь:\n')[1]
+      reply([block ? `Помню вот что:\n${block.split('\n').filter((l) => l.startsWith('- ')).join('\n')}` : 'Пока ничего не помню.'], 'none')
       return
     }
 

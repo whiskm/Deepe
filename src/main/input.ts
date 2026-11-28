@@ -100,7 +100,14 @@ export function helperPath(): string {
 }
 
 /** Helper — Windows-программа; на других системах её не запускаем (иначе spawn падает). */
+/** Для проверок на Linux: скрипт, который говорит протоколом helper (scripts/fake-input-helper.js). */
+function fakeHelper(): string | null {
+  const path = process.env['DEEPE_FAKE_HELPER']
+  return path && existsSync(path) ? path : null
+}
+
 export function helperAvailable(): boolean {
+  if (fakeHelper()) return true
   return process.platform === 'win32' && existsSync(helperPath())
 }
 
@@ -197,7 +204,13 @@ class InputHelper {
       let proc: ChildProcessWithoutNullStreams
       try {
         // --owner: helper узнаёт окна Deepe (щит, виджет) под курсором и не кликает в них
-        proc = spawn(helperPath(), ['--owner', String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+        const fake = fakeHelper()
+        proc = fake
+          ? spawn(process.execPath, [fake, '--owner', String(process.pid)], {
+              stdio: ['pipe', 'pipe', 'pipe'],
+              env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+            })
+          : spawn(helperPath(), ['--owner', String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
       } catch (err) {
         console.error('[input] cannot spawn helper', err)
         return false
@@ -279,10 +292,10 @@ class InputHelper {
     if (this.isReady()) this.send(this.panic)
   }
 
-  async block(enabled: boolean): Promise<void> {
-    if (!enabled && !this.isReady()) return
-    if (!(await this.start())) return
-    this.send(`block ${enabled ? 1 : 0}`)
+  /** Блокировка ввода пользователя. Ответ helper говорит, стоят ли хуки (без них ввод не блокируется). */
+  async block(enabled: boolean): Promise<InputOutcome> {
+    if (!enabled && !this.isReady()) return { ok: true, result: null }
+    return this.request(`block ${enabled ? 1 : 0}`, 3000)
   }
 
   /** Команда с номером: ждём ответ helper с тем же id и пишем всё в журнал. */

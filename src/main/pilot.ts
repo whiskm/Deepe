@@ -118,7 +118,12 @@ export async function enterPilot(reason = 'agent'): Promise<boolean> {
       return false
     }
     input.setPanic(String(get<string>('hotkeys.panic') ?? ''))
-    await input.block(true)
+    const blocked = await input.block(true)
+    if (!blocked.ok) {
+      // хуки не встали (антивирус, политика) или helper старый: пользователь сможет мешать мышью и клавиатурой
+      logPilot({ event: 'block-failed', reason, result: blocked.result })
+      console.warn('[pilot] input block not confirmed:', blocked.result?.reason)
+    }
     active = true
     touchWatchdog()
     showShield()

@@ -36,6 +36,7 @@ import { startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setAppControlHandler, setCaptureWrapper } from './tools'
 import { buildShowcase } from '../shared/animations'
+import { onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
@@ -1212,6 +1213,8 @@ if (!gotLock) {
     startTopmostGuard()
     setAppControlHandler((action) => runAppAction(action, 'agent'))
     setAnimationHandler((names, seconds) => showAnimations(names, seconds))
+    // память поменялась из чата: панель настроек сразу показывает новый текст
+    onMemoryChange(() => broadcastSettings())
     onPanic(() => panic())
 
     startForegroundWatcher()

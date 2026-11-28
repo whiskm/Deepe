@@ -41,6 +41,10 @@ class InputHelper
     const uint WM_MBUTTONDOWN = 0x0207;
     const uint WM_MBUTTONUP = 0x0208;
     const uint WM_MOUSEWHEEL = 0x020A;
+    const uint WM_MOUSEMOVE = 0x0200;
+    const uint WM_XBUTTONDOWN = 0x020B;
+    const uint WM_XBUTTONUP = 0x020C;
+    const uint WM_MOUSEHWHEEL = 0x020E;
 
     const uint MK_LBUTTON = 0x0001;
     const uint MK_RBUTTON = 0x0002;
@@ -166,6 +170,8 @@ class InputHelper
     static IntPtr _kbHook = IntPtr.Zero;
     static IntPtr _msHook = IntPtr.Zero;
     static volatile bool _blocking = false;
+    // пользователь нажал TAB или аварийную комбинацию: ввод от Deepe отклоняется до следующего «block 1»
+    static volatile bool _reclaimed = false;
     static volatile bool _ctrl = false;
     static volatile bool _alt = false;
     static volatile bool _shift = false;
@@ -385,6 +391,19 @@ class InputHelper
         else if (vk == 0x10 || vk == 0xA0 || vk == 0xA1) _shift = down;
     }
 
+    // Клавиши и кнопки, нажатые пользователем ДО блокировки: их отпускание пропускаем, иначе они залипнут.
+    // Всё, что нажато во время блокировки, глотается целиком (и нажатие, и отпускание).
+    // Хуки работают только в главном потоке, поэтому наборы без блокировок.
+    static readonly HashSet<uint> _heldKeys = new HashSet<uint>();
+    static readonly HashSet<uint> _heldButtons = new HashSet<uint>();
+
+    /// Событие из хука отправляем в другом потоке: хук обязан вернуться быстро,
+    /// иначе Windows (LowLevelHooksTimeout) молча снимает его и блокировка пропадает.
+    static void EmitAsync(string json)
+    {
+        ThreadPool.QueueUserWorkItem(delegate { Emit(json); });
+    }
+
     static IntPtr KeyboardHook(int nCode, IntPtr wParam, IntPtr lParam)
     {
         if (nCode >= 0)
@@ -395,36 +414,71 @@ class InputHelper
             bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             bool up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
             if (!injected && (down || up)) TrackModifiers(info.vkCode, down);
-            if (_blocking && !injected)
+            if (!injected)
             {
-                if (down && info.vkCode == 0x09)
+                if (_blocking)
                 {
-                    Emit("{\"event\":\"tab\"}");
+                    if (down && info.vkCode == 0x09)
+                    {
+                        // управление возвращается сразу, даже если приложение зависло и не ответит
+                        _reclaimed = true;
+                        _blocking = false;
+                        EmitAsync("{\"event\":\"tab\"}");
+                        return (IntPtr)1;
+                    }
+                    if (down && _panicVk != 0 && info.vkCode == (uint)_panicVk &&
+                        _ctrl == _panicCtrl && _alt == _panicAlt && _shift == _panicShift)
+                    {
+                        _reclaimed = true;
+                        _blocking = false;
+                        EmitAsync("{\"event\":\"panic\"}");
+                        return (IntPtr)1;
+                    }
+                    // отпускание клавиши, зажатой до блокировки, пропускаем
+                    if (up && _heldKeys.Remove(info.vkCode)) return CallNextHookEx(_kbHook, nCode, wParam, lParam);
+                    return (IntPtr)1;
                 }
-                else if (down && _panicVk != 0 && info.vkCode == (uint)_panicVk &&
-                         _ctrl == _panicCtrl && _alt == _panicAlt && _shift == _panicShift)
-                {
-                    Emit("{\"event\":\"panic\"}");
-                }
-                return (IntPtr)1;
+                if (down) _heldKeys.Add(info.vkCode);
+                else if (up) _heldKeys.Remove(info.vkCode);
             }
         }
         return CallNextHookEx(_kbHook, nCode, wParam, lParam);
     }
 
+    /// Кнопка мыши из сообщения хука: 1 левая, 2 правая, 3 средняя, 4/5 боковые; 0 — не кнопка.
+    static uint ButtonOf(uint msg, uint mouseData, out bool down)
+    {
+        down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN;
+        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) return 1;
+        if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP) return 2;
+        if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP) return 3;
+        if (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP) return 3 + (mouseData >> 16);
+        return 0;
+    }
+
     static IntPtr MouseHook(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && _blocking)
+        if (nCode >= 0)
         {
             MSLLHOOKSTRUCT info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
             bool injected = (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0;
-            uint msg = (uint)wParam;
-            bool blocked =
-                msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
-                msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ||
-                msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP ||
-                msg == WM_MOUSEWHEEL;
-            if (!injected && blocked) return (IntPtr)1;
+            if (!injected)
+            {
+                uint msg = (uint)wParam;
+                bool down;
+                uint button = ButtonOf(msg, info.mouseData, out down);
+                if (_blocking)
+                {
+                    // кнопка, зажатая до блокировки, может отпуститься; всё остальное, включая движение, глотаем
+                    if (button != 0 && !down && _heldButtons.Remove(button)) return CallNextHookEx(_msHook, nCode, wParam, lParam);
+                    return (IntPtr)1;
+                }
+                if (button != 0)
+                {
+                    if (down) _heldButtons.Add(button);
+                    else _heldButtons.Remove(button);
+                }
+            }
         }
         return CallNextHookEx(_msHook, nCode, wParam, lParam);
     }
@@ -531,8 +585,17 @@ class InputHelper
         return new IntPtr((hi << 16) | (lo & 0xFFFF));
     }
 
+    /// После TAB ввод от Deepe не выполняется: агент мог прислать команду, пока пользователь забирал управление.
+    static bool RefuseReclaimed(int id, string cmd)
+    {
+        if (!_reclaimed) return false;
+        Emit(Result(id, cmd).Bool("ok", false).Str("reason", "reclaimed").ToString());
+        return true;
+    }
+
     static void HandleMove(int id, int x, int y)
     {
+        if (RefuseReclaimed(id, "move")) return;
         Json r = Result(id, "move");
         WindowInfo fg;
         bool deskOk = AddEnvironment(r, out fg);
@@ -555,6 +618,7 @@ class InputHelper
 
     static void HandleClick(int id, int x, int y, string button, int count, bool force)
     {
+        if (RefuseReclaimed(id, "click")) return;
         Json r = Result(id, "click");
         WindowInfo fg;
         bool deskOk = AddEnvironment(r, out fg);
@@ -651,6 +715,7 @@ class InputHelper
 
     static void HandleKey(int id, ushort vk, string mods)
     {
+        if (RefuseReclaimed(id, "key")) return;
         Json r = Result(id, "key");
         WindowInfo fg;
         bool deskOk = AddEnvironment(r, out fg);
@@ -707,6 +772,7 @@ class InputHelper
 
     static void HandleType(int id, string text)
     {
+        if (RefuseReclaimed(id, "type")) return;
         Json r = Result(id, "type");
         WindowInfo fg;
         bool deskOk = AddEnvironment(r, out fg);
@@ -749,6 +815,7 @@ class InputHelper
 
     static void HandleScroll(int id, int delta)
     {
+        if (RefuseReclaimed(id, "scroll")) return;
         Json r = Result(id, "scroll");
         WindowInfo fg;
         bool deskOk = AddEnvironment(r, out fg);
@@ -831,9 +898,16 @@ class InputHelper
             switch (cmd)
             {
                 case "block":
+                {
                     _blocking = a.Length > 0 && a[0] == "1";
-                    Emit(Result(id, "block").Bool("ok", true).Bool("blocking", _blocking).ToString());
+                    if (_blocking) _reclaimed = false;
+                    // без хуков ввод пользователя не блокируется: приложение должно об этом знать
+                    bool hooked = _kbHook != IntPtr.Zero && _msHook != IntPtr.Zero;
+                    Emit(Result(id, "block").Bool("ok", !_blocking || hooked).Bool("blocking", _blocking)
+                        .Bool("hookKeyboard", _kbHook != IntPtr.Zero).Bool("hookMouse", _msHook != IntPtr.Zero)
+                        .Str("reason", !_blocking || hooked ? "" : "hooks").ToString());
                     break;
+                }
                 case "move":
                     HandleMove(id, ParseInt(a[0]), ParseInt(a[1]));
                     break;

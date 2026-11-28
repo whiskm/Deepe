@@ -11,6 +11,7 @@ import { recordSpend } from './ledger'
 import { enterPilot, exitPilot, isPilotActive, reclaimedSince, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
 import { MOODS } from '../shared/animations'
+import { memoryEnabled, memoryPrompt } from './memory'
 
 export interface StoredMessage {
   role: 'user' | 'assistant' | 'tool'
@@ -89,7 +90,7 @@ export function resolveConfirmation(id: string, approved: boolean): void {
 function needsConfirmation(name: string): boolean {
   const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
   if (policy === 'never') return false
-  if (policy === 'always') return name !== 'app_control' && name !== 'get_time' && name !== 'show_animation'
+  if (policy === 'always') return !['app_control', 'get_time', 'show_animation', 'memory'].includes(name)
   return toolIsDangerous(name)
 }
 
@@ -404,10 +405,7 @@ function systemPrompt(): string {
       ].join('\n')
     )
   }
-  const notes = String(get<string>('memory.notes') ?? '').trim()
-  if (Boolean(get<boolean>('memory.enabled')) && notes) {
-    parts.push(`Что я знаю о пользователе:\n${notes.slice(0, 3000)}`)
-  }
+  if (memoryEnabled()) parts.push(memoryPrompt(get<boolean>('memory.auto') !== false))
   return parts.join('\n')
 }
 
@@ -738,6 +736,12 @@ async function runLoop(
 
       if (isUiTool && !isPilotActive()) {
         const entered = await enterPilot('agent')
+        if (entered && reclaimedSince(turn.startedAt)) {
+          // TAB успели нажать, пока режим включался: действие уже не выполняем
+          appendMessage(sessionId, toolMessage(call, 'Пользователь вернул себе управление компьютером. Не управляй ПК дальше в этой задаче, спроси пользователя.'))
+          emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: call.function.arguments, output: 'управление вернули пользователю' })
+          continue
+        }
         if (!entered) {
           appendMessage(sessionId, toolMessage(call, 'Не удалось включить режим управления ПК (helper недоступен).'))
           emit('chat:tool', {

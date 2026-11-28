@@ -239,7 +239,7 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
       const area = el('textarea')
       area.dataset.key = field.key
       area.value = String(value)
-      area.rows = field.key === 'model.systemPrompt' || field.key === 'memory.notes' ? 4 : 3
+      area.rows = field.key === 'model.systemPrompt' || field.key === 'memory.notes' ? 6 : 3
       // сохраняем по ходу набора: закрытие окна не теряет текст
       area.addEventListener('input', () => commit(field.key, area.value, 600))
       area.addEventListener('change', () => commit(field.key, area.value, 0))
@@ -286,7 +286,8 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
 }
 
 function makeField(field: FieldDef): HTMLElement {
-  const row = el('div', 'field')
+  // длинный текст (характер, память, папки) — поле во всю ширину под подписью
+  const row = el('div', field.type === 'textarea' ? 'field wide' : 'field')
   row.dataset.field = field.key
   const value = values[field.key] ?? field.default
   row.append(el('div', 'field-label', field.label), makeControl(field, value))
