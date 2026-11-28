@@ -29,13 +29,6 @@ export interface SectionDef {
   fields: FieldDef[]
 }
 
-const CORNERS = [
-  { value: 'top-right', label: 'Правый верхний' },
-  { value: 'top-left', label: 'Левый верхний' },
-  { value: 'bottom-right', label: 'Правый нижний' },
-  { value: 'bottom-left', label: 'Левый нижний' }
-]
-
 export const SCHEMA: SectionDef[] = [
   {
     id: 'character',
@@ -52,21 +45,16 @@ export const SCHEMA: SectionDef[] = [
       { key: 'character.emotionIntensity', label: 'Интенсивность эмоций', type: 'range', min: 0, max: 100, step: 1, default: 80, unit: '%', help: '0 — без реакций, до 30 — без эффектов (искры, капли), выше — всё' },
       { key: 'character.followCursor', label: 'Следить взглядом за курсором', type: 'boolean', default: true },
       { key: 'character.reactToClicks', label: 'Радоваться клику', type: 'boolean', default: true, help: 'Диалог по клику открывается в любом случае' },
-      { key: 'character.shadow', label: 'Тень под персонажем', type: 'boolean', default: false },
-      { key: 'character.alwaysOnTop', label: 'Поверх всех окон', type: 'boolean', default: true }
+      { key: 'character.shadow', label: 'Тень под персонажем', type: 'boolean', default: false }
     ]
   },
   {
     id: 'presence',
     title: 'Присутствие и сон',
-    description: 'Где живёт точка, когда Deepe прячется и как просыпается.',
+    description: 'Через четыре минуты сна Deepe скроется. Разбудить её можно из меню значка в трее.',
     fields: [
-      { key: 'presence.corner', label: 'Угол точки', type: 'select', options: CORNERS, default: 'top-right' },
-      { key: 'presence.dotSize', label: 'Размер точки, px', type: 'range', min: 6, max: 14, step: 1, default: 8 },
-      { key: 'presence.dotOpacity', label: 'Яркость точки', type: 'range', min: 0.3, max: 1, step: 0.05, default: 1 },
       { key: 'presence.sleepTimeoutMin', label: 'Засыпать через, мин', type: 'range', min: 1, max: 60, step: 1, default: 7 },
-      { key: 'presence.startAsleep', label: 'Запускаться спящей', type: 'boolean', default: true },
-      { key: 'presence.autoHideFullscreen', label: 'Прятаться в полноэкранных приложениях', type: 'boolean', default: false, help: 'По умолчанию Deepe остаётся поверх всех окон' }
+      { key: 'presence.startAsleep', label: 'Запускаться спящей', type: 'boolean', default: false }
     ]
   },
   {
@@ -74,7 +62,7 @@ export const SCHEMA: SectionDef[] = [
     title: 'Горячие клавиши',
     description: 'Формат: Control+Alt+D, Alt+Shift+S, F9. Пустое поле — без хоткея.',
     fields: [
-      { key: 'hotkeys.toggle', label: 'Показать / спрятать', type: 'text', default: 'Control+Alt+D' },
+      { key: 'hotkeys.toggle', label: 'Разбудить / усыпить', type: 'text', default: 'Control+Alt+D' },
       { key: 'hotkeys.pilot', label: 'Вкл / выкл управление ПК', type: 'text', default: 'Control+Alt+P' },
       { key: 'hotkeys.screenshot', label: 'Снимок экрана для Deepe', type: 'text', default: 'Alt+Shift+S', help: 'Снимает экран и прикладывает к следующему сообщению в диалоге' },
       { key: 'hotkeys.panic', label: 'Аварийный возврат управления', type: 'text', default: 'Control+Alt+Q', help: 'Останавливает задачу и снимает блокировку ввода, работает и во время управления ПК' }

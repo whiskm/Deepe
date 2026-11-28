@@ -307,6 +307,7 @@
     surprised:   { pose: 'surprised', dur: 1500 },
     thinking:    { pose: 'thinking', loop: true },
     sad:         { pose: 'sad', dur: 2600 },
+    cry:         { pose: 'sad', dur: 2600 },
     error:       { pose: 'sad', dur: 2200 },
     permission:  { pose: 'permission', loop: true },
     sleep:       { pose: 'sleep', loop: true },
@@ -327,7 +328,7 @@
   };
 
   // в спокойном режиме (низкая интенсивность эмоций) не показываем эмоциональные эффекты
-  const CALM_SKIP = { sparkles: true, sweat: true };
+  const CALM_SKIP = { sparkles: true, sweat: true, tears: true };
 
   // базовые параметры «характера» движения для каждого состояния
   const STYLE = {
@@ -597,6 +598,14 @@
       } else if (name === 'exclamation') {
         const [x, y] = this._anchor('mark');
         push({ tex: 'fx:exclamation', x, y, w: 150, life: o.life || 1.3, kind: 'pop', seed: Math.random() * 10 });
+      } else if (name === 'tears') {
+        const eyes = this.rig.rigs.sad.eyes;
+        eyes.forEach(([x, y, width, height], i) => {
+          for (let drop = 0; drop < 3; drop++) {
+            push({ tex: 'fx:sweat', x, y: y + height / 2, w: width / 2,
+              life: 0.9, delay: drop * 0.55 + i * 0.18, kind: 'tear' });
+          }
+        });
       } else if (name === 'sweat') {
         const [x, y] = this._anchor('sweat');
         push({ tex: 'fx:sweat', x, y, w: 62, life: 1.7, kind: 'sweat' });
@@ -631,6 +640,7 @@
         case 'celebrate': this._hop(40, 0.5, 0.06); this._hop(30, 0.46, 0.72); this._hop(16, 0.36, 1.35); this.effect('sparkles', { count: 8 }); sp.ahoge.kick(200); break;
         case 'surprised': this._hop(34, 0.36, 0.0, true); this.effect('exclamation'); sp.finL.kick(120); sp.finR.kick(120); sp.ahoge.kick(-260); break;
         case 'tab-pressed': this.effect('exclamation', { life: 1.1 }); setTimeout(() => this.state === 'tab-pressed' && this.effect('sweat'), 450); sp.ahoge.kick(-200); break;
+        case 'cry': this.effect('tears'); sp.ahoge.kick(-60); break;
         case 'sad': case 'error': this.effect('sweat'); sp.ahoge.kick(-60); break;
         case 'thinking': this.effect('thought'); break;
         case 'greet': case 'wave': sp.ahoge.kick(90); break;
@@ -740,7 +750,7 @@
         case 'pilot': { const nx = noise1(s * 1.3, 5), ny = noise1(s * 1.1, 9); ex.mouse = nx * 9; ex['mouse.y'] = ny * 5; headRot += nx * 0.8; break; }
         case 'listening': headRot += -1.2 + Math.sin(s * 1.2) * 1.0; if ((s % 3.6) < dt && s > 1) { sp.finL.kick(110); } break;
         case 'tab-pressed': { const k = 1 - sstep(0.15, 0.75, s); headX += Math.sin(s * 2 * Math.PI * 17) * 3.5 * k; P.extras.shiver = Math.sin(s * 2 * Math.PI * 17) * 2.5 * k; break; }
-        case 'sad': case 'error': case 'low-limit': headRot += -0.9 + Math.sin(s * 0.9) * 0.4; headY += 4; if (st === 'low-limit' && Math.floor(s / 4.5) !== this._events.sw) { this._events.sw = Math.floor(s / 4.5); if (s > 1) this.effect('sweat'); } break;
+        case 'cry': case 'sad': case 'error': case 'low-limit': headRot += -0.9 + Math.sin(s * 0.9) * 0.4; headY += 4; if (st === 'low-limit' && Math.floor(s / 4.5) !== this._events.sw) { this._events.sw = Math.floor(s / 4.5); if (s > 1) this.effect('sweat'); } break;
         case 'relieved': {
           // глубокий вдох — и шумный выдох
           const inh = sstep(0, 0.9, s) * (1 - sstep(1.0, 1.7, s));
@@ -894,6 +904,11 @@
         switch (f.kind) {
           case 'z': { const k = age / f.life; x += k * 120 + Math.sin(age * 2.4 + f.seed) * 14; y -= k * 190; s = 0.55 + 0.6 * easeOut(Math.min(1, k * 1.6)); a = sstep(0, 0.15, k) * (1 - sstep(0.6, 1, k)); r = Math.sin(age * 1.8 + f.seed) * 10 - 8; break; }
           case 'pop': { const k = age; s = k < 0.18 ? easeOut(k / 0.18) * 1.18 : 1 + 0.18 * Math.exp(-(k - 0.18) * 9) * Math.cos((k - 0.18) * 22); r = Math.sin(k * 16) * 9 * Math.exp(-k * 3.2); a = 1 - sstep(f.life - 0.3, f.life, age); y -= easeOut(Math.min(1, k / 0.2)) * 10; break; }
+          case 'tear': {
+            y += 90 * u * u;
+            a = sstep(0, 0.15, u) * (1 - sstep(0.7, 1, u));
+            break;
+          }
           case 'sweat': { const k = age / f.life; s = sstep(0, 0.15, k) * 0.2 + 0.85; y += easeInOut(sstep(0.25, 1, k)) * 40; a = sstep(0, 0.12, k) * (1 - sstep(0.75, 1, k)); r = -12; break; }
           case 'bubble': { s = age < 0.22 ? easeOut(age / 0.22) * 1.08 : 1 + 0.08 * Math.exp(-(age - 0.22) * 8) * Math.cos((age - 0.22) * 20); y += Math.sin(t * 1.6 + (f.cloud ? 0 : 1.3)) * 5; a = 1 - sstep(f.life - 0.3, f.life, age); break; }
           case 'dots': { const ph = (t * 2.2 - f.i * 0.33) % 1.6; s = 0.75 + 0.35 * Math.max(0, Math.sin(Math.min(ph, 1) * Math.PI)); y += Math.sin(t * 1.6) * 5 - Math.max(0, Math.sin(Math.min(ph, 1) * Math.PI)) * 8; a = sstep(0, 0.25, age) * (1 - sstep(f.life - 0.3, f.life, age)); break; }

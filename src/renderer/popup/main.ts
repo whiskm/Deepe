@@ -130,7 +130,8 @@ attachmentDrop.addEventListener('click', () => window.deepe.chatClearAttachment(
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') window.deepe.closePopup()
 })
-document.addEventListener('mousemove', () => window.deepe.activity())
+document.addEventListener('pointerdown', () => window.deepe.activity())
+document.addEventListener('input', () => window.deepe.activity())
 document.addEventListener('keydown', () => window.deepe.activity())
 
 window.deepe.onChatEvent((event) => {

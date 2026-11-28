@@ -79,6 +79,12 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
 во время блокировки ввода глобальные хоткеи Windows не срабатывают, поэтому аварийную комбинацию
 ловит сам helper. Без нового helper TAB продолжает работать, а аварийная комбинация — только вне pilot.
 
+Снимок монитора и JPEG-кодирование выполняет отдельная программа без хуков ввода. Чтобы пересобрать её из корня репозитория, выполни
+
+```powershell
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /r:System.Drawing.dll /out:build\helper\deepe-capture.exe .\build\helper\ScreenCapture.cs
+```
+
 ## Иконки
 
 ```powershell
@@ -169,15 +175,13 @@ gh release create v0.8.1 `
 | `DEEPE_TEST_MESSAGE=текст` | отправить сообщение от имени пользователя |
 | `DEEPE_TEST_DELAY=мс` | задержка перед отправкой |
 | `DEEPE_EVAL=js` | выполнить JS в окне перед скриншотом |
-| `DEEPE_EVAL_TARGET=chibi\|popup\|menu` | в каком окне выполнять `DEEPE_EVAL` (по умолчанию панель) |
+| `DEEPE_EVAL_TARGET=chibi\|popup` | в каком окне выполнять `DEEPE_EVAL` (по умолчанию панель) |
 | `DEEPE_POPUP=1` | открыть компактный диалог |
-| `DEEPE_MENU=1` | открыть меню точки |
 | `DEEPE_MODE=sleep\|success\|error\|working\|pilot` | послать режим персонажу |
 | `DEEPE_SLEEP_AFTER=мс` | усыпить через N мс |
 | `DEEPE_PILOT=1` | включить управление ПК |
-| `DEEPE_FAKE_FULLSCREEN=1` | сымитировать полноэкранное приложение |
 | `DEEPE_CAPTURE=путь` | сохранить скриншот окна |
-| `DEEPE_CAPTURE_TARGET=chibi\|panel\|popup\|menu\|point\|shield` | какое окно снимать |
+| `DEEPE_CAPTURE_TARGET=chibi\|panel\|popup\|shield` | какое окно снимать |
 | `DEEPE_CAPTURE_DELAY=мс` | задержка перед снимком |
 | `DEEPE_CAPTURE_EXIT=1` | закрыть приложение после снимка |
 | `DEEPE_AUTO_APPROVE=1` | автоматически подтверждать запросы инструментов |

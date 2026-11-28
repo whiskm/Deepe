@@ -4,7 +4,6 @@ import { get } from './settings'
 
 export const BASE_W = 240
 export const BASE_H = 262
-export const DOT_WINDOW = 30
 
 export function preloadPath(): string {
   return join(__dirname, '../preload/index.js')
@@ -80,33 +79,4 @@ export function besideChibi(
 export function defaultChibiPos(width: number, height: number): { x: number; y: number } {
   const d = screen.getPrimaryDisplay().workArea
   return { x: d.x + d.width - width - 24, y: d.y + d.height - height - 8 }
-}
-
-export function pointPos(): { x: number; y: number } {
-  const corner = String(get('presence.corner') || 'top-right')
-  const d = screen.getPrimaryDisplay().workArea
-  const margin = 4
-  const size = DOT_WINDOW
-  switch (corner) {
-    case 'top-left':
-      return { x: d.x + margin, y: d.y + margin }
-    case 'bottom-left':
-      return { x: d.x + margin, y: d.y + d.height - size - margin }
-    case 'bottom-right':
-      return { x: d.x + d.width - size - margin, y: d.y + d.height - size - margin }
-    case 'top-right':
-    default:
-      return { x: d.x + d.width - size - margin, y: d.y + margin }
-  }
-}
-
-export function menuPos(menuWidth: number, menuHeight: number): { x: number; y: number } {
-  const p = pointPos()
-  const d = screen.getPrimaryDisplay().workArea
-  const corner = String(get('presence.corner') || 'top-right')
-  let x = corner.includes('right') ? p.x + DOT_WINDOW - menuWidth : p.x
-  let y = corner.includes('top') ? p.y + DOT_WINDOW + 6 : p.y - menuHeight - 6
-  x = Math.min(Math.max(x, d.x + 8), d.x + d.width - menuWidth - 8)
-  y = Math.min(Math.max(y, d.y + 8), d.y + d.height - menuHeight - 8)
-  return { x, y }
 }

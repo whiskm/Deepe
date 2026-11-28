@@ -30,10 +30,14 @@ interface DeepeMascotInstance {
 const root = document.getElementById('deepe') as HTMLDivElement
 const mascotEl = document.getElementById('mascot') as HTMLDivElement
 const fallbackEl = document.getElementById('fallback') as HTMLDivElement
+const assetBase = window.location.protocol === 'file:' ? 'deepe://mascot/' : '../mascot/'
+let fallbackPose: HTMLImageElement | null = null
+let fallbackTimer: number | undefined
 
 let values: Record<string, string | number | boolean> = {}
 let mascot: DeepeMascotInstance | null = null
 /** фоновое состояние (имя позы плеера): idle, sleep, thinking, read, … */
+let hidden = false
 let base = 'idle'
 let hovered = false
 let lowLimit = false
@@ -70,8 +74,22 @@ function initFallback(): void {
     svg.setAttribute('preserveAspectRatio', 'xMidYMid meet')
   }
   fallbackEl.hidden = false
-  mascotEl.hidden = true
-  console.warn('[chibi] WebGL2 недоступен — показываю статичный арт')
+  mascotEl.replaceChildren()
+  mascotEl.append(fallbackEl)
+  fallbackPose = document.createElement('img')
+  fallbackPose.alt = ''
+  fallbackPose.draggable = false
+  fallbackPose.onload = () => { if (svg) svg.style.display = 'none' }
+  fallbackPose.onerror = () => { if (svg) svg.style.display = '' }
+  fallbackEl.append(fallbackPose)
+  showBase()
+}
+
+function showFallbackPose(state: string): void {
+  if (!fallbackPose || fallbackEl.dataset.state === state) return
+  const pose = state === 'cry' ? 'sad' : state === 'laugh' ? 'happy' : state
+  fallbackEl.dataset.state = state
+  fallbackPose.src = assetBase + 'poses/' + pose + '.webp'
 }
 
 /* ------------------------------ состояния ------------------------------ */
@@ -104,6 +122,9 @@ const REACTION_MAP: Record<string, string> = {
   happy: 'happy',
   error: 'sad',
   sad: 'sad',
+  cry: 'cry',
+  laugh: 'laugh',
+  yawn: 'yawn',
   wake: 'waking',
   greet: 'greet',
   wave: 'wave',
@@ -130,8 +151,15 @@ function effectiveBase(): string {
 }
 
 function showBase(): void {
-  if (!mascot) return
   const target = effectiveBase()
+  if (!mascot) {
+    if (fallbackTimer === undefined || URGENT.has(target)) {
+      window.clearTimeout(fallbackTimer)
+      fallbackTimer = undefined
+      showFallbackPose(target)
+    }
+    return
+  }
   try {
     if (reactionPlaying() && !URGENT.has(target)) {
       // реакция (радость, грусть, приветствие) доиграет и вернётся сюда сама
@@ -153,7 +181,16 @@ function react(name: string): boolean {
   const intensity = num('character.emotionIntensity', 80)
   // без эмоций: только фоновые позы
   if (intensity <= 0 && name !== 'waking') return false
-  if (!mascot) return false
+  if (!mascot) {
+    if (!fallbackPose) return false
+    showFallbackPose(name)
+    window.clearTimeout(fallbackTimer)
+    fallbackTimer = window.setTimeout(() => {
+      fallbackTimer = undefined
+      showBase()
+    }, 2200)
+    return true
+  }
   try {
     mascot.persist = effectiveBase()
     mascot.play(name)
@@ -219,7 +256,7 @@ async function init(): Promise<void> {
   }
   try {
     mascot = new window.DeepeMascot(mascotEl, {
-      base: window.location.protocol === 'file:' ? 'deepe://mascot/' : '../mascot/',
+      base: assetBase,
       padding: [10, 16, 4, 16],
       lookAtPointer: false,
       autoIdle: true,
@@ -230,6 +267,7 @@ async function init(): Promise<void> {
     ;(window as unknown as { __deepeMascot?: DeepeMascotInstance }).__deepeMascot = mascot
     applyMascotOptions()
     showBase()
+    if (hidden) mascot.pause()
   } catch (err) {
     console.error('[chibi] mascot init failed', err)
     mascot = null
@@ -241,7 +279,14 @@ void init()
 
 /* ------------------------------ режимы ------------------------------ */
 
+window.deepe.onPresence((presence) => {
+  hidden = presence === 'hidden'
+  if (hidden) mascot?.pause()
+  else mascot?.resume()
+})
+
 void window.deepe.getStatus().then((status) => {
+  hidden = status.presence === 'hidden'
   if (status.presence !== 'awake') setBase('sleep')
   else if (status.pilot) setBase('pilot')
   else if (status.busy) setBase('thinking')
@@ -285,13 +330,13 @@ window.deepe.onHover((over) => {
   if (base === 'idle' && !down) showBase()
 })
 
-let down: { sx: number; sy: number; t: number; dragging: boolean; id: number } | null = null
+let down: { sx: number; sy: number; dragging: boolean; id: number } | null = null
 
 function finishPointer(e: PointerEvent | null): void {
   if (!down) return
-  const { sx, sy, t, dragging } = down
+  if (e && e.pointerId !== down.id) return
+  const { sx, sy, dragging } = down
   const dist = e ? Math.hypot(e.screenX - sx, e.screenY - sy) : 99
-  const quick = Date.now() - t < 600
   down = null
   root.classList.remove('dragging')
   window.deepe.dragEnd()
@@ -302,7 +347,7 @@ function finishPointer(e: PointerEvent | null): void {
   } catch {
     /* ignore */
   }
-  if (e && !dragging && dist < 10 && quick) {
+  if (e && !dragging && dist <= 6) {
     const now = Date.now()
     if (now - lastPoke > 400 && flag('character.reactToClicks', true)) {
       lastPoke = now
@@ -313,9 +358,9 @@ function finishPointer(e: PointerEvent | null): void {
 }
 
 mascotEl.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return
+  if (e.button !== 0 || !e.isPrimary || down) return
   e.preventDefault()
-  down = { sx: e.screenX, sy: e.screenY, t: Date.now(), dragging: false, id: e.pointerId }
+  down = { sx: e.screenX, sy: e.screenY, dragging: false, id: e.pointerId }
   try {
     // отпускание кнопки придёт сюда, даже если курсор соскочил с окна
     mascotEl.setPointerCapture(e.pointerId)
@@ -326,9 +371,9 @@ mascotEl.addEventListener('pointerdown', (e) => {
 })
 
 mascotEl.addEventListener('pointermove', (e) => {
-  if (!down) return
-  if (e.buttons === 0) {
-    finishPointer(e)
+  if (!down || e.pointerId !== down.id) return
+  if (!(e.buttons & 1)) {
+    finishPointer(null)
     return
   }
   const dist = Math.hypot(e.screenX - down.sx, e.screenY - down.sy)
@@ -341,6 +386,7 @@ mascotEl.addEventListener('pointermove', (e) => {
       /* ignore */
     }
   }
+  if (down.dragging) window.deepe.dragMove()
 })
 
 window.deepe.onDragDelta((dx) => {
@@ -360,7 +406,12 @@ mascotEl.addEventListener('lostpointercapture', () => {
   if (down) finishPointer(null)
 })
 
-document.addEventListener('mousemove', () => {
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) finishPointer(null)
+})
+
+document.addEventListener('pointermove', (event) => {
+  if (!event.movementX && !event.movementY) return
   if (Date.now() - lastInput > 2500) {
     lastInput = Date.now()
     window.deepe.activity()
