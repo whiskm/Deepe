@@ -366,6 +366,7 @@
      *   padding: поля вокруг коробки 600×656 для эффектов, в логических px [top,right,bottom,left]
      *   lookAtPointer: глаза следят за курсором (true)
      *   autoIdle: сама моргает, оглядывается, шевелит ушами (true)
+     *   initialState: фоновая поза первого кадра (по умолчанию idle)
      *   onState: (name) => {} — колбэк смены состояния
      */
     constructor(el, o = {}) {
@@ -380,7 +381,8 @@
       this.tex = new Map(); this.meshes = new Map(); this.loading = new Map();
       this.layers = []; this.fx = []; this.tw = [];
       this.time = 0; this.stateT = 0;
-      this.persist = 'idle'; this.state = 'idle'; this.stateDef = STATES.idle;
+      this.state = STATES[o.initialState]?.loop ? o.initialState : 'idle';
+      this.persist = this.state; this.stateDef = STATES[this.state];
       this.sp = {
         sx: new Spring(1, 260, 15), sy: new Spring(1, 260, 15), y: new Spring(0, 170, 16), rot: new Spring(0, 40, 4.2),
         look: new Spring(0, 60, 13), lookY: new Spring(0, 60, 13), ahoge: new Spring(0, 90, 5.5), finL: new Spring(0, 160, 9), finR: new Spring(0, 160, 9),
@@ -442,10 +444,12 @@
       const o = this.o;
       this.rig = typeof o.rig === 'string' ? await (await fetch(o.base + o.rig)).json() : o.rig;
       this.procTex = { sparkle: this._texFrom(sparkleTex()), dot: this._texFrom(dotTex()), arc: this._texFrom(arcTex()), shadow: this._texFrom(shadowTex()) };
-      const pre = ['idle', '@blink-eyes', 'look-left', 'look-right', 'ear-twitch', 'happy'];
-      await Promise.all(pre.map(p => this._ensure(p)));
+      const initialPose = this.stateDef.pose;
+      const pre = new Set([initialPose, 'idle', '@blink-eyes', 'look-left', 'look-right', 'ear-twitch', 'happy']);
+      await Promise.all(Array.from(pre, p => this._ensure(p)));
       await Promise.all(Object.keys(this.rig.effects).map(k => this._ensureFx(k)));
-      this.layers = [{ pose: 'idle', a: 1 }];
+      this.layers = [{ pose: initialPose, a: 1 }];
+      this._onEnter(this.state);
       if (!this.manual) this.resume();
       this._render();
       // фоном подгружаем остальное

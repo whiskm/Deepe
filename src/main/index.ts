@@ -206,7 +206,9 @@ function createChibi(): BrowserWindow {
     fullscreenable: false,
     skipTaskbar: true,
     hasShadow: false,
-    focusable: false,
+    // showInactive оставляет фокус у текущего приложения. При явном клике
+    // Windows должна уметь активировать окно и доставить первый pointerdown.
+    focusable: true,
     show: false,
     alwaysOnTop: true,
     webPreferences: webPrefs
@@ -352,7 +354,7 @@ function createPopup(): BrowserWindow {
     if (capturing || pendingConfirm) return
     if (Date.now() - popupOpenedAt < 800) return
     setTimeout(() => {
-      if (popup && !popup.isDestroyed() && !capturing && !popup.isFocused() && !pendingConfirm) popup.hide()
+      if (popup && !popup.isDestroyed() && !capturing && !dragOffset && !popup.isFocused() && !pendingConfirm) popup.hide()
     }, 240)
   })
   popup.on('close', (e) => {
