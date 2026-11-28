@@ -28,3 +28,4 @@ Thumbs.db
 coverage/
 .pnpm-store/
 build/run.out
+build/packed-data/
