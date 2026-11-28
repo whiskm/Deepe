@@ -26,7 +26,8 @@ export type ContentPart =
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: string | null | ContentPart[]
-  reasoning?: string
+  /** DeepSeek: в режиме размышления с инструментами рассуждение нужно возвращать в API, иначе 400 */
+  reasoning_content?: string
   tool_calls?: ToolCall[]
   tool_call_id?: string
   name?: string
@@ -45,7 +46,6 @@ export class LlmError extends Error {
 function endpoint(baseUrl: string): string {
   const base = baseUrl.trim().replace(/\/+$/, '')
   if (base.endsWith('/chat/completions')) return base
-  if (base.endsWith('/v1')) return `${base}/chat/completions`
   return `${base}/chat/completions`
 }
 

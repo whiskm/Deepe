@@ -1,9 +1,10 @@
-import { desktopCapturer, screen } from 'electron'
-import { exec } from 'node:child_process'
+import { app, desktopCapturer, screen } from 'electron'
+import { exec, execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
-import { isAbsolute, normalize, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
 import { input } from './input'
+import { lastForeground } from './watcher'
 
 export interface ToolDef {
   name: string
@@ -14,67 +15,138 @@ export interface ToolDef {
 }
 
 const MAX_RESULT = 20000
+const IS_WIN = process.platform === 'win32'
 
 const BLOCKED = [
   /\bdel\b/i,
   /\berase\b/i,
   /\brd\b/i,
   /\brmdir\b/i,
-  /\bformat\b/i,
+  /(^|[\s&|;(])format(\.com)?\s+[a-z]:/i,
+  /\bformat-volume\b/i,
+  /\bclear-disk\b/i,
+  /\bremove-partition\b/i,
   /\bshutdown\b/i,
   /\brestart-computer\b/i,
+  /\bstop-computer\b/i,
   /\btaskkill\b/i,
+  /\bstop-process\b/i,
   /\bdiskpart\b/i,
   /\bmkfs\b/i,
   /\bremove-item\b/i,
+  /(^|[\s;&|])(rm|ri|rmdir)\s+/i,
   /\brm\s+-rf\b/i,
-  /\breg\s+delete\b/i,
+  /\breg\s+(delete|add)\b/i,
   /\bnet\s+user\b/i,
-  /\bcipher\s+\/w\b/i
+  /\bcipher\s+\/w\b/i,
+  /\bbcdedit\b/i,
+  /\bvssadmin\b/i
 ]
 
 const READONLY = [
   /^dir\b/i,
   /^ls\b/i,
+  /^tree\b/i,
   /^type\b/i,
   /^cat\b/i,
+  /^more\b/i,
+  /^findstr\b/i,
   /^get-childitem\b/i,
   /^get-content\b/i,
+  /^get-item\b/i,
   /^get-location\b/i,
+  /^get-date\b/i,
+  /^get-process\b/i,
+  /^get-computerinfo\b/i,
+  /^test-path\b/i,
+  /^select-string\b/i,
   /^pwd\b/i,
   /^where\b/i,
   /^whereis\b/i,
   /^whoami\b/i,
   /^echo\b/i,
+  /^ver\b/i,
   /^ipconfig\b/i,
   /^systeminfo\b/i,
+  /^tasklist\b/i,
   /^hostname\b/i,
-  /^node\s+--version\b/i,
-  /^git\s+status\b/i,
-  /^git\s+log\b/i,
-  /^git\s+diff\b/i
+  /^(node|npm|python|py|git|dotnet|java)\s+(--version|-v|-V|version)\b/i,
+  /^git\s+(status|log|diff|show|branch|remote\s+-v)\b/i
 ]
 
-let lastScreenshot: Buffer | null = null
+/** Перенаправления, конвейеры и цепочки команд: в режиме «только чтение» запрещены. */
+const SHELL_OPERATORS = /[<>|&;`\r\n]|\$\(/
 
-export function takeScreenshot(): Buffer | null {
+function isPowerShellCommand(command: string): boolean {
+  return /^[a-z]+-[a-z]+\b/i.test(command.trim())
+}
+
+export interface Screenshot {
+  data: Buffer
+  mime: string
+  width: number
+  height: number
+}
+
+/** Как пересчитать координаты снимка в координаты экрана для ui_*. */
+interface ShotMapping {
+  scale: number
+  offsetX: number
+  offsetY: number
+  primary: boolean
+}
+
+let lastScreenshot: Screenshot | null = null
+let shotMapping: ShotMapping | null = null
+
+export function takeScreenshot(): Screenshot | null {
   const shot = lastScreenshot
   lastScreenshot = null
   return shot
 }
 
-function allowedDirs(): string[] {
-  const raw = String(get<string>('agent.allowedDirs') ?? '')
-  return raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => normalize(resolve(line)))
+function samePath(a: string, b: string): boolean {
+  return IS_WIN ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
-function isAllowed(target: string): boolean {
-  const normalized = normalize(resolve(target))
-  return allowedDirs().some((dir) => normalized === dir || normalized.startsWith(dir.endsWith(sep) ? dir : dir + sep))
+function startsWithPath(path: string, dir: string): boolean {
+  const p = IS_WIN ? path.toLowerCase() : path
+  const d = IS_WIN ? dir.toLowerCase() : dir
+  return p === d || p.startsWith(d.endsWith(sep) ? d : d + sep)
+}
+
+/** Реальный путь: раскрывает ссылки и junction, даже если сам файл ещё не создан. */
+async function realPath(target: string): Promise<string> {
+  const absolute = normalize(resolve(target))
+  let current = absolute
+  const rest: string[] = []
+  for (let i = 0; i < 64; i++) {
+    try {
+      const real = await fs.realpath(current)
+      return rest.length > 0 ? join(real, ...rest.reverse()) : real
+    } catch {
+      const parent = dirname(current)
+      if (samePath(parent, current)) break
+      rest.push(basename(current))
+      current = parent
+    }
+  }
+  return absolute
+}
+
+async function allowedDirs(): Promise<string[]> {
+  const raw = String(get<string>('agent.allowedDirs') ?? '')
+  const dirs = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^"|"$/g, ''))
+    .filter(Boolean)
+  return Promise.all(dirs.map((dir) => realPath(dir)))
+}
+
+async function isAllowed(target: string): Promise<boolean> {
+  const real = await realPath(target)
+  const dirs = await allowedDirs()
+  return dirs.some((dir) => startsWithPath(real, dir))
 }
 
 function truncate(text: string, limit = MAX_RESULT): string {
@@ -82,41 +154,219 @@ function truncate(text: string, limit = MAX_RESULT): string {
   return `${text.slice(0, limit)}\n\n… обрезано, всего ${text.length} символов`
 }
 
-function htmlToText(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
+function decodeEntities(text: string): string {
+  return text
     .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, code: string) => safeChar(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, code: string) => safeChar(parseInt(code, 16)))
+    .replace(/&amp;/g, '&')
 }
 
-function runShell(command: string, cwd: string, timeoutMs: number): Promise<string> {
+function safeChar(code: number): string {
+  try {
+    return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : ''
+  } catch {
+    return ''
+  }
+}
+
+function htmlToText(html: string): string {
+  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]?.trim()
+  const body = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article)\b[^>]*>/gi, '\n')
+    .replace(/<li\b[^>]*>/gi, '\n• ')
+    .replace(/<[^>]+>/g, ' ')
+  const text = decodeEntities(body)
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return title ? `${decodeEntities(title)}\n\n${text}` : text
+}
+
+/** Читает тело ответа не больше `limit` байт и декодирует с учётом charset (windows-1251 и т.п.). */
+async function readBody(res: Response, limit = 2 * 1024 * 1024): Promise<string> {
+  const chunks: Uint8Array[] = []
+  let size = 0
+  if (res.body) {
+    const reader = res.body.getReader()
+    while (size < limit) {
+      const { done, value } = await reader.read()
+      if (done || !value) break
+      chunks.push(value)
+      size += value.length
+    }
+    try {
+      await reader.cancel()
+    } catch {
+      /* ignore */
+    }
+  }
+  const bytes = Buffer.concat(chunks.map((c) => Buffer.from(c))).subarray(0, limit)
+  const header = res.headers.get('content-type') ?? ''
+  let charset = /charset=["']?([\w-]+)/i.exec(header)?.[1]
+  if (!charset) {
+    const head = bytes.subarray(0, 4096).toString('latin1')
+    charset = /<meta[^>]+charset=["']?([\w-]+)/i.exec(head)?.[1]
+  }
+  try {
+    return new TextDecoder(charset || 'utf-8').decode(bytes)
+  } catch {
+    return new TextDecoder('utf-8').decode(bytes)
+  }
+}
+
+function runProcess(
+  file: string | null,
+  args: string[],
+  command: string,
+  cwd: string,
+  timeoutMs: number
+): Promise<string> {
   return new Promise((resolvePromise) => {
-    exec(
-      command,
-      { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024 },
-      (error, stdout, stderr) => {
-        const parts: string[] = []
-        if (stdout && stdout.trim()) parts.push(stdout.trim())
-        if (stderr && stderr.trim()) parts.push(`stderr:\n${stderr.trim()}`)
-        if (error) parts.push(`код выхода: ${error.code ?? 'ошибка'}`)
-        resolvePromise(truncate(parts.join('\n\n') || '(пустой вывод)'))
-      }
-    )
+    const options = { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' as const }
+    const done = (error: (Error & { code?: number | string | null; killed?: boolean }) | null, stdout: string, stderr: string): void => {
+      const parts: string[] = []
+      if (stdout && stdout.trim()) parts.push(stdout.trim())
+      if (stderr && stderr.trim()) parts.push(`stderr:\n${stderr.trim()}`)
+      if (error) parts.push(error.killed ? `остановлено по таймауту (${Math.round(timeoutMs / 1000)} с)` : `код выхода: ${error.code ?? 'ошибка'}`)
+      resolvePromise(truncate(parts.join('\n\n') || '(пустой вывод)'))
+    }
+    if (file) execFile(file, args, options, done)
+    else exec(command, options, done)
   })
+}
+
+function runShell(command: string, cwd: string, timeoutMs: number, kind: 'cmd' | 'powershell'): Promise<string> {
+  if (!IS_WIN) return runProcess(null, [], command, cwd, timeoutMs)
+  if (kind === 'powershell') {
+    const script = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`
+    return runProcess(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+      '',
+      cwd,
+      timeoutMs
+    )
+  }
+  // chcp 65001: иначе cmd отдаёт вывод в CP866 и русские имена превращаются в «кракозябры»
+  return runProcess(null, [], `chcp 65001>nul & ${command}`, cwd, timeoutMs)
 }
 
 let appControlHandler: ((action: string) => Promise<string> | string) | null = null
 
 export function setAppControlHandler(handler: (action: string) => Promise<string> | string): void {
   appControlHandler = handler
+}
+
+/** Координаты снимка → координаты экрана (DIP основного монитора, в них работает helper). */
+function toScreen(x: number, y: number): { x: number; y: number; error?: string } {
+  if (!shotMapping) return { x, y }
+  if (!shotMapping.primary) {
+    return { x, y, error: 'Управление мышью работает только на основном мониторе. Сделай screen_capture с display: 1.' }
+  }
+  return {
+    x: shotMapping.offsetX + x / shotMapping.scale,
+    y: shotMapping.offsetY + y / shotMapping.scale
+  }
+}
+
+const HELPER_MISSING = 'Управление ПК недоступно: helper не запустился.'
+
+interface SearchResult {
+  title: string
+  url: string
+  snippet: string
+}
+
+function stripTags(html: string): string {
+  return decodeEntities(html.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
+}
+
+/** Разбор выдачи DuckDuckGo (html-версия): по одному блоку на результат. */
+export function parseDuckDuckGo(html: string): SearchResult[] {
+  const results: SearchResult[] = []
+  for (const block of html.split(/<div[^>]+class="[^"]*\bresult\b[^"]*"/).slice(1)) {
+    const tag = /<a\b[^>]*class="[^"]*\bresult__a\b[^"]*"[^>]*>/.exec(block)
+    if (!tag) continue
+    const href = /href="([^"]+)"/.exec(tag[0])?.[1]
+    if (!href) continue
+    const rest = block.slice(tag.index + tag[0].length)
+    const title = stripTags(rest.slice(0, Math.max(0, rest.indexOf('</a>'))))
+    const snippet = /class="[^"]*\bresult__snippet\b[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div|td)>/.exec(block)?.[1] ?? ''
+    let url = decodeEntities(href)
+    const redirect = /[?&]uddg=([^&]+)/.exec(url)
+    if (redirect) url = decodeURIComponent(redirect[1])
+    if (url.startsWith('//')) url = `https:${url}`
+    if (/duckduckgo\.com\/y\.js|ad_domain=/.test(url) || !/^https?:\/\//.test(url)) continue // реклама и служебные ссылки
+    results.push({ title, url, snippet: stripTags(snippet) })
+    if (results.length >= 8) break
+  }
+  return results
+}
+
+/** Разбор выдачи Bing: блоки li.b_algo. */
+export function parseBing(html: string): SearchResult[] {
+  const results: SearchResult[] = []
+  for (const block of html.split(/<li[^>]+class="b_algo[^"]*"/).slice(1)) {
+    const link = /<h2[^>]*>\s*<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/.exec(block)
+    if (!link) continue
+    const snippet = /<p\b[^>]*>([\s\S]*?)<\/p>/.exec(block)?.[1] ?? ''
+    const url = decodeEntities(link[1])
+    if (!/^https?:\/\//.test(url)) continue
+    results.push({ title: stripTags(link[2]), url, snippet: stripTags(snippet) })
+    if (results.length >= 8) break
+  }
+  return results
+}
+
+const SEARCH_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+  Accept: 'text/html',
+  'Accept-Language': 'ru,en;q=0.8'
+}
+
+async function searchDuckDuckGo(query: string): Promise<SearchResult[]> {
+  const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=ru-ru`, {
+    headers: SEARCH_HEADERS,
+    signal: AbortSignal.timeout(15000)
+  })
+  if (!res.ok) throw new Error(`DuckDuckGo: HTTP ${res.status}`)
+  return parseDuckDuckGo(await readBody(res))
+}
+
+async function searchBing(query: string): Promise<SearchResult[]> {
+  const res = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(query)}&setlang=ru`, {
+    headers: SEARCH_HEADERS,
+    signal: AbortSignal.timeout(15000)
+  })
+  if (!res.ok) throw new Error(`Bing: HTTP ${res.status}`)
+  return parseBing(await readBody(res))
+}
+
+async function saveScreenshot(jpeg: Buffer): Promise<void> {
+  const keep = Math.max(0, Math.floor(Number(get<number>('vision.keepScreenshots') ?? 0)))
+  if (keep <= 0) return
+  try {
+    const dir = join(app.getPath('userData'), 'screenshots')
+    await fs.mkdir(dir, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    await fs.writeFile(join(dir, `shot-${stamp}.jpg`), jpeg)
+    const files = (await fs.readdir(dir)).filter((f) => /^shot-.*\.jpg$/.test(f)).sort()
+    for (const old of files.slice(0, Math.max(0, files.length - keep))) {
+      await fs.unlink(join(dir, old)).catch(() => undefined)
+    }
+  } catch (err) {
+    console.error('[vision] cannot keep screenshot', err)
+  }
 }
 
 export const TOOLS: ToolDef[] = [
@@ -173,8 +423,9 @@ export const TOOLS: ToolDef[] = [
     run: async (args) => {
       const path = String(args.path ?? '')
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
-      if (!isAllowed(path)) return `Доступ к папке запрещён настройками: ${path}`
+      if (!(await isAllowed(path))) return `Доступ к папке запрещён настройками: ${path}`
       const entries = await fs.readdir(path, { withFileTypes: true })
+      entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
       const rows = await Promise.all(
         entries.slice(0, 300).map(async (entry) => {
           let size = ''
@@ -189,7 +440,8 @@ export const TOOLS: ToolDef[] = [
           return `${entry.isDirectory() ? '[папка]' : '[файл]'} ${entry.name}${size}`
         })
       )
-      return truncate(`${path}\n\n${rows.join('\n') || '(пусто)'}`)
+      const more = entries.length > 300 ? `\n… и ещё ${entries.length - 300}` : ''
+      return truncate(`${path}\n\n${rows.join('\n') || '(пусто)'}${more}`)
     }
   },
   {
@@ -206,12 +458,19 @@ export const TOOLS: ToolDef[] = [
     },
     run: async (args) => {
       const path = String(args.path ?? '')
-      const maxChars = Math.min(60000, Math.max(500, Number(args.maxChars ?? 12000)))
+      const maxChars = Math.min(60000, Math.max(500, Number(args.maxChars ?? 12000) || 12000))
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
-      if (!isAllowed(path)) return `Доступ к файлу запрещён настройками: ${path}`
+      if (!(await isAllowed(path))) return `Доступ к файлу запрещён настройками: ${path}`
       const stat = await fs.stat(path)
+      if (stat.isDirectory()) return 'Это папка, а не файл. Используй list_dir.'
       if (stat.size > 8 * 1024 * 1024) return `Файл слишком большой (${Math.round(stat.size / 1024 / 1024)} МБ).`
-      const text = await fs.readFile(path, 'utf8')
+      const buffer = await fs.readFile(path)
+      if (buffer.subarray(0, 8000).includes(0)) return `Это двоичный файл (${Math.round(stat.size / 1024)} КБ), текст прочитать нельзя.`
+      let text = buffer.toString('utf8').replace(/^﻿/, '')
+      if (text.includes('�')) {
+        // не UTF-8: на русской Windows почти всегда windows-1251
+        text = new TextDecoder('windows-1251').decode(buffer)
+      }
       if (text.length <= maxChars) return text
       const head = text.slice(0, Math.floor(maxChars * 0.7))
       const tail = text.slice(-Math.floor(maxChars * 0.3))
@@ -237,9 +496,9 @@ export const TOOLS: ToolDef[] = [
       const content = String(args.content ?? '')
       const append = Boolean(args.append)
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
-      if (!isAllowed(path)) return `Доступ к файлу запрещён настройками: ${path}`
+      if (!(await isAllowed(path))) return `Доступ к файлу запрещён настройками: ${path}`
       if (content.length > 2 * 1024 * 1024) return 'Слишком большой файл для записи.'
-      await fs.mkdir(resolve(path, '..'), { recursive: true })
+      await fs.mkdir(dirname(path), { recursive: true })
       if (append) await fs.appendFile(path, content, 'utf8')
       else await fs.writeFile(path, content, 'utf8')
       return `${append ? 'Дописано в' : 'Записано в'} ${path} (${content.length} символов).`
@@ -248,13 +507,14 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'shell_run',
     description:
-      'Выполнить команду в командной строке Windows. Возвращает stdout и stderr. Требует подтверждения.',
+      'Выполнить команду Windows. По умолчанию cmd.exe; командлеты вида Get-ChildItem запускаются в PowerShell. Возвращает stdout и stderr. Требует подтверждения.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'Команда для cmd.exe или PowerShell' },
-        cwd: { type: 'string', description: 'Рабочая папка (абсолютный путь)' }
+        command: { type: 'string', description: 'Команда' },
+        shell: { type: 'string', enum: ['cmd', 'powershell'], description: 'Где выполнить (по умолчанию определяется по команде)' },
+        cwd: { type: 'string', description: 'Рабочая папка (абсолютный путь внутри разрешённых)' }
       },
       required: ['command'],
       additionalProperties: false
@@ -265,14 +525,60 @@ export const TOOLS: ToolDef[] = [
       const mode = String(get<string>('agent.shellMode') ?? 'readonly')
       if (mode === 'off') return 'Командная строка запрещена в настройках Deepe.'
       if (BLOCKED.some((pattern) => pattern.test(command))) return 'Команда заблокирована политикой безопасности Deepe.'
-      if (mode === 'readonly' && !READONLY.some((pattern) => pattern.test(command))) {
-        return 'Включён режим «только чтение»: разрешены лишь безопасные команды (dir, type, git status и т.п.).'
+      if (mode === 'readonly') {
+        if (SHELL_OPERATORS.test(command)) {
+          return 'Включён режим «только чтение»: перенаправления (>), конвейеры (|) и цепочки команд (&, ;) запрещены.'
+        }
+        if (!READONLY.some((pattern) => pattern.test(command))) {
+          return 'Включён режим «только чтение»: разрешены лишь безопасные команды (dir, type, git status и т.п.).'
+        }
       }
       const cwdArg = String(args.cwd ?? '').trim()
-      const dirs = allowedDirs()
-      const cwd = cwdArg && isAllowed(cwdArg) ? cwdArg : dirs[0] || process.env.USERPROFILE || process.cwd()
+      const dirs = await allowedDirs()
+      let cwd = dirs[0] || process.env.USERPROFILE || process.cwd()
+      if (cwdArg) {
+        if (!isAbsolute(cwdArg) || !(await isAllowed(cwdArg))) return `Рабочая папка вне разрешённых: ${cwdArg}`
+        cwd = cwdArg
+      }
+      try {
+        const stat = await fs.stat(cwd)
+        if (!stat.isDirectory()) cwd = process.env.USERPROFILE || process.cwd()
+      } catch {
+        cwd = process.env.USERPROFILE || process.cwd()
+      }
+      const kind = args.shell === 'powershell' || args.shell === 'cmd' ? args.shell : isPowerShellCommand(command) ? 'powershell' : 'cmd'
       const timeoutMs = Math.min(600, Math.max(5, Number(get<number>('agent.commandTimeoutSec') ?? 60))) * 1000
-      return runShell(command, cwd, timeoutMs)
+      return runShell(command, cwd, timeoutMs, kind)
+    }
+  },
+  {
+    name: 'web_search',
+    description: 'Найти в интернете. Возвращает заголовки, ссылки и короткие описания результатов. Чтобы прочитать страницу, затем вызови web_fetch.',
+    parameters: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'Поисковый запрос' } },
+      required: ['query'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const query = String(args.query ?? '').trim()
+      if (!query) return 'Пустой запрос.'
+      let results: SearchResult[] = []
+      const errors: string[] = []
+      for (const engine of [searchDuckDuckGo, searchBing]) {
+        try {
+          results = await engine(query)
+          if (results.length > 0) break
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err))
+        }
+      }
+      if (results.length === 0) {
+        return errors.length > 0 ? `Поиск не удался: ${errors.join('; ')}` : 'Ничего не найдено.'
+      }
+      return results
+        .map((r, i) => `${i + 1}. ${r.title}\n${r.url}${r.snippet ? `\n${r.snippet}` : ''}`)
+        .join('\n\n')
     }
   },
   {
@@ -288,24 +594,31 @@ export const TOOLS: ToolDef[] = [
       const url = String(args.url ?? '')
       if (!/^https?:\/\//i.test(url)) return 'Ошибка: нужен http(s)-адрес.'
       const res = await fetch(url, {
-        headers: { 'User-Agent': 'Mozilla/5.0 Deepe/0.1', Accept: 'text/html,application/json;q=0.9,*/*;q=0.8' },
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Deepe',
+          Accept: 'text/html,application/json;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'ru,en;q=0.8'
+        },
         signal: AbortSignal.timeout(20000)
       })
-      const raw = (await res.text()).slice(0, 400000)
       const contentType = res.headers.get('content-type') ?? ''
-      const body = contentType.includes('json') ? raw : htmlToText(raw)
-      return truncate(`HTTP ${res.status} ${url}\n\n${body}`)
+      if (/^(image|video|audio)\/|application\/(pdf|zip|octet-stream)/i.test(contentType)) {
+        return `HTTP ${res.status} ${url}\n\nЭто не текстовая страница (${contentType}).`
+      }
+      const raw = await readBody(res)
+      const body = /json|text\/plain/i.test(contentType) ? raw : htmlToText(raw)
+      return truncate(`HTTP ${res.status} ${res.url || url}\n\n${body}`)
     }
   },
   {
     name: 'ui_move',
-    description: 'Переместить курсор мыши в точку экрана. Работает в режиме управления ПК.',
+    description: 'Переместить курсор мыши. Координаты — в пикселях последнего снимка screen_capture. Работает в режиме управления ПК.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
-        x: { type: 'number', description: 'Координата X в пикселях' },
-        y: { type: 'number', description: 'Координата Y в пикселях' }
+        x: { type: 'number', description: 'Координата X в пикселях снимка' },
+        y: { type: 'number', description: 'Координата Y в пикселях снимка' }
       },
       required: ['x', 'y'],
       additionalProperties: false
@@ -314,19 +627,21 @@ export const TOOLS: ToolDef[] = [
       const x = Number(args.x)
       const y = Number(args.y)
       if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
-      await input.move(x, y)
+      const p = toScreen(x, y)
+      if (p.error) return p.error
+      if (!(await input.move(p.x, p.y))) return HELPER_MISSING
       return `Курсор перемещён в (${Math.round(x)}, ${Math.round(y)}).`
     }
   },
   {
     name: 'ui_click',
-    description: 'Кликнуть мышью в точке экрана. Работает в режиме управления ПК.',
+    description: 'Кликнуть мышью. Координаты — в пикселях последнего снимка screen_capture. Работает в режиме управления ПК.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
-        x: { type: 'number', description: 'Координата X' },
-        y: { type: 'number', description: 'Координата Y' },
+        x: { type: 'number', description: 'Координата X в пикселях снимка' },
+        y: { type: 'number', description: 'Координата Y в пикселях снимка' },
         button: { type: 'string', enum: ['left', 'right'], description: 'Кнопка мыши' },
         double: { type: 'boolean', description: 'Двойной клик' }
       },
@@ -338,8 +653,10 @@ export const TOOLS: ToolDef[] = [
       const y = Number(args.y)
       const button = args.button === 'right' ? 'right' : 'left'
       if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
-      if (args.double) await input.doubleClick(x, y)
-      else await input.click(x, y, button)
+      const p = toScreen(x, y)
+      if (p.error) return p.error
+      const ok = args.double ? await input.doubleClick(p.x, p.y) : await input.click(p.x, p.y, button)
+      if (!ok) return HELPER_MISSING
       return `${args.double ? 'Двойной клик' : 'Клик'} (${Math.round(x)}, ${Math.round(y)}).`
     }
   },
@@ -359,13 +676,13 @@ export const TOOLS: ToolDef[] = [
       const text = String(args.text ?? '')
       if (!text) return 'Пустой текст.'
       if (text.length > 2000) return 'Слишком длинный текст для ввода (максимум 2000 символов).'
-      await input.type(text)
+      if (!(await input.type(text))) return HELPER_MISSING
       return `Введено ${text.length} символов.`
     }
   },
   {
     name: 'ui_key',
-    description: 'Нажать клавишу по виртуальному коду Windows (например, 13 — Enter, 27 — Esc, 112 — F1).',
+    description: 'Нажать клавишу по виртуальному коду Windows (например, 13 — Enter, 27 — Esc, 9 — Tab, 112 — F1).',
     dangerous: true,
     parameters: {
       type: 'object',
@@ -378,13 +695,13 @@ export const TOOLS: ToolDef[] = [
     run: async (args) => {
       const vk = Number(args.vk)
       if (!Number.isFinite(vk) || vk < 1 || vk > 255) return 'Нужен код клавиши от 1 до 255.'
-      await input.key(vk)
+      if (!(await input.key(vk))) return HELPER_MISSING
       return `Нажата клавиша VK ${Math.round(vk)}.`
     }
   },
   {
     name: 'ui_scroll',
-    description: 'Прокрутить колесо мыши в активном окне. Работает в режиме управления ПК.',
+    description: 'Прокрутить колесо мыши в активном окне (120 — один щелчок колеса). Работает в режиме управления ПК.',
     dangerous: true,
     parameters: {
       type: 'object',
@@ -397,40 +714,80 @@ export const TOOLS: ToolDef[] = [
     run: async (args) => {
       const delta = Number(args.delta ?? 0)
       if (!Number.isFinite(delta)) return 'Нужно число.'
-      await input.scroll(delta)
+      if (!(await input.scroll(delta))) return HELPER_MISSING
       return `Прокручено на ${Math.round(delta)}.`
     }
   },
   {
     name: 'screen_capture',
     description:
-      'Сделать снимок экрана, чтобы увидеть, что сейчас на мониторе. Используй, когда пользователь просит посмотреть на экран или объяснить ошибку.',
+      'Сделать снимок экрана, чтобы увидеть, что сейчас на мониторе. Используй, когда пользователь просит посмотреть на экран или объяснить ошибку, и перед управлением мышью.',
     parameters: {
       type: 'object',
       properties: {
-        display: { type: 'number', description: 'Номер монитора, начиная с 1 (по умолчанию 1)' }
+        display: { type: 'number', description: 'Номер монитора, начиная с 1 (по умолчанию 1 — основной)' },
+        target: { type: 'string', enum: ['screen', 'window'], description: 'screen — весь монитор, window — только активное окно' }
       },
       additionalProperties: false
     },
     run: async (args) => {
-      const index = Math.max(0, Number(args.display ?? 1) - 1)
-      const displays = screen.getAllDisplays()
-      const target = displays[index] ?? screen.getPrimaryDisplay()
-      const scale = Math.min(2, target.scaleFactor || 1)
-      const size = {
-        width: Math.round(target.size.width * scale),
-        height: Math.round(target.size.height * scale)
+      const primary = screen.getPrimaryDisplay()
+      const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
+      const index = Math.max(0, Math.floor(Number(args.display ?? 1)) - 1)
+      const target = displays[index] ?? primary
+      const defaultTarget = String(get<string>('vision.captureMode') ?? 'full-screen') === 'active-window' ? 'window' : 'screen'
+      const wantWindow = (args.target ?? defaultTarget) === 'window'
+
+      // снимок в логических пикселях (DIP): тогда координаты на картинке совпадают с координатами мыши
+      const scale = Math.min(1, 1920 / target.size.width)
+      const size = { width: Math.round(target.size.width * scale), height: Math.round(target.size.height * scale) }
+
+      if (wantWindow) {
+        const title = lastForeground()?.title ?? ''
+        if (title) {
+          const windows = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: size })
+          const win = windows.find((s) => s.name === title) ?? windows.find((s) => title && s.name.includes(title))
+          if (win && !win.thumbnail.isEmpty()) {
+            const jpeg = win.thumbnail.toJPEG(82)
+            const s = win.thumbnail.getSize()
+            lastScreenshot = { data: jpeg, mime: 'image/jpeg', width: s.width, height: s.height }
+            shotMapping = null
+            void saveScreenshot(jpeg)
+            return `Снимок активного окна «${title}» готов (${s.width}×${s.height}). Для кликов мышью сделай снимок всего экрана (target: screen).`
+          }
+        }
       }
+
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size })
       const source = sources.find((s) => String(s.display_id) === String(target.id)) ?? sources[0]
-      if (!source) return 'Не удалось получить изображение экрана.'
-      const png = source.thumbnail.toPNG()
-      lastScreenshot = png
+      if (!source || source.thumbnail.isEmpty()) return 'Не удалось получить изображение экрана.'
       const s = source.thumbnail.getSize()
-      return `Снимок экрана готов (${s.width}×${s.height}).`
+      const jpeg = source.thumbnail.toJPEG(82)
+      lastScreenshot = { data: jpeg, mime: 'image/jpeg', width: s.width, height: s.height }
+      shotMapping = {
+        scale: s.width / target.size.width,
+        offsetX: target.bounds.x,
+        offsetY: target.bounds.y,
+        primary: target.id === primary.id
+      }
+      void saveScreenshot(jpeg)
+      return `Снимок экрана готов (${s.width}×${s.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.`
     }
   }
 ]
+
+/** Снимок всего основного экрана прямо сейчас (хоткей «Снимок экрана для Deepe»). */
+export async function captureScreenNow(): Promise<Screenshot | null> {
+  const tool = TOOLS.find((t) => t.name === 'screen_capture')
+  if (!tool) return null
+  try {
+    await tool.run({ target: 'screen', display: 1 })
+  } catch (err) {
+    console.error('[vision] capture failed', err)
+    return null
+  }
+  return takeScreenshot()
+}
 
 export function toolsSchema(): unknown[] {
   return TOOLS.map((tool) => ({
@@ -448,7 +805,8 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
   if (!tool) return `Неизвестный инструмент: ${name}`
   let args: Record<string, unknown> = {}
   try {
-    args = rawArgs.trim() ? (JSON.parse(rawArgs) as Record<string, unknown>) : {}
+    const parsed = rawArgs.trim() ? (JSON.parse(rawArgs) as unknown) : {}
+    args = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
   } catch {
     return `Не удалось разобрать аргументы: ${rawArgs.slice(0, 300)}`
   }

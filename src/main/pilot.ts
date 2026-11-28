@@ -12,18 +12,35 @@ export interface PilotState {
 }
 
 let active = false
+let entering: Promise<boolean> | null = null
 let watchdog: NodeJS.Timeout | null = null
 let shield: BrowserWindow | null = null
+let helperListenerAttached = false
+/** Когда пользователь сам забрал управление (TAB, хоткей, кнопка). Агент не должен перехватывать его обратно. */
+let reclaimedAt = 0
+
+const USER_REASONS = new Set(['tab', 'panic', 'user', 'toggle'])
 
 type StateListener = (state: PilotState) => void
 const listeners: StateListener[] = []
+let panicHandler: (() => void) | null = null
 
 export function onPilotChange(cb: StateListener): void {
   listeners.push(cb)
 }
 
+/** Вызывается, когда helper поймал аварийную комбинацию во время блокировки ввода. */
+export function onPanic(cb: () => void): void {
+  panicHandler = cb
+}
+
 export function isPilotActive(): boolean {
   return active
+}
+
+/** true, если пользователь вернул себе управление после момента `since`. */
+export function reclaimedSince(since: number): boolean {
+  return reclaimedAt >= since
 }
 
 function notify(state: PilotState): void {
@@ -40,12 +57,8 @@ function logPilot(entry: Record<string, unknown>): void {
   }
 }
 
-function setShieldWindow(win: BrowserWindow | null): void {
-  shield = win
-}
-
 export function attachShield(win: BrowserWindow): void {
-  setShieldWindow(win)
+  shield = win
 }
 
 function autoReturnMs(): number {
@@ -58,40 +71,69 @@ export function touchWatchdog(): void {
   watchdog = setTimeout(() => exitPilot('timeout'), autoReturnMs())
 }
 
+function attachHelperListener(): void {
+  if (helperListenerAttached) return
+  helperListenerAttached = true
+  input.onEvent((event) => {
+    if (!active) return
+    if (event.event === 'tab') exitPilot('tab')
+    else if (event.event === 'panic') {
+      exitPilot('panic')
+      panicHandler?.()
+    }
+  })
+  input.onExit(() => {
+    // helper упал или закрыт: блокировки больше нет, значит и режим управления закончился
+    if (active) exitPilot('helper-exit')
+  })
+}
+
+function showShield(): void {
+  if (!shield || shield.isDestroyed()) return
+  // щит закрывает все мониторы: прямоугольник, охватывающий их целиком
+  const displays = screen.getAllDisplays()
+  const left = Math.min(...displays.map((d) => d.bounds.x))
+  const top = Math.min(...displays.map((d) => d.bounds.y))
+  const right = Math.max(...displays.map((d) => d.bounds.x + d.bounds.width))
+  const bottom = Math.max(...displays.map((d) => d.bounds.y + d.bounds.height))
+  shield.setBounds({ x: left, y: top, width: right - left, height: bottom - top })
+  shield.showInactive()
+  shield.setAlwaysOnTop(true, 'screen-saver')
+  shield.webContents.send('shield:state', { active: true })
+}
+
 export async function enterPilot(reason = 'agent'): Promise<boolean> {
   if (active) {
     touchWatchdog()
     return true
   }
-  const ok = await input.start()
-  if (!ok) {
-    logPilot({ event: 'enter-failed', reason })
-    return false
-  }
-  await input.block(true)
-  active = true
-  touchWatchdog()
-
-  if (shield && !shield.isDestroyed()) {
-    const display = screen.getPrimaryDisplay()
-    shield.setBounds(display.bounds)
-    shield.showInactive()
-    shield.webContents.send('shield:state', { active: true })
-  }
-
-  input.onEvent((event) => {
-    if (event.event === 'tab' && active) exitPilot('tab')
+  if (entering) return entering
+  entering = (async () => {
+    attachHelperListener()
+    const ok = await input.start()
+    if (!ok) {
+      logPilot({ event: 'enter-failed', reason })
+      return false
+    }
+    input.setPanic(String(get<string>('hotkeys.panic') ?? ''))
+    await input.block(true)
+    active = true
+    touchWatchdog()
+    showShield()
+    logPilot({ event: 'enter', reason })
+    pilotStart()
+    notify({ active: true, reason })
+    return true
+  })().finally(() => {
+    entering = null
   })
-
-  logPilot({ event: 'enter', reason })
-  pilotStart()
-  notify({ active: true, reason })
-  return true
+  return entering
 }
 
 export function exitPilot(reason = 'user'): void {
   if (!active) return
   active = false
+  if (USER_REASONS.has(reason)) reclaimedAt = Date.now()
   if (watchdog) {
     clearTimeout(watchdog)
     watchdog = null

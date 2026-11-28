@@ -1,14 +1,92 @@
-import type { ChatSessionMeta, PanelView, Presence, SettingsBundle, StoredChatMessage, UpdateState } from '../../shared/api'
+import type { HeatmapData, PanelView, Presence, SettingsBundle, UpdateState } from '../../shared/api'
 import type { FieldDef, SectionDef } from '../../shared/schema'
+import { ChatLog } from '../shared/chat-log'
+import { applyTheme, characterName } from '../shared/ui'
 
 const content = document.getElementById('content') as HTMLDivElement
 const statusLine = document.getElementById('statusLine') as HTMLDivElement
+const brandName = document.getElementById('brandName') as HTMLDivElement
+const brandLogo = document.getElementById('brandLogo') as HTMLDivElement
 const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab'))
 const wakeBtn = document.getElementById('wakeBtn') as HTMLButtonElement
 const closeBtn = document.getElementById('closeBtn') as HTMLButtonElement
 
+let sections: SectionDef[] = []
+let values: Record<string, string | number | boolean> = {}
+let currentView: PanelView = 'chat'
+let presence: Presence = 'asleep'
+let pilotActive = false
+let busy = false
+/** растёт при каждой перерисовке: старые асинхронные рендеры не пишут в новый экран */
+let renderToken = 0
+
 let updateRenderer: ((state: UpdateState) => void) | null = null
 window.deepe.onUpdate((state) => updateRenderer?.(state))
+
+const timers = new Map<string, number>()
+
+/* ----------------------------- общее ----------------------------- */
+
+function statusText(p: Presence): string {
+  if (pilotActive) return 'Управляет ПК · TAB — вернуть'
+  if (busy) return 'Работает…'
+  if (p === 'awake') return 'На экране'
+  if (p === 'hidden') return 'Скрыта'
+  return 'Сплю в углу'
+}
+
+function refreshStatus(): void {
+  statusLine.textContent = statusText(presence)
+}
+
+function setPresence(p: Presence): void {
+  presence = p
+  refreshStatus()
+  wakeBtn.title = p === 'awake' ? 'Усыпить' : 'Разбудить'
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag)
+  if (cls) node.className = cls
+  if (text !== undefined) node.textContent = text
+  return node
+}
+
+function formatValue(field: FieldDef, value: string | number | boolean): string {
+  if (typeof value !== 'number') return String(value)
+  const step = field.step ?? 1
+  const decimals = step < 0.01 ? 3 : step < 1 ? 2 : 0
+  return `${value.toFixed(decimals)}${field.unit ? ` ${field.unit}` : ''}`
+}
+
+function commit(key: string, value: string | number | boolean, delay = 110): void {
+  const prev = timers.get(key)
+  if (prev) window.clearTimeout(prev)
+  timers.set(
+    key,
+    window.setTimeout(() => {
+      timers.delete(key)
+      void window.deepe.setSetting(key, value).then((bundle) => {
+        values = bundle.values
+        if (key.startsWith('hotkeys.')) void showHotkeyErrors()
+      })
+    }, delay)
+  )
+}
+
+/** Перед закрытием окна сохраняем всё, что ещё ждёт в таймерах. */
+function flushCommits(): void {
+  for (const [key, timer] of timers) {
+    window.clearTimeout(timer)
+    timers.delete(key)
+    const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`[data-key="${key}"]`)
+    if (!input) continue
+    const value = input instanceof HTMLInputElement && input.type === 'checkbox' ? input.checked : input.value
+    void window.deepe.setSetting(key, value)
+  }
+}
+
+/* ----------------------------- обновления ----------------------------- */
 
 function updateStatusText(state: UpdateState): string {
   switch (state.status) {
@@ -32,61 +110,34 @@ function updateStatusText(state: UpdateState): string {
 }
 
 function buildUpdateBlock(): HTMLElement {
-  const card = document.createElement('div')
-  card.className = 'section update-card'
+  const card = el('div', 'section update-card')
+  const head = el('div', 'section-head')
+  const badge = el('div', 'badge update-version', 'v…')
+  head.append(el('div', 'section-title', 'Обновления'), badge)
 
-  const head = document.createElement('div')
-  head.className = 'section-head'
-  const title = document.createElement('div')
-  title.className = 'section-title'
-  title.textContent = 'Обновления'
-  const badge = document.createElement('div')
-  badge.className = 'badge update-version'
-  badge.textContent = 'v…'
-  head.append(title, badge)
-
-  const body = document.createElement('div')
-  body.className = 'update-body'
-
-  const status = document.createElement('div')
-  status.className = 'update-status'
-
+  const body = el('div', 'update-body')
+  const status = el('div', 'update-status')
   if (String(values['system.updateToken'] ?? '').length === 0) {
-    const hint = document.createElement('div')
-    hint.className = 'update-hint'
-    hint.textContent =
-      'Репозиторий приватный: добавь «GitHub-токен для обновлений» в разделе «Система» ниже.'
-    body.append(hint)
+    body.append(
+      el('div', 'update-hint', 'Репозиторий приватный: добавь «GitHub-токен для обновлений» в разделе «Система» ниже.')
+    )
   }
 
-  body.append(status)
-
-  const progress = document.createElement('div')
-  progress.className = 'bar update-progress'
-  const fill = document.createElement('div')
-  fill.className = 'bar-fill update-progress-fill'
+  const progress = el('div', 'bar update-progress')
+  const fill = el('div', 'bar-fill update-progress-fill')
   progress.append(fill)
   progress.style.display = 'none'
 
-  const actions = document.createElement('div')
-  actions.className = 'update-actions'
-  const checkBtn = document.createElement('button')
-  checkBtn.className = 'tool-btn'
-  checkBtn.textContent = 'Проверить'
-  const downloadBtn = document.createElement('button')
-  downloadBtn.className = 'tool-btn'
-  downloadBtn.textContent = 'Скачать'
-  const installBtn = document.createElement('button')
-  installBtn.className = 'tool-btn update-install'
-  installBtn.textContent = 'Перезапустить и обновить'
-
+  const actions = el('div', 'update-actions')
+  const checkBtn = el('button', 'tool-btn', 'Проверить')
+  const downloadBtn = el('button', 'tool-btn', 'Скачать')
+  const installBtn = el('button', 'tool-btn update-install', 'Перезапустить и обновить')
   checkBtn.addEventListener('click', () => {
     status.textContent = 'Проверяю обновления…'
     void window.deepe.updateCheck()
   })
   downloadBtn.addEventListener('click', () => void window.deepe.updateDownload())
   installBtn.addEventListener('click', () => window.deepe.updateInstall())
-
   actions.append(checkBtn, downloadBtn, installBtn)
   body.append(status, progress, actions)
   card.append(head, body)
@@ -101,89 +152,25 @@ function buildUpdateBlock(): HTMLElement {
     progress.style.display = showProgress ? '' : 'none'
     if (showProgress) fill.style.width = `${Math.max(2, state.percent ?? 0)}%`
   }
-
   updateRenderer = render
   void window.deepe.updateState().then(render)
   return card
-}
-let sections: SectionDef[] = []
-let values: Record<string, string | number | boolean> = {}
-let currentView: PanelView = 'chat'
-let presence: Presence = 'asleep'
-
-let sessions: ChatSessionMeta[] = []
-let activeSessionId: string | null = null
-let busy = false
-let streamingBubble: HTMLDivElement | null = null
-let streamingText = ''
-let messagesEl: HTMLDivElement | null = null
-let composerInput: HTMLTextAreaElement | null = null
-let sendBtn: HTMLButtonElement | null = null
-let stopBtn: HTMLButtonElement | null = null
-let historyOverlay: HTMLDivElement | null = null
-let renderToken = 0
-
-const timers = new Map<string, number>()
-
-/* ----------------------------- общее ----------------------------- */
-
-function statusText(p: Presence): string {
-  if (pilotActive) return 'Управляет ПК · TAB'
-  if (p === 'awake') return 'На экране'
-  if (p === 'hidden') return 'Скрыта'
-  return 'Сплю в углу'
-}
-
-let pilotActive = false
-
-function setPilot(active: boolean): void {
-  pilotActive = active
-  statusLine.textContent = statusText(presence)
-}
-
-function setPresence(p: Presence): void {
-  presence = p
-  statusLine.textContent = statusText(p)
-  wakeBtn.title = p === 'awake' ? 'Усыпить' : 'Разбудить'
-}
-
-function formatValue(field: FieldDef, value: string | number | boolean): string {
-  if (typeof value !== 'number') return String(value)
-  const step = field.step ?? 1
-  const decimals = step < 0.01 ? 3 : step < 1 ? 2 : 0
-  return `${value.toFixed(decimals)}${field.unit ? ` ${field.unit}` : ''}`
-}
-
-function commit(key: string, value: string | number | boolean): void {
-  const prev = timers.get(key)
-  if (prev) window.clearTimeout(prev)
-  timers.set(
-    key,
-    window.setTimeout(() => {
-      void window.deepe.setSetting(key, value).then((bundle) => {
-        values = bundle.values
-      })
-    }, 110)
-  )
 }
 
 /* ------------------------------ поля ------------------------------ */
 
 function makeControl(field: FieldDef, value: string | number | boolean): HTMLElement {
-  const wrap = document.createElement('div')
-  wrap.className = 'field-control'
-
+  const wrap = el('div', 'field-control')
   switch (field.type) {
     case 'range': {
-      const input = document.createElement('input')
+      const input = el('input')
       input.type = 'range'
+      input.dataset.key = field.key
       input.min = String(field.min ?? 0)
       input.max = String(field.max ?? 1)
       input.step = String(field.step ?? 0.01)
       input.value = String(value)
-      const out = document.createElement('span')
-      out.className = 'val'
-      out.textContent = formatValue(field, Number(value))
+      const out = el('span', 'val', formatValue(field, Number(value)))
       input.addEventListener('input', () => {
         const v = Number(input.value)
         out.textContent = formatValue(field, v)
@@ -193,30 +180,38 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
       break
     }
     case 'number': {
-      const input = document.createElement('input')
+      const input = el('input')
       input.type = 'number'
+      input.dataset.key = field.key
       input.min = String(field.min ?? 0)
       input.max = String(field.max ?? 1000)
       input.step = String(field.step ?? 1)
       input.value = String(value)
-      input.addEventListener('change', () => commit(field.key, Number(input.value)))
+      input.addEventListener('change', () => {
+        commit(field.key, Number(input.value))
+        // показываем значение после ограничения min/max
+        window.setTimeout(() => {
+          if (typeof values[field.key] === 'number') input.value = String(values[field.key])
+        }, 300)
+      })
       wrap.append(input)
       break
     }
     case 'boolean': {
-      const input = document.createElement('input')
+      const input = el('input')
       input.type = 'checkbox'
+      input.dataset.key = field.key
       input.checked = Boolean(value)
       input.addEventListener('change', () => commit(field.key, input.checked))
       wrap.append(input)
       break
     }
     case 'select': {
-      const select = document.createElement('select')
+      const select = el('select')
+      select.dataset.key = field.key
       for (const opt of field.options ?? []) {
-        const o = document.createElement('option')
+        const o = el('option', undefined, opt.label)
         o.value = opt.value
-        o.textContent = opt.label
         select.append(o)
       }
       select.value = String(value)
@@ -225,12 +220,11 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
       break
     }
     case 'color': {
-      const color = document.createElement('input')
+      const color = el('input')
       color.type = 'color'
+      color.dataset.key = field.key
       color.value = String(value)
-      const hex = document.createElement('span')
-      hex.className = 'val'
-      hex.textContent = String(value).toUpperCase()
+      const hex = el('span', 'val', String(value).toUpperCase())
       color.addEventListener('input', () => {
         hex.textContent = color.value.toUpperCase()
         commit(field.key, color.value)
@@ -239,27 +233,49 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
       break
     }
     case 'textarea': {
-      const area = document.createElement('textarea')
+      const area = el('textarea')
+      area.dataset.key = field.key
       area.value = String(value)
-      area.rows = 3
-      area.addEventListener('change', () => commit(field.key, area.value))
+      area.rows = field.key === 'model.systemPrompt' || field.key === 'memory.notes' ? 4 : 3
+      // сохраняем по ходу набора: закрытие окна не теряет текст
+      area.addEventListener('input', () => commit(field.key, area.value, 600))
+      area.addEventListener('change', () => commit(field.key, area.value, 0))
       wrap.append(area)
       break
     }
     case 'password': {
-      const input = document.createElement('input')
+      const input = el('input')
       input.type = 'password'
+      input.dataset.key = field.key
       input.value = String(value ?? '')
-      input.placeholder = 'sk-...'
-      input.addEventListener('change', () => commit(field.key, input.value))
+      input.placeholder = field.key === 'model.apiKey' ? 'sk-...' : 'github_pat_...'
+      input.autocomplete = 'off'
+      input.addEventListener('focus', () => {
+        // маску не отправляем обратно: поле очищается, новое значение вводится целиком
+        if (input.value === '••••••••') input.select()
+      })
+      input.addEventListener('change', () => commit(field.key, input.value.trim(), 0))
       wrap.append(input)
+      if (String(value ?? '').length > 0) {
+        const clear = el('button', 'tool-btn field-clear', 'Удалить')
+        clear.title = 'Удалить сохранённое значение'
+        clear.addEventListener('click', () => {
+          input.value = ''
+          commit(field.key, '', 0)
+          clear.remove()
+        })
+        wrap.append(clear)
+      }
       break
     }
     default: {
-      const input = document.createElement('input')
+      const input = el('input')
       input.type = 'text'
+      input.dataset.key = field.key
       input.value = String(value ?? '')
-      input.addEventListener('change', () => commit(field.key, input.value))
+      // хоткей применяем, когда ввод закончен: «Control+Alt+» на полпути — не ошибка
+      if (!field.key.startsWith('hotkeys.')) input.addEventListener('input', () => commit(field.key, input.value, 700))
+      input.addEventListener('change', () => commit(field.key, input.value.trim(), 0))
       wrap.append(input)
     }
   }
@@ -267,20 +283,20 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
 }
 
 function makeField(field: FieldDef): HTMLElement {
-  const row = document.createElement('div')
-  row.className = 'field'
-  const label = document.createElement('div')
-  label.className = 'field-label'
-  label.textContent = field.label
+  const row = el('div', 'field')
+  row.dataset.field = field.key
   const value = values[field.key] ?? field.default
-  row.append(label, makeControl(field, value))
-  if (field.help) {
-    const help = document.createElement('div')
-    help.className = 'help'
-    help.textContent = field.help
-    row.append(help)
-  }
+  row.append(el('div', 'field-label', field.label), makeControl(field, value))
+  if (field.help) row.append(el('div', 'help', field.help))
   return row
+}
+
+async function showHotkeyErrors(): Promise<void> {
+  const box = document.getElementById('hotkeyErrors')
+  if (!box) return
+  const errors = await window.deepe.hotkeyErrors()
+  box.textContent = errors.join('\n')
+  box.hidden = errors.length === 0
 }
 
 /* ---------------------------- настройки ---------------------------- */
@@ -288,36 +304,28 @@ function makeField(field: FieldDef): HTMLElement {
 function renderSettings(): void {
   content.innerHTML = ''
 
-  const search = document.createElement('input')
-  search.className = 'search'
+  const search = el('input', 'search')
   search.placeholder = 'Поиск по настройкам…'
   content.append(search)
 
-  const presetRow = document.createElement('div')
-  presetRow.className = 'preset-row'
-  const presetLabel = document.createElement('span')
-  presetLabel.className = 'preset-label'
-  presetLabel.textContent = 'Пресеты:'
-  presetRow.append(presetLabel)
-  const presets: Array<[string, string]> = [
-    ['safe', 'Безопасно'],
-    ['balanced', 'Баланс'],
-    ['max', 'Максимум']
+  const presetRow = el('div', 'preset-row')
+  presetRow.append(el('span', 'preset-label', 'Пресеты:'))
+  const presets: Array<[string, string, string]> = [
+    ['safe', 'Безопасно', 'Подтверждать всё, командная строка выключена, лимит $0.10 в день'],
+    ['balanced', 'Баланс', 'Подтверждать опасное, только чтение в командной строке, лимит $1 в неделю'],
+    ['max', 'Максимум', 'Полный доступ к командной строке, подтверждать опасное, лимиты выключены']
   ]
-  for (const [id, label] of presets) {
-    const button = document.createElement('button')
-    button.className = 'tool-btn'
-    button.textContent = label
+  for (const [id, label, hint] of presets) {
+    const button = el('button', 'tool-btn', label)
+    button.title = hint
     button.addEventListener('click', () => {
       void window.deepe.applyPreset(id).then((bundle) => {
         values = bundle.values
         sections = bundle.sections
         renderSettings()
-        const notice = document.createElement('div')
-        notice.className = 'preset-notice'
-        notice.textContent = `Применён пресет «${label}»`
+        const notice = el('div', 'preset-notice', `Применён пресет «${label}»: ${hint.toLowerCase()}`)
         content.prepend(notice)
-        window.setTimeout(() => notice.remove(), 2600)
+        window.setTimeout(() => notice.remove(), 3200)
       })
     })
     presetRow.append(button)
@@ -326,8 +334,7 @@ function renderSettings(): void {
   const updateCard = buildUpdateBlock()
   content.append(updateCard)
 
-  const list = document.createElement('div')
-
+  const list = el('div')
   const rebuild = (query: string): void => {
     list.innerHTML = ''
     const q = query.trim().toLowerCase()
@@ -335,63 +342,60 @@ function renderSettings(): void {
     let shown = 0
     for (const section of sections) {
       const sectionMatches =
-        !q ||
-        section.title.toLowerCase().includes(q) ||
-        (section.description ?? '').toLowerCase().includes(q)
+        !q || section.title.toLowerCase().includes(q) || (section.description ?? '').toLowerCase().includes(q)
       const fields = sectionMatches
         ? section.fields
-        : section.fields.filter((f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q))
-      if (fields.length === 0 && !sectionMatches) continue
+        : section.fields.filter(
+            (f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q) || (f.help ?? '').toLowerCase().includes(q)
+          )
+      if (fields.length === 0) continue
       shown += fields.length
 
-      const card = document.createElement('div')
-      card.className = 'section'
-
-      const head = document.createElement('div')
-      head.className = 'section-head'
-      const title = document.createElement('div')
-      title.className = 'section-title'
-      title.textContent = section.title
-      head.append(title)
-      if (section.badge) {
-        const badge = document.createElement('div')
-        badge.className = 'badge'
-        badge.textContent = section.badge
-        head.append(badge)
-      }
+      const card = el('div', 'section')
+      const head = el('div', 'section-head')
+      head.append(el('div', 'section-title', section.title))
+      if (section.badge) head.append(el('div', 'badge', section.badge))
       card.append(head)
-
-      if (section.description) {
-        const desc = document.createElement('div')
-        desc.className = 'section-desc'
-        desc.textContent = section.description
-        card.append(desc)
+      if (section.description) card.append(el('div', 'section-desc', section.description))
+      if (section.id === 'hotkeys') {
+        const errors = el('div', 'hotkey-errors')
+        errors.id = 'hotkeyErrors'
+        errors.hidden = true
+        card.append(errors)
       }
-
       for (const field of fields) card.append(makeField(field))
       list.append(card)
     }
 
-    if (shown === 0) {
-      const empty = document.createElement('div')
-      empty.className = 'empty-note'
-      empty.textContent = 'Ничего не найдено.'
-      list.append(empty)
-    }
+    if (shown === 0) list.append(el('div', 'empty-note', 'Ничего не найдено.'))
 
-    const resetRow = document.createElement('div')
-    resetRow.className = 'reset-row'
-    const exportBtn = document.createElement('button')
-    exportBtn.className = 'tool-btn'
-    exportBtn.textContent = 'Экспорт настроек'
+    const resetRow = el('div', 'reset-row')
+    const exportBtn = el('button', 'tool-btn', 'Экспорт')
+    exportBtn.title = 'Сохранить настройки в файл (без ключа API и токена)'
     exportBtn.addEventListener('click', () => {
       void window.deepe.settingsExport().then((res) => {
         if (res.ok && res.path) window.deepe.showItem(res.path)
+        else ioStatus.textContent = res.error ?? 'Не удалось экспортировать'
       })
     })
-    const reset = document.createElement('button')
-    reset.className = 'btn-secondary'
-    reset.textContent = 'Сбросить все настройки'
+    const importBtn = el('button', 'tool-btn', 'Импорт')
+    importBtn.title = 'Загрузить настройки из файла экспорта'
+    importBtn.addEventListener('click', () => {
+      void window.deepe.settingsImport().then((res) => {
+        if (res.canceled) return
+        if (!res.ok || !res.bundle) {
+          ioStatus.textContent = res.error ?? 'Не удалось импортировать'
+          return
+        }
+        values = res.bundle.values
+        sections = res.bundle.sections
+        renderSettings()
+        const notice = el('div', 'preset-notice', `Импортировано настроек: ${res.count ?? 0}`)
+        content.prepend(notice)
+        window.setTimeout(() => notice.remove(), 3200)
+      })
+    })
+    const reset = el('button', 'btn-secondary', 'Сбросить все настройки')
     let armed = false
     const disarm = (): void => {
       armed = false
@@ -411,598 +415,232 @@ function renderSettings(): void {
         renderSettings()
       })
     })
-    resetRow.append(exportBtn, reset)
-    list.append(resetRow)
+    const ioStatus = el('div', 'pw-msg')
+    resetRow.append(exportBtn, importBtn, reset)
+    list.append(resetRow, ioStatus)
+    void showHotkeyErrors()
   }
 
   search.addEventListener('input', () => rebuild(search.value))
   rebuild('')
   content.append(list)
+  void showHotkeyErrors()
 }
 
 /* ------------------------------- чат ------------------------------- */
 
-function mdToHtml(text: string): string {
-  const escape = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  const blocks: string[] = []
-  const withPlaceholders = text.replace(/```[a-zA-Z]*\n?([\s\S]*?)```/g, (_m, code: string) => {
-    blocks.push(`<pre><code>${escape(code.replace(/\n$/, ''))}</code></pre>`)
-    return `\u0000${blocks.length - 1}\u0000`
-  })
+let log: ChatLog | null = null
+let composerInput: HTMLTextAreaElement | null = null
+let sendBtn: HTMLButtonElement | null = null
+let stopBtn: HTMLButtonElement | null = null
+let attachmentBar: HTMLDivElement | null = null
+let historyOverlay: HTMLDivElement | null = null
+let sessionTitle: HTMLSpanElement | null = null
+let attachmentInfo: { attached: boolean; text: string } = { attached: false, text: '' }
 
-  const inline = (line: string): string => {
-    let out = escape(line)
-    out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>')
-    out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    return out
-  }
-
-  const lines = withPlaceholders.split('\n')
-  const html: string[] = []
-  let listOpen = false
-  for (const rawLine of lines) {
-    const line = rawLine.trimEnd()
-    if (/^\s*[-•]\s+/.test(line)) {
-      if (!listOpen) {
-        html.push('<ul>')
-        listOpen = true
-      }
-      html.push(`<li>${inline(line.replace(/^\s*[-•]\s+/, ''))}</li>`)
-      continue
-    }
-    if (listOpen) {
-      html.push('</ul>')
-      listOpen = false
-    }
-    if (line.trim().length === 0) {
-      html.push('<br>')
-      continue
-    }
-    html.push(`${inline(line)}<br>`)
-  }
-  if (listOpen) html.push('</ul>')
-
-  return html.join('').replace(/\u0000(\d+)\u0000/g, (_m, i: string) => blocks[Number(i)] ?? '')
+function applyBusyUi(): void {
+  if (sendBtn) sendBtn.disabled = busy
+  if (stopBtn) stopBtn.hidden = !busy
+  if (composerInput) composerInput.disabled = busy
+  refreshStatus()
 }
 
-function scrollToBottom(): void {
-  if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight
+function chatEmptyState(): HTMLElement {
+  const empty = el('div', 'chat-empty')
+  const hasKey = String(values['model.apiKey'] ?? '').length > 0
+  const name = characterName(values)
+  empty.append(
+    el('div', 'hello', hasKey ? `Привет, я ${name}.` : 'Ключ ещё не вставлен.'),
+    el(
+      'div',
+      'hello-sub',
+      hasKey
+        ? 'Спроси что угодно — я читаю файлы, ищу в интернете, смотрю на экран и умею управлять ПК.'
+        : 'Чтобы я заговорила, вставь API-ключ DeepSeek: Настройки → Модель.'
+    )
+  )
+  const go = el('button', 'tool-btn', hasKey ? 'Начать диалог' : 'Открыть настройки')
+  go.addEventListener('click', () => (hasKey ? composerInput?.focus() : setView('settings')))
+  empty.append(go)
+  return empty
 }
 
-let thinkingEl: HTMLDivElement | null = null
-
-function showThinking(): void {
-  if (thinkingEl || !messagesEl) return
-  dropEmptyState()
-  const row = document.createElement('div')
-  row.className = 'msg msg-assistant'
-  const bubble = document.createElement('div')
-  bubble.className = 'bubble-thinking'
-  bubble.innerHTML = '<span></span><span></span><span></span>'
-  row.append(bubble)
-  messagesEl.append(row)
-  thinkingEl = row
-  scrollToBottom()
+function renderAttachment(): void {
+  if (!attachmentBar) return
+  attachmentBar.hidden = !attachmentInfo.attached
+  const text = attachmentBar.querySelector('.attachment-text')
+  if (text) text.textContent = attachmentInfo.text
 }
 
-function hideThinking(): void {
-  if (thinkingEl) {
-    thinkingEl.remove()
-    thinkingEl = null
-  }
-}
-
-let localEcho: { text: string; at: number } | null = null
-
-function pushUserBubble(text: string): void {
-  addUserMessage(text)
-  localEcho = { text, at: Date.now() }
-}
-
-function dropEmptyState(): void {
-  messagesEl?.querySelector('.chat-empty')?.remove()
-}
-
-function addUserMessage(text: string): void {
-  if (!messagesEl) return
-  dropEmptyState()
-  const row = document.createElement('div')
-  row.className = 'msg msg-user'
-  const bubble = document.createElement('div')
-  bubble.className = 'bubble-user'
-  bubble.textContent = text
-  row.append(bubble)
-  messagesEl.append(row)
-  scrollToBottom()
-}
-
-function ensureStreamingBubble(): HTMLDivElement {
-  if (streamingBubble) return streamingBubble
-  if (!messagesEl) throw new Error('no messages container')
-  dropEmptyState()
-  const row = document.createElement('div')
-  row.className = 'msg msg-assistant'
-  const bubble = document.createElement('div')
-  bubble.className = 'bubble-assistant streaming'
-  row.append(bubble)
-  messagesEl.append(row)
-  streamingBubble = bubble
-  streamingText = ''
-  scrollToBottom()
-  return bubble
-}
-
-function finalizeStreaming(content: string, hasTools: boolean): void {
-  if (!streamingBubble) {
-    if (content) {
-      const bubble = ensureStreamingBubble()
-      bubble.innerHTML = mdToHtml(content)
-      bubble.classList.remove('streaming')
-    }
-    streamingBubble = null
-    streamingText = ''
-    return
-  }
-  if (content.trim()) {
-    streamingBubble.innerHTML = mdToHtml(content)
-    streamingBubble.classList.remove('streaming')
-  } else if (hasTools) {
-    streamingBubble.parentElement?.remove()
-  } else {
-    streamingBubble.classList.remove('streaming')
-  }
-  streamingBubble = null
-  streamingText = ''
-  scrollToBottom()
-}
-
-function esc(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-function addConfirmationCard(id: string, name: string, args: string, pilot = false): void {
-  if (!messagesEl) return
-  dropEmptyState()
-
-  const card = document.createElement('div')
-  card.className = 'confirm-card'
-
-  const title = document.createElement('div')
-  title.className = 'confirm-title'
-  title.innerHTML = pilot
-    ? `Deepe просит разрешение на <b>управление компьютером</b> — <code>${esc(name)}</code>`
-    : `Deepe просит разрешение: <code>${esc(name)}</code>`
-
-  const body = document.createElement('pre')
-  body.className = 'confirm-body'
-  try {
-    body.textContent = JSON.stringify(JSON.parse(args), null, 2)
-  } catch {
-    body.textContent = args
-  }
-
-  const row = document.createElement('div')
-  row.className = 'confirm-actions'
-  const yes = document.createElement('button')
-  yes.className = 'confirm-yes'
-  yes.textContent = 'Разрешить'
-  const no = document.createElement('button')
-  no.className = 'confirm-no'
-  no.textContent = 'Отклонить'
-
-  const finish = (approved: boolean): void => {
-    window.deepe.chatConfirm(id, approved)
-    card.classList.add(approved ? 'approved' : 'declined')
-    card.classList.add('resolved')
-    row.remove()
-    body.remove()
-    title.className = 'confirm-resolved-title'
-    title.textContent = `${approved ? '✓' : '✕'} ${name} — ${approved ? 'разрешено' : 'отклонено'}`
-  }
-
-  yes.addEventListener('click', () => finish(true))
-  no.addEventListener('click', () => finish(false))
-  row.append(yes, no)
-  card.append(title, body, row)
-  messagesEl.append(card)
-  scrollToBottom()
-}
-
-function addToolChip(name: string, args: string, status: 'start' | 'done' | 'denied', output?: string): void {
-  if (!messagesEl) return
-  dropEmptyState()
-  const chip = document.createElement('div')
-  chip.className = `tool-chip ${status}`
-  const icon = status === 'start' ? '⚙' : status === 'denied' ? '✕' : '✓'
-  let parsed = args
-  try {
-    const obj = JSON.parse(args) as Record<string, unknown>
-    parsed = Object.values(obj)
-      .map((v) => String(v))
-      .join(' ')
-  } catch {
-    /* keep raw */
-  }
-  if (parsed.length > 56) parsed = `${parsed.slice(0, 54)}…`
-  chip.textContent = `${icon} ${name} ${parsed}`.trim()
-  if (status === 'done' && output) chip.title = output
-  messagesEl.append(chip)
-  scrollToBottom()
-}
-
-function addNotice(message: string): void {
-  if (!messagesEl) return
-  const row = document.createElement('div')
-  row.className = 'msg msg-system'
-  const bubble = document.createElement('div')
-  bubble.className = 'bubble-notice'
-  bubble.textContent = message
-  row.append(bubble)
-  messagesEl.append(row)
-  scrollToBottom()
-}
-
-function addError(message: string): void {
-  if (!messagesEl) return
-  const row = document.createElement('div')
-  row.className = 'msg msg-system'
-  const bubble = document.createElement('div')
-  bubble.className = 'bubble-error'
-  bubble.textContent = message
-  row.append(bubble)
-  messagesEl.append(row)
-  scrollToBottom()
-}
-
-function sessionChip(message: StoredChatMessage): void {
-  if (message.role === 'user') {
-    addUserMessage(message.content)
-    return
-  }
-  if (message.role === 'assistant') {
-    if (message.content.trim()) {
-      const row = document.createElement('div')
-      row.className = 'msg msg-assistant'
-      const bubble = document.createElement('div')
-      bubble.className = 'bubble-assistant'
-      bubble.innerHTML = mdToHtml(message.content)
-      row.append(bubble)
-      messagesEl?.append(row)
-    }
-    for (const call of message.tool_calls ?? []) {
-      addToolChip(call.function.name, call.function.arguments, 'start')
-    }
-  }
+async function loadSession(id?: string): Promise<void> {
+  if (!log) return
+  const token = renderToken
+  const view = id ? await window.deepe.chatLoad(id) : await window.deepe.chatCurrent()
+  if (token !== renderToken || !log) return
+  busy = Boolean(view.busy)
+  log.render(view.messages ?? [], busy, view.meta?.id ?? null)
+  if (sessionTitle) sessionTitle.textContent = view.meta?.title ?? ''
+  applyBusyUi()
 }
 
 function renderChat(): void {
   content.innerHTML = ''
-  const view = document.createElement('div')
-  view.className = 'chat-view'
+  const view = el('div', 'chat-view')
 
-  const toolbar = document.createElement('div')
-  toolbar.className = 'chat-toolbar'
-
-  const newBtn = document.createElement('button')
-  newBtn.className = 'tool-btn'
-  newBtn.textContent = '＋ Новый'
+  const toolbar = el('div', 'chat-toolbar')
+  const newBtn = el('button', 'tool-btn', '＋ Новый')
   newBtn.addEventListener('click', () => {
-    void window.deepe.chatNew().then((meta) => {
-      activeSessionId = meta.id
-      void refreshSessions().then(renderChat)
-    })
+    if (busy) return
+    void window.deepe.chatNew().then((meta) => loadSession(meta.id))
+  })
+  const historyBtn = el('button', 'tool-btn', 'История')
+  historyBtn.addEventListener('click', () => void toggleHistory(historyBtn))
+  sessionTitle = el('span', 'session-title')
+  toolbar.append(newBtn, historyBtn, sessionTitle)
+
+  const msgs = el('div', 'messages')
+  log = new ChatLog({
+    container: msgs,
+    compact: false,
+    emptyState: chatEmptyState,
+    onBusy: (value) => {
+      busy = value
+      applyBusyUi()
+      if (!value) window.setTimeout(() => composerInput?.focus(), 0)
+    },
+    onSessionChange: () => void loadSession()
   })
 
-  const historyBtn = document.createElement('button')
-  historyBtn.className = 'tool-btn'
-  historyBtn.textContent = 'История'
-  historyBtn.addEventListener('click', () => toggleHistory(historyBtn))
+  attachmentBar = el('div', 'attachment')
+  const drop = el('button', 'attachment-drop', '✕')
+  drop.title = 'Убрать снимок'
+  drop.addEventListener('click', () => window.deepe.chatClearAttachment())
+  attachmentBar.append(el('span', undefined, '📷'), el('span', 'attachment-text'), drop)
+  renderAttachment()
 
-  const spacer = document.createElement('span')
-  spacer.className = 'spacer'
-
-  toolbar.append(newBtn, historyBtn, spacer)
-
-  const msgs = document.createElement('div')
-  msgs.className = 'messages'
-  messagesEl = msgs
-  const token = ++renderToken
-
-  const composer = document.createElement('div')
-  composer.className = 'composer active'
-
-  const input = document.createElement('textarea')
+  const composer = el('div', 'composer active')
+  const eye = el('button', 'eye-btn', '👁')
+  eye.title = 'Снять экран и приложить к сообщению'
+  eye.addEventListener('click', () => window.deepe.chatCaptureScreen())
+  const input = el('textarea')
   input.rows = 1
-  input.placeholder = 'Сообщение для Deepe…'
+  input.placeholder = `Сообщение для ${characterName(values)}…`
   input.addEventListener('input', () => {
     input.style.height = 'auto'
     input.style.height = `${Math.min(110, input.scrollHeight)}px`
   })
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault()
       void doSend()
     }
   })
   composerInput = input
-
-  const send = document.createElement('button')
-  send.className = 'send-btn'
-  send.textContent = '↑'
+  const send = el('button', 'send-btn', '↑')
   send.title = 'Отправить'
   send.addEventListener('click', () => void doSend())
   sendBtn = send
-
-  const stop = document.createElement('button')
-  stop.className = 'stop-btn'
-  stop.textContent = '■'
+  const stop = el('button', 'stop-btn', '■')
   stop.title = 'Остановить'
   stop.hidden = true
   stop.addEventListener('click', () => window.deepe.chatStop())
   stopBtn = stop
 
-  composer.append(input, stop, send)
-  view.append(toolbar, msgs, composer)
+  composer.append(eye, input, stop, send)
+  view.append(toolbar, msgs, attachmentBar, composer)
   content.append(view)
-
-  void loadHistoryInto(msgs, token)
+  applyBusyUi()
+  void loadSession()
 }
 
-async function refreshSessions(): Promise<void> {
-  sessions = await window.deepe.chatList()
-  if (!activeSessionId && sessions.length > 0) activeSessionId = sessions[0].id
-}
-
-async function loadHistoryInto(container: HTMLDivElement, token: number): Promise<void> {
-  container.innerHTML = ''
-  await refreshSessions()
-  if (token !== renderToken) return
-
-  if (!activeSessionId) {
-    const empty = document.createElement('div')
-    empty.className = 'chat-empty'
-    const hasKey = String(values['model.apiKey'] ?? '').length > 0
-    empty.innerHTML = hasKey
-      ? '<div class="hello">Привет, я Deepe.</div><div class="hello-sub">Спроси что угодно — я умею читать файлы, смотреть время и заглядывать в интернет.</div>'
-      : '<div class="hello">Привет, я Deepe.</div><div class="hello-sub">Чтобы я заговорила, вставь API-ключ DeepSeek в Настройках → Модель.</div>'
-    const goSettings = document.createElement('button')
-    goSettings.className = 'tool-btn'
-    goSettings.textContent = hasKey ? 'Начать диалог' : 'Открыть настройки'
-    goSettings.addEventListener('click', () => {
-      if (hasKey) {
-        composerInput?.focus()
-        return
-      }
-      setView('settings')
-    })
-    empty.append(goSettings)
-    container.append(empty)
-    return
-  }
-
-  const { messages } = await window.deepe.chatLoad(activeSessionId)
-  if (token !== renderToken) return
-  container.innerHTML = ''
-  if (messages.length === 0) {
-    const empty = document.createElement('div')
-    empty.className = 'chat-empty'
-    const hasKey = String(values['model.apiKey'] ?? '').length > 0
-    empty.innerHTML = hasKey
-      ? '<div class="hello">Новый диалог.</div><div class="hello-sub">Чем займёмся?</div>'
-      : '<div class="hello">Ключ ещё не вставлен.</div><div class="hello-sub">Настройки → Модель → API-ключ.</div>'
-    container.append(empty)
-  }
-
-  const toolResults = new Map<string, string>()
-  for (const message of messages) {
-    if (message.role === 'tool' && message.name) {
-      const key = String((message as unknown as { tool_call_id?: string }).tool_call_id ?? '')
-      toolResults.set(key, message.content)
-    }
-  }
-
-  for (const message of messages) {
-    if (message.role === 'tool') continue
-    if (message.role === 'assistant' && message.tool_calls?.length) {
-      for (const call of message.tool_calls) {
-        addToolChip(call.function.name, call.function.arguments, 'done', toolResults.get(call.id) ?? '')
-      }
-    }
-    sessionChip(message)
-  }
-  scrollToBottom()
-}
-
-function toggleHistory(anchor: HTMLElement): void {
+async function toggleHistory(anchor: HTMLElement): Promise<void> {
   if (historyOverlay) {
     historyOverlay.remove()
     historyOverlay = null
     return
   }
-  const overlay = document.createElement('div')
-  overlay.className = 'history-overlay'
-  const overlayHead = document.createElement('div')
-  overlayHead.className = 'history-head'
-  overlayHead.textContent = 'История диалогов'
-  overlay.append(overlayHead)
-  for (const session of sessions) {
-    const item = document.createElement('div')
-    item.className = 'history-item'
-    const title = document.createElement('div')
-    title.className = 'history-title'
-    title.textContent = session.title
-    title.addEventListener('click', () => {
-      activeSessionId = session.id
-      overlay.remove()
-      historyOverlay = null
-      renderChat()
-    })
-    const del = document.createElement('button')
-    del.className = 'history-del'
-    del.textContent = '×'
-    del.title = 'Удалить'
-    del.addEventListener('click', (e) => {
-      e.stopPropagation()
-      void window.deepe.chatDelete(session.id).then(() => {
-        if (activeSessionId === session.id) activeSessionId = null
-        overlay.remove()
-        historyOverlay = null
-        renderChat()
+  const sessions = await window.deepe.chatList()
+  const overlay = el('div', 'history-overlay')
+  overlay.append(el('div', 'history-head', 'История диалогов'))
+  const filter = el('input', 'history-search')
+  filter.placeholder = 'Поиск по названию…'
+  overlay.append(filter)
+  const listBox = el('div', 'history-list')
+  overlay.append(listBox)
+
+  const close = (): void => {
+    overlay.remove()
+    historyOverlay = null
+    document.removeEventListener('mousedown', outside)
+  }
+  const outside = (e: MouseEvent): void => {
+    if (!overlay.contains(e.target as Node)) close()
+  }
+
+  const fill = (q: string): void => {
+    listBox.innerHTML = ''
+    const query = q.trim().toLowerCase()
+    const items = sessions.filter((s) => !query || s.title.toLowerCase().includes(query))
+    for (const session of items) {
+      const item = el('div', `history-item${session.id === log?.sessionId ? ' active' : ''}`)
+      const title = el('div', 'history-title', session.title)
+      const date = el('div', 'history-date', new Date(session.updatedAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))
+      const text = el('div', 'history-text')
+      text.append(title, date)
+      text.addEventListener('click', () => {
+        if (busy && session.id !== log?.sessionId) return
+        close()
+        void loadSession(session.id)
       })
-    })
-    item.append(title, del)
-    overlay.append(item)
+      const del = el('button', 'history-del', '×')
+      del.title = 'Удалить'
+      del.addEventListener('click', (e) => {
+        e.stopPropagation()
+        if (busy && session.id === log?.sessionId) return
+        void window.deepe.chatDelete(session.id).then(() => {
+          sessions.splice(sessions.indexOf(session), 1)
+          fill(filter.value)
+          if (session.id === log?.sessionId) void loadSession()
+        })
+      })
+      item.append(text, del)
+      listBox.append(item)
+    }
+    if (items.length === 0) listBox.append(el('div', 'history-item', sessions.length === 0 ? 'Пока пусто' : 'Ничего не найдено'))
   }
-  if (sessions.length === 0) {
-    const empty = document.createElement('div')
-    empty.className = 'history-item'
-    empty.textContent = 'Пока пусто'
-    overlay.append(empty)
-  }
+  filter.addEventListener('input', () => fill(filter.value))
+  fill('')
+
   const rect = anchor.getBoundingClientRect()
   overlay.style.left = `${Math.max(8, rect.left)}px`
   overlay.style.top = `${rect.bottom + 6}px`
   document.body.append(overlay)
   historyOverlay = overlay
-  window.setTimeout(() => {
-    const close = (e: MouseEvent): void => {
-      if (overlay.contains(e.target as Node)) return
-      overlay.remove()
-      historyOverlay = null
-      document.removeEventListener('mousedown', close)
-    }
-    document.addEventListener('mousedown', close)
-  }, 0)
-}
-
-function setBusyUi(value: boolean): void {
-  busy = value
-  if (sendBtn) sendBtn.disabled = value
-  if (stopBtn) stopBtn.hidden = !value
-  if (composerInput) composerInput.disabled = value
+  window.setTimeout(() => document.addEventListener('mousedown', outside), 0)
+  filter.focus()
 }
 
 async function doSend(): Promise<void> {
-  if (!composerInput || busy) return
+  if (!composerInput || !log || busy) return
   const text = composerInput.value.trim()
-  if (!text) return
+  if (!text && !attachmentInfo.attached) return
   composerInput.value = ''
   composerInput.style.height = 'auto'
-  pushUserBubble(text)
-  setBusyUi(true)
+  if (text) log.echoUser(text, attachmentInfo.attached)
   const result = await window.deepe.chatSend(text)
   if (!result.ok) {
-    localEcho = null
-    setBusyUi(false)
-    addError(result.error ?? 'Не удалось отправить сообщение')
+    log.cancelEcho()
+    log.addError(result.error ?? 'Не удалось отправить сообщение')
     if (composerInput) composerInput.value = text
-  }
-}
-
-/* ---------------------------- события чата ---------------------------- */
-
-function handleChatEvent(type: string, payload: Record<string, unknown>): void {
-  if (currentView !== 'chat') {
-    if (type === 'done' || type === 'error') {
-      setBusyUi(false)
-      void refreshSessions()
-    }
-    return
-  }
-
-  switch (type) {
-    case 'user': {
-      const message = payload.message as StoredChatMessage | undefined
-      if (message?.content) {
-        const echoed = localEcho && localEcho.text === message.content && Date.now() - localEcho.at < 5000
-        if (echoed) {
-          localEcho = null
-        } else {
-          addUserMessage(message.content)
-        }
-      }
-      break
-    }
-    case 'delta': {
-      hideThinking()
-      const text = String(payload.text ?? '')
-      streamingText += text
-      const bubble = ensureStreamingBubble()
-      bubble.textContent = streamingText
-      scrollToBottom()
-      break
-    }
-    case 'reasoning': {
-      showThinking()
-      break
-    }
-    case 'assistant': {
-      hideThinking()
-      const message = payload.message as StoredChatMessage
-      finalizeStreaming(message.content ?? '', Boolean(message.tool_calls?.length))
-      break
-    }
-    case 'tool': {
-      hideThinking()
-      if (streamingBubble) finalizeStreaming('', false)
-      const name = String(payload.name ?? '')
-      const args = String(payload.args ?? '')
-      const rawStatus = String(payload.status ?? 'start')
-      const status: 'start' | 'done' | 'denied' =
-        rawStatus === 'done' ? 'done' : rawStatus === 'denied' ? 'denied' : 'start'
-      addToolChip(name, args, status, String(payload.output ?? ''))
-      break
-    }
-    case 'confirm': {
-      addConfirmationCard(
-        String(payload.id ?? ''),
-        String(payload.name ?? ''),
-        String(payload.args ?? ''),
-        Boolean(payload.pilot)
-      )
-      break
-    }
-    case 'done': {
-      setBusyUi(false)
-      hideThinking()
-      if (streamingBubble) finalizeStreaming(streamingText, false)
-      void refreshSessions()
-      break
-    }
-    case 'error': {
-      setBusyUi(false)
-      hideThinking()
-      if (streamingBubble) finalizeStreaming(streamingText, false)
-      addError(String(payload.message ?? 'Ошибка'))
-      break
-    }
-    case 'notice': {
-      addNotice(String(payload.message ?? ''))
-      break
-    }
-    default:
-      break
   }
 }
 
 /* ---------------------------- статистика ---------------------------- */
 
 function statCard(label: string, value: string, hint?: string): HTMLElement {
-  const card = document.createElement('div')
-  card.className = 'stat-card'
-  const k = document.createElement('div')
-  k.className = 'k'
-  k.textContent = label
-  const v = document.createElement('div')
-  v.className = 'v'
-  v.textContent = value
-  card.append(k, v)
-  if (hint) {
-    const h = document.createElement('div')
-    h.className = 'stat-hint'
-    h.textContent = hint
-    card.append(h)
-  }
+  const card = el('div', 'stat-card')
+  card.append(el('div', 'k', label), el('div', 'v', value))
+  if (hint) card.append(el('div', 'stat-hint', hint))
   return card
 }
 
@@ -1011,70 +649,165 @@ function formatUsd(cost: number): string {
   return cost >= 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(6)}`
 }
 
+function duration(ms: number): string {
+  if (ms < 60_000) return `${Math.max(0, Math.round(ms / 1000))} с`
+  const minutes = Math.round(ms / 60000)
+  if (minutes < 60) return `${minutes} мин`
+  return `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`
+}
+
 function limitRow(label: string, percent: number, spent: number, limit: number): HTMLElement {
-  const row = document.createElement('div')
-  row.className = 'limit-row'
-  const top = document.createElement('div')
-  top.className = 'limit-top'
-  const name = document.createElement('span')
-  name.textContent = label
-  const value = document.createElement('span')
-  value.textContent = `${formatUsd(spent)} из $${limit.toFixed(2)} · осталось ${Math.round(percent)}%`
-  top.append(name, value)
-  const bar = document.createElement('div')
-  bar.className = 'bar'
-  const fill = document.createElement('div')
-  fill.className = 'bar-fill'
-  const color = percent < 10 ? '#f87171' : percent < 30 ? '#fbbf24' : '#a78bfa'
+  const row = el('div', 'limit-row')
+  const top = el('div', 'limit-top')
+  top.append(el('span', undefined, label), el('span', undefined, `${formatUsd(spent)} из $${limit.toFixed(2)} · осталось ${Math.round(percent)}%`))
+  const bar = el('div', 'bar')
+  const fill = el('div', 'bar-fill')
   fill.style.width = `${Math.max(0, Math.min(100, percent))}%`
-  fill.style.background = color
+  fill.style.background = percent < 10 ? '#f87171' : percent < 30 ? '#fbbf24' : '#a78bfa'
   bar.append(fill)
   row.append(top, bar)
   return row
 }
 
-async function renderStats(): Promise<void> {
-  content.innerHTML = ''
+function sectionCard(title: string, extra?: HTMLElement): { card: HTMLElement; head: HTMLElement } {
+  const card = el('div', 'section')
+  const head = el('div', 'section-head')
+  head.append(el('div', 'section-title', title))
+  if (extra) head.append(extra)
+  card.append(head)
+  return { card, head }
+}
 
-  const [data, balance, activity] = await Promise.all([
+const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+
+function heatmapCard(data: HeatmapData): HTMLElement {
+  const { card } = sectionCard(`Активность по часам · ${data.requests.days} дней`)
+  const grid = el('div', 'heatmap')
+  grid.append(el('div', 'hm-corner'))
+  for (let h = 0; h < 24; h++) grid.append(el('div', 'hm-hour', h % 3 === 0 ? String(h) : ''))
+  const max = Math.max(1, data.requests.max)
+  for (let d = 0; d < 7; d++) {
+    grid.append(el('div', 'hm-day', WEEKDAYS[d]))
+    for (let h = 0; h < 24; h++) {
+      const count = data.requests.cells[d]?.[h] ?? 0
+      const cell = el('div', 'hm-cell')
+      const level = count === 0 ? 0 : Math.max(0.18, count / max)
+      cell.style.setProperty('--level', String(level))
+      cell.title = `${WEEKDAYS[d]}, ${String(h).padStart(2, '0')}:00 — ${count} запр. · ${formatUsd(data.requests.costs[d]?.[h] ?? 0)}`
+      grid.append(cell)
+    }
+  }
+  // строка «на экране»: среднее время бодрствования в этот час
+  grid.append(el('div', 'hm-day', 'Экран'))
+  const awakeMax = Math.max(60_000, ...data.awake)
+  for (let h = 0; h < 24; h++) {
+    const ms = data.awake[h] ?? 0
+    const cell = el('div', 'hm-cell awake')
+    cell.style.setProperty('--level', String(ms === 0 ? 0 : Math.max(0.18, ms / awakeMax)))
+    cell.title = `${String(h).padStart(2, '0')}:00 — в среднем ${duration(ms)} на экране`
+    grid.append(cell)
+  }
+  card.append(grid, el('div', 'heatmap-note', 'Цвет — сколько запросов к модели было в этот час; нижняя строка — сколько Deepe была на экране.'))
+  return card
+}
+
+function passwordBlock(hasPassword: boolean, onDone: () => void): HTMLElement {
+  const wrap = el('div', 'pw-block')
+  const msg = el('div', 'pw-msg')
+  const resetRow = el('div', 'pw-row')
+  const input = el('input')
+  input.type = 'password'
+  input.placeholder = hasPassword ? 'Пароль сброса' : 'Новый пароль (мин. 4 символа)'
+  const btn = el('button', 'btn-secondary', hasPassword ? 'Сбросить счётчики' : 'Задать пароль')
+  btn.addEventListener('click', () => {
+    const password = input.value
+    if (!password) {
+      msg.textContent = 'Введи пароль.'
+      return
+    }
+    if (hasPassword) {
+      void window.deepe.limitsReset(password).then((res) => {
+        msg.textContent = res.ok ? 'Счётчики сброшены. История трат сохранена.' : (res.error ?? 'Ошибка')
+        if (res.ok) {
+          input.value = ''
+          onDone()
+        }
+      })
+    } else {
+      void window.deepe.limitsSetPassword(password).then((res) => {
+        msg.textContent = res.ok ? 'Пароль задан.' : (res.error ?? 'Ошибка')
+        if (res.ok) onDone()
+      })
+    }
+  })
+  resetRow.append(input, btn)
+  wrap.append(resetRow)
+
+  if (hasPassword) {
+    const toggle = el('button', 'link-btn', 'Сменить пароль')
+    const changeRow = el('div', 'pw-row')
+    changeRow.hidden = true
+    const current = el('input')
+    current.type = 'password'
+    current.placeholder = 'Текущий'
+    const next = el('input')
+    next.type = 'password'
+    next.placeholder = 'Новый'
+    const save = el('button', 'btn-secondary', 'Сохранить')
+    save.addEventListener('click', () => {
+      void window.deepe.limitsSetPassword(next.value, current.value).then((res) => {
+        msg.textContent = res.ok ? 'Пароль изменён.' : (res.error ?? 'Ошибка')
+        if (res.ok) {
+          current.value = ''
+          next.value = ''
+          changeRow.hidden = true
+        }
+      })
+    })
+    toggle.addEventListener('click', () => {
+      changeRow.hidden = !changeRow.hidden
+    })
+    changeRow.append(current, next, save)
+    wrap.append(toggle, changeRow)
+  }
+  wrap.append(msg)
+  return wrap
+}
+
+async function renderStats(): Promise<void> {
+  const token = ++renderToken
+  content.innerHTML = ''
+  content.append(el('div', 'empty-note', 'Считаю…'))
+
+  const [data, balance, activity, daily, heatmap] = await Promise.all([
     window.deepe.statsSummary(),
     window.deepe.getBalance(),
-    window.deepe.statsActivity()
+    window.deepe.statsActivity(),
+    window.deepe.statsDaily(14),
+    window.deepe.statsHeatmap(28)
   ])
+  // пока считали, пользователь мог уйти на другую вкладку
+  if (token !== renderToken || currentView !== 'stats') return
+  content.innerHTML = ''
 
-  const grid = document.createElement('div')
-  grid.className = 'stat-grid'
-  const minutes = (ms: number): string => {
-    if (ms < 60_000) return `${Math.max(0, Math.round(ms / 1000))} с`
-    return `${Math.round(ms / 60000)} мин`
-  }
+  const grid = el('div', 'stat-grid')
+  const avg = data.month.requests > 0 ? data.month.cost / data.month.requests : 0
   grid.append(
     statCard('Потрачено сегодня', formatUsd(data.today.cost), `${data.today.requests} запросов`),
-    statCard('За неделю', formatUsd(data.week.cost)),
-    statCard('За месяц', formatUsd(data.month.cost)),
+    statCard('За неделю', formatUsd(data.week.cost), `${data.week.requests} запросов`),
+    statCard('За месяц', formatUsd(data.month.cost), avg > 0 ? `≈ ${formatUsd(avg)} за запрос` : undefined),
+    statCard('За всё время', formatUsd(data.all.cost), `${data.all.requests} запросов`),
     statCard(
       'Баланс DeepSeek',
       balance.ok ? `${balance.total} ${balance.currency}` : '—',
-      balance.ok ? (balance.available ? 'доступен' : 'недостаточно средств') : 'ключ или сеть'
+      balance.ok ? (balance.available ? 'доступен' : 'недостаточно средств') : balance.error === 'no-key' ? 'ключ не задан' : 'нет связи или ключ неверный'
     ),
-    statCard('На экране сегодня', minutes(activity.awakeMs), `${activity.wakeups} пробуждений`),
-    statCard('В управлении ПК', minutes(activity.pilotMs))
+    statCard('На экране сегодня', duration(activity.awakeMs), `${activity.wakeups} пробуждений · ПК ${duration(activity.pilotMs)}`)
   )
   content.append(grid)
 
-  const daily = await window.deepe.statsDaily(14)
-  const chartCard = document.createElement('div')
-  chartCard.className = 'section'
-  const chartHead = document.createElement('div')
-  chartHead.className = 'section-head'
-  const chartTitle = document.createElement('div')
-  chartTitle.className = 'section-title'
-  chartTitle.textContent = 'Траты за 14 дней'
-  const exportStatus = document.createElement('div')
-  exportStatus.className = 'pw-msg'
-  const exportBtn = document.createElement('button')
-  exportBtn.className = 'tool-btn'
-  exportBtn.textContent = 'Экспорт CSV'
+  const exportStatus = el('div', 'pw-msg')
+  const exportBtn = el('button', 'tool-btn', 'Экспорт CSV')
   exportBtn.addEventListener('click', () => {
     void window.deepe.statsExport().then((res) => {
       if (res.ok && res.path) {
@@ -1085,158 +818,102 @@ async function renderStats(): Promise<void> {
       }
     })
   })
-  chartHead.append(chartTitle, exportBtn)
-
-  const chart = document.createElement('div')
-  chart.className = 'chart'
+  const { card: chartCard } = sectionCard('Траты за 14 дней', exportBtn)
+  const chart = el('div', 'chart')
   const maxCost = Math.max(0.0000001, ...daily.map((d) => d.cost))
   for (const day of daily) {
-    const col = document.createElement('div')
-    col.className = 'chart-col'
-    const bar = document.createElement('div')
-    bar.className = 'chart-bar'
-    const height = Math.max(3, Math.round((day.cost / maxCost) * 78))
-    bar.style.height = `${height}px`
-    bar.title = `${day.date}: $${day.cost.toFixed(6)} · ${day.requests} запр.`
+    const col = el('div', 'chart-col')
+    const bar = el('div', 'chart-bar')
+    bar.style.height = `${day.cost > 0 ? Math.max(3, Math.round((day.cost / maxCost) * 78)) : 2}px`
+    if (day.cost === 0) bar.classList.add('zero')
+    bar.title = `${day.date}: ${formatUsd(day.cost)} · ${day.requests} запр.`
     col.append(bar)
     chart.append(col)
   }
-
-  const labels = document.createElement('div')
-  labels.className = 'chart-labels'
-  const first = document.createElement('span')
-  first.textContent = daily[0]?.date ?? ''
-  const last = document.createElement('span')
-  last.textContent = daily[daily.length - 1]?.date ?? ''
-  labels.append(first, last)
-
-  chartCard.append(chartHead, chart, labels, exportStatus)
+  const labels = el('div', 'chart-labels')
+  labels.append(el('span', undefined, daily[0]?.date ?? ''), el('span', undefined, daily[daily.length - 1]?.date ?? ''))
+  chartCard.append(chart, labels, exportStatus)
   content.append(chartCard)
 
-  const limitsCard = document.createElement('div')
-  limitsCard.className = 'section'
-  const head = document.createElement('div')
-  head.className = 'section-head'
-  const title = document.createElement('div')
-  title.className = 'section-title'
-  title.textContent = 'Лимиты'
-  head.append(title)
-  if (data.limits.enabled) {
-    const badge = document.createElement('div')
-    badge.className = 'badge'
-    badge.textContent = data.limits.exceeded ? 'исчерпан' : 'включены'
-    head.append(badge)
-  }
-  limitsCard.append(head)
-
+  const badge = data.limits.enabled ? el('div', 'badge', data.limits.exceeded ? 'исчерпан' : 'включены') : undefined
+  const { card: limitsCard } = sectionCard('Лимиты', badge)
   if (!data.limits.enabled) {
-    const note = document.createElement('div')
-    note.className = 'section-desc'
-    note.textContent = 'Лимиты выключены. Включаются в Настройках → Лимиты.'
-    limitsCard.append(note)
+    limitsCard.append(el('div', 'section-desc', 'Лимиты выключены. Включаются в Настройках → Лимиты трат.'))
   } else {
-    const body = document.createElement('div')
-    body.className = 'limits-body'
+    const body = el('div', 'limits-body')
     if (data.limits.percentDay !== null && data.limits.dayLimit !== null) {
-      body.append(limitRow('День', data.limits.percentDay, data.limits.spentToday, data.limits.dayLimit))
+      body.append(limitRow(values['limits.windowKind'] === 'rolling' ? '24 часа' : 'День', data.limits.percentDay, data.limits.spentToday, data.limits.dayLimit))
     }
     if (data.limits.percentWeek !== null && data.limits.weekLimit !== null) {
-      body.append(limitRow('Неделя', data.limits.percentWeek, data.limits.spentWeek, data.limits.weekLimit))
+      body.append(limitRow(values['limits.windowKind'] === 'rolling' ? '7 дней' : 'Неделя', data.limits.percentWeek, data.limits.spentWeek, data.limits.weekLimit))
     }
-    if (body.childElementCount === 0) {
-      const note = document.createElement('div')
-      note.className = 'section-desc'
-      note.textContent = 'Лимиты включены, но бюджеты не заданы.'
-      body.append(note)
-    }
-    limitsCard.append(body)
-
-    const pwRow = document.createElement('div')
-    pwRow.className = 'pw-row'
-    const input = document.createElement('input')
-    input.type = 'password'
-    input.placeholder = data.limits.hasPassword ? 'Пароль сброса' : 'Новый пароль (мин. 4 символа)'
-    const btn = document.createElement('button')
-    btn.className = 'btn-secondary'
-    btn.textContent = data.limits.hasPassword ? 'Сбросить счётчики' : 'Задать пароль'
-    const msg = document.createElement('div')
-    msg.className = 'pw-msg'
-
-    btn.addEventListener('click', () => {
-      const password = input.value
-      if (!password) {
-        msg.textContent = 'Введи пароль.'
-        return
-      }
-      if (data.limits.hasPassword) {
-        void window.deepe.limitsReset(password).then((res) => {
-          msg.textContent = res.ok ? 'Счётчики сброшены.' : (res.error ?? 'Ошибка')
-          if (res.ok) {
-            input.value = ''
-            void renderStats()
-          }
-        })
-      } else {
-        void window.deepe.limitsSetPassword(password).then((res) => {
-          msg.textContent = res.ok ? 'Пароль задан.' : (res.error ?? 'Ошибка')
-          if (res.ok) void renderStats()
-        })
-      }
-    })
-
-    pwRow.append(input, btn)
-    limitsCard.append(pwRow, msg)
+    if (body.childElementCount === 0) body.append(el('div', 'section-desc', 'Лимиты включены, но бюджеты не заданы.'))
+    limitsCard.append(body, passwordBlock(data.limits.hasPassword, () => void renderStats()))
   }
   content.append(limitsCard)
 
+  content.append(heatmapCard(heatmap))
+
   if (data.byModel.length > 0) {
-    const models = document.createElement('div')
-    models.className = 'section'
-    const head2 = document.createElement('div')
-    head2.className = 'section-head'
-    const t2 = document.createElement('div')
-    t2.className = 'section-title'
-    t2.textContent = 'Расход по моделям за месяц'
-    head2.append(t2)
-    models.append(head2)
+    const { card: models } = sectionCard('Расход по моделям за месяц')
     for (const row of data.byModel) {
-      const line = document.createElement('div')
-      line.className = 'model-row'
-      const name = document.createElement('span')
-      name.textContent = row.model
-      const value = document.createElement('span')
-      value.textContent = `$${row.cost.toFixed(4)} · ${row.requests} запр.`
-      line.append(name, value)
+      const line = el('div', 'model-row')
+      line.append(el('span', undefined, row.model), el('span', undefined, `${formatUsd(row.cost)} · ${row.requests} запр.`))
       models.append(line)
     }
     content.append(models)
   }
 
-  const note = document.createElement('div')
-  note.className = 'empty-note'
-  note.textContent =
-    'Траты считаются по фактическим токенам из ответов API и локальной таблице цен. ' +
-    'История хранится 365 дней и не стирается при сбросе лимитов.'
-  content.append(note)
+  if (data.recent.length > 0) {
+    const { card: recentCard } = sectionCard('Последние запросы')
+    for (const entry of data.recent) {
+      const line = el('div', 'model-row')
+      const when = new Date(entry.ts).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+      const kind = entry.label === 'compact' ? 'сжатие' : entry.kind === 'vision' ? 'зрение' : 'чат'
+      line.append(
+        el('span', undefined, `${when} · ${kind}`),
+        el('span', undefined, `${formatUsd(entry.costUsd)} · ${entry.tokensIn}→${entry.tokensOut} ток.`)
+      )
+      recentCard.append(line)
+    }
+    content.append(recentCard)
+  }
+
+  content.append(
+    el(
+      'div',
+      'empty-note',
+      'Траты считаются по фактическим токенам из ответов API и локальной таблице цен (час пик / вне пика). Сброс лимита не стирает историю.'
+    )
+  )
 }
 
 /* ------------------------------ каркас ------------------------------ */
 
 function render(): void {
-  if (currentView === 'settings') renderSettings()
-  else {
-    updateRenderer = null
-    if (currentView === 'stats') {
-      void renderStats().catch((err) => console.error('[panel] stats failed', err))
-    } else {
-      renderChat()
-    }
+  renderToken += 1
+  historyOverlay?.remove()
+  historyOverlay = null
+  if (currentView !== 'chat') {
+    log = null
+    composerInput = null
+    sendBtn = null
+    stopBtn = null
+    attachmentBar = null
   }
+  if (currentView !== 'settings') updateRenderer = null
+  if (currentView === 'settings') renderSettings()
+  else if (currentView === 'stats') void renderStats().catch((err) => console.error('[panel] stats failed', err))
+  else renderChat()
 }
 
 function setView(view: PanelView): void {
+  if (currentView === 'settings' && view !== 'settings') flushCommits()
+  const same = view === currentView && content.childElementCount > 0
   currentView = view
   for (const tab of tabs) tab.classList.toggle('active', tab.dataset.view === view)
+  // повторный переход на ту же вкладку чата не сбрасывает набранный текст
+  if (same && view === 'chat') return
   render()
 }
 
@@ -1252,24 +929,75 @@ wakeBtn.addEventListener('click', () => {
   else window.deepe.wake()
 })
 
-closeBtn.addEventListener('click', () => window.deepe.closePanel())
+closeBtn.addEventListener('click', () => {
+  flushCommits()
+  window.deepe.closePanel()
+})
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') window.deepe.closePanel()
+  if (e.key === 'Escape' && !historyOverlay) {
+    flushCommits()
+    window.deepe.closePanel()
+  }
 })
+window.addEventListener('blur', () => flushCommits())
 
 window.deepe.onPanelView((view) => setView(view))
 window.deepe.onPresence((p) => setPresence(p))
-window.deepe.onPilot((state) => setPilot(state.active))
-window.deepe.onChatEvent((event) => handleChatEvent(event.type, event.payload))
+window.deepe.onPilot((state) => {
+  pilotActive = state.active
+  refreshStatus()
+})
+window.deepe.onChatEvent((event) => {
+  const payload = event.payload
+  if (event.type === 'attachment') {
+    const w = Number(payload.width ?? 0)
+    const h = Number(payload.height ?? 0)
+    attachmentInfo = {
+      attached: Boolean(payload.attached),
+      text: w && h ? `Снимок экрана приложен (${w}×${h})` : 'Снимок экрана приложен'
+    }
+    renderAttachment()
+    return
+  }
+  if (event.type === 'start') busy = true
+  if (event.type === 'done' || event.type === 'error') busy = false
+  if (log) log.handle(event.type, payload)
+  else refreshStatus()
+  if (event.type === 'session' || event.type === 'user') {
+    void window.deepe.chatList().then((list) => {
+      const current = list.find((s) => s.id === log?.sessionId)
+      if (current && sessionTitle) sessionTitle.textContent = current.title
+    })
+  }
+})
+
+function applyBundle(bundle: SettingsBundle): void {
+  values = bundle.values
+  sections = bundle.sections
+  applyTheme(values)
+  const name = characterName(values)
+  brandName.textContent = name
+  brandLogo.textContent = name.slice(0, 1).toUpperCase()
+  document.title = name
+}
+
+window.deepe.onSettings((bundle) => {
+  const themeBefore = values['ui.theme']
+  applyBundle(bundle)
+  if (themeBefore !== bundle.values['ui.theme'] && currentView === 'stats') render()
+})
 
 void window.deepe.getSettings().then((bundle: SettingsBundle) => {
-  sections = bundle.sections
-  values = bundle.values
+  applyBundle(bundle)
   if (currentView === 'settings') renderSettings()
 })
 
-void window.deepe.getStatus().then((status) => setPresence(status.presence))
+void window.deepe.getStatus().then((status) => {
+  setPresence(status.presence)
+  pilotActive = status.pilot
+  busy = status.busy
+  refreshStatus()
+})
 
 setView('chat')
-

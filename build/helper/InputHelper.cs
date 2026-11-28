@@ -14,14 +14,20 @@ using System.Threading;
 //   key <VK>
 //   scroll <delta>
 //   where
+//   panic <VK> <ctrl 0|1> <alt 0|1> <shift 0|1>   — аварийная комбинация (VK 0 — выключить)
 //   quit
-// Ответы: {"event":"ready"...}, {"event":"tab"}, {"event":"pos","x":..}, {"event":"error",...}
+// Ответы: {"event":"ready"...}, {"event":"tab"}, {"event":"panic"}, {"event":"pos","x":..}, {"event":"error",...}
+// Во время блокировки глобальные хоткеи Windows не срабатывают (клавиши глотает хук),
+// поэтому аварийную комбинацию ловит сам helper.
 class InputHelper
 {
     const int WH_KEYBOARD_LL = 13;
     const int WH_MOUSE_LL = 14;
 
     const uint WM_KEYDOWN = 0x0100;
+    const uint WM_KEYUP = 0x0101;
+    const uint WM_SYSKEYDOWN = 0x0104;
+    const uint WM_SYSKEYUP = 0x0105;
     const uint WM_LBUTTONDOWN = 0x0201;
     const uint WM_LBUTTONUP = 0x0202;
     const uint WM_RBUTTONDOWN = 0x0204;
@@ -200,6 +206,13 @@ class InputHelper
     static IntPtr _kbHook = IntPtr.Zero;
     static IntPtr _msHook = IntPtr.Zero;
     static volatile bool _blocking = false;
+    static volatile bool _ctrl = false;
+    static volatile bool _alt = false;
+    static volatile bool _shift = false;
+    static volatile int _panicVk = 0;
+    static volatile bool _panicCtrl = false;
+    static volatile bool _panicAlt = false;
+    static volatile bool _panicShift = false;
 
     static void Emit(string json)
     {
@@ -212,17 +225,33 @@ class InputHelper
         return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
     }
 
+    static void TrackModifiers(uint vk, bool down)
+    {
+        if (vk == 0x11 || vk == 0xA2 || vk == 0xA3) _ctrl = down;
+        else if (vk == 0x12 || vk == 0xA4 || vk == 0xA5) _alt = down;
+        else if (vk == 0x10 || vk == 0xA0 || vk == 0xA1) _shift = down;
+    }
+
     static IntPtr KeyboardHook(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && _blocking)
+        if (nCode >= 0)
         {
             KBDLLHOOKSTRUCT info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
             bool injected = (info.flags & LLKHF_INJECTED) != 0;
-            if (!injected)
+            uint msg = (uint)wParam;
+            bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            bool up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+            if (!injected && (down || up)) TrackModifiers(info.vkCode, down);
+            if (_blocking && !injected)
             {
-                if (info.vkCode == 0x09 && (uint)wParam == WM_KEYDOWN)
+                if (down && info.vkCode == 0x09)
                 {
                     Emit("{\"event\":\"tab\"}");
+                }
+                else if (down && _panicVk != 0 && info.vkCode == (uint)_panicVk &&
+                         _ctrl == _panicCtrl && _alt == _panicAlt && _shift == _panicShift)
+                {
+                    Emit("{\"event\":\"panic\"}");
                 }
                 return (IntPtr)1;
             }
@@ -377,6 +406,16 @@ class InputHelper
                 bool setOk = SetCursorPos(int.Parse(parts[1]), int.Parse(parts[2]));
                 Emit("{\"event\":\"setpos\",\"ok\":" + (setOk ? "true" : "false") + ",\"err\":" + Marshal.GetLastWin32Error() + "}");
                 break;
+            case "panic":
+                if (parts.Length > 1)
+                {
+                    string[] pv = line.Trim().Split(new char[] { (char)32 });
+                    _panicVk = pv.Length > 1 ? int.Parse(pv[1]) : 0;
+                    _panicCtrl = pv.Length > 2 && pv[2] == "1";
+                    _panicAlt = pv.Length > 3 && pv[3] == "1";
+                    _panicShift = pv.Length > 4 && pv[4] == "1";
+                }
+                break;
             case "where":
                 POINT p;
                 GetCursorPos(out p);
@@ -462,7 +501,7 @@ class InputHelper
             _msHook = SetWindowsHookEx(WH_MOUSE_LL, _msProc, module, 0);
         }
 
-        Emit("{\"event\":\"ready\",\"keyboard\":" + (_kbHook != IntPtr.Zero ? "true" : "false") +
+        Emit("{\"event\":\"ready\",\"version\":2,\"keyboard\":" + (_kbHook != IntPtr.Zero ? "true" : "false") +
              ",\"mouse\":" + (_msHook != IntPtr.Zero ? "true" : "false") +
              ",\"pid\":" + Process.GetCurrentProcess().Id + "}");
 

@@ -16,6 +16,10 @@ window.deepe.onHiddenDot((hidden) => {
   wrap.classList.toggle('hidden', hidden)
 })
 
+window.deepe.onMode((mode) => {
+  wrap.classList.toggle('working', mode === 'working')
+})
+
 window.addEventListener('contextmenu', (e) => e.preventDefault())
 
 window.addEventListener('mousedown', (e) => {

@@ -62,9 +62,20 @@ function configureFeed(): void {
   }
 }
 
+/** Portable-сборка запускается из временной папки: electron-updater её не обновляет. */
+export function isPortable(): boolean {
+  return Boolean(process.env['PORTABLE_EXECUTABLE_DIR'])
+}
+
+const PORTABLE_MESSAGE = 'Portable-версия не обновляется сама: скачай новый Deepe-Portable с GitHub Releases.'
+
 export function initUpdater(): void {
   if (!app.isPackaged) {
     emit({ status: 'disabled', message: 'Обновления доступны в установленной версии' })
+    return
+  }
+  if (isPortable()) {
+    emit({ status: 'disabled', message: PORTABLE_MESSAGE })
     return
   }
   if (initialized) return
@@ -74,6 +85,7 @@ export function initUpdater(): void {
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.allowPrerelease = false
 
+  lastFeedToken = getUpdateToken()
   configureFeed()
 
   autoUpdater.on('checking-for-update', () => emit({ status: 'checking' }))
@@ -100,6 +112,10 @@ export function initUpdater(): void {
 export async function check(manual = false): Promise<UpdateState> {
   if (!app.isPackaged) {
     emit({ status: 'disabled', message: 'Обновления доступны в установленной версии' })
+    return state
+  }
+  if (isPortable()) {
+    emit({ status: 'disabled', message: PORTABLE_MESSAGE })
     return state
   }
   initUpdater()
@@ -130,12 +146,18 @@ function friendlyError(err: unknown): string {
   return firstLine.length > 160 ? `${firstLine.slice(0, 160)}…` : firstLine
 }
 
+let downloading = false
+
 export async function download(): Promise<void> {
+  if (!initialized || downloading || state.status === 'downloaded') return
+  downloading = true
   try {
     emit({ status: 'downloading', percent: 0 })
     await autoUpdater.downloadUpdate()
   } catch (err) {
-    emit({ status: 'error', message: err instanceof Error ? err.message : String(err) })
+    emit({ status: 'error', message: friendlyError(err) })
+  } finally {
+    downloading = false
   }
 }
 
@@ -150,7 +172,8 @@ export function install(): void {
 
 export function schedule(): void {
   if (timer) clearTimeout(timer)
-  if (!app.isPackaged) return
+  timer = null
+  if (!app.isPackaged || isPortable()) return
   if (!Boolean(get('system.autoUpdate'))) return
   const hours = Math.max(1, Number(get('system.updateIntervalHours') ?? 6))
   timer = setTimeout(() => {
@@ -165,7 +188,20 @@ export function shutdownUpdater(): void {
   timer = null
 }
 
+let lastFeedToken: string | null = null
+let lastScheduleKey = ''
+
+/** Вызывается при каждом изменении настроек: трогаем фид и таймер, только если что-то поменялось. */
 export function applyUpdateSettings(): void {
-  configureFeed()
-  schedule()
+  if (!initialized) return
+  const token = getUpdateToken()
+  if (token !== lastFeedToken) {
+    lastFeedToken = token
+    configureFeed()
+  }
+  const key = `${Boolean(get('system.autoUpdate'))}:${Number(get('system.updateIntervalHours') ?? 6)}`
+  if (key !== lastScheduleKey) {
+    lastScheduleKey = key
+    schedule()
+  }
 }

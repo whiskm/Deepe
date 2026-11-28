@@ -1,0 +1,249 @@
+/**
+ * Общие куски интерфейса для панели и компактного диалога:
+ * безопасный markdown, подписи инструментов, тема.
+ */
+
+export function escapeHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+const PH = '\u0001'
+
+function inline(line: string): string {
+  const tokens: string[] = []
+  const keep = (html: string): string => {
+    tokens.push(html)
+    return `${PH}${tokens.length - 1}${PH}`
+  }
+  let out = line
+  // код и ссылки прячем первыми, чтобы внутри них не срабатывало форматирование
+  out = out.replace(/`([^`\n]+)`/g, (_m, code: string) => keep(`<code>${escapeHtml(code)}</code>`))
+  out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) =>
+    keep(`<a href="${escapeHtml(url)}" title="${escapeHtml(url)}">${escapeHtml(label)}</a>`)
+  )
+  out = out.replace(/(^|[\s(«"])(https?:\/\/[^\s<>"»]+[^\s<>"».,;:!?)\]])/g, (_m, pre: string, url: string) =>
+    `${pre}${keep(`<a href="${escapeHtml(url)}" title="${escapeHtml(url)}">${escapeHtml(url)}</a>`)}`
+  )
+  out = escapeHtml(out)
+  out = out.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
+  out = out.replace(/__([^_\n]+?)__/g, '<strong>$1</strong>')
+  out = out.replace(/(^|[^\w*])\*([^*\s][^*\n]*?)\*(?![\w*])/g, '$1<em>$2</em>')
+  out = out.replace(/~~([^~\n]+?)~~/g, '<s>$1</s>')
+  return out.replace(new RegExp(`${PH}(\\d+)${PH}`, 'g'), (_m, i: string) => tokens[Number(i)] ?? '')
+}
+
+function splitRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => cell.trim())
+}
+
+/** Markdown-lite: код, списки, заголовки, цитаты, таблицы, ссылки. Весь текст экранируется. */
+export function mdToHtml(text: string): string {
+  const blocks: string[] = []
+  const source = text.replace(/\r\n?/g, '\n').replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, (_m, code: string) => {
+    blocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`)
+    return `\n\u0000${blocks.length - 1}\u0000\n`
+  })
+
+  const lines = source.split('\n')
+  const html: string[] = []
+  let list: 'ul' | 'ol' | null = null
+  let paragraph: string[] = []
+
+  const flushParagraph = (): void => {
+    if (paragraph.length > 0) {
+      html.push(`<p>${paragraph.join('<br>')}</p>`)
+      paragraph = []
+    }
+  }
+  const closeList = (): void => {
+    if (list) {
+      html.push(`</${list}>`)
+      list = null
+    }
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\s+$/, '')
+    const block = /^\u0000(\d+)\u0000$/.exec(line.trim())
+    if (block) {
+      flushParagraph()
+      closeList()
+      html.push(blocks[Number(block[1])] ?? '')
+      continue
+    }
+    if (!line.trim()) {
+      flushParagraph()
+      closeList()
+      continue
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line)
+    if (heading) {
+      flushParagraph()
+      closeList()
+      const level = Math.min(6, heading[1].length + 2)
+      html.push(`<h${level}>${inline(heading[2])}</h${level}>`)
+      continue
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      flushParagraph()
+      closeList()
+      html.push('<hr>')
+      continue
+    }
+    const quote = /^\s*>\s?(.*)$/.exec(line)
+    if (quote) {
+      flushParagraph()
+      closeList()
+      html.push(`<blockquote>${inline(quote[1])}</blockquote>`)
+      continue
+    }
+    // таблица: строка с | и строка-разделитель под ней
+    if (line.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
+      flushParagraph()
+      closeList()
+      const head = splitRow(line)
+      const rows: string[][] = []
+      i += 2
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+        rows.push(splitRow(lines[i]))
+        i += 1
+      }
+      i -= 1
+      html.push(
+        `<div class="md-table"><table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows
+          .map((r) => `<tr>${head.map((_c, k) => `<td>${inline(r[k] ?? '')}</td>`).join('')}</tr>`)
+          .join('')}</tbody></table></div>`
+      )
+      continue
+    }
+    const bullet = /^\s*[-*•+]\s+(.*)$/.exec(line)
+    const numbered = /^\s*(\d+)[.)]\s+(.*)$/.exec(line)
+    if (bullet || numbered) {
+      flushParagraph()
+      const kind = bullet ? 'ul' : 'ol'
+      if (list !== kind) {
+        closeList()
+        list = kind
+        html.push(kind === 'ol' && numbered && numbered[1] !== '1' ? `<ol start="${Number(numbered[1])}">` : `<${kind}>`)
+      }
+      html.push(`<li>${inline(bullet ? bullet[1] : numbered![2])}</li>`)
+      continue
+    }
+    closeList()
+    paragraph.push(inline(line))
+  }
+  flushParagraph()
+  closeList()
+  return html.join('')
+}
+
+/** Клик по ссылке в сообщении открывает браузер, окно Deepe никуда не уходит. */
+export function bindLinks(container: HTMLElement): void {
+  container.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null
+    const link = target?.closest('a[href]') as HTMLAnchorElement | null
+    if (!link) return
+    e.preventDefault()
+    window.deepe.openExternal(link.href)
+  })
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  app_control: 'интерфейс',
+  get_time: 'время',
+  list_dir: 'папка',
+  read_file: 'читаю файл',
+  write_file: 'запись файла',
+  shell_run: 'команда',
+  web_search: 'поиск',
+  web_fetch: 'страница',
+  screen_capture: 'снимок экрана',
+  ui_move: 'мышь',
+  ui_click: 'клик',
+  ui_type: 'ввод текста',
+  ui_key: 'клавиша',
+  ui_scroll: 'прокрутка',
+  limit_override: 'лимит'
+}
+
+export function toolLabel(name: string): string {
+  return TOOL_LABELS[name] ?? name
+}
+
+function parseArgs(args: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(args) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+/** Короткое описание вызова для чипа: «команда dir C:\». */
+export function toolSummary(name: string, args: string, max = 56): string {
+  const obj = parseArgs(args)
+  let detail = ''
+  if (obj) {
+    if (typeof obj.command === 'string') detail = obj.command
+    else if (typeof obj.path === 'string') detail = obj.path
+    else if (typeof obj.url === 'string') detail = obj.url
+    else if (typeof obj.query === 'string') detail = obj.query
+    else if (typeof obj.action === 'string') detail = obj.action
+    else if (typeof obj.text === 'string') detail = `«${obj.text}»`
+    else if (typeof obj.x === 'number' && typeof obj.y === 'number') detail = `${Math.round(obj.x)}, ${Math.round(obj.y)}`
+    else
+      detail = Object.values(obj)
+        .map((v) => String(v))
+        .join(' ')
+  } else {
+    detail = args
+  }
+  const text = `${toolLabel(name)} ${detail}`.trim()
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+/** Что именно разрешает пользователь: показываем аргументы по-человечески, без JSON. */
+export function confirmDetails(name: string, args: string): Array<[string, string]> {
+  const obj = parseArgs(args)
+  if (!obj) return args.trim() ? [['аргументы', args]] : []
+  const rows: Array<[string, string]> = []
+  const label: Record<string, string> = {
+    command: 'команда',
+    shell: 'оболочка',
+    cwd: 'папка',
+    path: 'путь',
+    content: 'текст',
+    append: 'дописать',
+    url: 'адрес',
+    query: 'запрос',
+    text: 'текст',
+    x: 'x',
+    y: 'y',
+    button: 'кнопка',
+    double: 'двойной',
+    vk: 'клавиша',
+    delta: 'прокрутка'
+  }
+  for (const [key, value] of Object.entries(obj)) {
+    let text = typeof value === 'string' ? value : JSON.stringify(value)
+    if (key === 'content' && text.length > 400) text = `${text.slice(0, 400)}… (${text.length} символов)`
+    rows.push([label[key] ?? key, text])
+  }
+  void name
+  return rows
+}
+
+export function applyTheme(values: Record<string, string | number | boolean>): void {
+  const theme = String(values['ui.theme'] ?? 'dark') === 'light' ? 'light' : 'dark'
+  document.documentElement.dataset.theme = theme
+}
+
+export function characterName(values: Record<string, string | number | boolean>): string {
+  const name = String(values['character.name'] ?? '').trim()
+  return name || 'Deepe'
+}

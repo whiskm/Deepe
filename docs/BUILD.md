@@ -52,6 +52,16 @@ pnpm exec electron-builder --win nsis --prepackaged release/win-unpacked `
 
 Результат: `release/Deepe-Setup-<version>.exe` (иконка установщика берётся из `nsis.installerIcon`).
 
+Portable-версия (один exe без установки) собирается из той же распакованной сборки:
+
+```powershell
+pnpm exec electron-builder --win portable --prepackaged release/win-unpacked `
+  --config.win.signAndEditExecutable=false
+```
+
+Результат: `release/Deepe-Portable-<version>.exe`. Данные она хранит там же (`%APPDATA%\Deepe`),
+автообновление в ней выключено: electron-updater не умеет обновлять portable.
+
 ## Helper ввода
 
 ```powershell
@@ -60,7 +70,14 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
   /out:build\helper\deepe-input.exe build\helper\InputHelper.cs
 ```
 
+На Linux/macOS тот же exe собирается Mono: `mcs -out:build/helper/deepe-input.exe -platform:x64 -target:exe -optimize+ build/helper/InputHelper.cs`
+(так собран helper v2 в 0.11.0; запускается на .NET Framework 4.x, который есть в Windows 10/11).
+
 Собирается в `build/helper/deepe-input.exe`, в установщик попадает как `extraResources` → `resources/helper`.
+
+Протокол v2 добавил команду `panic <VK> <ctrl> <alt> <shift>` и событие `{"event":"panic"}`:
+во время блокировки ввода глобальные хоткеи Windows не срабатывают, поэтому аварийную комбинацию
+ловит сам helper. Без нового helper TAB продолжает работать, а аварийная комбинация — только вне pilot.
 
 ## Иконки
 
@@ -78,7 +95,26 @@ node scripts\mock-deepseek.js
 В настройках Deepe: Base URL = `http://127.0.0.1:8787`, ключ — любой.
 
 Заглушка умеет: обычный ответ с `reasoning_content`, вызовы `get_time` / `screen_capture` / `shell_run` /
-`ui_*`, markdown, «медленный» стриминг, симуляцию 500 для проверки ретраев, ответ на сжатие истории.
+`web_search` / `ui_*`, два вызова в одном ответе («две команды»), markdown, «медленный» стриминг,
+симуляцию 500 для проверки ретраев, ответ на сжатие истории, `GET /user/balance`.
+
+С 0.11.0 заглушка проверяет те же правила, что боевой API, и отвечает HTTP 400, если:
+- в режиме размышления с инструментами у сообщения ассистента нет `reasoning_content`;
+- после `tool_calls` не хватает ответов `tool` на каждый `tool_call_id`;
+- сообщение `tool` не относится ни к одному вызову.
+
+## Проверка окон на Linux (Xvfb)
+
+Electron запускается и на Linux, этого хватает для проверки интерфейса и агентного цикла
+(helper ввода — только Windows, без него pilot отключается сам):
+
+```bash
+pnpm build && pnpm mock &
+xvfb-run -a ./node_modules/electron/dist/electron . --no-sandbox --user-data-dir=/tmp/deepe-test \
+  --use-angle=swiftshader --enable-unsafe-swiftshader
+```
+
+Вместе с dev-хуками ниже (`DEEPE_PANEL`, `DEEPE_EVAL`, `DEEPE_CAPTURE`…) так снимаются скриншоты окон.
 
 ## Анимации персонажа
 
@@ -132,13 +168,16 @@ gh release create v0.8.1 `
 | `DEEPE_PANEL=chat\|settings\|stats` | открыть панель на нужной вкладке |
 | `DEEPE_TEST_MESSAGE=текст` | отправить сообщение от имени пользователя |
 | `DEEPE_TEST_DELAY=мс` | задержка перед отправкой |
-| `DEEPE_EVAL=js` | выполнить JS в панели перед скриншотом |
+| `DEEPE_EVAL=js` | выполнить JS в окне перед скриншотом |
+| `DEEPE_EVAL_TARGET=chibi\|popup\|menu` | в каком окне выполнять `DEEPE_EVAL` (по умолчанию панель) |
+| `DEEPE_POPUP=1` | открыть компактный диалог |
+| `DEEPE_MENU=1` | открыть меню точки |
 | `DEEPE_MODE=sleep\|success\|error\|working\|pilot` | послать режим персонажу |
 | `DEEPE_SLEEP_AFTER=мс` | усыпить через N мс |
 | `DEEPE_PILOT=1` | включить управление ПК |
 | `DEEPE_FAKE_FULLSCREEN=1` | сымитировать полноэкранное приложение |
 | `DEEPE_CAPTURE=путь` | сохранить скриншот окна |
-| `DEEPE_CAPTURE_TARGET=chibi\|panel\|menu\|point\|shield` | какое окно снимать |
+| `DEEPE_CAPTURE_TARGET=chibi\|panel\|popup\|menu\|point\|shield` | какое окно снимать |
 | `DEEPE_CAPTURE_DELAY=мс` | задержка перед снимком |
 | `DEEPE_CAPTURE_EXIT=1` | закрыть приложение после снимка |
 | `DEEPE_AUTO_APPROVE=1` | автоматически подтверждать запросы инструментов |

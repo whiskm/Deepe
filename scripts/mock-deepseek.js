@@ -33,6 +33,65 @@ function lastUserText(messages) {
   return ''
 }
 
+// Проверки, которые делает настоящий API DeepSeek: без них клиент «работал» на заглушке,
+// но получал HTTP 400 от боевого API.
+function validate(payload) {
+  const messages = payload.messages ?? []
+  const thinking = payload.thinking && payload.thinking.type === 'enabled'
+  const withTools = Array.isArray(payload.tools) && payload.tools.length > 0
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]
+    if (m.role === 'assistant') {
+      if (thinking && withTools && typeof m.reasoning_content !== 'string') {
+        return `Missing \`reasoning_content\` field in the assistant message at message index ${i}`
+      }
+      if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+        const ids = new Set(m.tool_calls.map((c) => c.id))
+        let j = i + 1
+        while (j < messages.length && messages[j].role === 'tool') {
+          ids.delete(messages[j].tool_call_id)
+          j++
+        }
+        if (ids.size > 0) {
+          return `An assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'. (insufficient tool messages following tool_calls message at index ${i})`
+        }
+      }
+    }
+    if (m.role === 'tool') {
+      let k = i - 1
+      while (k >= 0 && messages[k].role === 'tool') k--
+      const owner = messages[k]
+      if (!owner || owner.role !== 'assistant' || !Array.isArray(owner.tool_calls) || !owner.tool_calls.some((c) => c.id === m.tool_call_id)) {
+        return `Messages with role 'tool' must be a response to a preceding message with 'tool_calls' (index ${i})`
+      }
+    }
+  }
+  return null
+}
+
+let callCounter = 0
+
+function toolCalls(res, calls, thinking) {
+  const send = sse(res)
+  if (thinking) send({ choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'нужен инструмент' } }] })
+  calls.forEach(([name, args], index) => {
+    const id = `call_${++callCounter}`
+    send({
+      choices: [
+        { index: 0, delta: { role: 'assistant', tool_calls: [{ index, id, type: 'function', function: { name, arguments: '' } }] } }
+      ]
+    })
+    send({ choices: [{ index: 0, delta: { tool_calls: [{ index, function: { arguments: args } }] } }] })
+  })
+  send({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })
+  send({
+    choices: [],
+    usage: { prompt_tokens: 90, completion_tokens: 8, total_tokens: 98, prompt_cache_hit_tokens: 0 }
+  })
+  res.write('data: [DONE]\n\n')
+  res.end()
+}
+
 function toolCall(res, name, args) {
   const send = sse(res)
   send({
@@ -87,6 +146,11 @@ function answer(res, words) {
 }
 
 const server = http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url && req.url.startsWith('/user/balance')) {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ is_available: true, balance_infos: [{ currency: 'USD', total_balance: '4.20' }] }))
+    return
+  }
   if (req.method !== 'POST') {
     res.writeHead(404)
     res.end()
@@ -119,6 +183,15 @@ const server = http.createServer((req, res) => {
       '| user:',
       userText.slice(0, 60)
     )
+
+    const invalid = validate(payload)
+    if (invalid) {
+      console.log('[mock] 400:', invalid)
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: invalid, type: 'invalid_request_error' } }))
+      return
+    }
+    const thinking = Boolean(payload.thinking && payload.thinking.type === 'enabled')
 
     const systemText = String((messages[0] && messages[0].content) || '')
     if (systemText.includes('знаю о пользователе')) {
@@ -206,6 +279,14 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    if (/две команды/i.test(userText)) {
+      toolCalls(res, [['shell_run', JSON.stringify({ command: 'dir' })], ['shell_run', JSON.stringify({ command: 'echo hi' })]], thinking)
+      return
+    }
+    if (/поиск|найди/i.test(userText)) {
+      toolCalls(res, [['web_search', JSON.stringify({ query: 'deepseek api' })]], thinking)
+      return
+    }
     if (/интерфейс|прилож|app_control/i.test(userText)) {
       toolCall(res, 'app_control', JSON.stringify({ action: 'open_stats' }))
       return
@@ -222,7 +303,7 @@ const server = http.createServer((req, res) => {
       toolCall(res, 'shell_run', JSON.stringify({ command: 'dir' }))
       return
     }
-    toolCall(res, 'get_time', '{}')
+    toolCalls(res, [['get_time', '{}']], thinking)
   })
 })
 

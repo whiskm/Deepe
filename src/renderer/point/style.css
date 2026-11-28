@@ -71,3 +71,28 @@ body {
     transform: scale(1.08);
   }
 }
+
+/* Deepe работает: вокруг точки крутится тонкое кольцо */
+.ring {
+  position: absolute;
+  width: calc(var(--dot-size, 8px) + 10px);
+  height: calc(var(--dot-size, 8px) + 10px);
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: rgba(196, 181, 253, 0.95);
+  border-right-color: rgba(196, 181, 253, 0.45);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  pointer-events: none;
+}
+
+.wrap.working .ring {
+  opacity: 1;
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

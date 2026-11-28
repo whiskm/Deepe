@@ -4,11 +4,11 @@ import { join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
-import { runTool, takeScreenshot, toolIsDangerous, toolsSchema } from './tools'
-import { checkBudget, computeState } from './limits'
+import { runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import { auditOverride, checkBudget, computeState } from './limits'
 import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
-import { enterPilot, exitPilot, isPilotActive, touchWatchdog } from './pilot'
+import { enterPilot, exitPilot, isPilotActive, reclaimedSince, touchWatchdog } from './pilot'
 
 export interface StoredMessage {
   role: 'user' | 'assistant' | 'tool'
@@ -17,6 +17,8 @@ export interface StoredMessage {
   tool_calls?: ToolCall[]
   tool_call_id?: string
   name?: string
+  /** к сообщению был приложен снимок экрана (сама картинка в истории не хранится) */
+  image?: boolean
   ts: number
 }
 
@@ -43,6 +45,30 @@ let abortController: AbortController | null = null
 let busy = false
 let onLimitsChange: (state: ReturnType<typeof computeState>) => void = () => {}
 
+const INTERRUPTED_TOOL = 'Выполнение инструмента прервано (пользователь остановил задачу).'
+
+/** Снимок экрана, приложенный хоткеем к следующему сообщению. */
+let pendingAttachment: Screenshot | null = null
+
+export function setAttachment(shot: Screenshot | null): void {
+  pendingAttachment = shot
+  emit('chat:attachment', { attached: Boolean(shot), width: shot?.width, height: shot?.height })
+}
+
+export function hasAttachment(): boolean {
+  return pendingAttachment !== null
+}
+
+function imageMessage(shot: Screenshot, text: string): ChatMessage {
+  return {
+    role: 'user',
+    content: [
+      { type: 'text', text },
+      { type: 'image_url', image_url: { url: `data:${shot.mime};base64,${shot.data.toString('base64')}` } }
+    ]
+  }
+}
+
 export function setLimitsListener(listener: (state: ReturnType<typeof computeState>) => void): void {
   onLimitsChange = listener
 }
@@ -59,43 +85,48 @@ export function resolveConfirmation(id: string, approved: boolean): void {
 function needsConfirmation(name: string): boolean {
   const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
   if (policy === 'never') return false
-  if (policy === 'always') return true
+  if (policy === 'always') return name !== 'app_control' && name !== 'get_time'
   return toolIsDangerous(name)
 }
 
-function requestConfirmation(
-  sessionId: string,
-  call: ToolCall,
-  signal: AbortSignal,
-  pilot = false
-): Promise<boolean> {
+interface ConfirmRequest {
+  id: string
+  name: string
+  args: string
+  pilot?: boolean
+  kind?: 'tool' | 'budget'
+  message?: string
+}
+
+function requestConfirmation(sessionId: string, request: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolvePromise) => {
-    const id = call.id
-    const timer = setTimeout(() => {
-      if (pendingConfirmations.delete(id)) resolvePromise(false)
-    }, 120000)
-    pendingConfirmations.set(id, (approved) => {
+    const { id } = request
+    let settled = false
+    const settle = (approved: boolean, reason: string): void => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+      pendingConfirmations.delete(id)
+      // обе витрины (панель и диалог) убирают кнопки у этой карточки
+      emit('chat:confirmResolved', { sessionId, id, approved, reason })
       resolvePromise(approved)
-    })
+    }
+    const timer = setTimeout(() => settle(false, 'timeout'), 120000)
+    const onAbort = (): void => settle(false, 'aborted')
+    pendingConfirmations.set(id, (approved) => settle(approved, 'user'))
+    signal.addEventListener('abort', onAbort, { once: true })
     if (process.env['DEEPE_AUTO_APPROVE']) {
       setTimeout(() => resolveConfirmation(id, true), 900)
     }
-    const onAbort = (): void => {
-      const resolver = pendingConfirmations.get(id)
-      if (resolver) {
-        pendingConfirmations.delete(id)
-        clearTimeout(timer)
-        resolver(false)
-      }
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
     emit('chat:confirm', {
       sessionId,
       id,
-      name: call.function.name,
-      args: call.function.arguments,
-      pilot
+      name: request.name,
+      args: request.args,
+      pilot: Boolean(request.pilot),
+      kind: request.kind ?? 'tool',
+      message: request.message
     })
   })
 }
@@ -120,20 +151,22 @@ function indexPath(): string {
 }
 
 function sessionPath(id: string): string {
-  return join(chatDir(), `${id}.jsonl`)
+  // id приходит из рендерера: не пускаем пути вида ../../
+  const safe = String(id).replace(/[^a-zA-Z0-9_-]/g, '')
+  return join(chatDir(), `${safe}.jsonl`)
 }
 
-function readIndex(): SessionMeta[] {
+function readIndex(): SessionRecord[] {
   try {
     if (!existsSync(indexPath())) return []
-    const parsed = JSON.parse(readFileSync(indexPath(), 'utf8').replace(/^\uFEFF/, '')) as SessionMeta[]
+    const parsed = JSON.parse(readFileSync(indexPath(), 'utf8').replace(/^﻿/, '')) as SessionRecord[]
     return Array.isArray(parsed) ? parsed : []
   } catch {
     return []
   }
 }
 
-function writeIndex(list: SessionMeta[]): void {
+function writeIndex(list: SessionRecord[]): void {
   try {
     writeFileSync(indexPath(), JSON.stringify(list, null, 2), 'utf8')
   } catch (err) {
@@ -141,12 +174,18 @@ function writeIndex(list: SessionMeta[]): void {
   }
 }
 
-function readRecords(): SessionRecord[] {
-  return readIndex() as SessionRecord[]
+function toMeta(record: SessionRecord): SessionMeta {
+  return {
+    id: record.id,
+    title: record.title,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    count: record.count
+  }
 }
 
 function updateSummary(id: string, summary: string, upTo: number): void {
-  const records = readRecords()
+  const records = readIndex()
   const record = records.find((r) => r.id === id)
   if (!record) return
   record.summary = summary
@@ -155,7 +194,9 @@ function updateSummary(id: string, summary: string, upTo: number): void {
 }
 
 export function listSessions(): SessionMeta[] {
-  return readIndex().sort((a, b) => b.updatedAt - a.updatedAt)
+  return readIndex()
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map(toMeta)
 }
 
 function newId(): string {
@@ -167,6 +208,7 @@ export function createSession(title = 'Новый диалог'): SessionMeta {
   writeIndex([meta, ...readIndex()])
   writeFileSync(sessionPath(meta.id), '', 'utf8')
   activeSessionId = meta.id
+  emit('chat:session', { sessionId: meta.id })
   return meta
 }
 
@@ -177,16 +219,25 @@ export function deleteSession(id: string): void {
   } catch {
     /* ignore */
   }
-  if (activeSessionId === id) activeSessionId = null
+  if (activeSessionId === id) {
+    activeSessionId = null
+    emit('chat:session', { sessionId: null })
+  }
 }
 
 export function readSession(id: string): StoredMessage[] {
   try {
     if (!existsSync(sessionPath(id))) return []
-    return readFileSync(sessionPath(id), 'utf8')
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as StoredMessage)
+    const out: StoredMessage[] = []
+    for (const line of readFileSync(sessionPath(id), 'utf8').split(/\r?\n/)) {
+      if (!line) continue
+      try {
+        out.push(JSON.parse(line) as StoredMessage)
+      } catch {
+        // битая строка (обрыв записи) не должна ломать весь диалог
+      }
+    }
+    return out
   } catch (err) {
     console.error('[chat] cannot read session', err)
     return []
@@ -205,7 +256,7 @@ function appendMessage(id: string, message: StoredMessage): void {
     meta.count += 1
     meta.updatedAt = message.ts
     if (meta.title === 'Новый диалог' && message.role === 'user') {
-      meta.title = message.content.slice(0, 48) || 'Диалог'
+      meta.title = message.content.replace(/\s+/g, ' ').trim().slice(0, 48) || 'Диалог'
     }
     writeIndex(index)
   }
@@ -215,32 +266,86 @@ export function ensureSession(): SessionMeta {
   const index = readIndex()
   if (activeSessionId) {
     const found = index.find((s) => s.id === activeSessionId)
-    if (found) return found
+    if (found) return toMeta(found)
   }
   if (index.length > 0) {
-    activeSessionId = index[0].id
-    return index[0]
+    const latest = [...index].sort((a, b) => b.updatedAt - a.updatedAt)[0]
+    activeSessionId = latest.id
+    return toMeta(latest)
   }
   return createSession()
 }
 
-export function currentView(): { meta: SessionMeta; messages: StoredMessage[] } {
+export function currentView(): { meta: SessionMeta; messages: StoredMessage[]; busy: boolean } {
   const meta = ensureSession()
-  return { meta, messages: readSession(meta.id) }
+  return { meta, messages: readSession(meta.id), busy }
 }
 
 export function switchSession(id: string): SessionMeta | null {
   const found = readIndex().find((s) => s.id === id)
-  if (found) activeSessionId = found.id
-  return found ?? null
+  if (found && activeSessionId !== found.id) {
+    activeSessionId = found.id
+    emit('chat:session', { sessionId: found.id })
+  }
+  return found ? toMeta(found) : null
 }
 
-function toApiMessage(message: StoredMessage): ChatMessage {
+function thinkingEnabled(): boolean {
+  return Boolean(get<boolean>('model.thinking'))
+}
+
+function toApiMessage(message: StoredMessage, withReasoning: boolean): ChatMessage {
   const base: ChatMessage = { role: message.role, content: message.content }
+  if (message.role === 'assistant' && withReasoning) {
+    // DeepSeek в режиме размышления с инструментами требует вернуть reasoning_content,
+    // иначе следующий шаг агентного цикла падает с HTTP 400
+    base.reasoning_content = message.reasoning ?? ''
+  }
   if (message.tool_calls && message.tool_calls.length > 0) base.tool_calls = message.tool_calls
   if (message.tool_call_id) base.tool_call_id = message.tool_call_id
   if (message.name) base.name = message.name
   return base
+}
+
+/**
+ * Приводит историю к виду, который принимает API:
+ * у каждого assistant с tool_calls должны идти ответы tool на все id, лишние tool-сообщения убираются.
+ * Без этого одна остановка посреди инструментов ломала диалог навсегда (HTTP 400).
+ */
+export function sanitizeHistory(messages: StoredMessage[]): StoredMessage[] {
+  const out: StoredMessage[] = []
+  let i = 0
+  while (i < messages.length) {
+    const message = messages[i]
+    if (message.role === 'tool') {
+      i += 1 // tool без своего assistant: выбрасываем
+      continue
+    }
+    out.push(message)
+    i += 1
+    if (message.role !== 'assistant' || !message.tool_calls || message.tool_calls.length === 0) continue
+    const ids = message.tool_calls.map((call) => call.id)
+    const answered = new Map<string, StoredMessage>()
+    while (i < messages.length && messages[i].role === 'tool') {
+      const tool = messages[i]
+      if (tool.tool_call_id && ids.includes(tool.tool_call_id) && !answered.has(tool.tool_call_id)) {
+        answered.set(tool.tool_call_id, tool)
+      }
+      i += 1
+    }
+    for (const call of message.tool_calls) {
+      out.push(
+        answered.get(call.id) ?? {
+          role: 'tool',
+          content: INTERRUPTED_TOOL,
+          tool_call_id: call.id,
+          name: call.function.name,
+          ts: message.ts
+        }
+      )
+    }
+  }
+  return out
 }
 
 function systemPrompt(): string {
@@ -250,13 +355,16 @@ function systemPrompt(): string {
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean)
+  const language = String(get<string>('ui.language') ?? 'ru') === 'en' ? 'Отвечай по-английски.' : 'Отвечай по-русски, если пользователь не попросил иначе.'
   const parts = [
     base,
     `Сейчас: ${now}.`,
     dirs.length > 0 ? `Разрешённые папки: ${dirs.join('; ')}.` : 'Доступ к файлам не настроен.',
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
-    'Для доступа к файлам, интернету и времени используй инструменты, а не догадки.',
-    'Своим интерфейсом управляй инструментом app_control: открыть настройки, статистику, панель или диалог, лечь спать, проснуться, скрыть/показать точку, включить/выключить управление компьютером, узнать версию. Не используй shell_run для управления Deepe.'
+    language,
+    'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы — web_fetch.',
+    'Своим интерфейсом управляй инструментом app_control: открыть настройки, статистику, панель или диалог, лечь спать, проснуться, скрыть/показать точку, включить/выключить управление компьютером, узнать версию. Не используй shell_run для управления Deepe.',
+    'Для управления мышью и клавиатурой сначала сделай screen_capture: координаты для ui_move и ui_click указывай в пикселях последнего снимка. Если пользователь вернул себе управление (TAB), не пытайся снова управлять ПК, а спроси его.'
   ]
   const notes = String(get<string>('memory.notes') ?? '').trim()
   if (Boolean(get<boolean>('memory.enabled')) && notes) {
@@ -265,13 +373,18 @@ function systemPrompt(): string {
   return parts.join('\n')
 }
 
-function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string): ChatMessage[] {
+export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string): ChatMessage[] {
   const limit = Number(get<number>('model.historyMessages') ?? 30)
   const sliced = all.slice(-Math.max(2, limit))
   const firstUser = sliced.findIndex((m) => m.role === 'user')
   const trimmed = firstUser > 0 ? sliced.slice(firstUser) : sliced
   const system = summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()
-  return [{ role: 'system', content: system }, ...trimmed.map(toApiMessage), ...extra]
+  const withReasoning = thinkingEnabled()
+  return [
+    { role: 'system', content: system },
+    ...sanitizeHistory(trimmed).map((m) => toApiMessage(m, withReasoning)),
+    ...extra
+  ]
 }
 
 function friendlyError(err: unknown): string {
@@ -280,10 +393,15 @@ function friendlyError(err: unknown): string {
     if (err.status === 402) return 'На балансе DeepSeek недостаточно средств.'
     if (err.status === 429) return 'Слишком много запросов, попробуй через несколько секунд.'
     if (err.status >= 500) return 'Сервис DeepSeek временно недоступен. Попробуй позже.'
+    if (err.status === 400) return `API отклонил запрос: ${err.message.replace(/^HTTP 400:\s*/, '').slice(0, 300)}`
     return err.message
   }
   if (err instanceof Error) {
     if (err.name === 'AbortError') return 'Остановлено.'
+    if (err.name === 'TimeoutError') return 'API слишком долго не отвечает.'
+    if (/fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT/i.test(err.message)) {
+      return 'Нет связи с API DeepSeek. Проверь интернет и Base URL.'
+    }
     return err.message
   }
   return String(err)
@@ -306,7 +424,7 @@ async function compactIfNeeded(
   const all = readSession(sessionId)
   if (all.length <= threshold) return
 
-  const record = readRecords().find((r) => r.id === sessionId)
+  const record = readIndex().find((r) => r.id === sessionId)
   const upTo = Number(record?.summaryUpTo ?? 0)
   const keep = 20
   if (all.length - upTo <= keep + 8) return
@@ -360,15 +478,52 @@ async function compactIfNeeded(
   emit('chat:notice', { sessionId, message: 'Старую часть диалога свернула в краткую сводку.' })
 }
 
-async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl: string, signal: AbortSignal): Promise<void> {
-  const maxSteps = Math.max(1, Number(get<number>('agent.maxSteps') ?? 12))
+interface TurnState {
+  sessionId: string
+  startedAt: number
+  /** done или error уже отправлены: второй раз не шлём */
+  closed: boolean
+  budgetApproved: boolean
+  notices: Set<string>
+}
+
+function closeTurn(turn: TurnState, channel: 'chat:done' | 'chat:error', payload: Record<string, unknown>): void {
+  if (turn.closed) return
+  turn.closed = true
+  emit(channel, { sessionId: turn.sessionId, ...payload })
+}
+
+function noticeOnce(turn: TurnState, message: string): void {
+  if (turn.notices.has(message)) return
+  turn.notices.add(message)
+  emit('chat:notice', { sessionId: turn.sessionId, message })
+}
+
+function toolMessage(call: ToolCall, content: string): StoredMessage {
+  return { role: 'tool', content, tool_call_id: call.id, name: call.function.name, ts: Date.now() }
+}
+
+async function runLoop(
+  turn: TurnState,
+  model: string,
+  apiKey: string,
+  baseUrl: string,
+  signal: AbortSignal,
+  attachment: Screenshot | null
+): Promise<void> {
+  const { sessionId } = turn
+  const maxSteps = Math.max(1, Number(get<number>('agent.maxSteps') ?? 20))
   const visionModel = String(get<string>('model.visionModel') ?? 'deepseek-flash')
   const extra: ChatMessage[] = []
+  if (attachment) {
+    extra.push(imageMessage(attachment, `Снимок экрана, который пользователь приложил к сообщению (${attachment.width}×${attachment.height}).`))
+  }
   let lastUsage: Usage = {}
 
   try {
     await compactIfNeeded(sessionId, apiKey, baseUrl, model, signal)
   } catch (err) {
+    if (signal.aborted) return
     console.error('[chat] compaction failed', err)
   }
 
@@ -376,16 +531,36 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
     if (signal.aborted) return
     const all = readSession(sessionId)
     const hasImages = extra.some((m) => Array.isArray(m.content))
-    const summary = readRecords().find((r) => r.id === sessionId)?.summary
+    const summary = readIndex().find((r) => r.id === sessionId)?.summary
     const messages = buildContext(all, extra, summary)
 
     const budget = checkBudget()
     if (!budget.allowed) {
-      emit('chat:error', { sessionId, message: budget.warning ?? 'Исчерпан лимит трат.' })
-      emit('chat:done', { sessionId, aborted: true })
+      closeTurn(turn, 'chat:error', { message: budget.warning ?? 'Исчерпан лимит трат.', limit: true })
       return
     }
-    if (budget.warning) emit('chat:notice', { sessionId, message: budget.warning })
+    if (budget.needsApproval && !turn.budgetApproved) {
+      const approved = await requestConfirmation(
+        sessionId,
+        {
+          id: `budget-${Date.now().toString(36)}`,
+          name: 'limit_override',
+          args: '',
+          kind: 'budget',
+          message: budget.warning
+        },
+        signal
+      )
+      if (signal.aborted) return
+      if (!approved) {
+        closeTurn(turn, 'chat:error', { message: 'Лимит исчерпан, запрос остановлен.', limit: true })
+        return
+      }
+      turn.budgetApproved = true
+      auditOverride()
+    } else if (budget.warning) {
+      noticeOnce(turn, budget.warning)
+    }
 
     const usedModel = hasImages ? visionModel : model
     let result: Awaited<ReturnType<typeof streamCompletion>> | null = null
@@ -401,13 +576,16 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
           tools: toolsSchema(),
           temperature: Number(get<number>('model.temperature') ?? 0.7),
           maxTokens: Number(get<number>('model.maxTokens') ?? 8192),
-          thinking: Boolean(get<boolean>('model.thinking')),
+          thinking: thinkingEnabled(),
           signal,
           onDelta: (text) => {
             emitted = true
             emit('chat:delta', { sessionId, text })
           },
-          onReasoning: (text) => emit('chat:reasoning', { sessionId, text })
+          onReasoning: (text) => {
+            emitted = true
+            emit('chat:reasoning', { sessionId, text })
+          }
         })
         break
       } catch (err) {
@@ -443,32 +621,51 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
     if (result.toolCalls.length > 0) assistant.tool_calls = result.toolCalls
     appendMessage(sessionId, assistant)
     emit('chat:assistant', { sessionId, message: assistant, usage: result.usage })
+    if (result.finishReason === 'length') {
+      noticeOnce(turn, 'Ответ обрезан лимитом токенов (Настройки → Модель → Максимум токенов ответа).')
+    }
 
     if (result.toolCalls.length === 0) {
-      emit('chat:done', { sessionId, usage: result.usage })
+      closeTurn(turn, 'chat:done', { usage: result.usage })
       return
     }
 
-    for (const call of result.toolCalls) {
-      if (signal.aborted) return
+    for (let index = 0; index < result.toolCalls.length; index++) {
+      const call = result.toolCalls[index]
+      if (signal.aborted) {
+        // ответы на оставшиеся вызовы, чтобы история осталась корректной
+        for (const rest of result.toolCalls.slice(index)) appendMessage(sessionId, toolMessage(rest, INTERRUPTED_TOOL))
+        return
+      }
       const toolName = call.function.name
       const isUiTool = toolName.startsWith('ui_')
-      const skippedByPilot = isUiTool && isPilotActive()
 
+      if (isUiTool && reclaimedSince(turn.startedAt)) {
+        // пользователь нажал TAB (или аварийную комбинацию): не забираем управление обратно
+        appendMessage(
+          sessionId,
+          toolMessage(call, 'Пользователь вернул себе управление компьютером. Не управляй ПК дальше в этой задаче, спроси пользователя.')
+        )
+        emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: call.function.arguments, output: 'управление вернули пользователю' })
+        continue
+      }
+
+      const skippedByPilot = isUiTool && isPilotActive()
       if (needsConfirmation(toolName) && !skippedByPilot) {
-        const approved = await requestConfirmation(sessionId, call, signal, isUiTool)
-        if (signal.aborted) return
+        const approved = await requestConfirmation(
+          sessionId,
+          { id: call.id, name: toolName, args: call.function.arguments, pilot: isUiTool },
+          signal
+        )
+        if (signal.aborted) {
+          for (const rest of result.toolCalls.slice(index)) appendMessage(sessionId, toolMessage(rest, INTERRUPTED_TOOL))
+          return
+        }
         if (!approved) {
-          const denied: StoredMessage = {
-            role: 'tool',
-            content: 'Пользователь отклонил выполнение инструмента.',
-            tool_call_id: call.id,
-            name: toolName,
-            ts: Date.now()
-          }
-          appendMessage(sessionId, denied)
+          appendMessage(sessionId, toolMessage(call, 'Пользователь отклонил выполнение инструмента.'))
           emit('chat:tool', {
             sessionId,
+            id: call.id,
             status: 'denied',
             name: toolName,
             args: call.function.arguments,
@@ -481,16 +678,10 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
       if (isUiTool && !isPilotActive()) {
         const entered = await enterPilot('agent')
         if (!entered) {
-          const failed: StoredMessage = {
-            role: 'tool',
-            content: 'Не удалось включить режим управления ПК (helper недоступен).',
-            tool_call_id: call.id,
-            name: toolName,
-            ts: Date.now()
-          }
-          appendMessage(sessionId, failed)
+          appendMessage(sessionId, toolMessage(call, 'Не удалось включить режим управления ПК (helper недоступен).'))
           emit('chat:tool', {
             sessionId,
+            id: call.id,
             status: 'denied',
             name: toolName,
             args: call.function.arguments,
@@ -502,6 +693,7 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
 
       emit('chat:tool', {
         sessionId,
+        id: call.id,
         status: 'start',
         name: toolName,
         args: call.function.arguments
@@ -510,31 +702,20 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
       if (isUiTool) touchWatchdog()
 
       if (toolName === 'screen_capture') {
-        const png = takeScreenshot()
-        if (png) {
-          const dataUrl = `data:image/png;base64,${png.toString('base64')}`
-          const parts: ContentPart[] = [
-            { type: 'text', text: 'Вот текущий снимок экрана пользователя.' },
-            { type: 'image_url', image_url: { url: dataUrl } }
-          ]
-          extra.push({ role: 'user', content: parts })
+        const shot = takeScreenshot()
+        if (shot) {
+          extra.push(imageMessage(shot, `Вот снимок, сделанный инструментом screen_capture (${shot.width}×${shot.height}).`))
           while (extra.filter((m) => Array.isArray(m.content)).length > 2) {
-            const index = extra.findIndex((m) => Array.isArray(m.content))
-            if (index >= 0) extra.splice(index, 1)
+            const imageIndex = extra.findIndex((m) => Array.isArray(m.content))
+            if (imageIndex >= 0) extra.splice(imageIndex, 1)
           }
         }
       }
 
-      const toolMessage: StoredMessage = {
-        role: 'tool',
-        content: output,
-        tool_call_id: call.id,
-        name: toolName,
-        ts: Date.now()
-      }
-      appendMessage(sessionId, toolMessage)
+      appendMessage(sessionId, toolMessage(call, output))
       emit('chat:tool', {
         sessionId,
+        id: call.id,
         status: 'done',
         name: toolName,
         args: call.function.arguments,
@@ -543,7 +724,8 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
     }
   }
 
-  emit('chat:done', { sessionId, usage: lastUsage, note: 'Достигнут лимит шагов' })
+  noticeOnce(turn, `Достигнут лимит шагов (${maxSteps}). Напиши «продолжай», чтобы я продолжила.`)
+  closeTurn(turn, 'chat:done', { usage: lastUsage, note: 'Достигнут лимит шагов' })
 }
 
 export function sendLocalExchange(text: string, reply: string): { sessionId: string } {
@@ -554,44 +736,58 @@ export function sendLocalExchange(text: string, reply: string): { sessionId: str
   const assistantMessage: StoredMessage = { role: 'assistant', content: reply, ts: Date.now() }
   appendMessage(session.id, assistantMessage)
   emit('chat:assistant', { sessionId: session.id, message: assistantMessage })
-  emit('chat:done', { sessionId: session.id })
+  // local: быстрая команда, без тоста «Задача выполнена» и без праздничной анимации
+  emit('chat:done', { sessionId: session.id, local: true })
   return { sessionId: session.id }
 }
 
 export function sendMessage(text: string): { sessionId: string } {
-  const trimmed = text.trim()
-  if (!trimmed) throw new Error('Пустое сообщение')
+  let trimmed = text.trim()
+  if (!trimmed && !pendingAttachment) throw new Error('Пустое сообщение')
   if (busy) throw new Error('Deepe ещё не закончила')
 
   const apiKey = getApiKey()
   if (!apiKey) throw new Error('Сначала вставь API-ключ DeepSeek в Настройках → Модель.')
 
+  const attachment = pendingAttachment
+  if (attachment) setAttachment(null)
+  if (!trimmed) trimmed = 'Посмотри на снимок экрана и коротко скажи, что видишь.'
+
   const session = ensureSession()
   const userMessage: StoredMessage = { role: 'user', content: trimmed, ts: Date.now() }
+  if (attachment) userMessage.image = true
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
   emit('chat:start', { sessionId: session.id })
 
   busy = true
   onBusyChange(true)
-  abortController = new AbortController()
+  const controller = new AbortController()
+  abortController = controller
+  const turn: TurnState = {
+    sessionId: session.id,
+    startedAt: Date.now(),
+    closed: false,
+    budgetApproved: false,
+    notices: new Set()
+  }
 
   const baseUrl = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com')
   const model = String(get<string>('model.chatModel') ?? 'deepseek-flash')
 
-  void runLoop(session.id, model, apiKey, baseUrl, abortController.signal)
+  void runLoop(turn, model, apiKey, baseUrl, controller.signal, attachment)
     .catch((err) => {
-      if (abortController?.signal.aborted) {
-        emit('chat:done', { sessionId: session.id, aborted: true })
-        return
-      }
-      emit('chat:error', { sessionId: session.id, message: friendlyError(err) })
+      if (controller.signal.aborted) return
+      console.error('[chat] turn failed', err)
+      closeTurn(turn, 'chat:error', { message: friendlyError(err) })
     })
     .finally(() => {
       busy = false
-      abortController = null
-      onBusyChange(false)
+      if (abortController === controller) abortController = null
       exitPilot('turn-end')
+      // при остановке цикл выходит молча: закрываем ход, чтобы окна сняли «думает» и кнопки
+      closeTurn(turn, 'chat:done', { aborted: controller.signal.aborted })
+      onBusyChange(false)
     })
 
   return { sessionId: session.id }
@@ -600,4 +796,3 @@ export function sendMessage(text: string): { sessionId: string } {
 export function stopGeneration(): void {
   if (abortController) abortController.abort()
 }
-

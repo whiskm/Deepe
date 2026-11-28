@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export type SpendKind = 'chat' | 'vision' | 'tool'
@@ -42,8 +42,15 @@ function readMonth(date: Date): SpendEntry[] {
     return readFileSync(file, 'utf8')
       .split(/\r?\n/)
       .filter(Boolean)
-      .map((line) => JSON.parse(line) as SpendEntry)
-      .filter((entry) => Number.isFinite(entry.costUsd))
+      .map((line) => {
+        // одна битая строка (например, после сбоя питания) не должна прятать весь месяц
+        try {
+          return JSON.parse(line) as SpendEntry
+        } catch {
+          return null
+        }
+      })
+      .filter((entry): entry is SpendEntry => Boolean(entry) && Number.isFinite(entry!.costUsd))
   } catch {
     return []
   }
@@ -60,13 +67,62 @@ function emptyTotals(): PeriodTotals {
   return { cost: 0, requests: 0, tokensIn: 0, tokensOut: 0 }
 }
 
-export function entriesSince(since: number): SpendEntry[] {
+/** Месяцы, файлы которых нужно прочитать, чтобы покрыть период с `since` до сейчас. */
+function monthsSince(since: number): Date[] {
   const now = new Date()
-  const months: Date[] = [new Date(now.getFullYear(), now.getMonth(), 1)]
-  const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1)
-  months.push(prev)
-  const all = months.flatMap((m) => readMonth(m))
+  let from: Date
+  if (since > 0) {
+    // запас в один день: запись могла попасть в файл предыдущего месяца по локальному времени
+    const s = new Date(since - 86_400_000)
+    from = new Date(s.getFullYear(), s.getMonth(), 1)
+  } else {
+    // «за всё время»: начинаем с самого раннего файла леджера
+    let earliest = new Date(now.getFullYear(), now.getMonth(), 1)
+    try {
+      for (const name of readdirSync(dir())) {
+        const m = /^(\d{4})-(\d{2})\.jsonl$/.exec(name)
+        if (!m) continue
+        const d = new Date(Number(m[1]), Number(m[2]) - 1, 1)
+        if (d < earliest) earliest = d
+      }
+    } catch {
+      /* ignore */
+    }
+    from = earliest
+  }
+  const months: Date[] = []
+  const cursor = new Date(from.getFullYear(), from.getMonth(), 1)
+  const last = new Date(now.getFullYear(), now.getMonth(), 1)
+  while (cursor <= last && months.length < 600) {
+    months.push(new Date(cursor))
+    cursor.setMonth(cursor.getMonth() + 1)
+  }
+  return months
+}
+
+export function entriesSince(since: number): SpendEntry[] {
+  const all = monthsSince(since).flatMap((m) => readMonth(m))
   return all.filter((entry) => entry.ts >= since).sort((a, b) => a.ts - b.ts)
+}
+
+/**
+ * Распределение запросов по дням недели и часам за последние `days` дней.
+ * cells[weekday][hour], weekday: 0 = понедельник.
+ */
+export function hourlyHeatmap(days = 28): { cells: number[][]; costs: number[][]; max: number; days: number } {
+  const cells = Array.from({ length: 7 }, () => new Array<number>(24).fill(0))
+  const costs = Array.from({ length: 7 }, () => new Array<number>(24).fill(0))
+  const since = dayStart() - (days - 1) * 86_400_000
+  let max = 0
+  for (const entry of entriesSince(since)) {
+    const d = new Date(entry.ts)
+    const weekday = (d.getDay() + 6) % 7
+    const hour = d.getHours()
+    cells[weekday][hour] += 1
+    costs[weekday][hour] += entry.costUsd
+    if (cells[weekday][hour] > max) max = cells[weekday][hour]
+  }
+  return { cells, costs, max, days }
 }
 
 export function totalsSince(since: number): PeriodTotals {
@@ -162,7 +218,7 @@ export function dailyTotals(days = 14): DailyTotal[] {
       }
     }
     out.push({
-      date: `${String(day.getMonth() + 1).padStart(2, '0')}.${String(day.getDate()).padStart(2, '0')}`,
+      date: `${String(day.getDate()).padStart(2, '0')}.${String(day.getMonth() + 1).padStart(2, '0')}`,
       cost: Number(cost.toFixed(6)),
       requests
     })
@@ -172,13 +228,18 @@ export function dailyTotals(days = 14): DailyTotal[] {
 
 export function exportCsv(filePath: string): number {
   const entries = entriesSince(0)
-  const header = 'ts,iso,model,kind,tokens_in,tokens_out,cache_hit,cost_usd'
+  const header = 'ts,iso,model,kind,label,tokens_in,tokens_out,cache_hit,cost_usd'
+  const cell = (value: unknown): string => {
+    const text = String(value ?? '')
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+  }
   const lines = entries.map((entry) =>
     [
       entry.ts,
       new Date(entry.ts).toISOString(),
-      entry.model,
-      entry.kind,
+      cell(entry.model),
+      cell(entry.kind),
+      cell(entry.label ?? ''),
       entry.tokensIn,
       entry.tokensOut,
       entry.cacheHit,

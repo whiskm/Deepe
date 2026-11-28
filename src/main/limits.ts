@@ -67,8 +67,11 @@ export function computeState(): LimitState {
   const resetAt = getResetAt()
   const dayLimit = num(get<number>('limits.dailyUsd'))
   const weekLimit = num(get<number>('limits.weeklyUsd'))
-  const startDay = Math.max(dayStart(), resetAt)
-  const startWeek = Math.max(weekStart(), resetAt)
+  // календарное окно: с 00:00 / с понедельника; скользящее: последние 24 ч / 7 дней
+  const rolling = String(get<string>('limits.windowKind') ?? 'calendar') === 'rolling'
+  const now = Date.now()
+  const startDay = Math.max(rolling ? now - 86_400_000 : dayStart(), resetAt)
+  const startWeek = Math.max(rolling ? now - 7 * 86_400_000 : weekStart(), resetAt)
   const spentToday = totalsSince(startDay).cost
   const spentWeek = totalsSince(startWeek).cost
   const percentDay = dayLimit ? Math.max(0, Math.min(100, ((dayLimit - spentToday) / dayLimit) * 100)) : null
@@ -104,18 +107,55 @@ export function computeState(): LimitState {
   }
 }
 
-export function checkBudget(): { allowed: boolean; warning?: string; state: LimitState } {
+export interface BudgetCheck {
+  allowed: boolean
+  /** режим soft: лимит исчерпан, нужно спросить пользователя */
+  needsApproval?: boolean
+  warning?: string
+  state: LimitState
+}
+
+// пороги предупреждений: сколько процентов бюджета израсходовано
+const THRESHOLDS = [50, 80, 95]
+const announced = new Set<string>()
+
+/** Одно предупреждение на каждый порог в текущем окне лимита. */
+function thresholdWarning(state: LimitState): string | undefined {
+  if (state.percent === null || state.window === null) return undefined
+  const used = 100 - state.percent
+  const windowStart = state.window === 'day' ? dayStart() : weekStart()
+  let message: string | undefined
+  for (const threshold of THRESHOLDS) {
+    if (used < threshold) continue
+    const key = `${state.window}:${windowStart}:${state.resetAt}:${threshold}`
+    if (announced.has(key)) continue
+    announced.add(key)
+    const label = state.window === 'day' ? 'дневного' : 'недельного'
+    message = `Израсходовано ${Math.round(used)}% ${label} лимита.`
+  }
+  return message
+}
+
+export function checkBudget(): BudgetCheck {
   const state = computeState()
   if (!state.enabled) return { allowed: true, state }
-  if (!state.exceeded) return { allowed: true, state }
+  if (!state.exceeded) return { allowed: true, warning: thresholdWarning(state), state }
   const limitText =
     state.dayLimit && state.spentToday >= state.dayLimit
       ? `дневной лимит $${state.dayLimit.toFixed(2)}`
       : `недельный лимит $${state.weekLimit?.toFixed(2)}`
   if (state.mode === 'hard') {
-    return { allowed: false, warning: `Исчерпан ${limitText}. Сбросить можно паролем в Настройках → Лимиты.`, state }
+    return { allowed: false, warning: `Исчерпан ${limitText}. Сбросить можно паролем: Статистика → Лимиты.`, state }
   }
-  return { allowed: true, warning: `Исчерпан ${limitText}, но режим позволяет продолжать.`, state }
+  if (state.mode === 'soft') {
+    return { allowed: true, needsApproval: true, warning: `Исчерпан ${limitText}. Продолжить этот запрос?`, state }
+  }
+  return { allowed: true, warning: `Исчерпан ${limitText}, но режим «только предупреждать» позволяет продолжать.`, state }
+}
+
+/** Пользователь разрешил превысить лимит в режиме soft: пишем в журнал. */
+export function auditOverride(): void {
+  audit({ event: 'soft-override' })
 }
 
 /* ------------------------- пароль сброса ------------------------- */
@@ -135,7 +175,28 @@ export function hasPassword(): boolean {
   return existsSync(hashesFile())
 }
 
-export function setPassword(password: string): { ok: boolean; error?: string } {
+/**
+ * Задать пароль сброса. Если пароль уже есть, нужен текущий (иначе любой мог бы его подменить
+ * и сбросить лимиты) — с тем же счётчиком попыток, что и у сброса.
+ */
+export function setPassword(password: string, current?: string): { ok: boolean; error?: string } {
+  if (hasPassword()) {
+    const now = Date.now()
+    if (now < lockedUntil) {
+      return { ok: false, error: `Слишком много попыток. Подожди ${Math.ceil((lockedUntil - now) / 1000)} с.` }
+    }
+    if (current === undefined || !verifyPassword(current)) {
+      attempts += 1
+      if (attempts >= MAX_ATTEMPTS) {
+        lockedUntil = now + LOCK_MS
+        attempts = 0
+        audit({ event: 'password-change-locked' })
+        return { ok: false, error: 'Неверный текущий пароль. Попытки заблокированы на 5 минут.' }
+      }
+      audit({ event: 'password-change-failed', attempts })
+      return { ok: false, error: `Неверный текущий пароль. Осталось попыток: ${MAX_ATTEMPTS - attempts}.` }
+    }
+  }
   if (password.trim().length < 4) return { ok: false, error: 'Пароль слишком короткий (минимум 4 символа).' }
   const salt = randomBytes(16).toString('hex')
   const hash = scryptSync(password.trim(), salt, 64).toString('hex')

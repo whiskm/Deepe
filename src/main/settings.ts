@@ -10,7 +10,21 @@ export const API_KEY_MASK = '••••••••'
 type Value = string | number | boolean
 type Values = Record<string, Value>
 
-const SETTINGS_VERSION = 1
+const SETTINGS_VERSION = 2
+
+/**
+ * Миграции сохранённых значений.
+ * v2: старые умолчания, которые на деле не работали (тень не рисовалась, снимок «активного окна»
+ * ломал координаты мыши), приводим к новым.
+ */
+function migrate(stored: Values, fromVersion: number): Values {
+  const out = { ...stored }
+  if (fromVersion < 2) {
+    if (out['vision.captureMode'] === 'active-window' || out['vision.captureMode'] === 'region') out['vision.captureMode'] = 'full-screen'
+    if (out['character.shadow'] === true) out['character.shadow'] = false
+  }
+  return out
+}
 
 let values: Values = {}
 
@@ -54,23 +68,52 @@ function coerce(key: string, raw: unknown): Value {
 export function loadSettings(): Values {
   const defaults = defaultsFromSchema()
   let stored: Values = {}
+  let storedVersion = SETTINGS_VERSION
   const existed = existsSync(settingsPath())
   try {
     if (existed) {
       const parsed = JSON.parse(readFileSync(settingsPath(), 'utf8').replace(/^\uFEFF/, ''))
       if (parsed && typeof parsed === 'object' && parsed.values && typeof parsed.values === 'object') {
         stored = parsed.values as Values
+        storedVersion = Number(parsed.version ?? 1) || 1
       }
     }
   } catch (err) {
     console.error('[settings] cannot read settings, using defaults', err)
   }
+  if (storedVersion < SETTINGS_VERSION) stored = migrate(stored, storedVersion)
   values = {}
   for (const key of Object.keys(defaults)) {
     values[key] = key in stored ? coerce(key, stored[key]) : defaults[key]
   }
-  if (!existed) saveSettings()
+  if (!existed || storedVersion < SETTINGS_VERSION) saveSettings()
   return values
+}
+
+/**
+ * \u0418\u043C\u043F\u043E\u0440\u0442 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A \u0438\u0437 \u0444\u0430\u0439\u043B\u0430 \u044D\u043A\u0441\u043F\u043E\u0440\u0442\u0430. \u0421\u0435\u043A\u0440\u0435\u0442\u044B (\u043A\u043B\u044E\u0447 API, \u0442\u043E\u043A\u0435\u043D) \u043D\u0435 \u0438\u043C\u043F\u043E\u0440\u0442\u0438\u0440\u0443\u044E\u0442\u0441\u044F.
+ * \u0412\u043E\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0447\u0438\u0441\u043B\u043E \u043F\u0440\u0438\u043C\u0435\u043D\u0451\u043D\u043D\u044B\u0445 \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0439.
+ */
+export function importValues(raw: unknown): number {
+  const source =
+    raw && typeof raw === 'object' && 'values' in (raw as Record<string, unknown>)
+      ? (raw as { values: unknown }).values
+      : raw
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    throw new Error('\u0412 \u0444\u0430\u0439\u043B\u0435 \u043D\u0435\u0442 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A Deepe')
+  }
+  const version = Number((raw as { version?: unknown }).version ?? 1) || 1
+  const incoming = migrate(source as Values, version)
+  let applied = 0
+  for (const [key, value] of Object.entries(incoming)) {
+    const def = fieldByKey(key)
+    if (!def || def.type === 'password') continue
+    values[key] = coerce(key, value)
+    applied += 1
+  }
+  if (applied === 0) throw new Error('\u0412 \u0444\u0430\u0439\u043B\u0435 \u043D\u0435\u0442 \u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u0445 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A Deepe')
+  saveSettings()
+  return applied
 }
 
 export function saveSettings(): void {
