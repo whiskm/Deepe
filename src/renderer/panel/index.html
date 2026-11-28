@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Deepe</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="panel">
+      <header class="titlebar">
+        <div class="brand">
+          <div class="logo">D</div>
+          <div class="brand-text">
+            <div class="name">Deepe</div>
+            <div class="sub" id="statusLine">Сплю в углу</div>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="wakeBtn" class="icon-btn" title="Разбудить">◐</button>
+          <button id="closeBtn" class="icon-btn" title="Закрыть">✕</button>
+        </div>
+      </header>
+
+      <nav class="tabs">
+        <button class="tab" data-view="chat">Чат</button>
+        <button class="tab" data-view="settings">Настройки</button>
+        <button class="tab" data-view="stats">Статистика</button>
+      </nav>
+
+      <div class="content" id="content"></div>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

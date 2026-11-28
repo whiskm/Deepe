@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Deepe menu</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="menu">
+      <div class="head">
+        <div class="avatar">D</div>
+        <div class="who">
+          <div class="name">Deepe</div>
+          <div id="status" class="status">Сплю в углу</div>
+        </div>
+      </div>
+      <div class="items">
+        <button data-action="wake">Проснуться</button>
+        <button data-action="chat">Открыть панель</button>
+        <button data-action="settings">Настройки</button>
+        <button data-action="hide-dot">Скрыть точку</button>
+        <button data-action="quit" class="danger">Выход</button>
+      </div>
+      <div class="hint">ПКМ по точке — разбудить сразу</div>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

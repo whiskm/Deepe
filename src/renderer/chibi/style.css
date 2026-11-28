@@ -1,0 +1,349 @@
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+}
+
+.stage {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+.deepe {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform-origin: 50% 90%;
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.3, 1), opacity 0.25s ease;
+
+  --skin: #ffe3d3;
+  --hair: #8b5cf6;
+  --hair-light: #c4b5fd;
+  --outfit: #6d4aff;
+  --accent: #c4b5fd;
+  --head-scale: 1;
+  --eye-scale: 1;
+  --body-scale: 1;
+  --gaze-x: 0px;
+  --gaze-y: 0px;
+  --head-tilt: 0deg;
+  --emotion: 0.8;
+  --shadow-opacity: 0.18;
+}
+
+#art {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  cursor: grab;
+  filter: drop-shadow(0 8px 16px rgba(64, 32, 140, 0.16));
+}
+
+#art:active {
+  cursor: grabbing;
+}
+
+#art * {
+  pointer-events: auto;
+}
+
+.shadow {
+  fill: #2b1b5e;
+  opacity: var(--shadow-opacity);
+}
+
+.accent-stroke {
+  stroke: var(--accent);
+}
+
+.accent-fill {
+  fill: var(--accent);
+}
+
+.hair-stroke {
+  stroke: var(--hair);
+}
+
+.hair-light-stroke {
+  stroke: var(--hair-light);
+}
+
+#body-scale {
+  transform-box: view-box;
+  transform-origin: 110px 205px;
+  transform: scale(var(--body-scale));
+}
+
+#body {
+  transform-box: view-box;
+  transform-origin: 110px 200px;
+  animation: breathe calc(3.6s / var(--breath-speed, 1)) ease-in-out infinite;
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    transform: translateY(0) scale(1, 1);
+  }
+  50% {
+    transform: translateY(-1.4px) scale(1.004, 1.016);
+  }
+}
+
+#head-scale {
+  transform-box: view-box;
+  transform-origin: 110px 150px;
+  transform: scale(var(--head-scale));
+}
+
+#head-tilt {
+  transform-box: view-box;
+  transform-origin: 110px 150px;
+  transform: rotate(var(--head-tilt));
+  transition: transform 0.28s cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+
+#head-bob {
+  transform-box: view-box;
+  transform-origin: 110px 150px;
+  animation: bob 4.6s ease-in-out infinite;
+}
+
+@keyframes bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(1.2px);
+  }
+}
+
+.eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(var(--eye-scale));
+  transition: transform 0.09s ease-out;
+}
+
+.pupil {
+  transform: translate(var(--gaze-x), var(--gaze-y));
+  transition: transform 0.12s linear;
+}
+
+#eyes-happy {
+  display: none;
+}
+
+#closed-lids {
+  transition: opacity 0.08s linear;
+}
+
+#mouth-yawn {
+  transition: opacity 0.15s linear;
+}
+
+/* ---------- состояния ---------- */
+
+.blinking .eye,
+.sleeping .eye {
+  transform: scale(calc(var(--eye-scale) * 1.06), calc(var(--eye-scale) * 0.055));
+}
+
+.blinking #closed-lids,
+.sleeping #closed-lids {
+  opacity: 1;
+}
+
+.blinking #eyes,
+.sleeping #eyes,
+.happy #eyes {
+  /* закрытые глаза рисуются отдельно */
+}
+
+.happy #eyes {
+  display: none;
+}
+.happy #eyes-happy {
+  display: block;
+}
+
+.yawning #mouth {
+  opacity: 0;
+}
+.yawning #mouth-yawn {
+  opacity: 1;
+}
+
+.zzz {
+  position: absolute;
+  top: 6%;
+  right: 12%;
+  display: flex;
+  gap: 3px;
+  font-size: calc(9px + 1.6vmin);
+  font-weight: 700;
+  color: var(--accent);
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  text-shadow: 0 2px 6px rgba(40, 20, 80, 0.35);
+  pointer-events: none;
+}
+
+.sleeping .zzz {
+  opacity: 0.95;
+}
+
+.zzz span {
+  display: inline-block;
+  animation: floatZ 3s ease-in-out infinite;
+}
+.zzz span:nth-child(2) {
+  animation-delay: 0.5s;
+  font-size: 0.8em;
+}
+.zzz span:nth-child(3) {
+  animation-delay: 1s;
+  font-size: 0.62em;
+}
+
+@keyframes floatZ {
+  0% {
+    transform: translateY(4px) scale(0.9);
+    opacity: 0.2;
+  }
+  40% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-10px) scale(1.1);
+    opacity: 0;
+  }
+}
+
+/* аура работы */
+.aura {
+  transition: opacity 0.35s ease;
+}
+
+.working #aura {
+  opacity: 1;
+  animation: auraPulse 2.2s ease-in-out infinite;
+  transform-box: view-box;
+  transform-origin: 110px 118px;
+}
+
+@keyframes auraPulse {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+/* перетаскивание */
+.deepe.dragging {
+  transform: rotate(-3deg) scale(1.03);
+}
+
+.dragging #arm-left {
+  transform-box: view-box;
+  transform-origin: 68px 156px;
+  transform: rotate(-28deg);
+  transition: transform 0.2s ease;
+}
+
+.dragging #arm-right {
+  transform-box: view-box;
+  transform-origin: 152px 156px;
+  transform: rotate(28deg);
+  transition: transform 0.2s ease;
+}
+
+/* наведение */
+.deepe.hover {
+  transform: scale(1.025);
+}
+
+/* пробуждение */
+.waking {
+  animation: wakePop 0.75s cubic-bezier(0.2, 1.2, 0.4, 1);
+}
+
+@keyframes wakePop {
+  0% {
+    transform: scale(0.82) translateY(6px);
+    opacity: 0.4;
+  }
+  55% {
+    transform: scale(1.06) translateY(-4px);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) translateY(0);
+  }
+}
+
+/* лёгкая реакция на клик */
+.poke {
+  animation: poke 0.45s ease;
+}
+
+@keyframes poke {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.05) rotate(1.5deg);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* сон */
+.sleeping #head-tilt {
+  transform: rotate(-5deg);
+}
+
+.sleeping #body {
+  animation-duration: 6.5s;
+}
+
+.sleeping #head-bob {
+  animation-duration: 6.5s;
+}
+
+.sleeping #ahoge {
+  transform-box: view-box;
+  transform-origin: 110px 38px;
+  animation: sway 5.5s ease-in-out infinite;
+}
+
+@keyframes sway {
+  0%,
+  100% {
+    transform: rotate(-3deg);
+  }
+  50% {
+    transform: rotate(3deg);
+  }
+}

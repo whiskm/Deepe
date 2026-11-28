@@ -1,0 +1,163 @@
+﻿<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Deepe</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div id="stage" class="stage">
+      <div id="deepe" class="deepe">
+        <svg id="art" viewBox="0 0 220 240" xmlns="http://www.w3.org/2000/svg" aria-label="Deepe">
+          <defs>
+            <radialGradient id="skinGrad" cx="50%" cy="32%" r="75%">
+              <stop offset="0%" stop-color="#FFF6F0" />
+              <stop offset="100%" stop-color="#FFE3D3" />
+            </radialGradient>
+            <linearGradient id="hairGrad" x1="0.1" y1="0" x2="0.3" y2="1">
+              <stop offset="0%" stop-color="#C4B5FD" />
+              <stop offset="100%" stop-color="#8B5CF6" />
+            </linearGradient>
+            <linearGradient id="hairBackGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#8B5CF6" />
+              <stop offset="100%" stop-color="#6D4AFF" />
+            </linearGradient>
+            <linearGradient id="outfitGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#9B7CFF" />
+              <stop offset="100%" stop-color="#6244E8" />
+            </linearGradient>
+            <radialGradient id="auraGrad" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stop-color="#C4B5FD" stop-opacity="0.5" />
+              <stop offset="100%" stop-color="#C4B5FD" stop-opacity="0" />
+            </radialGradient>
+          </defs>
+
+          <ellipse id="aura" class="aura" cx="110" cy="118" rx="104" ry="112" fill="url(#auraGrad)" opacity="0" />
+
+          <ellipse id="shadow" class="shadow" cx="110" cy="229" rx="46" ry="7.5" />
+
+          <g id="rig">
+            <g id="body-scale">
+              <!-- РЅРѕРіРё -->
+              <g id="legs">
+                <rect x="95" y="190" width="13" height="26" rx="6.5" fill="#4B3A8C" />
+                <rect x="112" y="190" width="13" height="26" rx="6.5" fill="#4B3A8C" />
+                <ellipse cx="100" cy="216" rx="10.5" ry="5.5" fill="#EDE9FE" />
+                <ellipse cx="120" cy="216" rx="10.5" ry="5.5" fill="#EDE9FE" />
+              </g>
+
+              <!-- С‚РµР»Рѕ -->
+              <g id="body">
+                <path
+                  d="M 80 150 C 84 142 136 142 140 150 L 150 188 C 152 198 142 205 110 205 C 78 205 68 198 70 188 Z"
+                  fill="url(#outfitGrad)"
+                />
+                <path
+                  d="M 92 160 C 100 156 120 156 128 160 L 132 194 C 126 199 94 199 88 194 Z"
+                  fill="#FFFFFF"
+                  opacity="0.14"
+                />
+                <path d="M 94 148 Q 110 160 126 148" fill="none" class="accent-stroke" stroke-width="3.2" stroke-linecap="round" opacity="0.9" />
+                <path d="M 96 176 Q 110 183 124 176" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" opacity="0.22" /><circle cx="110" cy="186" r="2.6" class="accent-fill" opacity="0.9" />
+              </g>
+
+              <!-- СЂСѓРєРё -->
+              <g id="arm-left">
+                <path
+                  d="M 84 150 C 69 156 59 172 59 187 C 59 195 72 196 75 187 C 78 175 85 161 93 155 Z"
+                  fill="url(#outfitGrad)"
+                />
+                <circle cx="62" cy="188" r="7.6" fill="#FFFFFF" opacity="0.9" /><circle cx="61" cy="192" r="6.8" fill="url(#skinGrad)" />
+              </g>
+              <g id="arm-right">
+                <path
+                  d="M 136 150 C 151 156 161 172 161 187 C 161 195 148 196 145 187 C 142 175 135 161 127 155 Z"
+                  fill="url(#outfitGrad)"
+                />
+                <circle cx="158" cy="188" r="7.6" fill="#FFFFFF" opacity="0.9" /><circle cx="159" cy="192" r="6.8" fill="url(#skinGrad)" />
+              </g>
+            </g>
+
+            <g id="head-scale">
+              <g id="head-tilt">
+                <g id="head-bob">
+                  <!-- Р·Р°РґРЅРёРµ РІРѕР»РѕСЃС‹ -->
+                  <ellipse cx="110" cy="90" rx="61" ry="60" fill="url(#hairBackGrad)" />
+                  <!-- Р±РѕРєРѕРІС‹Рµ РїСЂСЏРґРё -->
+                  <ellipse cx="60" cy="124" rx="13" ry="33" fill="url(#hairGrad)" />
+                  <ellipse cx="160" cy="124" rx="13" ry="33" fill="url(#hairGrad)" />
+                  <path d="M 57 120 Q 53 140 59 154" fill="none" class="hair-light-stroke" stroke-width="2.4" stroke-linecap="round" opacity="0.55" />
+                  <path d="M 163 120 Q 167 140 161 154" fill="none" class="hair-light-stroke" stroke-width="2.4" stroke-linecap="round" opacity="0.55" />
+
+                  <!-- Р»РёС†Рѕ -->
+                  <ellipse cx="110" cy="99" rx="51" ry="49" fill="url(#skinGrad)" />
+
+                  <!-- С‡С‘Р»РєР° -->
+                  <path
+                    d="M 58 94 C 60 50 82 30 110 30 C 138 30 160 50 162 94 C 152 78 144 70 134 66 C 126 76 116 80 110 76 C 104 80 94 76 86 66 C 76 70 66 78 58 94 Z"
+                    fill="url(#hairGrad)"
+                  />
+                  <path d="M 80 56 C 92 44 106 38 120 40" fill="none" class="hair-light-stroke" stroke-width="3" stroke-linecap="round" opacity="0.5" />
+
+                  <!-- Р°С…РѕРіРµ -->
+                  <path id="ahoge" d="M 104 36 C 99 21 108 10 122 13 C 111 18 109 26 114 36 Z" fill="url(#hairGrad)" />
+
+                  <!-- Р·Р°РєРѕР»РєР° -->
+                  <path d="M 146 58 L 148 64 L 154 66 L 148 68 L 146 74 L 144 68 L 138 66 L 144 64 Z" class="accent-fill" opacity="0.95" />
+
+                  <!-- РіР»Р°Р·Р° -->
+                  <g id="eyes">
+                    <g class="eye">
+                      <ellipse cx="89" cy="108" rx="15" ry="17" fill="#FFFFFF" />
+                      <g class="pupil">
+                        <ellipse cx="89" cy="109" rx="11.5" ry="14" fill="#7C5CFF" />
+                        <ellipse cx="89" cy="110.5" rx="6.4" ry="8.8" fill="#2A1B57" />
+                        <circle cx="84.4" cy="102" r="4.7" fill="#FFFFFF" />
+                        <circle cx="93.2" cy="115" r="2.4" fill="#FFFFFF" opacity="0.9" />
+                      </g>
+                    </g>
+                    <g class="eye">
+                      <ellipse cx="131" cy="108" rx="15" ry="17" fill="#FFFFFF" />
+                      <g class="pupil">
+                        <ellipse cx="131" cy="109" rx="11.5" ry="14" fill="#7C5CFF" />
+                        <ellipse cx="131" cy="110.5" rx="6.4" ry="8.8" fill="#2A1B57" />
+                        <circle cx="126.4" cy="102" r="4.7" fill="#FFFFFF" />
+                        <circle cx="135.2" cy="115" r="2.4" fill="#FFFFFF" opacity="0.9" />
+                      </g>
+                    </g>
+                  </g>
+
+                  <g id="eyes-happy">
+                    <path d="M 77 112 Q 89 98 101 112" fill="none" stroke="#2A1B57" stroke-width="4.6" stroke-linecap="round" />
+                    <path d="M 119 112 Q 131 98 143 112" fill="none" stroke="#2A1B57" stroke-width="4.6" stroke-linecap="round" />
+                  </g>
+
+                  <g id="closed-lids" opacity="0">
+                    <path d="M 77 110 Q 89 118 101 110" fill="none" stroke="#2A1B57" stroke-width="3.2" stroke-linecap="round" />
+                    <path d="M 119 110 Q 131 118 143 110" fill="none" stroke="#2A1B57" stroke-width="3.2" stroke-linecap="round" />
+                  </g>
+
+                  <!-- Р±СЂРѕРІРё -->
+                  <path d="M 77 86 Q 89 82 100 86" fill="none" class="hair-stroke" stroke-width="3.4" stroke-linecap="round" />
+                  <path d="M 120 86 Q 131 82 143 86" fill="none" class="hair-stroke" stroke-width="3.4" stroke-linecap="round" />
+
+                  <!-- РЅРѕСЃ Рё СЂРѕС‚ -->
+                  <ellipse cx="110" cy="120" rx="1.7" ry="1.2" fill="#E9A88F" opacity="0.85" />
+                  <path id="mouth" d="M 104 131 Q 110 138 116 131" fill="none" stroke="#C2634F" stroke-width="2.8" stroke-linecap="round" />
+                  <path id="mouth-yawn" d="M 104 131 Q 110 144 116 131 Q 110 135 104 131 Z" fill="#B34B5E" opacity="0" />
+
+                  <!-- СЂСѓРјСЏРЅРµС† -->
+                  <ellipse cx="73" cy="126" rx="9.5" ry="5.5" fill="#FF9DBB" opacity="0.42" />
+                  <ellipse cx="147" cy="126" rx="9.5" ry="5.5" fill="#FF9DBB" opacity="0.42" />
+                </g>
+              </g>
+            </g>
+          </g>
+        </svg>
+        <div id="zzz" class="zzz"><span>z</span><span>z</span><span>Z</span></div>
+      </div>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
+
