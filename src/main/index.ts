@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, protocol, screen, shell } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, protocol, screen, shell } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
@@ -26,62 +26,52 @@ import {
   stopGeneration,
   switchSession
 } from './chat'
-import { parseAppCommand } from './commands'
+import { ANIMATIONS, parseAppCommand, socialReaction } from './commands'
 import { checkApiKey, fetchBalance } from './balance'
 import { hasApiKey, saveApiKey } from './secrets'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
-import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
+import { startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setAppControlHandler } from './tools'
+import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setAppControlHandler, setCaptureWrapper } from './tools'
 import { buildShowcase } from '../shared/animations'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
-  DOT_WINDOW,
   besideChibi,
   chibiSize,
   clampToDisplay,
   defaultChibiPos,
   displayFor,
   loadPage,
-  menuPos,
-  pointPos,
   preloadPath
 } from './windows'
 
-const TRAY_B64 =
-  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABI0lEQVR4nM1WSw6CMBAdJm7QBWsTb8BZ3LuQW8COG8AtcOGFvIGJC1cslKWmREiD/UxbaHlJk7Y83psPCQNggPL4/MzJY0AIDKQSh6x02VF5AzZgger8loq37Wv+CpSTbGQm03tKFRACI9KVWlXSJNmNex2vuGwjowAqRZ9tIQoCfZnLdBECA31lL9NHn+YiH4TAQBNy3sT9cuUIA6g05edFZQYUztQPKVEOYunh1C+RAYXj1IL0Jzrdm3KsA1gKSCHVWQe3+3U8sz27M+U4zQM1ZyATpnCsA6CKUo3/WlBIfpdLYfBDCAxcVQCFpzbwPqh6qELexA/VmWLOYDWWM9RZt+dN2dlGJ1rlTLjE92A8Fc9VDV0iOIeIy3tWwqqKmAb7Bd5amwjSVt+7AAAAAElFTkSuQmCC'
-
-const MENU_W = 252
-const MENU_H = 340
 const POPUP_W = 380
 const POPUP_H = 440
 
 let chibi: BrowserWindow | null = null
-let point: BrowserWindow | null = null
 let panel: BrowserWindow | null = null
 let popup: BrowserWindow | null = null
-let menu: BrowserWindow | null = null
 let shield: BrowserWindow | null = null
 let tray: Tray | null = null
 let topmostTimer: NodeJS.Timeout | null = null
 
-let presence: Presence = 'asleep'
-let dotHidden = false
+let presence: Presence = 'hidden'
 let working = false
+let turnReaction: string | null = null
 let sleepTimer: NodeJS.Timeout | null = null
 let cursorTimer: NodeJS.Timeout | null = null
 let lastActivity = Date.now()
-let autoHidden = false
 let pendingPanelView: PanelView = 'chat'
-let dragTimer: NodeJS.Timeout | null = null
-let dragOrigin = { x: 0, y: 0, t: 0 }
-/** null — состояние окна неизвестно, следующая проверка курсора обязательно применит его */
-let chibiInteractive: boolean | null = true
-let pointInteractive: boolean | null = null
+let dragOffset: Electron.Point | null = null
+let movedDuringDrag = false
+let ignoringChibi = false
+let lastHover = false
+let capturing = false
+let attaching = false
 let popupOpenedAt = 0
 let quitting = false
 
@@ -137,6 +127,7 @@ function toolToState(name: string): string {
 }
 
 function chibiMode(mode: string): void {
+  if (presence !== 'awake' && mode !== 'sleep') return
   if (chibi && !chibi.isDestroyed()) chibi.webContents.send('mode', mode)
 }
 
@@ -182,14 +173,14 @@ function sendChatEvent(channel: string, payload: unknown): void {
   } else if (type === 'mood') {
     // эмоция, которую модель выбрала для ответа; none — без реакции
     const mood = String(data.mood ?? '')
-    if (mood && mood !== 'none' && get('character.reactToMessages') !== false) chibiMode(mood)
+    if (mood && mood !== 'none' && get('character.reactToMessages') !== false && !turnReaction) chibiMode(mood)
   } else if (type === 'done') {
     if (data.local) return
     if (data.aborted) {
       chibiMode('awake')
       return
     }
-    // без радостного прыжка: реакцию на ответ уже выбрала модель (событие mood)
+    // без радостного прыжка после каждого ответа: эмоцию выбрала модель (событие mood) или быстрая реакция на сообщение
     chibiMode('done')
     notifyDone()
   } else if (type === 'error') {
@@ -224,20 +215,19 @@ function createChibi(): BrowserWindow {
     fullscreenable: false,
     skipTaskbar: true,
     hasShadow: false,
-    focusable: false,
+    // showInactive оставляет фокус у текущего приложения. При явном клике
+    // Windows должна уметь активировать окно и доставить первый pointerdown.
+    focusable: true,
     show: false,
-    alwaysOnTop: Boolean(get('character.alwaysOnTop')),
+    alwaysOnTop: true,
     webPreferences: webPrefs
   })
-  chibi.setAlwaysOnTop(Boolean(get('character.alwaysOnTop')), 'screen-saver')
+  chibi.setAlwaysOnTop(true, 'screen-saver')
   chibi.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  chibi.setIgnoreMouseEvents(false)
-  chibiInteractive = null
-  chibi.on('show', () => {
-    if (chibi && !chibi.isDestroyed()) {
-      chibi.setAlwaysOnTop(Boolean(get('character.alwaysOnTop')), 'screen-saver')
-      chibiInteractive = null
-    }
+  chibi.on('hide', () => {
+    stopDrag(true)
+    chibi?.setIgnoreMouseEvents(false)
+    ignoringChibi = false
   })
   loadPage(chibi, 'chibi')
   chibi.on('closed', () => {
@@ -317,37 +307,9 @@ function createShield(): BrowserWindow {
   return shield
 }
 
-function createPoint(): BrowserWindow {
-  const p = pointPos()
-  point = new BrowserWindow({
-    width: DOT_WINDOW,
-    height: DOT_WINDOW,
-    x: p.x,
-    y: p.y,
-    frame: false,
-    transparent: true,
-    resizable: false,
-    skipTaskbar: true,
-    hasShadow: false,
-    focusable: false,
-    show: false,
-    alwaysOnTop: true,
-    webPreferences: webPrefs
-  })
-  point.setAlwaysOnTop(true, 'screen-saver')
-  point.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  // по умолчанию сквозное окно: клики ловит только сама точка (см. startCursorLoop)
-  point.setIgnoreMouseEvents(true)
-  pointInteractive = false
-  loadPage(point, 'point')
-  point.on('closed', () => {
-    point = null
-  })
-  return point
-}
-
 function createPanel(): BrowserWindow {
   panel = new BrowserWindow({
+    icon: iconPath('icon.png'),
     width: 430,
     height: 660,
     frame: false,
@@ -398,10 +360,10 @@ function createPopup(): BrowserWindow {
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   loadPage(popup, 'popup')
   popup.on('blur', () => {
-    if (pendingConfirm) return
+    if (capturing || pendingConfirm) return
     if (Date.now() - popupOpenedAt < 800) return
     setTimeout(() => {
-      if (popup && !popup.isDestroyed() && !popup.isFocused() && !pendingConfirm) popup.hide()
+      if (popup && !popup.isDestroyed() && !capturing && !dragOffset && !popup.isFocused() && !pendingConfirm) popup.hide()
     }, 240)
   })
   popup.on('close', (e) => {
@@ -420,6 +382,8 @@ function chibiBounds(): Electron.Rectangle | null {
 }
 
 function openPopup(): void {
+  if (capturing) return
+  touchActivity()
   if (!popup || popup.isDestroyed()) createPopup()
   popupOpenedAt = Date.now()
   if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[popup] open')
@@ -448,8 +412,7 @@ function togglePopup(): void {
 function startTopmostGuard(): void {
   if (topmostTimer) clearInterval(topmostTimer)
   topmostTimer = setInterval(() => {
-    if (!Boolean(get('character.alwaysOnTop'))) return
-    for (const win of [chibi, point, popup]) {
+    for (const win of [chibi, popup]) {
       if (win && !win.isDestroyed() && win.isVisible()) {
         win.setAlwaysOnTop(true, 'screen-saver')
       }
@@ -458,151 +421,62 @@ function startTopmostGuard(): void {
   }, 5000)
 }
 
-function createMenu(): BrowserWindow {
-  menu = new BrowserWindow({
-    width: MENU_W,
-    height: MENU_H,
-    frame: false,
-    transparent: true,
-    resizable: false,
-    show: false,
-    skipTaskbar: true,
-    alwaysOnTop: true,
-    webPreferences: webPrefs
-  })
-  menu.setAlwaysOnTop(true, 'screen-saver')
-  loadPage(menu, 'menu')
-  menu.on('blur', () => menu?.hide())
-  menu.on('close', (e) => {
-    if (quitting) return
-    e.preventDefault()
-    menu?.hide()
-  })
-  menu.on('closed', () => {
-    menu = null
-  })
-  return menu
-}
-
-function handleForeground(info: { fullscreen: boolean; title: string }): void {
-  if (!Boolean(get('presence.autoHideFullscreen'))) {
-    if (autoHidden) {
-      autoHidden = false
-      wake()
-    }
-    return
-  }
-  if (isPilotActive()) return
-
-  if (info.fullscreen && presence === 'awake' && !autoHidden && !working) {
-    autoHidden = true
-    chibi?.hide()
-    point?.hide()
-    hidePopup()
-    presence = 'hidden'
-    fallAsleep()
-    broadcastPresence()
-    rebuildTray()
-    console.log('[foreground] auto-hide for fullscreen:', info.title)
-  } else if (!info.fullscreen && autoHidden) {
-    autoHidden = false
-    wake()
-    console.log('[foreground] fullscreen ended, waking up')
-  }
-}
-
 function touchActivity(): void {
   lastActivity = Date.now()
 }
 
-function resetSleepTimer(): void {
+const VISIBLE_SLEEP_MS = 4 * 60_000
+
+function clearSleepTimer(): void {
   if (sleepTimer) clearTimeout(sleepTimer)
   sleepTimer = null
-  const minutes = Number(get('presence.sleepTimeoutMin')) || 7
-  sleepTimer = setTimeout(() => {
-    if (presence === 'awake' && !working && !isPilotActive() && Date.now() - lastActivity >= minutes * 60000 - 1000) {
-      goSleep()
-    } else if (presence === 'awake') {
-      resetSleepTimer()
-    }
-  }, minutes * 60000)
 }
 
-function sendPointState(): void {
-  if (point && !point.isDestroyed()) {
-    point.webContents.send('hidden', dotHidden)
-    point.webContents.send('mode', working ? 'working' : 'awake')
-  }
+function resetSleepTimer(): void {
+  clearSleepTimer()
+  if (presence !== 'awake' || working || isPilotActive()) return
+  const timeout = (Number(get('presence.sleepTimeoutMin')) || 7) * 60_000
+  const remaining = lastActivity + timeout - Date.now()
+  sleepTimer = setTimeout(() => {
+    if (dragOffset || capturing) touchActivity()
+    if (Date.now() - lastActivity >= timeout) goSleep()
+    else resetSleepTimer()
+  }, Math.max(0, remaining))
 }
 
 function wake(): void {
   if (!chibi || chibi.isDestroyed()) createChibi()
   const wasAsleep = presence !== 'awake'
   presence = 'awake'
-  autoHidden = false
-  point?.hide()
-  wakeUp()
-  hideMenu()
-  if (chibi && !chibi.isVisible()) chibi.showInactive()
-  if (chibi) {
-    if (Boolean(get('character.alwaysOnTop'))) {
-      chibi.setAlwaysOnTop(true, 'screen-saver')
-      chibi.moveTop()
-    }
-    if (wasAsleep) chibiMode('wake')
-    if (working) setTimeout(() => chibiMode('working'), 50)
+  if (!chibi!.isVisible()) chibi!.showInactive()
+  if (wasAsleep) {
+    wakeUp()
+    chibiMode('wake')
+    broadcastPresence()
+    rebuildTray()
   }
   touchActivity()
   resetSleepTimer()
-  broadcastPresence()
-  rebuildTray()
 }
 
 function goSleep(): void {
   if (presence !== 'awake') return
+  clearSleepTimer()
+  stopDrag(true)
   presence = 'asleep'
   hidePopup()
   fallAsleep()
   chibiMode('sleep')
-  const target = chibi
-  setTimeout(() => {
-    if (presence === 'asleep' && target && !target.isDestroyed()) target.hide()
-    if (presence === 'asleep' && point && !point.isDestroyed()) {
-      point.showInactive()
-      sendPointState()
-    }
-  }, 750)
   broadcastPresence()
   rebuildTray()
-}
-
-function hideMenu(): void {
-  if (menu && !menu.isDestroyed()) menu.hide()
-}
-
-async function sendMenuStatus(): Promise<void> {
-  if (!menu || menu.isDestroyed()) return
-  const limits = computeState()
-  menu.webContents.send('menu:status', {
-    presence,
-    hiddenDot: dotHidden,
-    working,
-    name: String(get('character.name') || 'Deepe'),
-    limitPercent: limits.enabled ? limits.percent : null,
-    limitWindow: limits.window
-  })
-}
-
-function openMenu(): void {
-  if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[menu] open')
-  if (!menu || menu.isDestroyed()) createMenu()
-  const pos = menuPos(MENU_W, MENU_H)
-  menu!.setBounds({ x: pos.x, y: pos.y, width: MENU_W, height: MENU_H })
-  menu!.show()
-  menu!.focus()
-  // первое открытие: страница меню ещё грузится, статус отправим, когда она будет готова
-  if (menu!.webContents.isLoading()) menu!.webContents.once('did-finish-load', () => void sendMenuStatus())
-  else void sendMenuStatus()
+  sleepTimer = setTimeout(() => {
+    sleepTimer = null
+    if (presence !== 'asleep') return
+    presence = 'hidden'
+    chibi?.hide()
+    broadcastPresence()
+    rebuildTray()
+  }, VISIBLE_SLEEP_MS)
 }
 
 function openPanel(view: PanelView = 'chat'): void {
@@ -619,20 +493,6 @@ function openPanel(view: PanelView = 'chat'): void {
   panel!.webContents.send('panel:view', view)
 }
 
-function hideDot(): void {
-  dotHidden = true
-  pointInteractive = null
-  sendPointState()
-  rebuildTray()
-}
-
-function showDot(): void {
-  dotHidden = false
-  pointInteractive = null
-  sendPointState()
-  rebuildTray()
-}
-
 /** Аварийный возврат: остановить задачу и снять блокировку ввода. */
 function panic(): void {
   const wasPilot = isPilotActive()
@@ -645,25 +505,50 @@ function panic(): void {
 
 /** Хоткей «Снимок экрана для Deepe»: снимаем экран и прикладываем к следующему сообщению. */
 async function screenshotHotkey(): Promise<void> {
+  if (attaching || capturing) return
   if (isBusy()) {
     openPopup()
     return
   }
-  const popupWasVisible = Boolean(popup && !popup.isDestroyed() && popup.isVisible())
-  hidePopup()
-  hideMenu()
-  // окна Deepe не должны попасть в кадр
-  await new Promise((resolve) => setTimeout(resolve, popupWasVisible ? 220 : 60))
-  const shot = await captureScreenNow()
-  if (!shot) {
+  attaching = true
+  try {
+    const shot = await captureScreenNow()
     if (presence !== 'awake') wake()
-    openPopup()
-    sendChatEvent('chat:error', { message: 'Не удалось сделать снимок экрана.' })
-    return
+    if (!popup?.isVisible()) openPopup()
+    if (shot) setAttachment(shot)
+    else sendChatEvent('chat:error', { message: 'Не удалось сделать снимок экрана.' })
+  } finally {
+    attaching = false
   }
-  setAttachment(shot)
-  if (presence !== 'awake') wake()
-  openPopup()
+}
+
+/** Прячем диалог на время снимка, сохраняем его DOM и фокус. */
+async function withCaptureWindows<T>(take: () => Promise<T>): Promise<T> {
+  if (capturing) throw new Error('Снимок экрана уже выполняется.')
+  capturing = true
+  touchActivity()
+  const dialog = popup?.isVisible() ? popup : null
+  const focused = dialog?.isFocused()
+  const protectedWindows = [chibi, panel, popup, shield].filter(
+    (win): win is BrowserWindow => Boolean(win && !win.isDestroyed())
+  )
+  try {
+    dialog?.hide()
+    if (process.platform === 'win32') {
+      for (const win of protectedWindows) win.setContentProtection(true)
+    }
+    // Windows применяет исключения при следующей композиции рабочего стола.
+    return await take()
+  } finally {
+    if (process.platform === 'win32') {
+      for (const win of protectedWindows) if (!win.isDestroyed()) win.setContentProtection(false)
+    }
+    capturing = false
+    if (dialog && !dialog.isDestroyed() && !quitting) {
+      if (focused) openPopup()
+      else dialog.showInactive()
+    }
+  }
 }
 
 /**
@@ -671,6 +556,14 @@ async function screenshotHotkey(): Promise<void> {
  * и инструментом app_control из агентного цикла.
  */
 function runAppAction(action: string, source: 'user' | 'agent' = 'user'): string {
+  if (Object.hasOwn(ANIMATIONS, action)) {
+    const animation = ANIMATIONS[action as keyof typeof ANIMATIONS]
+    if (presence !== 'awake') wake()
+    if (working && turnReaction === animation.mode) return animation.reply
+    if (working) turnReaction = animation.mode
+    chibiMode(animation.mode)
+    return animation.reply
+  }
   switch (action) {
     case 'open_settings':
       hidePopup()
@@ -694,12 +587,6 @@ function runAppAction(action: string, source: 'user' | 'agent' = 'user'): string
     case 'wake':
       wake()
       return 'Просыпаюсь.'
-    case 'hide_dot':
-      hideDot()
-      return 'Скрыла точку в углу.'
-    case 'show_dot':
-      showDot()
-      return 'Точка снова в углу.'
     case 'pilot_start':
       void enterPilot(source === 'agent' ? 'agent' : 'user-command')
       return 'Включаю управление компьютером. TAB вернёт управление.'
@@ -790,76 +677,56 @@ function showAnimations(names: string[], seconds: number): string {
   return `Показываю: ${list} (около ${total} с).${missing}`
 }
 
-function startDrag(offsetX: number, offsetY: number): void {
-  if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[drag] start', offsetX, offsetY)
-  stopDrag(false)
-  if (!chibi || chibi.isDestroyed()) return
-  chibiInteractive = true
-  chibi.setIgnoreMouseEvents(false)
-  const started = Date.now()
+function moveDrag(): void {
+  if (!dragOffset || !chibi || chibi.isDestroyed()) return
   const cursor = screen.getCursorScreenPoint()
-  dragOrigin = { x: cursor.x, y: cursor.y, t: started }
-  dragTimer = setInterval(() => {
-    if (!chibi || chibi.isDestroyed()) {
-      stopDrag(false)
-      return
-    }
-    const p = screen.getCursorScreenPoint()
-    const b = chibi.getBounds()
-    const target = clampToDisplay(p.x - Math.round(offsetX), p.y - Math.round(offsetY), b.width, b.height)
-    if (target.x !== b.x || target.y !== b.y) {
-      chibi.setPosition(target.x, target.y)
-      chibi.webContents.send('drag:delta', target.x - b.x)
-    }
-    const moved = Math.hypot(p.x - dragOrigin.x, p.y - dragOrigin.y)
-    if (moved > 1) dragOrigin = { x: p.x, y: p.y, t: Date.now() }
-    // страховка, если отпускание кнопки не дошло до окна
-    const still = Date.now() - dragOrigin.t > 1500
-    const tooLong = Date.now() - started > 25000
-    if (still || tooLong) stopDrag(true)
-  }, 16)
+  const b = chibi.getBounds()
+  const target = clampToDisplay(cursor.x - dragOffset.x, cursor.y - dragOffset.y, b.width, b.height)
+  if (target.x === b.x && target.y === b.y) return
+  movedDuringDrag = true
+  if (presence === 'asleep') wake()
+  chibi.setPosition(target.x, target.y)
+  chibi.webContents.send('drag:delta', target.x - b.x)
 }
 
 function stopDrag(save: boolean): void {
-  const wasDragging = dragTimer !== null
-  if (dragTimer) {
-    clearInterval(dragTimer)
-    dragTimer = null
-  }
-  if (save && wasDragging && chibi && !chibi.isDestroyed()) {
+  if (!dragOffset) return
+  dragOffset = null
+  if (save && movedDuringDrag && chibi && !chibi.isDestroyed()) {
     const b = chibi.getBounds()
     saveState({ chibiPos: { x: b.x, y: b.y } })
-    // персонажа перенесли на другой монитор: пересчитываем размер под его 5%
     const size = chibiSize(displayFor(b))
-    if (size.width !== b.width || size.height !== b.height) chibi.setBounds({ x: b.x, y: b.y, width: size.width, height: size.height })
+    if (size.width !== b.width || size.height !== b.height) chibi.setSize(size.width, size.height)
   }
-  // следующая проверка курсора заново решит, ловит ли окно мышь
-  chibiInteractive = null
+  touchActivity()
 }
 
 function setWorking(value: boolean): void {
   working = value
   if (value) {
+    if (presence !== 'awake') wake()
     chibiMode('working')
     if (sleepTimer) clearTimeout(sleepTimer)
     sleepTimer = null
   } else {
     // реакции (радость/грусть) доигрывают сами, рендерер вернёт персонажа в покой
-    chibiMode('awake')
-    resetSleepTimer()
+    turnReaction = null
+    if (presence === 'awake') chibiMode('awake')
+    touchActivity()
+    if (presence === 'awake') resetSleepTimer()
   }
-  sendPointState()
   rebuildTray()
 }
 
-function trayImage(): Electron.NativeImage {
-  return nativeImage.createFromDataURL(`data:image/png;base64,${TRAY_B64}`)
+function iconPath(name: 'icon.png' | 'tray.png'): string {
+  const dir = app.isPackaged ? join(process.resourcesPath, 'icons') : join(app.getAppPath(), 'build')
+  return join(dir, name)
 }
 
 function rebuildTray(): void {
   if (!tray) {
     try {
-      tray = new Tray(trayImage())
+      tray = new Tray(iconPath('tray.png'))
       tray.setToolTip('Deepe')
       tray.on('click', () => {
         if (presence === 'awake') openPanel('chat')
@@ -872,7 +739,7 @@ function rebuildTray(): void {
     }
   }
   const name = String(get('character.name') || 'Deepe')
-  const statusText = isPilotActive() ? 'Управляю ПК' : working ? 'Работаю…' : presence === 'awake' ? 'На экране' : presence === 'hidden' ? 'Спряталась' : 'Сплю в углу'
+  const statusText = isPilotActive() ? 'Управляю ПК' : working ? 'Работаю…' : presence === 'awake' ? 'На экране' : presence === 'hidden' ? 'Спряталась' : 'Дремлю'
   const items: Electron.MenuItemConstructorOptions[] = [
     { label: `${name} — ${statusText}`, enabled: false },
     { type: 'separator' },
@@ -885,19 +752,9 @@ function rebuildTray(): void {
   if (isPilotActive()) items.push({ label: 'Вернуть управление', click: () => exitPilot('user') })
   items.push(
     { type: 'separator' },
-    {
-      label: 'Поверх всех окон',
-      type: 'checkbox',
-      checked: Boolean(get('character.alwaysOnTop')),
-      click: (item) => {
-        setValue('character.alwaysOnTop', item.checked)
-        applySettings()
-      }
-    },
     ...(getUpdateState().status === 'downloaded'
       ? [{ label: `Установить обновление ${getUpdateState().version ?? ''}`, click: () => installUpdate() }]
       : []),
-    { label: dotHidden ? 'Показать точку' : 'Скрыть точку', click: () => (dotHidden ? showDot() : hideDot()) },
     { type: 'separator' },
     { label: 'Выход', click: () => app.quit() }
   )
@@ -927,7 +784,7 @@ const hotkeyErrors: string[] = []
 
 function registerHotkeys(): void {
   const wanted: Array<[string, string, () => void]> = [
-    ['hotkeys.toggle', 'Показать / спрятать', () => (presence === 'awake' ? goSleep() : wake())],
+    ['hotkeys.toggle', 'Разбудить / усыпить', () => (presence === 'awake' ? goSleep() : wake())],
     ['hotkeys.pilot', 'Управление ПК', () => togglePilot()],
     ['hotkeys.screenshot', 'Снимок экрана', () => void screenshotHotkey()],
     ['hotkeys.panic', 'Аварийный возврат', () => panic()]
@@ -959,17 +816,13 @@ function registerHotkeys(): void {
 
 function applySettings(): void {
   if (chibi && !chibi.isDestroyed()) {
-    chibi.setAlwaysOnTop(Boolean(get('character.alwaysOnTop')), 'screen-saver')
+    chibi.setAlwaysOnTop(true, 'screen-saver')
     const b = chibi.getBounds()
     const size = chibiSize(displayFor(b))
-    if (size.width !== b.width || size.height !== b.height) {
-      const pos = clampToDisplay(b.x, b.y, size.width, size.height)
+    const pos = clampToDisplay(b.x, b.y, size.width, size.height)
+    if (pos.x !== b.x || pos.y !== b.y || size.width !== b.width || size.height !== b.height) {
       chibi.setBounds({ x: pos.x, y: pos.y, width: size.width, height: size.height })
     }
-  }
-  if (point && !point.isDestroyed()) {
-    const p = pointPos()
-    point.setBounds({ x: p.x, y: p.y, width: DOT_WINDOW, height: DOT_WINDOW })
   }
   if (panel && !panel.isDestroyed()) panel.setAlwaysOnTop(Boolean(get('system.alwaysOnTopPanel')))
   if (popup && !popup.isDestroyed()) popup.setAlwaysOnTop(true, 'screen-saver')
@@ -992,25 +845,10 @@ function overChibi(p: Electron.Point, b: Electron.Rectangle): boolean {
   return nx * nx + ny * ny <= 1
 }
 
-function updatePointHitTest(p: Electron.Point): void {
-  if (!point || point.isDestroyed() || !point.isVisible()) return
-  const b = point.getBounds()
-  const size = Number(get('presence.dotSize')) || 8
-  // видимая точка ловит мышь в радиусе чуть больше себя; скрытая — маленькая зона под ПКМ
-  const radius = dotHidden ? 7 : size / 2 + 6
-  const dist = Math.hypot(p.x - (b.x + b.width / 2), p.y - (b.y + b.height / 2))
-  const over = dist <= radius
-  if (over !== pointInteractive) {
-    pointInteractive = over
-    point.setIgnoreMouseEvents(!over)
-  }
-}
-
 function startCursorLoop(): void {
   if (cursorTimer) clearInterval(cursorTimer)
   cursorTimer = setInterval(() => {
     const p = screen.getCursorScreenPoint()
-    updatePointHitTest(p)
     if (!chibi || chibi.isDestroyed() || !chibi.isVisible()) return
     const b = chibi.getBounds()
     const dx = p.x - (b.x + b.width / 2)
@@ -1018,11 +856,17 @@ function startCursorLoop(): void {
     const dist = Math.hypot(dx, dy)
 
     const over = overChibi(p, b)
-    if (!dragTimer && over !== chibiInteractive) {
-      const changed = chibiInteractive !== null
-      chibiInteractive = over
-      chibi.setIgnoreMouseEvents(!over)
-      if (changed || over) chibi.webContents.send('hover', over)
+    // За пределами окна оно уже готово к следующему быстрому клику.
+    // Сквозными делаем лишь прозрачные поля, пока мышь действительно над ними.
+    const inside = p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height
+    const ignore = inside && !over && !dragOffset
+    if (ignore !== ignoringChibi) {
+      ignoringChibi = ignore
+      chibi.setIgnoreMouseEvents(ignore)
+    }
+    if (over !== lastHover) {
+      lastHover = over
+      chibi.webContents.send('hover', over)
     }
 
     if (!get('character.followCursor')) return
@@ -1032,7 +876,6 @@ function startCursorLoop(): void {
 
 function runDevHooks(): void {
   if (process.env['DEEPE_WAKE']) wake()
-  if (process.env['DEEPE_MENU']) openMenu()
   const panelView = process.env['DEEPE_PANEL']
   if (panelView) openPanel(panelView as PanelView)
   if (process.env['DEEPE_PILOT']) {
@@ -1047,10 +890,6 @@ function runDevHooks(): void {
     setTimeout(() => {
       void checkUpdate(true)
     }, 3000)
-  }
-  if (process.env['DEEPE_FAKE_FULLSCREEN']) {
-    setTimeout(() => handleForeground({ fullscreen: true, title: 'fake fullscreen' }), 1500)
-    setTimeout(() => handleForeground({ fullscreen: false, title: 'fake window' }), 4000)
   }
   if (process.env['DEEPE_SLEEP_AFTER']) {
     setTimeout(() => goSleep(), Number(process.env['DEEPE_SLEEP_AFTER']))
@@ -1081,9 +920,7 @@ function runDevHooks(): void {
           ? chibi
           : process.env['DEEPE_EVAL_TARGET'] === 'popup'
             ? popup
-            : process.env['DEEPE_EVAL_TARGET'] === 'menu'
-              ? menu
-              : panel
+            : panel
       if (evalCode && evalTarget && !evalTarget.isDestroyed()) {
         try {
           const result = await evalTarget.webContents.executeJavaScript(evalCode)
@@ -1093,18 +930,8 @@ function runDevHooks(): void {
           console.error('[dev] eval failed', err)
         }
       }
-      const which =
-        process.env['DEEPE_CAPTURE_TARGET'] === 'panel'
-          ? panel
-          : process.env['DEEPE_CAPTURE_TARGET'] === 'menu'
-            ? menu
-            : process.env['DEEPE_CAPTURE_TARGET'] === 'shield'
-              ? shield
-              : process.env['DEEPE_CAPTURE_TARGET'] === 'point'
-                ? point
-                : process.env['DEEPE_CAPTURE_TARGET'] === 'popup'
-                  ? popup
-                  : chibi
+      const targets: Record<string, BrowserWindow | null> = { chibi, panel, shield, popup }
+      const which = targets[process.env['DEEPE_CAPTURE_TARGET'] ?? 'chibi']
       if (!which || which.isDestroyed()) return
       try {
         const image = await which.webContents.capturePage()
@@ -1176,7 +1003,6 @@ function registerIpc(): void {
     const d = screen.getPrimaryDisplay()
     return {
       presence,
-      hiddenDot: dotHidden,
       version: app.getVersion(),
       display: { width: d.bounds.width, height: d.bounds.height },
       busy: isBusy(),
@@ -1216,15 +1042,20 @@ function registerIpc(): void {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
     }
+    if (isBusy()) return { ok: false, error: 'Deepe ещё не закончила' }
     if (!hasApiKey()) {
       // без ключа модель недоступна: Дипи сама объясняет, что делать (быстрые команды выше работают и без ключа)
       const result = sendLocalExchange(value.trim() || 'Снимок экрана', NEED_KEY_REPLY)
       return { ok: true, sessionId: result.sessionId, local: true }
     }
+    // мгновенная реакция на явную похвалу или ругань; тогда тег эмоции из ответа второй раз не играет
+    turnReaction = get('character.reactToMessages') !== false ? socialReaction(value) : null
+    if (turnReaction) {
+      if (presence !== 'awake') wake()
+      chibiMode(turnReaction)
+    }
     try {
       const result = sendMessage(value)
-      // запрос из панели будит спящую Deepe: она должна показать, что работает
-      if (presence === 'asleep') wake()
       return { ok: true, sessionId: result.sessionId }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -1238,6 +1069,7 @@ function registerIpc(): void {
   ipcMain.on('chat:clearAttachment', () => setAttachment(null))
   ipcMain.on('chat:typing', (_e, active: boolean) => {
     touchActivity()
+    if (active && presence === 'asleep') wake()
     if (working || isPilotActive() || presence !== 'awake') return
     chibiMode(active ? 'listening' : 'awake')
   })
@@ -1324,67 +1156,22 @@ function registerIpc(): void {
   ipcMain.on('presence:activity', () => touchActivity())
   ipcMain.on('presence:wake', () => wake())
   ipcMain.on('presence:sleep', () => goSleep())
-  ipcMain.on('presence:hideDot', () => hideDot())
-  ipcMain.on('presence:showDot', () => showDot())
   ipcMain.on('app:quit', () => app.quit())
   ipcMain.on('panel:open', (_e, view: PanelView) => openPanel(view))
   ipcMain.on('panel:close', () => panel?.hide())
   ipcMain.on('chibi:click', () => {
     touchActivity()
+    if (presence !== 'awake') wake()
     togglePopup()
   })
   ipcMain.on('popup:close', () => hidePopup())
   ipcMain.on('window:dragStart', (_e, offsetX: number, offsetY: number) => {
     touchActivity()
-    startDrag(Number(offsetX) || 0, Number(offsetY) || 0)
+    movedDuringDrag = false
+    dragOffset = { x: Math.round(offsetX), y: Math.round(offsetY) }
   })
+  ipcMain.on('window:dragMove', () => moveDrag())
   ipcMain.on('window:dragEnd', () => stopDrag(true))
-  ipcMain.on('point:left', () => {
-    // скрытая точка реагирует только на ПКМ
-    if (!dotHidden) openMenu()
-  })
-  ipcMain.on('point:right', () => wake())
-  ipcMain.on('menu:resize', (_e, height: number) => {
-    if (!menu || menu.isDestroyed()) return
-    const h = Math.min(560, Math.max(200, Math.round(Number(height) || MENU_H)))
-    const b = menu.getBounds()
-    if (h === b.height) return
-    const pos = menuPos(MENU_W, h)
-    menu.setBounds({ x: pos.x, y: pos.y, width: MENU_W, height: h })
-  })
-  ipcMain.on('menu:action', (_e, action: string) => {
-    hideMenu()
-    switch (action) {
-      case 'wake':
-        wake()
-        break
-      case 'sleep':
-        goSleep()
-        break
-      case 'dialog':
-        wake()
-        openPopup()
-        break
-      case 'settings':
-        openPanel('settings')
-        break
-      case 'stats':
-        openPanel('stats')
-        break
-      case 'chat':
-        openPanel('chat')
-        break
-      case 'hide-dot':
-        hideDot()
-        break
-      case 'show-dot':
-        showDot()
-        break
-      case 'quit':
-        app.quit()
-        break
-    }
-  })
 }
 
 /** Ссылки из чата открываются в браузере; окна Deepe никогда не уходят на чужие страницы. */
@@ -1418,8 +1205,6 @@ if (!gotLock) {
     setLimitsListener((state) => broadcastLimits(state))
     registerIpc()
 
-    createPoint()
-    point?.showInactive()
     createChibi()
     createPanel()
     createPopup()
@@ -1430,7 +1215,7 @@ if (!gotLock) {
     onPanic(() => panic())
 
     startForegroundWatcher()
-    onForeground(handleForeground)
+    setCaptureWrapper(withCaptureWindows)
 
     initUpdater()
     onUpdateChange((state) => {
@@ -1458,10 +1243,18 @@ if (!gotLock) {
 
     onPilotChange((state) => {
       broadcast('pilot:state', state)
-      if (state.active) chibiMode('pilot')
+      if (state.active) {
+        if (presence !== 'awake') wake()
+        clearSleepTimer()
+        chibiMode('pilot')
+      }
       else if (state.reason === 'tab') chibiMode('tab-pressed')
       else if (state.reason === 'panic' || state.reason === 'timeout') chibiMode('relieved')
       else chibiMode(working ? 'working' : 'awake')
+      if (!state.active && presence === 'awake') {
+        touchActivity()
+        resetSleepTimer()
+      }
       rebuildTray()
     })
 
@@ -1474,13 +1267,8 @@ if (!gotLock) {
     screen.on('display-removed', () => applySettings())
     screen.on('display-metrics-changed', () => applySettings())
 
-    if (!Boolean(get('presence.startAsleep'))) {
-      wake()
-    } else {
-      presence = 'asleep'
-      broadcastPresence()
-      sendPointState()
-    }
+    wake()
+    if (get('presence.startAsleep')) goSleep()
 
     startKeyOnboarding()
     runDevHooks()
@@ -1497,6 +1285,7 @@ if (!gotLock) {
   app.on('will-quit', () => {
     if (cursorTimer) clearInterval(cursorTimer)
     if (topmostTimer) clearInterval(topmostTimer)
+    clearSleepTimer()
     stopDrag(false)
     shutdownUpdater()
     persistActivity()

@@ -8,7 +8,6 @@ import type {
   DeepeApi,
   HeatmapData,
   LimitState,
-  MenuStatus,
   PanelView,
   ShowcaseItem,
   Presence,
@@ -32,9 +31,6 @@ const api: DeepeApi = {
   onPanelView: (cb) => {
     ipcRenderer.on('panel:view', (_e, view: PanelView) => cb(view))
   },
-  onMenuStatus: (cb) => {
-    ipcRenderer.on('menu:status', (_e, s: MenuStatus) => cb(s))
-  },
   onCursor: (cb) => {
     ipcRenderer.on('cursor', (_e, p: { dx: number; dy: number; dist: number }) => cb(p))
   },
@@ -53,24 +49,16 @@ const api: DeepeApi = {
   onShowcase: (cb) => {
     ipcRenderer.on('chibi:showcase', (_e, items: ShowcaseItem[]) => cb(Array.isArray(items) ? items : []))
   },
-  onHiddenDot: (cb) => {
-    ipcRenderer.on('hidden', (_e, hidden: boolean) => cb(hidden))
-  },
   activity: () => ipcRenderer.send('presence:activity'),
   wake: () => ipcRenderer.send('presence:wake'),
   sleep: () => ipcRenderer.send('presence:sleep'),
-  hideDot: () => ipcRenderer.send('presence:hideDot'),
-  showDot: () => ipcRenderer.send('presence:showDot'),
   openPanel: (view?: PanelView) => ipcRenderer.send('panel:open', view ?? 'chat'),
   closePanel: () => ipcRenderer.send('panel:close'),
   dragStart: (offsetX, offsetY) => ipcRenderer.send('window:dragStart', offsetX, offsetY),
+  dragMove: () => ipcRenderer.send('window:dragMove'),
   dragEnd: () => ipcRenderer.send('window:dragEnd'),
   chibiClick: () => ipcRenderer.send('chibi:click'),
   quit: () => ipcRenderer.send('app:quit'),
-  pointLeft: () => ipcRenderer.send('point:left'),
-  pointRight: () => ipcRenderer.send('point:right'),
-  menuAction: (action) => ipcRenderer.send('menu:action', action),
-  menuResize: (height) => ipcRenderer.send('menu:resize', height),
   openExternal: (url) => ipcRenderer.send('shell:openExternal', url),
   chatList: () => ipcRenderer.invoke('chat:list') as Promise<ChatSessionMeta[]>,
   chatNew: () => ipcRenderer.invoke('chat:new') as Promise<ChatSessionMeta>,

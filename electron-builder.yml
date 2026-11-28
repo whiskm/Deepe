@@ -13,6 +13,11 @@ files:
   - package.json
   - '!**/*.map'
 extraResources:
+  - from: build
+    to: icons
+    filter:
+      - icon.png
+      - tray.png
   - from: build/helper
     to: helper
     filter:
@@ -27,7 +32,7 @@ win:
     - target: portable
       arch:
         - x64
-  icon: build/icon.png
+  icon: build/icon.ico
 # portable: один exe без установки; сам не обновляется (см. updater.ts)
 portable:
   artifactName: Deepe-Portable-${version}.${ext}

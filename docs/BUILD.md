@@ -23,6 +23,10 @@ pnpm build        # сборка main/preload/renderer в out/
 pnpm typecheck    # проверка типов
 ```
 
+После `pnpm build` команда `pnpm exec electron scripts/check-sleep-wake.cjs` проверяет
+на Windows первый кадр сна с zZz, скрытие через четыре минуты и открытие диалога
+первым кликом после пробуждения из трея. Проверка использует временный профиль.
+
 ## Сборка приложения
 
 ```powershell
@@ -40,11 +44,12 @@ pnpm exec electron-builder --dir --config.win.signAndEditExecutable=false
 распаковка которого требует прав на симлинки). Иконку ставим отдельно:
 
 ```powershell
+$version = (Get-Content package.json -Raw | ConvertFrom-Json).version
 node_modules\rcedit\bin\rcedit-x64.exe `
   release\win-unpacked\Deepe.exe `
   --set-icon build\icon.ico `
-  --set-file-version "0.7.1" `
-  --set-product-version "0.7.1"
+  --set-file-version $version `
+  --set-product-version $version
 
 pnpm exec electron-builder --win nsis --prepackaged release/win-unpacked `
   --config.win.signAndEditExecutable=false
@@ -71,7 +76,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
 ```
 
 На Linux/macOS тот же exe собирается Mono: `mcs -out:build/helper/deepe-input.exe -platform:x64 -target:exe -optimize+ build/helper/InputHelper.cs`
-(так собран helper v2 в 0.11.0; запускается на .NET Framework 4.x, который есть в Windows 10/11).
+(так собран helper v3 в 0.13.0; запускается на .NET Framework 4.x, который есть в Windows 10/11).
 
 Собирается в `build/helper/deepe-input.exe`, в установщик попадает как `extraResources` → `resources/helper`.
 
@@ -79,11 +84,35 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
 во время блокировки ввода глобальные хоткеи Windows не срабатывают, поэтому аварийную комбинацию
 ловит сам helper. Без нового helper TAB продолжает работать, а аварийная комбинация — только вне pilot.
 
+Протокол v3 (0.13.0):
+- Команда может начинаться с номера: `@12 click 25 1065 left 1`. На каждую команду helper отвечает
+  `{"event":"result","id":12,"ok":...}`: сколько событий принял SendInput, код ошибки Windows, курсор
+  до и после, окно под курсором (класс, заголовок, exe, уровень прав), активное окно, рабочий стол ввода, DPI.
+- `click X Y [left|right] [count] [force]`, `key VK [ctrl+alt+shift+win]`, `diag` (проверка без кликов).
+- Процесс Per-Monitor-V2 DPI aware: координаты в физических пикселях виртуального экрана.
+  Приложение переводит логические координаты через `screen.dipToScreenPoint`.
+- Паузы: 40 мс между нажатием и отпусканием, до 120 мс между кликами двойного клика.
+  Перед левым кликом окно под курсором выводится на передний план.
+- Если SendInput отказал: `mouse_event` и `PostMessage` в окно под курсором, для текста `WM_CHAR`.
+- Окна выше по правам (UIPI) и защищённый рабочий стол дают понятную ошибку, а не «готово».
+- `--owner <pid>`: клик в окно самого Deepe не выполняется, приложение прячет щит и повторяет клик.
+- `deepe-input.exe --diag` печатает ту же проверку из командной строки.
+- Журнал всех команд и ответов: `%APPDATA%\Deepe\logs\input.log` (больше 1 МБ — в `input.old.log`).
+- В чате команда «проверь управление» показывает отчёт о вводе.
+
+До v3 одиночный клик не работал совсем: строка `click X Y left` резалась на 3 части,
+`int.Parse("Y left")` падал, а инструмент всё равно отвечал «клик выполнен».
+
+Снимок монитора и JPEG-кодирование выполняет отдельная программа без хуков ввода. Чтобы пересобрать её из корня репозитория, выполни
+
+```powershell
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /r:System.Drawing.dll /out:build\helper\deepe-capture.exe .\build\helper\ScreenCapture.cs
+```
+
 ## Иконки
 
 ```powershell
-python build\make_icons.py   # build/icon.png (256) и build/tray.png (32)
-python build\ico.py          # build/icon.ico из icon.png
+python build\make_icons.py   # build/icon.png → build/icon.ico и build/tray.png
 ```
 
 ## Тестовый API (без реального ключа)
@@ -101,6 +130,7 @@ node scripts\mock-deepseek.js
 «спасибо» → love, «привет» → none), вызов `show_animation` («покажи анимации …»). В логе каждого
 запроса видны `reasoning_effort` и `max_tokens`. `MOCK_NO_EFFORT=1` изображает API без `reasoning_effort`
 (HTTP 400 на этот параметр): клиент должен повторить запрос без него.
+С 0.13.0 `GET /user/balance` с ключом, где есть слово `bad`, отвечает 401: так проверяется вставка ключа в чат.
 
 С 0.11.0 заглушка проверяет те же правила, что боевой API, и отвечает HTTP 400, если:
 - в режиме размышления с инструментами у сообщения ассистента нет `reasoning_content`;
@@ -174,15 +204,13 @@ gh release create v0.8.1 `
 | `DEEPE_TEST_MESSAGE=текст` | отправить сообщение от имени пользователя |
 | `DEEPE_TEST_DELAY=мс` | задержка перед отправкой |
 | `DEEPE_EVAL=js` | выполнить JS в окне перед скриншотом |
-| `DEEPE_EVAL_TARGET=chibi\|popup\|menu` | в каком окне выполнять `DEEPE_EVAL` (по умолчанию панель) |
+| `DEEPE_EVAL_TARGET=chibi\|popup` | в каком окне выполнять `DEEPE_EVAL` (по умолчанию панель) |
 | `DEEPE_POPUP=1` | открыть компактный диалог |
-| `DEEPE_MENU=1` | открыть меню точки |
 | `DEEPE_MODE=sleep\|success\|error\|working\|pilot` | послать режим персонажу |
 | `DEEPE_SLEEP_AFTER=мс` | усыпить через N мс |
 | `DEEPE_PILOT=1` | включить управление ПК |
-| `DEEPE_FAKE_FULLSCREEN=1` | сымитировать полноэкранное приложение |
 | `DEEPE_CAPTURE=путь` | сохранить скриншот окна |
-| `DEEPE_CAPTURE_TARGET=chibi\|panel\|popup\|menu\|point\|shield` | какое окно снимать |
+| `DEEPE_CAPTURE_TARGET=chibi\|panel\|popup\|shield` | какое окно снимать |
 | `DEEPE_CAPTURE_DELAY=мс` | задержка перед снимком |
 | `DEEPE_CAPTURE_EXIT=1` | закрыть приложение после снимка |
 | `DEEPE_AUTO_APPROVE=1` | автоматически подтверждать запросы инструментов |

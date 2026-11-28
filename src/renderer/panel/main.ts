@@ -16,6 +16,9 @@ let values: Record<string, string | number | boolean> = {}
 let currentView: PanelView = 'chat'
 let presence: Presence = 'asleep'
 let pilotActive = false
+document.addEventListener('keydown', () => window.deepe.activity())
+document.addEventListener('pointerdown', () => window.deepe.activity())
+document.addEventListener('input', () => window.deepe.activity())
 let busy = false
 /** растёт при каждой перерисовке: старые асинхронные рендеры не пишут в новый экран */
 let renderToken = 0
@@ -32,7 +35,7 @@ function statusText(p: Presence): string {
   if (busy) return 'Работает…'
   if (p === 'awake') return 'На экране'
   if (p === 'hidden') return 'Скрыта'
-  return 'Сплю в углу'
+  return 'Дремлю'
 }
 
 function refreshStatus(): void {
@@ -530,6 +533,7 @@ function renderChat(): void {
   input.addEventListener('input', () => {
     input.style.height = 'auto'
     input.style.height = `${Math.min(110, input.scrollHeight)}px`
+    window.deepe.typing(input.value.trim().length > 0)
   })
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -537,6 +541,7 @@ function renderChat(): void {
       void doSend()
     }
   })
+  input.addEventListener('blur', () => window.deepe.typing(false))
   composerInput = input
   const send = el('button', 'send-btn', '↑')
   send.title = 'Отправить'
@@ -626,6 +631,7 @@ async function doSend(): Promise<void> {
   if (!composerInput || !log || busy) return
   const text = composerInput.value.trim()
   if (!text && !attachmentInfo.attached) return
+  window.deepe.typing(false)
   composerInput.value = ''
   composerInput.style.height = 'auto'
   if (text) log.echoUser(text, attachmentInfo.attached)
