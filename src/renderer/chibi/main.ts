@@ -36,11 +36,16 @@ const root = document.getElementById('deepe') as HTMLDivElement
 const mascotEl = document.getElementById('mascot') as HTMLDivElement
 const fallbackEl = document.getElementById('fallback') as HTMLDivElement
 const assetBase = window.location.protocol === 'file:' ? 'deepe://mascot/' : '../mascot/'
+/** Базовый размер окна персонажа при масштабе 1 — те же числа, что BASE_W / BASE_H в src/main/windows.ts. */
+const BASE_W = 240
+const BASE_H = 262
 let fallbackPose: HTMLImageElement | null = null
 let fallbackTimer: number | undefined
 
 let values: Record<string, string | number | boolean> = {}
 let mascot: DeepeMascotInstance | null = null
+/** character.scale из настроек: во сколько раз просили увеличить персонажа. */
+let requestedScale = 1
 /** фоновое состояние (имя позы плеера): idle, sleep, thinking, read, … */
 let hidden = false
 let receivedPresence = false
@@ -305,6 +310,20 @@ function chime(): void {
 
 /* ------------------------------ настройки ------------------------------ */
 
+/**
+ * --ui-scale — во сколько раз увеличены элементы поверх персонажа (шкала лимита).
+ * Окно растёт по формуле BASE_W * scale, но main урезает его до 5% площади экрана,
+ * поэтому берём фактическое увеличение окна: иначе на маленьком экране шкала
+ * перерастёт персонажа. При старте и при каждом ресайзе значение пересчитывается.
+ */
+function syncUiScale(): void {
+  const fit = Math.min(window.innerWidth / BASE_W, window.innerHeight / BASE_H)
+  const scale = Number.isFinite(fit) && fit > 0 ? Math.min(requestedScale, fit) : requestedScale
+  document.documentElement.style.setProperty('--ui-scale', String(scale))
+}
+
+window.addEventListener('resize', syncUiScale)
+
 function applyMascotOptions(): void {
   if (!mascot) return
   mascot.speed = Math.min(2, Math.max(0.5, num('character.breathSpeed', 1)))
@@ -316,6 +335,8 @@ function applyMascotOptions(): void {
 
 function apply(bundle: SettingsBundle): void {
   values = bundle.values
+  requestedScale = num('character.scale', 1)
+  syncUiScale()
   root.style.setProperty('--accent', String(values['character.accentColor'] ?? '#8FB8FF'))
   root.style.opacity = String(typeof values['character.opacity'] === 'number' ? values['character.opacity'] : 1)
   applyMascotOptions()
