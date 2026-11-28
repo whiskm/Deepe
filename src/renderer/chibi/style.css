@@ -30,206 +30,95 @@ body {
   transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.3, 1), opacity 0.25s ease;
 
   --accent: #8fb8ff;
-  --float-speed: 1;
 }
 
-.art {
+.mascot {
   position: absolute;
   inset: 0;
-  pointer-events: none;
-  animation: floaty calc(5.2s / var(--float-speed, 1)) ease-in-out infinite;
-  will-change: transform;
-}
-
-@keyframes floaty {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-2px);
-  }
-}
-
-.art svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-  overflow: visible;
+  pointer-events: auto;
   cursor: grab;
-  filter: drop-shadow(0 10px 18px rgba(40, 40, 110, 0.18));
 }
 
-.art svg:active {
+.mascot:active {
   cursor: grabbing;
 }
 
-.art svg * {
-  pointer-events: auto;
+.mascot canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.fallback {
+  position: absolute;
+  inset: 0;
+}
+
+.fallback svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 /* ---------- аура ---------- */
 
 .aura {
   position: absolute;
-  inset: 8%;
+  inset: 10%;
   border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 50%, transparent) 0%, transparent 62%);
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 45%, transparent) 0%, transparent 62%);
   opacity: 0;
   transition: opacity 0.35s ease;
   pointer-events: none;
 }
 
-.working .aura,
-.pilot .aura {
-  opacity: 0.8;
-  animation: auraPulse 2.2s ease-in-out infinite;
+.deepe.working .aura,
+.deepe.pilot .aura {
+  opacity: 0.75;
+  animation: auraPulse 2.4s ease-in-out infinite;
 }
 
-.pilot .aura {
-  animation-duration: 1.3s;
+.deepe.pilot .aura {
+  animation-duration: 1.4s;
 }
 
 @keyframes auraPulse {
   0%,
   100% {
     transform: scale(0.96);
-    opacity: 0.55;
+    opacity: 0.5;
   }
   50% {
     transform: scale(1.04);
-    opacity: 0.9;
+    opacity: 0.85;
   }
 }
 
-/* ---------- состояния контейнера ---------- */
+/* ---------- контейнерные эффекты ---------- */
 
 .deepe.hover {
   transform: scale(1.015);
 }
 
 .deepe.dragging {
-  transform: rotate(-2.5deg) scale(1.02);
+  transform: scale(1.01);
 }
 
 .deepe.waking {
-  animation: wakePop 0.7s cubic-bezier(0.2, 1.2, 0.4, 1);
+  animation: wakePop 0.6s cubic-bezier(0.2, 1.2, 0.4, 1);
 }
 
 @keyframes wakePop {
   0% {
-    transform: scale(0.88) translateY(8px);
+    transform: scale(0.9) translateY(6px);
     opacity: 0.5;
   }
-  55% {
-    transform: scale(1.03) translateY(-4px);
+  60% {
+    transform: scale(1.03) translateY(-3px);
     opacity: 1;
   }
   100% {
     transform: scale(1) translateY(0);
-  }
-}
-
-.deepe.poke {
-  animation: poke 0.4s ease;
-}
-
-@keyframes poke {
-  0% {
-    transform: scale(1);
-  }
-  35% {
-    transform: scale(1.03) rotate(1deg);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-.deepe.success {
-  animation: successBounce 0.55s ease 2;
-}
-
-@keyframes successBounce {
-  0%,
-  100% {
-    transform: translateY(0) scale(1);
-  }
-  40% {
-    transform: translateY(-8px) scale(1.02);
-  }
-}
-
-.deepe.error {
-  animation: errorShake 0.3s ease 3;
-}
-
-@keyframes errorShake {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  25% {
-    transform: translateX(-3px);
-  }
-  75% {
-    transform: translateX(3px);
-  }
-}
-
-/* сон: только мягкое затухание и замедление, без искажения арта */
-.sleeping .art {
-  animation-duration: calc(8s / var(--float-speed, 1));
-  filter: saturate(0.9) brightness(0.97);
-}
-
-/* ---------- zZz ---------- */
-
-.zzz {
-  position: absolute;
-  top: 8%;
-  left: 10%;
-  display: flex;
-  gap: 3px;
-  font-size: calc(9px + 1.4vmin);
-  font-weight: 700;
-  color: #8fb8ff;
-  opacity: 0;
-  transition: opacity 0.4s ease;
-  text-shadow: 0 2px 6px rgba(20, 30, 80, 0.35);
-  pointer-events: none;
-}
-
-.sleeping .zzz {
-  opacity: 0.95;
-}
-
-.zzz span {
-  display: inline-block;
-  animation: floatZ 3s ease-in-out infinite;
-}
-
-.zzz span:nth-child(2) {
-  animation-delay: 0.5s;
-  font-size: 0.8em;
-}
-
-.zzz span:nth-child(3) {
-  animation-delay: 1s;
-  font-size: 0.62em;
-}
-
-@keyframes floatZ {
-  0% {
-    transform: translateY(4px) scale(0.9);
-    opacity: 0.2;
-  }
-  40% {
-    opacity: 1;
-  }
-  100% {
-    transform: translateY(-10px) scale(1.1);
-    opacity: 0;
   }
 }
 
@@ -263,14 +152,14 @@ body {
   height: 100%;
   width: 100%;
   border-radius: 3px;
-  background: var(--gauge-color, #a78bfa);
+  background: var(--gauge-color, #8fb8ff);
   transition: width 0.45s ease, background 0.3s ease;
 }
 
 .gauge-label {
   font-size: 9.5px;
   font-weight: 700;
-  color: var(--gauge-color, #a78bfa);
+  color: var(--gauge-color, #8fb8ff);
   text-shadow: 0 1px 4px rgba(20, 8, 40, 0.65);
   letter-spacing: 0.2px;
 }

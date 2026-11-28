@@ -1,6 +1,11 @@
-import { app, BrowserWindow, Menu, Notification, Tray, globalShortcut, ipcMain, nativeImage, screen, shell } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, globalShortcut, ipcMain, nativeImage, protocol, screen, shell } from 'electron'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { extname, join, normalize } from 'node:path'
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
+])
 import { get, getValues, loadSettings, resetAll, setValue, bundle } from './settings'
 import { getState, loadState, saveState } from './state'
 import { createSession, currentView, deleteSession, initChat, listSessions, readSession, resolveConfirmation, sendMessage, setLimitsListener, stopGeneration, switchSession } from './chat'
@@ -64,6 +69,24 @@ function broadcastSettings(): void {
 
 let pendingConfirm: { type: string; payload: unknown } | null = null
 
+function toolToState(name: string): string {
+  if (name.startsWith('ui_')) return 'pilot'
+  switch (name) {
+    case 'read_file':
+    case 'list_dir':
+      return 'read'
+    case 'write_file':
+    case 'shell_run':
+      return 'type'
+    case 'web_fetch':
+      return 'search'
+    case 'screen_capture':
+      return 'look-screen'
+    default:
+      return 'thinking'
+  }
+}
+
 function sendChatEvent(channel: string, payload: unknown): void {
   const type = channel.startsWith('chat:') ? channel.slice(5) : channel
   const event = { type, payload }
@@ -74,7 +97,12 @@ function sendChatEvent(channel: string, payload: unknown): void {
   }
   if (chibi && !chibi.isDestroyed()) {
     const data = payload as Record<string, unknown>
-    if (type === 'done' && !data.aborted) {
+    if (type === 'tool') {
+      if (String(data.status) === 'start') chibi.webContents.send('mode', toolToState(String(data.name ?? '')))
+      else chibi.webContents.send('mode', 'working')
+    } else if (type === 'confirm') {
+      chibi.webContents.send('mode', 'permission')
+    } else if (type === 'done' && !data.aborted) {
       chibi.webContents.send('mode', 'success')
       setTimeout(() => {
         if (chibi && !chibi.isDestroyed() && presence === 'awake') chibi.webContents.send('mode', 'awake')
@@ -145,6 +173,45 @@ function createChibi(): BrowserWindow {
     chibi = null
   })
   return chibi
+}
+
+function mascotRoot(): string {
+  return app.isPackaged
+    ? join(__dirname, '../renderer/mascot')
+    : join(app.getAppPath(), 'src', 'renderer', 'public', 'mascot')
+}
+
+function registerMascotProtocol(): void {
+  protocol.handle('deepe', async (request) => {
+    try {
+      const url = new URL(request.url)
+      const relative = decodeURIComponent(url.pathname).replace(/^\/+/, '')
+      const root = normalize(mascotRoot())
+      const file = normalize(join(root, relative))
+      if (!file.startsWith(root)) return new Response('forbidden', { status: 403 })
+      const data = await readFile(file)
+      const ext = extname(file).toLowerCase()
+      const mime =
+        ext === '.webp'
+          ? 'image/webp'
+          : ext === '.json'
+            ? 'application/json'
+            : ext === '.js'
+              ? 'text/javascript'
+              : ext === '.png'
+                ? 'image/png'
+                : 'application/octet-stream'
+      return new Response(data as unknown as BodyInit, {
+        headers: {
+          'content-type': mime,
+          'access-control-allow-origin': '*',
+          'cache-control': 'no-cache'
+        }
+      })
+    } catch {
+      return new Response('not found', { status: 404 })
+    }
+  })
 }
 
 function createShield(): BrowserWindow {
@@ -481,7 +548,10 @@ function startDrag(offsetX: number, offsetY: number): void {
     const p = screen.getCursorScreenPoint()
     const b = chibi.getBounds()
     const target = clampToDisplay(p.x - Math.round(offsetX), p.y - Math.round(offsetY), b.width, b.height)
-    if (target.x !== b.x || target.y !== b.y) chibi.setPosition(target.x, target.y)
+    if (target.x !== b.x || target.y !== b.y) {
+      chibi.setPosition(target.x, target.y)
+      chibi.webContents.send('drag:delta', target.x - b.x)
+    }
     const moved = Math.hypot(p.x - dragOrigin.x, p.y - dragOrigin.y)
     if (moved > 1) dragOrigin = { x: p.x, y: p.y, t: Date.now() }
     const still = Date.now() - dragOrigin.t > 800
@@ -955,6 +1025,7 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     app.setAppUserModelId('com.whiskm.deepe')
+    registerMascotProtocol()
     loadSettings()
     loadState()
     initChat(sendChatEvent, (working) => setWorking(working))

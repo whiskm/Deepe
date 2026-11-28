@@ -124,6 +124,7 @@ export interface DeepeApi {
   onMenuStatus(cb: (s: { presence: Presence; hiddenDot: boolean; working: boolean }) => void): void
   onCursor(cb: (p: { dx: number; dy: number; dist: number }) => void): void
   onHover(cb: (over: boolean) => void): void
+  onDragDelta(cb: (dx: number) => void): void
   onPopupFocus(cb: () => void): void
   onMode(cb: (m: 'awake' | 'sleep' | 'wake' | 'working') => void): void
   onHiddenDot(cb: (hidden: boolean) => void): void

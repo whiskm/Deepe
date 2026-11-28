@@ -80,6 +80,23 @@ node scripts\mock-deepseek.js
 Заглушка умеет: обычный ответ с `reasoning_content`, вызовы `get_time` / `screen_capture` / `shell_run` /
 `ui_*`, markdown, «медленный» стриминг, симуляцию 500 для проверки ретраев, ответ на сжатие истории.
 
+## Анимации персонажа
+
+Позы и эффекты лежат в `src/renderer/public/mascot/` (копия набора `deepe-animations`):
+
+```
+mascot/deepe-mascot.js   плеер DeepeMascot (WebGL2)
+mascot/rig.json          позы, риг, эффекты
+mascot/poses/*.webp      29 поз + заплатки закрытых глаз
+mascot/effects/*.webp    zZz, «!», капля, облачко
+```
+
+В dev-режиме Vite отдаёт их по `/mascot/...`. В собранном приложении (`file://`) они читаются
+через привилегированную схему `deepe://mascot/...`, которую регистрирует main-процесс
+(`registerMascotProtocol`) — у `fetch` и `Image` с `crossOrigin` под `file://` нет доступа к файлам.
+
+Если WebGL2 недоступен, чиби показывает статичный `deepe.svg` (fallback).
+
 ## Релизы и автообновление
 
 Приложение обновляется через `electron-updater` из GitHub Releases. На каждый релиз нужно

@@ -38,6 +38,9 @@ const api: DeepeApi = {
   onHover: (cb) => {
     ipcRenderer.on('hover', (_e, over: boolean) => cb(over))
   },
+  onDragDelta: (cb) => {
+    ipcRenderer.on('drag:delta', (_e, dx: number) => cb(dx))
+  },
   onPopupFocus: (cb) => {
     ipcRenderer.on('popup:focus', () => cb())
   },

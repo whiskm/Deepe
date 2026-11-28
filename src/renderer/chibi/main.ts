@@ -1,167 +1,207 @@
 import type { LimitState, SettingsBundle } from '../../shared/api'
-import svgRaw from './deepe.svg?raw'
+import fallbackSvg from './deepe.svg?raw'
+
+declare global {
+  interface Window {
+    DeepeMascot?: new (el: HTMLElement, options: Record<string, unknown>) => DeepeMascotInstance
+  }
+}
+
+interface DeepeMascotInstance {
+  ready: Promise<void>
+  play(name: string): void
+  effect(name: string): void
+  blink(): void
+  lookAt(x: number | null, y?: number): void
+  dragStart(): void
+  dragMove(dx: number): void
+  dragEnd(): void
+  pause(): void
+  resume(): void
+  destroy(): void
+}
 
 const root = document.getElementById('deepe') as HTMLDivElement
-const art = document.getElementById('art') as HTMLDivElement
+const mascotEl = document.getElementById('mascot') as HTMLDivElement
+const fallbackEl = document.getElementById('fallback') as HTMLDivElement
 
 let values: Record<string, string | number | boolean> = {}
+let mascot: DeepeMascotInstance | null = null
+let currentMode = 'idle'
 let lastPoke = 0
 let lastInput = Date.now()
-
-art.innerHTML = svgRaw
-const svg = art.querySelector('svg') as SVGSVGElement
-svg.removeAttribute('width')
-svg.removeAttribute('height')
-svg.setAttribute('preserveAspectRatio', 'xMidYMid meet')
-
-// прозрачная зона захвата на всю область персонажа:
-// клики работают даже по «пустым» местам внутри силуэта
-const hitRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
-hitRect.setAttribute('x', '20')
-hitRect.setAttribute('y', '8')
-hitRect.setAttribute('width', '560')
-hitRect.setAttribute('height', '640')
-hitRect.setAttribute('fill', 'rgba(0,0,0,0.001)')
-hitRect.setAttribute('id', 'hit-area')
-svg.insertBefore(hitRect, svg.firstChild)
-
-function num(key: string, fallback: number): number {
-  const v = values[key]
-  return typeof v === 'number' ? v : fallback
-}
 
 function flag(key: string, fallback: boolean): boolean {
   const v = values[key]
   return typeof v === 'boolean' ? v : fallback
 }
 
-function hexToRgb(hex: string): [number, number, number] {
-  const clean = hex.replace('#', '')
-  return [parseInt(clean.slice(0, 2), 16), parseInt(clean.slice(2, 4), 16), parseInt(clean.slice(4, 6), 16)]
+function hasWebGL2(): boolean {
+  try {
+    const canvas = document.createElement('canvas')
+    return Boolean(canvas.getContext('webgl2'))
+  } catch {
+    return false
+  }
 }
 
-function mix(hex: string, target: 'white' | 'black', amount: number): string {
-  const [r, g, b] = hexToRgb(hex)
-  const t = target === 'white' ? 255 : 0
-  const to = (c: number): number => Math.round(c + (t - c) * amount)
-  return `#${[to(r), to(g), to(b)].map((v) => v.toString(16).padStart(2, '0')).join('')}`
+/* ------------------------------ запасной вариант ------------------------------ */
+
+function initFallback(): void {
+  fallbackEl.innerHTML = fallbackSvg
+  const svg = fallbackEl.querySelector('svg')
+  if (svg) {
+    svg.removeAttribute('width')
+    svg.removeAttribute('height')
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet')
+  }
+  fallbackEl.hidden = false
+  mascotEl.hidden = true
+  console.warn('[chibi] WebGL2 недоступен — показываю статичный арт')
 }
 
-function setStops(id: string, colors: string[]): void {
-  const stops = svg.querySelectorAll<SVGStopElement>(`#${id} stop`)
-  stops.forEach((stop, index) => {
-    const color = colors[index]
-    if (color) stop.setAttribute('stop-color', color)
-  })
+/* ------------------------------ состояния ------------------------------ */
+
+const STATE_MAP: Record<string, string> = {
+  awake: 'idle',
+  sleep: 'sleep',
+  wake: 'waking',
+  working: 'thinking',
+  thinking: 'thinking',
+  reading: 'read',
+  read: 'read',
+  typing: 'type',
+  type: 'type',
+  searching: 'search',
+  search: 'search',
+  screen: 'look-screen',
+  'look-screen': 'look-screen',
+  pilot: 'pilot',
+  permission: 'permission',
+  success: 'happy',
+  happy: 'happy',
+  error: 'sad',
+  sad: 'sad',
+  listening: 'listening',
+  attentive: 'attentive',
+  'low-limit': 'low-limit',
+  'tab-pressed': 'tab-pressed',
+  relieved: 'relieved',
+  dragged: 'dragged',
+  greet: 'greet',
+  wave: 'wave',
+  celebrate: 'celebrate',
+  surprised: 'surprised'
 }
 
-function readStops(id: string): string[] {
-  return Array.from(svg.querySelectorAll<SVGStopElement>(`#${id} stop`)).map(
-    (stop) => stop.getAttribute('stop-color') ?? '#000000'
-  )
+function play(name: string): void {
+  const state = STATE_MAP[name] ?? name
+  currentMode = state
+  if (!mascot) return
+  try {
+    mascot.play(state)
+  } catch (err) {
+    console.warn('[chibi] cannot play', state, err)
+  }
 }
 
-const originalStops: Record<string, string[]> = {
-  hair: readStops('hair'),
-  crown: readStops('crown'),
-  skin: readStops('skin')
+function applyEffectFor(state: string): void {
+  if (!mascot) return
+  if (state === 'success' || state === 'happy' || state === 'celebrate') mascot.effect('sparkles')
+  else if (state === 'error' || state === 'sad') mascot.effect('sweat')
+  else if (state === 'permission') mascot.effect('exclamation')
+  else if (state === 'tab-pressed') mascot.effect('exclamation')
 }
 
-function restoreArtColors(): void {
-  for (const [id, colors] of Object.entries(originalStops)) setStops(id, colors)
-}
+/* ------------------------------ настройки ------------------------------ */
 
 function apply(bundle: SettingsBundle): void {
   values = bundle.values
-  const hair = String(values['character.hairColor'] ?? '#4B5BBF')
-  const skin = String(values['character.skinColor'] ?? '#FFE3D3')
-  const accent = String(values['character.accentColor'] ?? '#8FB8FF')
-
-  root.style.setProperty('--hair', hair)
-  root.style.setProperty('--skin', skin)
-  root.style.setProperty('--accent', accent)
-  root.style.setProperty('--float-speed', String(num('character.breathSpeed', 1)))
-  root.style.opacity = String(num('character.opacity', 1))
-
-  if (flag('character.themeColors', false)) {
-    setStops('hair', [mix(hair, 'black', 0.35), hair, mix(hair, 'white', 0.5)])
-    setStops('crown', [mix(hair, 'white', 0.25), hair, mix(hair, 'black', 0.15), mix(hair, 'white', 0.35)])
-    setStops('skin', [
-      mix(skin, 'black', 0.1),
-      mix(skin, 'white', 0.35),
-      mix(skin, 'white', 0.45),
-      mix(skin, 'black', 0.05)
-    ])
-  } else {
-    restoreArtColors()
-  }
-  svg.style.filter = flag('character.shadow', true) ? '' : 'none'
+  root.style.setProperty('--accent', String(values['character.accentColor'] ?? '#8FB8FF'))
+  root.style.opacity = String(typeof values['character.opacity'] === 'number' ? values['character.opacity'] : 1)
 }
 
 void window.deepe.getSettings().then(apply)
 window.deepe.onSettings(apply)
 
+/* ------------------------------ инициализация ------------------------------ */
+
+async function init(): Promise<void> {
+  if (!hasWebGL2() || !window.DeepeMascot) {
+    initFallback()
+    return
+  }
+  try {
+    mascot = new window.DeepeMascot(mascotEl, {
+      base: window.location.protocol === 'file:' ? 'deepe://mascot/' : '../mascot/',
+      padding: [10, 16, 4, 16],
+      lookAtPointer: false,
+      autoIdle: true,
+      shadow: false,
+      maxTextures: 12
+    })
+    await mascot.ready
+    play(currentMode === 'idle' ? 'idle' : currentMode)
+  } catch (err) {
+    console.error('[chibi] mascot init failed', err)
+    initFallback()
+  }
+}
+
+void init()
+
+/* ------------------------------ режимы ------------------------------ */
+
 void window.deepe.getStatus().then((status) => {
-  if (status.presence !== 'awake') root.classList.add('sleeping')
+  if (status.presence !== 'awake') {
+    currentMode = 'sleep'
+    play('sleep')
+  }
 })
 
 window.deepe.onMode((mode) => {
-  if (mode === 'sleep') {
-    root.classList.add('sleeping')
-    root.classList.remove('working', 'pilot')
-  } else if (mode === 'wake') {
-    root.classList.remove('sleeping')
-    root.classList.add('waking')
-    window.setTimeout(() => root.classList.remove('waking'), 800)
-  } else if (mode === 'awake') {
-    root.classList.remove('sleeping', 'working', 'pilot')
-  } else if (mode === 'working') {
-    root.classList.add('working')
-  } else if (mode === 'pilot') {
-    root.classList.remove('sleeping')
-    root.classList.add('pilot', 'working')
-  } else if (mode === 'success') {
-    root.classList.add('success')
-    window.setTimeout(() => root.classList.remove('success'), 1500)
-  } else if (mode === 'error') {
-    root.classList.add('error')
-    window.setTimeout(() => root.classList.remove('error'), 1500)
+  if (mode === 'awake') {
+    play('idle')
+    return
   }
+  applyEffectFor(mode)
+  play(mode)
 })
 
-/* ------------------------------ мышь ------------------------------ */
+/* ------------------------------ взгляд ------------------------------ */
 
-let hover = false
+window.deepe.onCursor(({ dx, dy }) => {
+  if (!mascot) return
+  if (!flag('character.followCursor', true) || currentMode === 'sleep') {
+    mascot.lookAt(null)
+    return
+  }
+  const w = window.innerWidth
+  const h = window.innerHeight
+  mascot.lookAt(w / 2 + dx, h * 0.42 + dy)
+})
+
+/* ------------------------------ жесты мыши ------------------------------ */
 
 window.deepe.onHover((over) => {
-  hover = over
   root.classList.toggle('hover', over)
-})
-
-document.addEventListener('mousemove', () => {
-  if (Date.now() - lastInput > 2500) {
-    lastInput = Date.now()
-    window.deepe.activity()
-  }
-})
-
-document.addEventListener('mouseleave', () => {
-  if (hover) {
-    hover = false
-    root.classList.remove('hover')
-  }
 })
 
 let down: { sx: number; sy: number; t: number; dragging: boolean } | null = null
 
-art.addEventListener('pointerdown', (e) => {
+mascotEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return
   e.preventDefault()
   down = { sx: e.screenX, sy: e.screenY, t: Date.now(), dragging: false }
   window.deepe.dragStart(e.clientX, e.clientY)
+  try {
+    mascot?.dragStart()
+  } catch {
+    /* ignore */
+  }
 })
 
-art.addEventListener('pointermove', (e) => {
+mascotEl.addEventListener('pointermove', (e) => {
   if (!down) return
   const dist = Math.hypot(e.screenX - down.sx, e.screenY - down.sy)
   if (!down.dragging && dist > 6) {
@@ -170,7 +210,16 @@ art.addEventListener('pointermove', (e) => {
   }
 })
 
-art.addEventListener('pointerup', (e) => {
+window.deepe.onDragDelta((delta) => {
+  if (!mascot) return
+  try {
+    mascot.dragMove(delta)
+  } catch {
+    /* ignore */
+  }
+})
+
+mascotEl.addEventListener('pointerup', (e) => {
   if (!down) return
   const { sx, sy, t, dragging } = down
   const dist = Math.hypot(e.screenX - sx, e.screenY - sy)
@@ -178,21 +227,39 @@ art.addEventListener('pointerup', (e) => {
   down = null
   root.classList.remove('dragging')
   window.deepe.dragEnd()
+  try {
+    mascot?.dragEnd()
+  } catch {
+    /* ignore */
+  }
   if (!dragging && dist < 10 && quick) {
     const now = Date.now()
-    if (now - lastPoke > 350) {
+    if (now - lastPoke > 400) {
       lastPoke = now
-      root.classList.add('poke')
-      window.setTimeout(() => root.classList.remove('poke'), 460)
+      play('greet')
+      mascot?.effect('sparkles')
+      window.setTimeout(() => play('idle'), 1400)
     }
     window.deepe.chibiClick()
   }
 })
 
-art.addEventListener('pointercancel', () => {
+mascotEl.addEventListener('pointercancel', () => {
   down = null
   root.classList.remove('dragging')
   window.deepe.dragEnd()
+  try {
+    mascot?.dragEnd()
+  } catch {
+    /* ignore */
+  }
+})
+
+document.addEventListener('mousemove', () => {
+  if (Date.now() - lastInput > 2500) {
+    lastInput = Date.now()
+    window.deepe.activity()
+  }
 })
 
 /* ------------------------------ лимиты ------------------------------ */
@@ -214,6 +281,11 @@ function applyLimits(state: LimitState): void {
   gaugeLabel.textContent = `${percent}%`
   gauge.title =
     state.window === 'day' ? `Остаток дневного лимита: ${percent}%` : `Остаток недельного лимита: ${percent}%`
+
+  if (percent < 10 && currentMode !== 'sleep' && currentMode !== 'low-limit') {
+    play('low-limit')
+    mascot?.effect('sweat')
+  }
 }
 
 void window.deepe.limitsState().then(applyLimits)
