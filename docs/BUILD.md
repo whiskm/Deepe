@@ -80,6 +80,33 @@ node scripts\mock-deepseek.js
 Заглушка умеет: обычный ответ с `reasoning_content`, вызовы `get_time` / `screen_capture` / `shell_run` /
 `ui_*`, markdown, «медленный» стриминг, симуляцию 500 для проверки ретраев, ответ на сжатие истории.
 
+## Релизы и автообновление
+
+Приложение обновляется через `electron-updater` из GitHub Releases. На каждый релиз нужно
+прикладывать **три файла**:
+
+- `Deepe-Setup-<version>.exe` — установщик;
+- `latest.yml` — манифест версии (генерируется electron-builder);
+- `Deepe-Setup-<version>.exe.blockmap` — для докачки.
+
+```powershell
+pnpm exec electron-builder --win nsis --prepackaged release/win-unpacked `
+  --config.win.signAndEditExecutable=false
+
+gh release create v0.8.1 `
+  release\Deepe-Setup-0.8.1.exe `
+  release\latest.yml `
+  release\Deepe-Setup-0.8.1.exe.blockmap `
+  --title "Deepe 0.8.1" --notes-file build\release-notes.md
+```
+
+`resources/app-update.yml` кладётся в сборку через `extraResources` (`build/app-update.yml`) —
+без него `electron-updater` не умеет скачивать обновление.
+
+Приватный репозиторий: обновления требуют GitHub-токен (Настройки → Система → «GitHub-токен для
+обновлений», PAT с доступом к релизам). Токен хранится через DPAPI. Если репозиторий публичный,
+токен не нужен.
+
 ## Dev-хуки (переменные окружения)
 
 | Переменная | Что делает |
@@ -98,5 +125,8 @@ node scripts\mock-deepseek.js
 | `DEEPE_CAPTURE_DELAY=мс` | задержка перед снимком |
 | `DEEPE_CAPTURE_EXIT=1` | закрыть приложение после снимка |
 | `DEEPE_AUTO_APPROVE=1` | автоматически подтверждать запросы инструментов |
+| `DEEPE_POPUP=1` | открыть компактный диалог при старте |
+| `DEEPE_UPDATE_CHECK=1` | проверить обновления через 3 секунды |
+| `DEEPE_UPDATE_DEBUG=1` | логировать состояния обновления |
 
 Все хуки работают только при явно заданной переменной и не влияют на обычный запуск.

@@ -93,6 +93,25 @@ export interface StatsSummary {
   limits: LimitState
 }
 
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'none'
+  | 'error'
+  | 'disabled'
+
+export interface UpdateState {
+  status: UpdateStatus
+  currentVersion: string
+  version?: string
+  percent?: number
+  message?: string
+  checkedAt?: number
+}
+
 export interface DeepeApi {
   getSettings(): Promise<SettingsBundle>
   setSetting(key: string, value: string | number | boolean): Promise<SettingsBundle>
@@ -146,6 +165,11 @@ export interface DeepeApi {
   pilotToggle(): void
   onPilot(cb: (state: { active: boolean }) => void): void
   onShield(cb: (state: { active: boolean }) => void): void
+  updateState(): Promise<UpdateState>
+  updateCheck(): Promise<UpdateState>
+  updateDownload(): Promise<void>
+  updateInstall(): void
+  onUpdate(cb: (state: UpdateState) => void): void
   onLimits(cb: (state: LimitState) => void): void
   onChatEvent(cb: (event: ChatEvent) => void): void
 }

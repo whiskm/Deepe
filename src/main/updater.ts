@@ -1,0 +1,158 @@
+import { app, Notification } from 'electron'
+import { autoUpdater } from 'electron-updater'
+import { get } from './settings'
+import { getUpdateToken } from './secrets'
+
+export type UpdateStatus = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'none' | 'error' | 'disabled'
+
+export interface UpdateState {
+  status: UpdateStatus
+  currentVersion: string
+  version?: string
+  percent?: number
+  message?: string
+  checkedAt?: number
+}
+
+type Listener = (state: UpdateState) => void
+
+let state: UpdateState = { status: 'idle', currentVersion: app.getVersion() }
+let initialized = false
+let listeners: Listener[] = []
+let timer: NodeJS.Timeout | null = null
+
+export function onUpdateChange(cb: Listener): void {
+  listeners.push(cb)
+}
+
+export function getUpdateState(): UpdateState {
+  return state
+}
+
+function emit(patch: Partial<UpdateState>): void {
+  state = { ...state, ...patch }
+  for (const cb of listeners) cb(state)
+}
+
+function notifyDownloaded(version: string): void {
+  if (!Boolean(get('ui.toasts'))) return
+  try {
+    new Notification({
+      title: 'Deepe',
+      body: `Обновление ${version} готово. Перезапусти приложение, чтобы применить.`
+    }).show()
+  } catch (err) {
+    console.error('[update] notification failed', err)
+  }
+}
+
+export function initUpdater(): void {
+  if (!app.isPackaged) {
+    emit({ status: 'disabled', message: 'Обновления доступны в установленной версии' })
+    return
+  }
+  if (initialized) return
+  initialized = true
+
+  autoUpdater.autoDownload = false
+  autoUpdater.autoInstallOnAppQuit = true
+  autoUpdater.allowPrerelease = false
+
+  const token = getUpdateToken()
+  if (token) {
+    autoUpdater.requestHeaders = { authorization: `token ${token}` }
+  }
+
+  try {
+    autoUpdater.setFeedURL({
+      provider: 'github',
+      owner: 'whiskm',
+      repo: 'deepe',
+      releaseType: 'release',
+      ...(token ? { private: true, token } : {})
+    } as never)
+  } catch (err) {
+    console.error('[update] cannot set feed url', err)
+  }
+
+  autoUpdater.on('checking-for-update', () => emit({ status: 'checking' }))
+  autoUpdater.on('update-available', (info) => {
+    emit({ status: 'available', version: info.version, checkedAt: Date.now() })
+    if (Boolean(get('system.autoUpdate'))) void download()
+  })
+  autoUpdater.on('update-not-available', () => emit({ status: 'none', checkedAt: Date.now() }))
+  autoUpdater.on('error', (err) => emit({ status: 'error', message: err instanceof Error ? err.message : String(err) }))
+  autoUpdater.on('download-progress', (progress) =>
+    emit({ status: 'downloading', percent: Math.round(progress.percent) })
+  )
+  autoUpdater.on('update-downloaded', (info) => {
+    emit({ status: 'downloaded', version: info.version, percent: 100 })
+    notifyDownloaded(info.version)
+  })
+
+  schedule()
+  setTimeout(() => {
+    if (Boolean(get('system.autoUpdate'))) void check()
+  }, 20000)
+}
+
+export async function check(manual = false): Promise<UpdateState> {
+  if (!app.isPackaged) {
+    emit({ status: 'disabled', message: 'Обновления доступны в установленной версии' })
+    return state
+  }
+  initUpdater()
+  if (!manual && !Boolean(get('system.autoUpdate'))) {
+    emit({ status: 'disabled', message: 'Автообновление выключено' })
+    return state
+  }
+  emit({ status: 'checking', message: undefined })
+  try {
+    const result = await autoUpdater.checkForUpdates()
+    if (!result) emit({ status: 'none', checkedAt: Date.now() })
+  } catch (err) {
+    emit({ status: 'error', message: err instanceof Error ? err.message : String(err) })
+  }
+  return state
+}
+
+export async function download(): Promise<void> {
+  try {
+    emit({ status: 'downloading', percent: 0 })
+    await autoUpdater.downloadUpdate()
+  } catch (err) {
+    emit({ status: 'error', message: err instanceof Error ? err.message : String(err) })
+  }
+}
+
+export function install(): void {
+  if (state.status !== 'downloaded') return
+  try {
+    autoUpdater.quitAndInstall(false, true)
+  } catch (err) {
+    emit({ status: 'error', message: err instanceof Error ? err.message : String(err) })
+  }
+}
+
+export function schedule(): void {
+  if (timer) clearTimeout(timer)
+  if (!app.isPackaged) return
+  if (!Boolean(get('system.autoUpdate'))) return
+  const hours = Math.max(1, Number(get('system.updateIntervalHours') ?? 6))
+  timer = setTimeout(() => {
+    void check()
+    schedule()
+  }, hours * 3600_000)
+  timer.unref?.()
+}
+
+export function shutdownUpdater(): void {
+  if (timer) clearTimeout(timer)
+  timer = null
+}
+
+export function applyUpdateSettings(): void {
+  const token = getUpdateToken()
+  autoUpdater.requestHeaders = token ? { authorization: `token ${token}` } : {}
+  schedule()
+}

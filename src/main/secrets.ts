@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 
 interface SecretsFile {
   apiKey?: string
+  updateToken?: string
 }
 
 function secretsPath(): string {
@@ -57,6 +58,23 @@ export function saveApiKey(key: string): void {
   }
   data.apiKey = encrypt(key.trim())
   save(data)
+}
+
+export function saveUpdateToken(token: string): void {
+  const data = load()
+  if (!token.trim()) {
+    delete data.updateToken
+    save(data)
+    return
+  }
+  data.updateToken = encrypt(token.trim())
+  save(data)
+}
+
+export function getUpdateToken(): string {
+  const data = load()
+  if (!data.updateToken) return ''
+  return decrypt(data.updateToken)
 }
 
 export function getApiKey(): string {

@@ -202,7 +202,16 @@ export const SCHEMA: SectionDef[] = [
     title: 'Система',
     fields: [
       { key: 'system.autostart', label: 'Запускать с Windows', type: 'boolean', default: true },
-      { key: 'system.alwaysOnTopPanel', label: 'Панель поверх окон', type: 'boolean', default: true }
+      { key: 'system.alwaysOnTopPanel', label: 'Панель поверх окон', type: 'boolean', default: true },
+      { key: 'system.autoUpdate', label: 'Автоматически обновляться с GitHub', type: 'boolean', default: true },
+      { key: 'system.updateIntervalHours', label: 'Проверять обновления, ч', type: 'number', min: 1, max: 72, step: 1, default: 6 },
+      {
+        key: 'system.updateToken',
+        label: 'GitHub-токен для обновлений',
+        type: 'password',
+        default: '',
+        help: 'Нужен только для приватного репозитория: PAT с доступом к релизам'
+      }
     ]
   }
 ]

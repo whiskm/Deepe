@@ -1,4 +1,4 @@
-import type { ChatSessionMeta, PanelView, Presence, SettingsBundle, StoredChatMessage } from '../../shared/api'
+import type { ChatSessionMeta, PanelView, Presence, SettingsBundle, StoredChatMessage, UpdateState } from '../../shared/api'
 import type { FieldDef, SectionDef } from '../../shared/schema'
 
 const content = document.getElementById('content') as HTMLDivElement
@@ -7,6 +7,95 @@ const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab'))
 const wakeBtn = document.getElementById('wakeBtn') as HTMLButtonElement
 const closeBtn = document.getElementById('closeBtn') as HTMLButtonElement
 
+let updateRenderer: ((state: UpdateState) => void) | null = null
+window.deepe.onUpdate((state) => updateRenderer?.(state))
+
+function updateStatusText(state: UpdateState): string {
+  switch (state.status) {
+    case 'checking':
+      return 'Проверяю обновления…'
+    case 'available':
+      return `Доступна версия ${state.version ?? ''}`
+    case 'downloading':
+      return `Скачиваю обновление… ${state.percent ?? 0}%`
+    case 'downloaded':
+      return `Версия ${state.version ?? ''} готова к установке`
+    case 'none':
+      return `Установлена последняя версия (v${state.currentVersion})`
+    case 'error':
+      return `Ошибка: ${state.message ?? 'не удалось проверить'}`
+    case 'disabled':
+      return state.message ?? 'Обновления доступны в установленной версии'
+    default:
+      return `Текущая версия v${state.currentVersion}`
+  }
+}
+
+function buildUpdateBlock(): HTMLElement {
+  const card = document.createElement('div')
+  card.className = 'section update-card'
+
+  const head = document.createElement('div')
+  head.className = 'section-head'
+  const title = document.createElement('div')
+  title.className = 'section-title'
+  title.textContent = 'Обновления'
+  const badge = document.createElement('div')
+  badge.className = 'badge update-version'
+  badge.textContent = 'v…'
+  head.append(title, badge)
+
+  const body = document.createElement('div')
+  body.className = 'update-body'
+
+  const status = document.createElement('div')
+  status.className = 'update-status'
+
+  const progress = document.createElement('div')
+  progress.className = 'bar update-progress'
+  const fill = document.createElement('div')
+  fill.className = 'bar-fill update-progress-fill'
+  progress.append(fill)
+  progress.style.display = 'none'
+
+  const actions = document.createElement('div')
+  actions.className = 'update-actions'
+  const checkBtn = document.createElement('button')
+  checkBtn.className = 'tool-btn'
+  checkBtn.textContent = 'Проверить'
+  const downloadBtn = document.createElement('button')
+  downloadBtn.className = 'tool-btn'
+  downloadBtn.textContent = 'Скачать'
+  const installBtn = document.createElement('button')
+  installBtn.className = 'tool-btn update-install'
+  installBtn.textContent = 'Перезапустить и обновить'
+
+  checkBtn.addEventListener('click', () => {
+    status.textContent = 'Проверяю обновления…'
+    void window.deepe.updateCheck()
+  })
+  downloadBtn.addEventListener('click', () => void window.deepe.updateDownload())
+  installBtn.addEventListener('click', () => window.deepe.updateInstall())
+
+  actions.append(checkBtn, downloadBtn, installBtn)
+  body.append(status, progress, actions)
+  card.append(head, body)
+
+  const render = (state: UpdateState): void => {
+    badge.textContent = `v${state.currentVersion}`
+    status.textContent = updateStatusText(state)
+    downloadBtn.style.display = state.status === 'available' ? '' : 'none'
+    installBtn.style.display = state.status === 'downloaded' ? '' : 'none'
+    checkBtn.disabled = state.status === 'checking' || state.status === 'downloading'
+    const showProgress = state.status === 'downloading'
+    progress.style.display = showProgress ? '' : 'none'
+    if (showProgress) fill.style.width = `${Math.max(2, state.percent ?? 0)}%`
+  }
+
+  updateRenderer = render
+  void window.deepe.updateState().then(render)
+  return card
+}
 let sections: SectionDef[] = []
 let values: Record<string, string | number | boolean> = {}
 let currentView: PanelView = 'chat'
@@ -224,6 +313,7 @@ function renderSettings(): void {
     presetRow.append(button)
   }
   content.append(presetRow)
+  content.append(buildUpdateBlock())
 
   const list = document.createElement('div')
 
@@ -1122,8 +1212,11 @@ async function renderStats(): Promise<void> {
 
 function render(): void {
   if (currentView === 'settings') renderSettings()
-  else if (currentView === 'stats') renderStats()
-  else renderChat()
+  else {
+    updateRenderer = null
+    if (currentView === 'stats') void renderStats()
+    else renderChat()
+  }
 }
 
 function setView(view: PanelView): void {

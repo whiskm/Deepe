@@ -10,7 +10,8 @@ import type {
   Presence,
   SettingsBundle,
   StatsSummary,
-  StoredChatMessage
+  StoredChatMessage,
+  UpdateState
 } from '../shared/api'
 
 const api: DeepeApi = {
@@ -92,6 +93,13 @@ const api: DeepeApi = {
   },
   onShield: (cb) => {
     ipcRenderer.on('shield:state', (_e, state: { active: boolean }) => cb(state))
+  },
+  updateState: () => ipcRenderer.invoke('update:state') as Promise<UpdateState>,
+  updateCheck: () => ipcRenderer.invoke('update:check') as Promise<UpdateState>,
+  updateDownload: () => ipcRenderer.invoke('update:download') as Promise<void>,
+  updateInstall: () => ipcRenderer.send('update:install'),
+  onUpdate: (cb) => {
+    ipcRenderer.on('update:state', (_e, state: UpdateState) => cb(state))
   },
   onLimits: (cb) => {
     ipcRenderer.on('limits:changed', (_e, state: LimitState) => cb(state))

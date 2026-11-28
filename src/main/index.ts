@@ -10,6 +10,7 @@ import { byModel, dailyTotals, exportCsv, monthStart, recent, summary } from './
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
+import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, schedule as scheduleUpdate, shutdownUpdater } from './updater'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
   DOT_WINDOW,
@@ -534,6 +535,14 @@ function rebuildTray(): void {
           rebuildTray()
         }
       },
+      ...(getUpdateState().status === 'downloaded'
+        ? [
+            {
+              label: `Установить обновление ${getUpdateState().version ?? ''}`,
+              click: () => installUpdate()
+            } as Electron.MenuItemConstructorOptions
+          ]
+        : []),
       { label: dotHidden ? 'Показать точку' : 'Скрыть точку', click: () => (dotHidden ? showDot() : hideDot()) },
       { type: 'separator' },
       { label: 'Выход', click: () => app.quit() }
@@ -598,6 +607,7 @@ function applySettings(): void {
   }
   registerHotkeys()
   applyAutostart()
+  applyUpdateSettings()
   broadcastSettings()
 }
 
@@ -627,6 +637,11 @@ function runDevHooks(): void {
   }
   if (process.env['DEEPE_POPUP']) {
     setTimeout(() => openPopup(), 700)
+  }
+  if (process.env['DEEPE_UPDATE_CHECK']) {
+    setTimeout(() => {
+      void checkUpdate(true)
+    }, 3000)
   }
   if (process.env['DEEPE_FAKE_FULLSCREEN']) {
     setTimeout(() => handleForeground({ fullscreen: true, title: 'fake fullscreen' }), 1500)
@@ -817,6 +832,11 @@ function registerIpc(): void {
     limits: computeState()
   }))
   ipcMain.handle('stats:daily', (_e, days: number) => dailyTotals(Math.min(60, Math.max(7, Number(days) || 14))))
+  ipcMain.handle('update:state', () => getUpdateState())
+  ipcMain.handle('update:check', () => checkUpdate(true))
+  ipcMain.handle('update:download', () => downloadUpdate())
+  ipcMain.on('update:install', () => installUpdate())
+
   ipcMain.handle('stats:activity', () => activityStats())
   ipcMain.handle('settings:export', () => {
     try {
@@ -924,6 +944,15 @@ if (!gotLock) {
     startForegroundWatcher()
     onForeground(handleForeground)
 
+    initUpdater()
+    onUpdateChange((state) => {
+      if (process.env['DEEPE_UPDATE_DEBUG']) console.log('[update]', JSON.stringify(state))
+      for (const win of [panel, popup]) {
+        if (win && !win.isDestroyed()) win.webContents.send('update:state', state)
+      }
+      rebuildTray()
+    })
+
     if (process.env['DEEPE_DEBUG_WINDOWS']) {
       setTimeout(() => {
         console.log('[window] chibi topmost:', chibi?.isAlwaysOnTop(), 'visible:', chibi?.isVisible())
@@ -961,6 +990,7 @@ if (!gotLock) {
   app.on('will-quit', () => {
     if (cursorTimer) clearInterval(cursorTimer)
     if (topmostTimer) clearInterval(topmostTimer)
+    shutdownUpdater()
     persistActivity()
     shutdownPilot()
     stopForegroundWatcher()

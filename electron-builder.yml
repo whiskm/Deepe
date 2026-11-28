@@ -1,5 +1,10 @@
 appId: com.whiskm.deepe
 productName: Deepe
+publish:
+  provider: github
+  owner: whiskm
+  repo: deepe
+  releaseType: release
 directories:
   output: release
   buildResources: build
@@ -12,6 +17,8 @@ extraResources:
     to: helper
     filter:
       - '**/*.exe'
+  - from: build/app-update.yml
+    to: app-update.yml
 win:
   target:
     - target: nsis

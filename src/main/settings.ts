@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { SettingsBundle } from '../shared/api'
 import { SCHEMA, defaultsFromSchema, fieldByKey } from '../shared/schema'
-import { hasApiKey, saveApiKey } from './secrets'
+import { hasApiKey, getUpdateToken, saveApiKey, saveUpdateToken } from './secrets'
 
 export const API_KEY_MASK = '••••••••'
 
@@ -97,6 +97,11 @@ export function setValue(key: string, raw: unknown): Values {
     if (value !== API_KEY_MASK) saveApiKey(value)
     return getValues()
   }
+  if (key === 'system.updateToken') {
+    const value = String(raw ?? '')
+    if (value !== API_KEY_MASK) saveUpdateToken(value)
+    return getValues()
+  }
   values[key] = coerce(key, raw)
   saveSettings()
   return getValues()
@@ -111,6 +116,7 @@ export function resetAll(): Values {
 export function bundle(): SettingsBundle {
   const current = getValues()
   current['model.apiKey'] = hasApiKey() ? API_KEY_MASK : ''
+  current['system.updateToken'] = getUpdateToken() ? API_KEY_MASK : ''
   return { sections: SCHEMA, values: current, version: app.getVersion() }
 }
 
