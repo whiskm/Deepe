@@ -2,8 +2,10 @@ import { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, s
 import { writeFileSync } from 'node:fs'
 import { get, loadSettings, resetAll, setValue, bundle } from './settings'
 import { getState, loadState, saveState } from './state'
-import { createSession, deleteSession, initChat, listSessions, readSession, resolveConfirmation, sendMessage, stopGeneration, switchSession } from './chat'
+import { createSession, deleteSession, initChat, listSessions, readSession, resolveConfirmation, sendMessage, setLimitsListener, stopGeneration, switchSession } from './chat'
 import { fetchBalance } from './balance'
+import { computeState, resetCounters, setPassword, type LimitState } from './limits'
+import { byModel, monthStart, recent, summary } from './ledger'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
   DOT_WINDOW,
@@ -52,6 +54,12 @@ function broadcastSettings(): void {
 function sendChatEvent(channel: string, payload: unknown): void {
   const type = channel.startsWith('chat:') ? channel.slice(5) : channel
   if (panel && !panel.isDestroyed()) panel.webContents.send('chat:event', { type, payload })
+}
+
+function broadcastLimits(state: LimitState): void {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) w.webContents.send('limits:changed', state)
+  }
 }
 
 function broadcastPresence(): void {
@@ -506,6 +514,23 @@ function registerIpc(): void {
   ipcMain.on('chat:stop', () => stopGeneration())
   ipcMain.on('chat:confirm', (_e, id: string, approved: boolean) => resolveConfirmation(id, Boolean(approved)))
   ipcMain.handle('balance:get', (_e, force: boolean) => fetchBalance(Boolean(force)))
+  ipcMain.handle('limits:state', () => computeState())
+  ipcMain.handle('limits:setPassword', (_e, password: string) => {
+    const result = setPassword(String(password ?? ''))
+    broadcastLimits(computeState())
+    return result
+  })
+  ipcMain.handle('limits:reset', (_e, password: string) => {
+    const result = resetCounters(String(password ?? ''))
+    if (result.ok) broadcastLimits(result.state)
+    return result
+  })
+  ipcMain.handle('stats:summary', () => ({
+    ...summary(),
+    byModel: byModel(monthStart()),
+    recent: recent(5),
+    limits: computeState()
+  }))
 
   ipcMain.on('app:working', (_e, value: boolean) => setWorking(Boolean(value)))
   ipcMain.on('presence:activity', () => touchActivity())
@@ -568,6 +593,7 @@ if (!gotLock) {
     loadSettings()
     loadState()
     initChat(sendChatEvent, (working) => setWorking(working))
+    setLimitsListener((state) => broadcastLimits(state))
     registerIpc()
 
     createPoint()

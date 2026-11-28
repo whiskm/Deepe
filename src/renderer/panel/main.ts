@@ -733,37 +733,176 @@ function handleChatEvent(type: string, payload: Record<string, unknown>): void {
 
 /* ---------------------------- статистика ---------------------------- */
 
-function renderStats(): void {
+function statCard(label: string, value: string, hint?: string): HTMLElement {
+  const card = document.createElement('div')
+  card.className = 'stat-card'
+  const k = document.createElement('div')
+  k.className = 'k'
+  k.textContent = label
+  const v = document.createElement('div')
+  v.className = 'v'
+  v.textContent = value
+  card.append(k, v)
+  if (hint) {
+    const h = document.createElement('div')
+    h.className = 'stat-hint'
+    h.textContent = hint
+    card.append(h)
+  }
+  return card
+}
+
+function formatUsd(cost: number): string {
+  if (cost === 0) return '$0.00'
+  return cost >= 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(6)}`
+}
+
+function limitRow(label: string, percent: number, spent: number, limit: number): HTMLElement {
+  const row = document.createElement('div')
+  row.className = 'limit-row'
+  const top = document.createElement('div')
+  top.className = 'limit-top'
+  const name = document.createElement('span')
+  name.textContent = label
+  const value = document.createElement('span')
+  value.textContent = `${formatUsd(spent)} из $${limit.toFixed(2)} · осталось ${Math.round(percent)}%`
+  top.append(name, value)
+  const bar = document.createElement('div')
+  bar.className = 'bar'
+  const fill = document.createElement('div')
+  fill.className = 'bar-fill'
+  const color = percent < 10 ? '#f87171' : percent < 30 ? '#fbbf24' : '#a78bfa'
+  fill.style.width = `${Math.max(0, Math.min(100, percent))}%`
+  fill.style.background = color
+  bar.append(fill)
+  row.append(top, bar)
+  return row
+}
+
+async function renderStats(): Promise<void> {
   content.innerHTML = ''
+
+  const [data, balance] = await Promise.all([window.deepe.statsSummary(), window.deepe.getBalance()])
+
   const grid = document.createElement('div')
   grid.className = 'stat-grid'
+  grid.append(
+    statCard('Потрачено сегодня', formatUsd(data.today.cost), `${data.today.requests} запросов`),
+    statCard('За неделю', formatUsd(data.week.cost)),
+    statCard('За месяц', formatUsd(data.month.cost)),
+    statCard(
+      'Баланс DeepSeek',
+      balance.ok ? `${balance.total} ${balance.currency}` : '—',
+      balance.ok ? (balance.available ? 'доступен' : 'недостаточно средств') : 'ключ или сеть'
+    )
+  )
+  content.append(grid)
 
-  const cards: Array<[string, string]> = [
-    ['Потрачено сегодня', '$0.00'],
-    ['Запросов', '0'],
-    ['Лимит в сутки', 'выключен'],
-    ['Время на экране', '0 мин']
-  ]
-  for (const [k, v] of cards) {
-    const card = document.createElement('div')
-    card.className = 'stat-card'
-    const key = document.createElement('div')
-    key.className = 'k'
-    key.textContent = k
-    const val = document.createElement('div')
-    val.className = 'v'
-    val.textContent = v
-    card.append(key, val)
-    grid.append(card)
+  const limitsCard = document.createElement('div')
+  limitsCard.className = 'section'
+  const head = document.createElement('div')
+  head.className = 'section-head'
+  const title = document.createElement('div')
+  title.className = 'section-title'
+  title.textContent = 'Лимиты'
+  head.append(title)
+  if (data.limits.enabled) {
+    const badge = document.createElement('div')
+    badge.className = 'badge'
+    badge.textContent = data.limits.exceeded ? 'исчерпан' : 'включены'
+    head.append(badge)
+  }
+  limitsCard.append(head)
+
+  if (!data.limits.enabled) {
+    const note = document.createElement('div')
+    note.className = 'section-desc'
+    note.textContent = 'Лимиты выключены. Включаются в Настройках → Лимиты.'
+    limitsCard.append(note)
+  } else {
+    const body = document.createElement('div')
+    body.className = 'limits-body'
+    if (data.limits.percentDay !== null && data.limits.dayLimit !== null) {
+      body.append(limitRow('День', data.limits.percentDay, data.limits.spentToday, data.limits.dayLimit))
+    }
+    if (data.limits.percentWeek !== null && data.limits.weekLimit !== null) {
+      body.append(limitRow('Неделя', data.limits.percentWeek, data.limits.spentWeek, data.limits.weekLimit))
+    }
+    if (body.childElementCount === 0) {
+      const note = document.createElement('div')
+      note.className = 'section-desc'
+      note.textContent = 'Лимиты включены, но бюджеты не заданы.'
+      body.append(note)
+    }
+    limitsCard.append(body)
+
+    const pwRow = document.createElement('div')
+    pwRow.className = 'pw-row'
+    const input = document.createElement('input')
+    input.type = 'password'
+    input.placeholder = data.limits.hasPassword ? 'Пароль сброса' : 'Новый пароль (мин. 4 символа)'
+    const btn = document.createElement('button')
+    btn.className = 'btn-secondary'
+    btn.textContent = data.limits.hasPassword ? 'Сбросить счётчики' : 'Задать пароль'
+    const msg = document.createElement('div')
+    msg.className = 'pw-msg'
+
+    btn.addEventListener('click', () => {
+      const password = input.value
+      if (!password) {
+        msg.textContent = 'Введи пароль.'
+        return
+      }
+      if (data.limits.hasPassword) {
+        void window.deepe.limitsReset(password).then((res) => {
+          msg.textContent = res.ok ? 'Счётчики сброшены.' : (res.error ?? 'Ошибка')
+          if (res.ok) {
+            input.value = ''
+            void renderStats()
+          }
+        })
+      } else {
+        void window.deepe.limitsSetPassword(password).then((res) => {
+          msg.textContent = res.ok ? 'Пароль задан.' : (res.error ?? 'Ошибка')
+          if (res.ok) void renderStats()
+        })
+      }
+    })
+
+    pwRow.append(input, btn)
+    limitsCard.append(pwRow, msg)
+  }
+  content.append(limitsCard)
+
+  if (data.byModel.length > 0) {
+    const models = document.createElement('div')
+    models.className = 'section'
+    const head2 = document.createElement('div')
+    head2.className = 'section-head'
+    const t2 = document.createElement('div')
+    t2.className = 'section-title'
+    t2.textContent = 'Расход по моделям за месяц'
+    head2.append(t2)
+    models.append(head2)
+    for (const row of data.byModel) {
+      const line = document.createElement('div')
+      line.className = 'model-row'
+      const name = document.createElement('span')
+      name.textContent = row.model
+      const value = document.createElement('span')
+      value.textContent = `$${row.cost.toFixed(4)} · ${row.requests} запр.`
+      line.append(name, value)
+      models.append(line)
+    }
+    content.append(models)
   }
 
   const note = document.createElement('div')
   note.className = 'empty-note'
   note.textContent =
-    'Статистика начнёт собираться вместе с движком расходов (v0.4): траты по моделям, токены, ' +
-    'ошибки API, время бодрствования и работа агента.'
-
-  content.append(grid, note)
+    'Траты считаются по фактическим токенам из ответов API и локальной таблице цен. ' +
+    'История хранится 365 дней и не стирается при сбросе лимитов.'
+  content.append(note)
 }
 
 /* ------------------------------ каркас ------------------------------ */

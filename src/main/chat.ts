@@ -5,6 +5,9 @@ import { get } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
 import { runTool, takeScreenshot, toolIsDangerous, toolsSchema } from './tools'
+import { checkBudget, computeState } from './limits'
+import { estimateCost } from './pricing'
+import { recordSpend } from './ledger'
 
 export interface StoredMessage {
   role: 'user' | 'assistant' | 'tool'
@@ -32,6 +35,11 @@ let onBusyChange: BusyHandler = () => {}
 let activeSessionId: string | null = null
 let abortController: AbortController | null = null
 let busy = false
+let onLimitsChange: (state: ReturnType<typeof computeState>) => void = () => {}
+
+export function setLimitsListener(listener: (state: ReturnType<typeof computeState>) => void): void {
+  onLimitsChange = listener
+}
 
 const pendingConfirmations = new Map<string, (approved: boolean) => void>()
 
@@ -260,6 +268,14 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
     const hasImages = extra.some((m) => Array.isArray(m.content))
     const messages = buildContext(all, extra)
 
+    const budget = checkBudget()
+    if (!budget.allowed) {
+      emit('chat:error', { sessionId, message: budget.warning ?? 'Исчерпан лимит трат.' })
+      emit('chat:done', { sessionId, aborted: true })
+      return
+    }
+    if (budget.warning) emit('chat:notice', { sessionId, message: budget.warning })
+
     const result = await streamCompletion({
       baseUrl,
       apiKey,
@@ -273,6 +289,22 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
       onReasoning: (text) => emit('chat:reasoning', { sessionId, text })
     })
     lastUsage = result.usage
+
+    const usedModel = hasImages ? visionModel : model
+    const cost = estimateCost(usedModel, result.usage)
+    if (cost > 0) {
+      recordSpend({
+        ts: Date.now(),
+        model: usedModel,
+        kind: hasImages ? 'vision' : 'chat',
+        tokensIn: Number(result.usage.prompt_tokens ?? 0),
+        tokensOut: Number(result.usage.completion_tokens ?? 0),
+        cacheHit: Number(result.usage.prompt_cache_hit_tokens ?? 0),
+        costUsd: cost,
+        sessionId
+      })
+      onLimitsChange(computeState())
+    }
 
     const assistant: StoredMessage = {
       role: 'assistant',

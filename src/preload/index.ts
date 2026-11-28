@@ -5,9 +5,11 @@ import type {
   ChatEvent,
   ChatSessionMeta,
   DeepeApi,
+  LimitState,
   PanelView,
   Presence,
   SettingsBundle,
+  StatsSummary,
   StoredChatMessage
 } from '../shared/api'
 
@@ -65,6 +67,15 @@ const api: DeepeApi = {
   chatDelete: (id) => ipcRenderer.invoke('chat:delete', id) as Promise<void>,
   chatConfirm: (id, approved) => ipcRenderer.send('chat:confirm', id, approved),
   getBalance: (force) => ipcRenderer.invoke('balance:get', Boolean(force)) as Promise<BalanceInfo>,
+  limitsState: () => ipcRenderer.invoke('limits:state') as Promise<LimitState>,
+  limitsSetPassword: (password) =>
+    ipcRenderer.invoke('limits:setPassword', password) as Promise<{ ok: boolean; error?: string }>,
+  limitsReset: (password) =>
+    ipcRenderer.invoke('limits:reset', password) as Promise<{ ok: boolean; error?: string; state: LimitState }>,
+  statsSummary: () => ipcRenderer.invoke('stats:summary') as Promise<StatsSummary>,
+  onLimits: (cb) => {
+    ipcRenderer.on('limits:changed', (_e, state: LimitState) => cb(state))
+  },
   onChatEvent: (cb) => {
     ipcRenderer.on('chat:event', (_e, event: ChatEvent) => cb(event))
   }

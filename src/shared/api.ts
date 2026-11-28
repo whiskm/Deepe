@@ -48,6 +48,51 @@ export interface BalanceInfo {
   fetchedAt: number
 }
 
+export interface LimitState {
+  enabled: boolean
+  dayLimit: number | null
+  weekLimit: number | null
+  spentToday: number
+  spentWeek: number
+  percentDay: number | null
+  percentWeek: number | null
+  percent: number | null
+  window: 'day' | 'week' | null
+  mode: string
+  exceeded: boolean
+  resetAt: number
+  hasPassword: boolean
+}
+
+export interface PeriodTotals {
+  cost: number
+  requests: number
+  tokensIn: number
+  tokensOut: number
+}
+
+export interface SpendEntry {
+  ts: number
+  model: string
+  kind: string
+  tokensIn: number
+  tokensOut: number
+  cacheHit: number
+  costUsd: number
+  sessionId?: string
+  label?: string
+}
+
+export interface StatsSummary {
+  today: PeriodTotals
+  week: PeriodTotals
+  month: PeriodTotals
+  all: PeriodTotals
+  byModel: Array<{ model: string; cost: number; requests: number }>
+  recent: SpendEntry[]
+  limits: LimitState
+}
+
 export interface DeepeApi {
   getSettings(): Promise<SettingsBundle>
   setSetting(key: string, value: string | number | boolean): Promise<SettingsBundle>
@@ -85,5 +130,10 @@ export interface DeepeApi {
   chatDelete(id: string): Promise<void>
   chatConfirm(id: string, approved: boolean): void
   getBalance(force?: boolean): Promise<BalanceInfo>
+  limitsState(): Promise<LimitState>
+  limitsSetPassword(password: string): Promise<{ ok: boolean; error?: string }>
+  limitsReset(password: string): Promise<{ ok: boolean; error?: string; state: LimitState }>
+  statsSummary(): Promise<StatsSummary>
+  onLimits(cb: (state: LimitState) => void): void
   onChatEvent(cb: (event: ChatEvent) => void): void
 }

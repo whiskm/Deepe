@@ -1,4 +1,4 @@
-import type { SettingsBundle } from '../../shared/api'
+import type { LimitState, SettingsBundle } from '../../shared/api'
 
 const root = document.getElementById('deepe') as HTMLDivElement
 const art = document.getElementById('art') as unknown as SVGSVGElement
@@ -133,6 +133,33 @@ function pokeAnimation(): void {
 
 void window.deepe.getSettings().then(apply)
 window.deepe.onSettings(apply)
+
+// ---------- остаток лимита ----------
+
+const gauge = document.getElementById('gauge') as HTMLDivElement
+const gaugeFill = document.getElementById('gauge-fill') as HTMLDivElement
+const gaugeLabel = document.getElementById('gauge-label') as HTMLDivElement
+
+function applyLimits(state: LimitState): void {
+  if (!state.enabled || state.percent === null) {
+    gauge.hidden = true
+    return
+  }
+  gauge.hidden = false
+  const percent = Math.round(state.percent)
+  const color = percent < 10 ? '#f87171' : percent < 30 ? '#fbbf24' : '#a78bfa'
+  root.style.setProperty('--gauge-color', color)
+  gaugeFill.style.width = `${Math.max(0, Math.min(100, percent))}%`
+  gaugeLabel.textContent = `${percent}%`
+  if (state.window === 'day') {
+    gauge.title = `Остаток дневного лимита: ${percent}% (потрачено $${state.spentToday.toFixed(4)} из $${state.dayLimit?.toFixed(2)})`
+  } else {
+    gauge.title = `Остаток недельного лимита: ${percent}% (потрачено $${state.spentWeek.toFixed(4)} из $${state.weekLimit?.toFixed(2)})`
+  }
+}
+
+void window.deepe.limitsState().then(applyLimits)
+window.deepe.onLimits(applyLimits)
 
 void window.deepe.getStatus().then((status) => {
   if (status.presence !== 'awake') {
