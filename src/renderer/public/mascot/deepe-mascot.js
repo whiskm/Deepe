@@ -282,6 +282,42 @@
     g.setTransform(1, 0, 0, 0.25, 0, 24); g.fillStyle = grd; g.beginPath(); g.arc(128, 32, 128, 0, Math.PI * 2); g.fill();
     return c;
   }
+  function heartTex() {
+    const c = makeCanvas(128, 128), g = c.getContext('2d');
+    const heart = () => { g.beginPath(); g.moveTo(64, 112); g.bezierCurveTo(10, 78, 4, 40, 30, 24); g.bezierCurveTo(48, 13, 60, 24, 64, 38); g.bezierCurveTo(68, 24, 80, 13, 98, 24); g.bezierCurveTo(124, 40, 118, 78, 64, 112); g.closePath(); };
+    const grd = g.createLinearGradient(0, 16, 0, 112); grd.addColorStop(0, '#ff9ac0'); grd.addColorStop(1, '#ff4f8b');
+    heart(); g.fillStyle = grd; g.fill(); g.lineWidth = 5; g.strokeStyle = '#c2185b'; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.75)'; g.beginPath(); g.ellipse(38, 40, 9, 6, -0.6, 0, Math.PI * 2); g.fill();
+    return c;
+  }
+  function tearTex() {
+    const c = makeCanvas(64, 96), g = c.getContext('2d');
+    g.beginPath(); g.moveTo(32, 6); g.bezierCurveTo(40, 30, 56, 46, 56, 64); g.arc(32, 64, 24, 0, Math.PI); g.bezierCurveTo(8, 46, 24, 30, 32, 6); g.closePath();
+    const grd = g.createLinearGradient(0, 6, 0, 88); grd.addColorStop(0, '#d8f1ff'); grd.addColorStop(1, '#6ec3ff');
+    g.fillStyle = grd; g.fill(); g.lineWidth = 4; g.strokeStyle = '#3a7fd0'; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.85)'; g.beginPath(); g.ellipse(24, 62, 5, 9, 0.3, 0, Math.PI * 2); g.fill();
+    return c;
+  }
+  function angerTex() {
+    // «💢»: четыре изогнутые скобки
+    const c = makeCanvas(128, 128), g = c.getContext('2d');
+    g.translate(64, 64); g.lineCap = 'round'; g.lineJoin = 'round';
+    for (let i = 0; i < 4; i++) {
+      g.save(); g.rotate(i * Math.PI / 2 + Math.PI / 4);
+      g.beginPath(); g.moveTo(-16, -44); g.quadraticCurveTo(-12, -14, -44, -16);
+      g.strokeStyle = '#8f1020'; g.lineWidth = 17; g.stroke();
+      g.strokeStyle = '#ff3b4f'; g.lineWidth = 10; g.stroke();
+      g.restore();
+    }
+    return c;
+  }
+  function questionTex() {
+    const c = makeCanvas(112, 150), g = c.getContext('2d');
+    g.font = 'bold 132px "Segoe UI", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineJoin = 'round'; g.lineWidth = 14; g.strokeStyle = '#ffffff'; g.strokeText('?', 56, 80);
+    g.fillStyle = '#3a3f8f'; g.fillText('?', 56, 80);
+    return c;
+  }
   function arcTex() {
     const c = makeCanvas(128, 128), g = c.getContext('2d');
     g.lineCap = 'round'; g.strokeStyle = '#2b2f7a'; g.lineWidth = 9;
@@ -324,10 +360,16 @@
     'tab-pressed': { pose: 'tab-pressed', dur: 1700 },
     relieved:    { pose: 'relieved', dur: 2400 },
     'low-limit': { pose: 'low-limit', loop: true },
+    // эмоции без отдельного арта: готовая поза + движение + процедурные эффекты
+    cry:         { pose: 'sad', dur: 3800 },
+    scared:      { pose: 'tab-pressed', dur: 2400 },
+    angry:       { pose: 'sad', dur: 2800 },
+    confused:    { pose: 'thinking', dur: 2600 },
+    love:        { pose: 'happy', dur: 2600 },
   };
 
   // в спокойном режиме (низкая интенсивность эмоций) не показываем эмоциональные эффекты
-  const CALM_SKIP = { sparkles: true, sweat: true };
+  const CALM_SKIP = { sparkles: true, sweat: true, hearts: true };
 
   // базовые параметры «характера» движения для каждого состояния
   const STYLE = {
@@ -353,6 +395,11 @@
     relieved:   { br: 0.02, brT: 4.4, sway: 0.3, head: 0.6, tail: 4, tailT: 3.2 },
     yawn:       { br: 0.012, brT: 4, sway: 0.2, head: 0.5, tail: 3, tailT: 3.6, blink: false },
     waking:     { br: 0.01, brT: 4, sway: 0.1, head: 0.3, tail: 4, tailT: 2.6, blink: false },
+    cry:        { br: 0.02, brT: 1.3, sway: 0.15, head: 0.4, tail: 2, tailT: 4.6, tailBias: -6, fin: -9 },
+    scared:     { br: 0.016, brT: 1.1, sway: 0.1, head: 0.4, tail: 3, tailT: 0.7, tailBias: -4, fin: -8, blink: false },
+    angry:      { br: 0.02, brT: 1.6, sway: 0.2, head: 0.5, tail: 10, tailT: 0.55, fin: -3 },
+    confused:   { br: 0.014, brT: 4, sway: 0.3, head: 0.5, tail: 4, tailT: 3 },
+    love:       { br: 0.02, brT: 2.8, sway: 0.45, head: 1.1, tail: 9, tailT: 1.1, fin: 4 },
     blink:      {},
   };
 
@@ -417,7 +464,7 @@
     set(name) { return this.play(name); }
     /** Моргнуть сейчас */
     blink(double = false) { this.blinkT = 0; this.doubleBlink = double; return this; }
-    /** Эффект поверх: 'zzz' | 'exclamation' | 'sweat' | 'thought' | 'sparkles' | 'motion' */
+    /** Эффект поверх: 'zzz' | 'exclamation' | 'sweat' | 'thought' | 'sparkles' | 'motion' | 'hearts' | 'tears' | 'anger' | 'question' */
     effect(name, opt = {}) { if (this.o.calm && CALM_SKIP[name]) return this; this._spawnFx(name, opt); return this; }
     /** Смотреть в точку экрана (clientX/Y). null — вернуть взгляд. */
     lookAt(x, y) { this.lookTarget = x == null ? null : { x, y }; return this; }
@@ -441,7 +488,8 @@
     async _load() {
       const o = this.o;
       this.rig = typeof o.rig === 'string' ? await (await fetch(o.base + o.rig)).json() : o.rig;
-      this.procTex = { sparkle: this._texFrom(sparkleTex()), dot: this._texFrom(dotTex()), arc: this._texFrom(arcTex()), shadow: this._texFrom(shadowTex()) };
+      this.procTex = { sparkle: this._texFrom(sparkleTex()), dot: this._texFrom(dotTex()), arc: this._texFrom(arcTex()), shadow: this._texFrom(shadowTex()),
+        heart: this._texFrom(heartTex()), tear: this._texFrom(tearTex()), anger: this._texFrom(angerTex()), question: this._texFrom(questionTex()) };
       const pre = ['idle', '@blink-eyes', 'look-left', 'look-right', 'ear-twitch', 'happy'];
       await Promise.all(pre.map(p => this._ensure(p)));
       await Promise.all(Object.keys(this.rig.effects).map(k => this._ensureFx(k)));
@@ -635,17 +683,37 @@
           const a = (i / n) * Math.PI * 2 + rnd(-0.3, 0.3), r = rnd(380, 520);
           push({ tex: 'sparkle', x: c[0] + Math.cos(a) * r * 0.95, y: c[1] + Math.sin(a) * r * 0.75, w: rnd(60, 105), life: rnd(0.9, 1.3), delay: rnd(0, 0.35), kind: 'twinkle', seed: rnd(0, 6) });
         }
+      } else if (name === 'hearts') {
+        const c = this._anchor('head'), n = o.count || 5;
+        for (let i = 0; i < n; i++) push({ tex: 'heart', x: c[0] + (i % 2 ? 1 : -1) * rnd(170, 340), y: c[1] + rnd(140, 320), w: rnd(100, 140), life: rnd(1.6, 2.2), delay: i * 0.18 + rnd(0, 0.1), kind: 'rise', seed: rnd(0, 6) });
+      } else if (name === 'tears') {
+        // по капле из уголка каждого глаза текущей позы
+        for (const [x, y, side] of this._eyeCorners()) push({ tex: 'tear', x: x + side * rnd(0, 6), y, w: 62, life: 1.05, delay: rnd(0, 0.12), kind: 'tear', drift: side * rnd(4, 14) });
+      } else if (name === 'anger') {
+        const [x, y] = this._anchor('mark');
+        push({ tex: 'anger', x: x - 40, y: y + 40, w: 150, life: o.life || 2.0, kind: 'throb', tag: 'anger' });
+      } else if (name === 'question') {
+        const [x, y] = this._anchor('mark');
+        push({ tex: 'question', x: x - 20, y, w: 130, life: o.life || 2.2, kind: 'pop', seed: Math.random() * 10 });
+        push({ tex: 'question', x: x - 150, y: y + 80, w: 84, life: (o.life || 2.2) - 0.3, delay: 0.25, kind: 'pop', seed: Math.random() * 10 });
       } else if (name === 'motion') {
         const [x, y] = o.at || this._anchor('hand');
         push({ tex: 'arc', x, y, w: 90, life: 0.55, kind: 'arc', flip: o.flip ? -1 : 1, delay: o.delay || 0 });
       }
+    }
+    /** Уголки глаз (внешние, снизу) для слёз: из рига текущей позы. [x, y, сторона] */
+    _eyeCorners() {
+      const top = this.layers[this.layers.length - 1]; const rig = top && this.rig.rigs[this.rig.poses[top.pose]?.rig || top.pose] || this.rig.rigs.idle;
+      const eyes = rig.eyes || this.rig.rigs.idle.eyes || [[455, 466, 64, 50], [680, 462, 64, 50]];
+      const cx = (eyes[0][0] + eyes[1][0]) / 2;
+      return eyes.map(([x, y, w, h]) => { const side = x < cx ? -1 : 1; return [x + side * w * 0.55, y + h * 0.75, side]; });
     }
     _clearFx(tag) { this.fx = this.fx.filter(f => f.tag !== tag || f.dying); this.fx.forEach(f => { if (f.tag === tag && !f.dying) { f.dying = this.time; } }); }
     _fadeFx(tag) { this.fx.forEach(f => { if (f.tag === tag && !f.dying) f.dying = this.time; }); }
 
     // ───────── вход в состояние: одноразовые события
     _onEnter(name) {
-      this._fadeFx('thought'); if (name !== 'sleep') this._fadeFx('zzz');
+      this._fadeFx('thought'); this._fadeFx('anger'); if (name !== 'sleep') this._fadeFx('zzz');
       const sp = this.sp;
       switch (name) {
         case 'happy': this._hop(26, 0.42, 0.05); this._hop(14, 0.34, 0.55); this.effect('sparkles', { count: 5 }); sp.ahoge.kick(160); break;
@@ -662,6 +730,11 @@
         case 'waking': sp.ahoge.kick(120); break;
         case 'listening': sp.finL.kick(90); sp.finR.kick(90); break;
         case 'low-limit': this.effect('sweat'); break;
+        case 'cry': this.effect('tears'); sp.ahoge.kick(-90); sp.finL.kick(-80); sp.finR.kick(-80); break;
+        case 'scared': this._hop(20, 0.26, 0.0, true); this.effect('exclamation', { life: 1.0 }); setTimeout(() => this.state === 'scared' && this.effect('sweat'), 380); sp.ahoge.kick(-280); sp.finL.kick(-140); sp.finR.kick(-140); break;
+        case 'angry': this.effect('anger'); this._hop(8, 0.18, 0.05, true); this._hop(8, 0.18, 0.42, true); sp.ahoge.kick(220); sp.finL.kick(-90); sp.finR.kick(-90); break;
+        case 'confused': this.effect('question'); sp.ahoge.kick(-120); sp.finL.kick(70); break;
+        case 'love': this._hop(16, 0.38, 0.05); this.effect('hearts', { count: 5 }); sp.ahoge.kick(150); break;
         case 'idle': case 'attentive': this.nextIdleAct = this.stateT + rnd(2.5, 5); break;
       }
     }
@@ -774,6 +847,24 @@
         case 'waking': { const k = sstep(0.05, 0.6, s) * (1 - sstep(1.4, 1.9, s)); P.breath += k * 0.035; headY += -k * 10; ex.arms = Math.sin(s * 2 * Math.PI * 7) * 1.2 * k * sstep(0.5, 0.7, s); break; }
         case 'dragged': { headRot += Math.sin(t * 1.7) * 0.8; break; }
         case 'surprised': headY += -sstep(0, 0.1, s) * 6 * (1 - sstep(0.5, 1.2, s)); break;
+        case 'cry': {
+          // всхлипы: голова опущена и вздрагивает, слёзы капают
+          const sob = Math.max(0, Math.sin(s * 2 * Math.PI * 1.7)) * (1 - sstep(this.stateDur / 1000 - 0.6, this.stateDur / 1000, s));
+          headRot += -1.2 + Math.sin(s * 0.9) * 0.5; headY += 6 - sob * 4; P.breath += sob * 0.012;
+          if (s < this.stateDur / 1000 - 1.1 && Math.floor(s / 0.55) !== this._events.tear) { this._events.tear = Math.floor(s / 0.55); if (s > 0.3) this.effect('tears'); }
+          break;
+        }
+        case 'scared': { const k = 1 - sstep(1.4, 2.2, s); headX += Math.sin(s * 2 * Math.PI * 14) * 2.6 * k; headY += 3; P.extras.shiver = Math.sin(s * 2 * Math.PI * 14) * 2.2 * k; break; }
+        case 'angry': {
+          // мотает головой «хмф», потом демонстративно отворачивается
+          const shake = 1 - sstep(0.7, 1.0, s);
+          headRot += Math.sin(s * 2 * Math.PI * 3.2) * 2.6 * shake + 2.8 * sstep(0.85, 1.25, s) * (1 - sstep(2.3, 2.7, s));
+          headX += 7 * sstep(0.85, 1.25, s) * (1 - sstep(2.3, 2.7, s));
+          if (s > 1.4 && !this._events.anger2) { this._events.anger2 = 1; this.effect('anger', { life: 1.2 }); }
+          break;
+        }
+        case 'confused': headRot += 3.4 * sstep(0, 0.45, s) * (1 - sstep(2.0, 2.5, s)) + Math.sin(s * 1.3) * 0.4; headX += 6 * sstep(0, 0.45, s) * (1 - sstep(2.0, 2.5, s)); break;
+        case 'love': headRot += Math.sin(s * 2 * Math.PI * 0.7) * 1.6; if (s > 1.1 && !this._events.hearts2) { this._events.hearts2 = 1; this.effect('hearts', { count: 3 }); } break;
       }
 
       // пружины
@@ -926,6 +1017,9 @@
           case 'bubble': { s = age < 0.22 ? easeOut(age / 0.22) * 1.08 : 1 + 0.08 * Math.exp(-(age - 0.22) * 8) * Math.cos((age - 0.22) * 20); y += Math.sin(t * 1.6 + (f.cloud ? 0 : 1.3)) * 5; a = 1 - sstep(f.life - 0.3, f.life, age); break; }
           case 'dots': { const ph = (t * 2.2 - f.i * 0.33) % 1.6; s = 0.75 + 0.35 * Math.max(0, Math.sin(Math.min(ph, 1) * Math.PI)); y += Math.sin(t * 1.6) * 5 - Math.max(0, Math.sin(Math.min(ph, 1) * Math.PI)) * 8; a = sstep(0, 0.25, age) * (1 - sstep(f.life - 0.3, f.life, age)); break; }
           case 'twinkle': { const k = age / f.life; s = Math.sin(Math.min(1, k) * Math.PI) * (0.9 + 0.2 * Math.sin(age * 20 + f.seed)); r = age * 90 + f.seed * 30; a = 1; break; }
+          case 'rise': { const k = age / f.life; y -= easeOut(k) * 230; x += Math.sin(age * 3 + f.seed) * 16; s = (k < 0.15 ? easeOut(k / 0.15) : 1) * (1 - k * 0.25); r = Math.sin(age * 2.6 + f.seed) * 12; a = 1 - sstep(0.65, 1, k); break; }
+          case 'tear': { const k = age / f.life; s = 0.55 + sstep(0, 0.25, k) * 0.45; y += k * k * 170; x += f.drift * k; a = sstep(0, 0.1, k) * (1 - sstep(0.7, 1, k)); break; }
+          case 'throb': { s = (age < 0.16 ? easeOut(age / 0.16) * 1.15 : 1) * (1 + 0.13 * Math.max(0, Math.sin(age * 2 * Math.PI * 2.4))); a = 1 - sstep(f.life - 0.3, f.life, age); break; }
           case 'arc': { const k = age / f.life; s = 0.8 + k * 0.4; a = sstep(0, 0.2, k) * (1 - sstep(0.5, 1, k)); x += f.flip * k * 10; break; }
         }
         if (f.dying) a *= 1 - clamp((t - f.dying) / 0.3, 0, 1);

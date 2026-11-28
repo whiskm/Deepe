@@ -10,6 +10,7 @@ import type {
   LimitState,
   MenuStatus,
   PanelView,
+  ShowcaseItem,
   Presence,
   SettingsBundle,
   StatsSummary,
@@ -48,6 +49,9 @@ const api: DeepeApi = {
   },
   onMode: (cb) => {
     ipcRenderer.on('mode', (_e, m: string) => cb(String(m)))
+  },
+  onShowcase: (cb) => {
+    ipcRenderer.on('chibi:showcase', (_e, items: ShowcaseItem[]) => cb(Array.isArray(items) ? items : []))
   },
   onHiddenDot: (cb) => {
     ipcRenderer.on('hidden', (_e, hidden: boolean) => cb(hidden))

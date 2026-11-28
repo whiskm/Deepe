@@ -10,6 +10,7 @@ export type AppAction =
   | 'pilot_start'
   | 'pilot_stop'
   | 'version'
+  | 'animations_all'
 
 export interface AppCommand {
   action: AppAction
@@ -50,6 +51,11 @@ export function parseAppCommand(raw: string): AppCommand | null {
   if (!text) return null
 
   if (/^(версия|version)$/.test(text)) return { action: 'version', reply: '' }
+
+  // «покажи все анимации» без модели: мгновенно и бесплатно; про отдельные анимации решает модель
+  if (/^(покажи|показать|проиграй|продемонстрируй|show)\s+(мне\s+)?(все|всё|all)\s+(свои\s+|твои\s+)?(анимации|эмоции|позы|animations)$/.test(text)) {
+    return { action: 'animations_all', reply: '' }
+  }
 
   if (/^(усни|засни|спи|спать|иди спать|ложись( спать)?|отдохни|спрячься|sleep)$/.test(text)) {
     return { action: 'sleep', reply: 'Ухожу в режим ожидания.' }

@@ -9,6 +9,8 @@ import { auditOverride, checkBudget, computeState } from './limits'
 import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
 import { enterPilot, exitPilot, isPilotActive, reclaimedSince, touchWatchdog } from './pilot'
+import { extractMood, MoodStream } from './mood'
+import { MOODS } from '../shared/animations'
 
 export interface StoredMessage {
   role: 'user' | 'assistant' | 'tool'
@@ -19,6 +21,8 @@ export interface StoredMessage {
   name?: string
   /** к сообщению был приложен снимок экрана (сама картинка в истории не хранится) */
   image?: boolean
+  /** эмоция ответа из тега [[mood:X]] (сам тег из текста вырезан) */
+  mood?: string
   ts: number
 }
 
@@ -85,7 +89,7 @@ export function resolveConfirmation(id: string, approved: boolean): void {
 function needsConfirmation(name: string): boolean {
   const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
   if (policy === 'never') return false
-  if (policy === 'always') return name !== 'app_control' && name !== 'get_time'
+  if (policy === 'always') return name !== 'app_control' && name !== 'get_time' && name !== 'show_animation'
   return toolIsDangerous(name)
 }
 
@@ -294,8 +298,32 @@ function thinkingEnabled(): boolean {
   return Boolean(get<boolean>('model.thinking'))
 }
 
-function toApiMessage(message: StoredMessage, withReasoning: boolean): ChatMessage {
-  const base: ChatMessage = { role: message.role, content: message.content }
+function moodsEnabled(): boolean {
+  return get<boolean>('character.reactToMessages') !== false
+}
+
+/** API не принял reasoning_effort (старый прокси или другой Base URL): дальше не отправляем. */
+let effortUnsupported = false
+
+/** Уровень размышления для шага: на шагах со снимком экрана можно думать сильнее. */
+function effortFor(hasImages: boolean): string | undefined {
+  if (effortUnsupported || !thinkingEnabled()) return undefined
+  const text = String(get<string>('model.reasoningEffort') ?? 'high')
+  const vision = String(get<string>('model.visionEffort') ?? 'same')
+  const effort = hasImages && vision !== 'same' ? vision : text
+  return effort === 'high' || effort === 'max' ? effort : undefined
+}
+
+/** Рассуждение входит в max_tokens: на «максимуме» 8К обрезали бы мысль на середине. */
+function maxTokensFor(effort: string | undefined): number {
+  const configured = Number(get<number>('model.maxTokens') ?? 8192)
+  return effort === 'max' ? Math.max(configured, 32768) : configured
+}
+
+function toApiMessage(message: StoredMessage, withReasoning: boolean, withMood = false): ChatMessage {
+  // тег эмоции возвращаем в историю: так модель видит, что ставила его раньше, и не забывает формат
+  const content = withMood && message.role === 'assistant' && message.mood ? `[[mood:${message.mood}]] ${message.content}` : message.content
+  const base: ChatMessage = { role: message.role, content }
   if (message.role === 'assistant' && withReasoning) {
     // DeepSeek в режиме размышления с инструментами требует вернуть reasoning_content,
     // иначе следующий шаг агентного цикла падает с HTTP 400
@@ -364,8 +392,18 @@ function systemPrompt(): string {
     language,
     'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы — web_fetch.',
     'Своим интерфейсом управляй инструментом app_control: открыть настройки, статистику, панель или диалог, лечь спать, проснуться, скрыть/показать точку, включить/выключить управление компьютером, узнать версию. Не используй shell_run для управления Deepe.',
-    'Для управления мышью и клавиатурой сначала сделай screen_capture: координаты для ui_move и ui_click указывай в пикселях последнего снимка. Если пользователь вернул себе управление (TAB), не пытайся снова управлять ПК, а спроси его.'
+    'Для управления мышью и клавиатурой сначала сделай screen_capture: координаты для ui_move и ui_click указывай в пикселях последнего снимка. Если пользователь вернул себе управление (TAB), не пытайся снова управлять ПК, а спроси его.',
+    'Ты видна на экране как анимированный персонаж. Если просят показать эмоцию, позу, движение или все свои анимации, вызови show_animation и подбери имена по смыслу описания; «все анимации» — имя all. Если подходящей анимации нет, так и скажи.'
   ]
+  if (moodsEnabled()) {
+    parts.push(
+      [
+        'Эмоции. Начинай каждый ответ пользователю с тега [[mood:X]]: это твоя эмоциональная реакция на его последнее сообщение. Тег пользователь не видит, по нему персонаж играет анимацию.',
+        ...MOODS.map((m) => `- ${m.name}: ${m.ru}`),
+        'Не выдумывай эмоцию: если сомневаешься, ставь none. После успешно выполненной задачи можно happy. Тег один, в самом начале ответа, без пояснений.'
+      ].join('\n')
+    )
+  }
   const notes = String(get<string>('memory.notes') ?? '').trim()
   if (Boolean(get<boolean>('memory.enabled')) && notes) {
     parts.push(`Что я знаю о пользователе:\n${notes.slice(0, 3000)}`)
@@ -380,9 +418,10 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
   const trimmed = firstUser > 0 ? sliced.slice(firstUser) : sliced
   const system = summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()
   const withReasoning = thinkingEnabled()
+  const withMood = moodsEnabled()
   return [
     { role: 'system', content: system },
-    ...sanitizeHistory(trimmed).map((m) => toApiMessage(m, withReasoning)),
+    ...sanitizeHistory(trimmed).map((m) => toApiMessage(m, withReasoning, withMood)),
     ...extra
   ]
 }
@@ -565,8 +604,19 @@ async function runLoop(
     const usedModel = hasImages ? visionModel : model
     let result: Awaited<ReturnType<typeof streamCompletion>> | null = null
     let emitted = false
+    let mood: MoodStream | null = null
 
     for (let attempt = 0; attempt < 3; attempt++) {
+      const effort = effortFor(hasImages)
+      // тег эмоции в начале ответа вырезаем из потока, а реакцию включаем сразу, как он пришёл
+      mood = new MoodStream(
+        (text) => {
+          emitted = true
+          emit('chat:delta', { sessionId, text })
+        },
+        (name) => emit('chat:mood', { sessionId, mood: name })
+      )
+      const stream = mood
       try {
         result = await streamCompletion({
           baseUrl,
@@ -575,20 +625,26 @@ async function runLoop(
           messages,
           tools: toolsSchema(),
           temperature: Number(get<number>('model.temperature') ?? 0.7),
-          maxTokens: Number(get<number>('model.maxTokens') ?? 8192),
+          maxTokens: maxTokensFor(effort),
           thinking: thinkingEnabled(),
+          reasoningEffort: effort,
           signal,
-          onDelta: (text) => {
-            emitted = true
-            emit('chat:delta', { sessionId, text })
-          },
+          onDelta: (text) => stream.push(text),
           onReasoning: (text) => {
             emitted = true
             emit('chat:reasoning', { sessionId, text })
           }
         })
+        stream.end()
         break
       } catch (err) {
+        if (effort && !emitted && err instanceof LlmError && err.status === 400 && /reasoning_effort/i.test(err.message)) {
+          // API не знает такого параметра: работаем без него, как раньше
+          effortUnsupported = true
+          noticeOnce(turn, 'API не поддерживает уровень размышления, отправляю без него.')
+          attempt -= 1
+          continue
+        }
         if (emitted || attempt === 2 || !isRetriable(err) || signal.aborted) throw err
         emit('chat:notice', { sessionId, message: 'Связь с API прервалась — пробую ещё раз.' })
         await new Promise((resolve) => setTimeout(resolve, 900 * (attempt + 1)))
@@ -612,11 +668,16 @@ async function runLoop(
       onLimitsChange(computeState())
     }
 
+    const parsed = extractMood(result.content)
     const assistant: StoredMessage = {
       role: 'assistant',
-      content: result.content,
+      content: parsed.text,
       ts: Date.now()
     }
+    const moodName = mood?.mood ?? parsed.mood
+    if (moodName) assistant.mood = moodName
+    // тег стоял не в начале: реакцию включаем по готовому ответу
+    if (!mood?.mood && parsed.mood) emit('chat:mood', { sessionId, mood: parsed.mood })
     if (result.reasoning) assistant.reasoning = result.reasoning
     if (result.toolCalls.length > 0) assistant.tool_calls = result.toolCalls
     appendMessage(sessionId, assistant)

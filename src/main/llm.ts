@@ -58,6 +58,8 @@ export interface StreamOptions {
   temperature: number
   maxTokens: number
   thinking?: boolean
+  /** DeepSeek V4: сколько думать в режиме размышления (high | max); без поля — значение API по умолчанию */
+  reasoningEffort?: string
   signal: AbortSignal
   onDelta?: (text: string) => void
   onReasoning?: (text: string) => void
@@ -86,6 +88,7 @@ export async function streamCompletion(opts: StreamOptions): Promise<CompletionR
   }
   if (opts.tools && opts.tools.length > 0) body.tools = opts.tools
   if (typeof opts.thinking === 'boolean') body.thinking = { type: opts.thinking ? 'enabled' : 'disabled' }
+  if (opts.thinking && opts.reasoningEffort) body.reasoning_effort = opts.reasoningEffort
 
   const res = await fetch(endpoint(opts.baseUrl), {
     method: 'POST',

@@ -32,7 +32,8 @@ import { byModel, dailyTotals, exportCsv, hourlyHeatmap, monthStart, recent, sum
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, setAppControlHandler } from './tools'
+import { captureScreenNow, setAnimationHandler, setAppControlHandler } from './tools'
+import { buildShowcase } from '../shared/animations'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
@@ -175,13 +176,18 @@ function sendChatEvent(channel: string, payload: unknown): void {
     chibiMode('working')
   } else if (type === 'confirm') {
     chibiMode('permission')
+  } else if (type === 'mood') {
+    // эмоция, которую модель выбрала для ответа; none — без реакции
+    const mood = String(data.mood ?? '')
+    if (mood && mood !== 'none' && get('character.reactToMessages') !== false) chibiMode(mood)
   } else if (type === 'done') {
     if (data.local) return
     if (data.aborted) {
       chibiMode('awake')
       return
     }
-    chibiMode('success')
+    // без радостного прыжка: реакцию на ответ уже выбрала модель (событие mood)
+    chibiMode('done')
     notifyDone()
   } else if (type === 'error') {
     chibiMode('error')
@@ -666,17 +672,14 @@ function runAppAction(action: string, source: 'user' | 'agent' = 'user'): string
     case 'open_settings':
       hidePopup()
       openPanel('settings')
-      chibiMode('happy')
       return 'Открыла настройки.'
     case 'open_stats':
       hidePopup()
       openPanel('stats')
-      chibiMode('happy')
       return 'Открыла статистику.'
     case 'open_chat':
       hidePopup()
       openPanel('chat')
-      chibiMode('happy')
       return 'Открыла панель чата.'
     case 'open_dialog':
       if (presence !== 'awake') wake()
@@ -702,9 +705,35 @@ function runAppAction(action: string, source: 'user' | 'agent' = 'user'): string
       return 'Возвращаю управление.'
     case 'version':
       return `Версия ${app.getVersion()}.`
+    case 'animations_all':
+      return showAnimations(['all'], 0)
     default:
       return 'Не знаю такую команду.'
   }
+}
+
+/** Проигрывает анимации по очереди (просьба из чата). Возвращает текст для модели и пользователя. */
+function showAnimations(names: string[], seconds: number): string {
+  const { items, unknown } = buildShowcase(names, seconds || undefined)
+  const missing = unknown.length > 0 ? ` Таких анимаций нет: ${unknown.join(', ')}.` : ''
+  if (items.length === 0) return `Нечего показывать.${missing}`
+  const wasAwake = presence === 'awake'
+  if (!wasAwake) wake()
+  const send = (): void => {
+    if (chibi && !chibi.isDestroyed()) chibi.webContents.send('chibi:showcase', items)
+  }
+  // после пробуждения даём доиграть потягивание
+  if (wasAwake) send()
+  else setTimeout(send, 600)
+  const totalMs = items.reduce((sum, item) => sum + item.ms, 0)
+  // пока идёт показ, не засыпаем: считаем его активностью до самого конца
+  lastActivity = Math.max(lastActivity, Date.now() + totalMs)
+  resetSleepTimer()
+  const total = Math.round(totalMs / 1000)
+  const n = items.length
+  const word = n % 10 === 1 && n % 100 !== 11 ? 'анимацию' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'анимации' : 'анимаций'
+  const list = n > 8 ? `${n} ${word}` : items.map((item) => item.name).join(', ')
+  return `Показываю: ${list} (около ${total} с).${missing}`
 }
 
 function startDrag(offsetX: number, offsetY: number): void {
@@ -1323,6 +1352,7 @@ if (!gotLock) {
     createShield()
     startTopmostGuard()
     setAppControlHandler((action) => runAppAction(action, 'agent'))
+    setAnimationHandler((names, seconds) => showAnimations(names, seconds))
     onPanic(() => panic())
 
     startForegroundWatcher()

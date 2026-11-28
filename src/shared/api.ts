@@ -1,4 +1,7 @@
 import type { SectionDef } from './schema'
+import type { ShowcaseItem } from './animations'
+
+export type { ShowcaseItem }
 
 export type Presence = 'awake' | 'asleep' | 'hidden'
 
@@ -56,6 +59,7 @@ export interface StoredChatMessage {
   tool_call_id?: string
   name?: string
   image?: boolean
+  mood?: string
   ts: number
 }
 
@@ -153,6 +157,8 @@ export interface DeepeApi {
   onPopupFocus(cb: () => void): void
   /** awake, sleep, wake, working, success, error, permission, pilot, read, type, search, look-screen и т.д. */
   onMode(cb: (m: string) => void): void
+  /** очередь анимаций, которые попросили показать из чата */
+  onShowcase(cb: (items: ShowcaseItem[]) => void): void
   onHiddenDot(cb: (hidden: boolean) => void): void
   activity(): void
   wake(): void

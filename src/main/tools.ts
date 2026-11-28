@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'no
 import { get } from './settings'
 import { input } from './input'
 import { lastForeground } from './watcher'
+import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
 
 export interface ToolDef {
   name: string
@@ -267,6 +268,15 @@ export function setAppControlHandler(handler: (action: string) => Promise<string
   appControlHandler = handler
 }
 
+let animationHandler: ((names: string[], seconds: number) => string) | null = null
+
+/** Показ анимаций персонажа по просьбе из чата (main передаёт очередь в окно персонажа). */
+export function setAnimationHandler(handler: (names: string[], seconds: number) => string): void {
+  animationHandler = handler
+}
+
+const ANIMATION_CATALOG = ANIMATIONS.map((a) => `${a.name} (${a.ru})`).join('; ')
+
 /** Координаты снимка → координаты экрана (DIP основного монитора, в них работает helper). */
 function toScreen(x: number, y: number): { x: number; y: number; error?: string } {
   if (!shotMapping) return { x, y }
@@ -403,6 +413,41 @@ export const TOOLS: ToolDef[] = [
       if (!action) return 'Не указано действие.'
       if (!appControlHandler) return 'Управление интерфейсом сейчас недоступно.'
       return await appControlHandler(action)
+    }
+  },
+  {
+    name: 'show_animation',
+    description:
+      'Показать на экране свою анимацию (ты анимированный персонаж). Используй, когда просят показать эмоцию, позу, движение, эффект или все анимации. ' +
+      'Подбирай имя по смыслу, даже если описание примерное: «покажи как ты плачешь» → cry, «изобрази испуг» → scared, «покажи как ищешь» → search. ' +
+      'Несколько имён проиграются по очереди; all — все анимации подряд. Доступные: ' +
+      ANIMATION_CATALOG,
+    parameters: {
+      type: 'object',
+      properties: {
+        names: {
+          type: 'array',
+          items: { type: 'string', enum: ['all', ...ANIMATION_NAMES] },
+          minItems: 1,
+          maxItems: 60,
+          description: 'Имена анимаций по порядку показа, или ["all"]'
+        },
+        seconds: {
+          type: 'number',
+          minimum: 1,
+          maximum: 15,
+          description: 'Сколько секунд держать фоновые позы (thinking, sleep, read…). По умолчанию 3'
+        }
+      },
+      required: ['names'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const raw = Array.isArray(args.names) ? args.names : typeof args.names === 'string' ? [args.names] : []
+      const names = raw.map((n) => String(n)).filter(Boolean)
+      if (names.length === 0) return 'Не указано, какую анимацию показать.'
+      if (!animationHandler) return 'Персонаж сейчас недоступен.'
+      return animationHandler(names, Number(args.seconds ?? 0) || 0)
     }
   },
   {
