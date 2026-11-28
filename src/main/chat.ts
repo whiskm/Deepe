@@ -327,6 +327,7 @@ async function compactIfNeeded(
     ],
     temperature: 0.2,
     maxTokens: 700,
+    thinking: false,
     signal
   })
 
@@ -393,7 +394,8 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
           messages,
           tools: toolsSchema(),
           temperature: Number(get<number>('model.temperature') ?? 0.7),
-          maxTokens: Number(get<number>('model.maxTokens') ?? 4096),
+          maxTokens: Number(get<number>('model.maxTokens') ?? 8192),
+          thinking: Boolean(get<boolean>('model.thinking')),
           signal,
           onDelta: (text) => {
             emitted = true

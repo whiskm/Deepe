@@ -54,8 +54,9 @@ function coerce(key: string, raw: unknown): Value {
 export function loadSettings(): Values {
   const defaults = defaultsFromSchema()
   let stored: Values = {}
+  const existed = existsSync(settingsPath())
   try {
-    if (existsSync(settingsPath())) {
+    if (existed) {
       const parsed = JSON.parse(readFileSync(settingsPath(), 'utf8').replace(/^\uFEFF/, ''))
       if (parsed && typeof parsed === 'object' && parsed.values && typeof parsed.values === 'object') {
         stored = parsed.values as Values
@@ -68,6 +69,7 @@ export function loadSettings(): Values {
   for (const key of Object.keys(defaults)) {
     values[key] = key in stored ? coerce(key, stored[key]) : defaults[key]
   }
+  if (!existed) saveSettings()
   return values
 }
 

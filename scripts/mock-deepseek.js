@@ -60,22 +60,30 @@ function toolCall(res, name, args) {
 
 function answer(res, words) {
   const send = sse(res)
-  send({ choices: [{ index: 0, delta: { role: 'assistant', content: '' } }] })
+  send({ choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'думаю ' } }] })
+  send({ choices: [{ index: 0, delta: { reasoning_content: 'над ответом ' } }] })
+  send({ choices: [{ index: 0, delta: { content: '' } }] })
   let i = 0
-  const timer = setInterval(() => {
-    if (i >= words.length) {
-      clearInterval(timer)
-      send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
-      send({
-        choices: [],
-        usage: { prompt_tokens: 420, completion_tokens: 24, total_tokens: 444, prompt_cache_hit_tokens: 0 }
-      })
-      res.write('data: [DONE]\n\n')
-      res.end()
-      return
-    }
-    send({ choices: [{ index: 0, delta: { content: words[i++] } }] })
-  }, 70)
+  setTimeout(() => {
+    startWords()
+  }, 1200)
+
+  function startWords() {
+    const timer = setInterval(() => {
+      if (i >= words.length) {
+        clearInterval(timer)
+        send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
+        send({
+          choices: [],
+          usage: { prompt_tokens: 420, completion_tokens: 24, total_tokens: 444, prompt_cache_hit_tokens: 0 }
+        })
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+      send({ choices: [{ index: 0, delta: { content: words[i++] } }] })
+    }, 70)
+  }
 }
 
 const server = http.createServer((req, res) => {
@@ -104,6 +112,8 @@ const server = http.createServer((req, res) => {
       last && last.role,
       '| model:',
       payload.model,
+      '| thinking:',
+      JSON.stringify(payload.thinking ?? null),
       '| image:',
       hasImage,
       '| user:',

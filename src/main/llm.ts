@@ -57,6 +57,7 @@ export interface StreamOptions {
   tools?: unknown[]
   temperature: number
   maxTokens: number
+  thinking?: boolean
   signal: AbortSignal
   onDelta?: (text: string) => void
   onReasoning?: (text: string) => void
@@ -84,6 +85,7 @@ export async function streamCompletion(opts: StreamOptions): Promise<CompletionR
     max_tokens: opts.maxTokens
   }
   if (opts.tools && opts.tools.length > 0) body.tools = opts.tools
+  if (typeof opts.thinking === 'boolean') body.thinking = { type: opts.thinking ? 'enabled' : 'disabled' }
 
   const res = await fetch(endpoint(opts.baseUrl), {
     method: 'POST',

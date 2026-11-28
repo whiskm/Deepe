@@ -367,6 +367,36 @@ function scrollToBottom(): void {
   if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight
 }
 
+let thinkingEl: HTMLDivElement | null = null
+
+function showThinking(): void {
+  if (thinkingEl || !messagesEl) return
+  dropEmptyState()
+  const row = document.createElement('div')
+  row.className = 'msg msg-assistant'
+  const bubble = document.createElement('div')
+  bubble.className = 'bubble-thinking'
+  bubble.innerHTML = '<span></span><span></span><span></span>'
+  row.append(bubble)
+  messagesEl.append(row)
+  thinkingEl = row
+  scrollToBottom()
+}
+
+function hideThinking(): void {
+  if (thinkingEl) {
+    thinkingEl.remove()
+    thinkingEl = null
+  }
+}
+
+let localEcho: { text: string; at: number } | null = null
+
+function pushUserBubble(text: string): void {
+  addUserMessage(text)
+  localEcho = { text, at: Date.now() }
+}
+
 function dropEmptyState(): void {
   messagesEl?.querySelector('.chat-empty')?.remove()
 }
@@ -756,11 +786,14 @@ async function doSend(): Promise<void> {
   if (!text) return
   composerInput.value = ''
   composerInput.style.height = 'auto'
+  pushUserBubble(text)
   setBusyUi(true)
   const result = await window.deepe.chatSend(text)
-  if (!result.ok && result.error) {
-    addError(result.error)
+  if (!result.ok) {
+    localEcho = null
     setBusyUi(false)
+    addError(result.error ?? 'Не удалось отправить сообщение')
+    if (composerInput) composerInput.value = text
   }
 }
 
@@ -778,10 +811,18 @@ function handleChatEvent(type: string, payload: Record<string, unknown>): void {
   switch (type) {
     case 'user': {
       const message = payload.message as StoredChatMessage | undefined
-      if (message?.content) addUserMessage(message.content)
+      if (message?.content) {
+        const echoed = localEcho && localEcho.text === message.content && Date.now() - localEcho.at < 5000
+        if (echoed) {
+          localEcho = null
+        } else {
+          addUserMessage(message.content)
+        }
+      }
       break
     }
     case 'delta': {
+      hideThinking()
       const text = String(payload.text ?? '')
       streamingText += text
       const bubble = ensureStreamingBubble()
@@ -789,12 +830,18 @@ function handleChatEvent(type: string, payload: Record<string, unknown>): void {
       scrollToBottom()
       break
     }
+    case 'reasoning': {
+      showThinking()
+      break
+    }
     case 'assistant': {
+      hideThinking()
       const message = payload.message as StoredChatMessage
       finalizeStreaming(message.content ?? '', Boolean(message.tool_calls?.length))
       break
     }
     case 'tool': {
+      hideThinking()
       if (streamingBubble) finalizeStreaming('', false)
       const name = String(payload.name ?? '')
       const args = String(payload.args ?? '')
@@ -815,12 +862,14 @@ function handleChatEvent(type: string, payload: Record<string, unknown>): void {
     }
     case 'done': {
       setBusyUi(false)
+      hideThinking()
       if (streamingBubble) finalizeStreaming(streamingText, false)
       void refreshSessions()
       break
     }
     case 'error': {
       setBusyUi(false)
+      hideThinking()
       if (streamingBubble) finalizeStreaming(streamingText, false)
       addError(String(payload.message ?? 'Ошибка'))
       break

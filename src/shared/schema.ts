@@ -104,7 +104,7 @@ export const SCHEMA: SectionDef[] = [
       ] },
       { key: 'model.thinking', label: 'Режим размышления', type: 'boolean', default: true },
       { key: 'model.temperature', label: 'Температура', type: 'range', min: 0, max: 2, step: 0.05, default: 0.7 },
-      { key: 'model.maxTokens', label: 'Максимум токенов ответа', type: 'number', min: 256, max: 65536, step: 256, default: 4096 },
+      { key: 'model.maxTokens', label: 'Максимум токенов ответа', type: 'number', min: 256, max: 65536, step: 256, default: 8192 },
       { key: 'model.historyMessages', label: 'Помнить сообщений', type: 'number', min: 4, max: 100, step: 2, default: 30, help: 'Сколько последних сообщений отправлять модели' },
       { key: 'model.compactAfter', label: 'Сжимать историю после', type: 'number', min: 20, max: 400, step: 10, default: 60, help: 'Старые сообщения сворачиваются в краткую сводку' },
       { key: 'model.systemPrompt', label: 'Характер (системный промпт)', type: 'textarea', default: 'Ты Deepe — мини-копия AI-агента, живущая на ПК пользователя. Отвечай коротко, живо и по делу. Ты умеешь работать с файлами, командами, интернетом и экраном.' }

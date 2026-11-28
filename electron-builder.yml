@@ -27,3 +27,6 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: Deepe
   deleteAppDataOnUninstall: false
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico

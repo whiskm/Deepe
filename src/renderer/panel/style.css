@@ -413,6 +413,43 @@ body {
   border: 1px dashed rgba(167, 139, 250, 0.3);
 }
 
+.bubble-thinking {
+  display: flex;
+  gap: 4px;
+  padding: 11px 14px;
+  border-radius: 14px 14px 14px 4px;
+  background: rgba(139, 92, 246, 0.12);
+  border: 1px solid rgba(139, 92, 246, 0.2);
+}
+
+.bubble-thinking span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #a78bfa;
+  animation: thinkPulse 1.2s ease-in-out infinite;
+}
+
+.bubble-thinking span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.bubble-thinking span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes thinkPulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
 .preset-row {
   display: flex;
   align-items: center;
