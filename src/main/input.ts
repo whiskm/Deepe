@@ -1,15 +1,96 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { app } from 'electron'
+import { app, screen } from 'electron'
 
 export interface HelperEvent {
-  event: 'ready' | 'tab' | 'panic' | 'pos' | 'moved' | 'error' | string
+  event: 'ready' | 'tab' | 'panic' | 'pos' | 'result' | 'error' | string
+  id?: number
+  version?: number
   keyboard?: boolean
   mouse?: boolean
   x?: number
   y?: number
   message?: string
+  [key: string]: unknown
+}
+
+export interface WindowDiag {
+  cls?: string
+  rootCls?: string
+  title?: string
+  pid?: number
+  exe?: string
+  il?: string
+}
+
+/** Ответ helper v3 на команду ввода: что реально произошло и в каком окружении. */
+export interface HelperResult extends HelperEvent {
+  cmd?: string
+  ok?: boolean
+  reason?: string
+  sent?: number
+  expected?: number
+  err?: number
+  method?: string
+  desktop?: string
+  selfIl?: string
+  dpi?: number
+  dpiMode?: string
+  target?: [number, number]
+  before?: [number, number]
+  after?: [number, number]
+  reached?: boolean
+  under?: WindowDiag
+  fg?: WindowDiag
+  fgAfter?: WindowDiag
+}
+
+/** Итог команды ввода для инструмента: доставлено ли и почему нет. */
+export interface InputOutcome {
+  ok: boolean
+  result: HelperResult | null
+  /** helper не запущен (не Windows, нет exe, не стартовал) */
+  missing?: boolean
+}
+
+const LOG_LIMIT = 1_000_000
+
+/** Журнал каждой команды ввода и ответа helper: logs/input.log (старый — input.old.log). */
+function logInput(entry: Record<string, unknown>): void {
+  try {
+    const dir = join(app.getPath('userData'), 'logs')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'input.log')
+    if (existsSync(file) && statSync(file).size > LOG_LIMIT) renameSync(file, join(dir, 'input.old.log'))
+    appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, 'utf8')
+  } catch {
+    /* ignore */
+  }
+}
+
+export function inputLogPath(): string {
+  return join(app.getPath('userData'), 'logs', 'input.log')
+}
+
+/**
+ * Логические координаты Electron (DIP) → физические пиксели экрана.
+ * Helper v3 работает в физических пикселях (Per-Monitor V2), иначе на 125–150% клики уходят мимо.
+ */
+export function toPhysical(x: number, y: number): { x: number; y: number } {
+  if (process.platform === 'win32' && typeof screen.dipToScreenPoint === 'function') {
+    const p = screen.dipToScreenPoint({ x: Math.round(x), y: Math.round(y) })
+    return { x: Math.round(p.x), y: Math.round(p.y) }
+  }
+  return { x: Math.round(x), y: Math.round(y) }
+}
+
+function toDip(x: number, y: number): { x: number; y: number } {
+  if (process.platform === 'win32' && typeof screen.screenToDipPoint === 'function') {
+    const p = screen.screenToDipPoint({ x, y })
+    return { x: Math.round(p.x), y: Math.round(p.y) }
+  }
+  return { x, y }
 }
 
 export function helperPath(): string {
@@ -19,7 +100,14 @@ export function helperPath(): string {
 }
 
 /** Helper — Windows-программа; на других системах её не запускаем (иначе spawn падает). */
+/** Для проверок на Linux: скрипт, который говорит протоколом helper (scripts/fake-input-helper.js). */
+function fakeHelper(): string | null {
+  const path = process.env['DEEPE_FAKE_HELPER']
+  return path && existsSync(path) ? path : null
+}
+
 export function helperAvailable(): boolean {
+  if (fakeHelper()) return true
   return process.platform === 'win32' && existsSync(helperPath())
 }
 
@@ -64,6 +152,8 @@ class InputHelper {
   private ready = false
   private starting: Promise<boolean> | null = null
   private panic = ''
+  private nextId = 1
+  private version = 0
 
   onEvent(cb: (event: HelperEvent) => void): void {
     this.listeners.push(cb)
@@ -113,7 +203,14 @@ class InputHelper {
       }
       let proc: ChildProcessWithoutNullStreams
       try {
-        proc = spawn(helperPath(), [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+        // --owner: helper узнаёт окна Deepe (щит, виджет) под курсором и не кликает в них
+        const fake = fakeHelper()
+        proc = fake
+          ? spawn(process.execPath, [fake, '--owner', String(process.pid)], {
+              stdio: ['pipe', 'pipe', 'pipe'],
+              env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+            })
+          : spawn(helperPath(), ['--owner', String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
       } catch (err) {
         console.error('[input] cannot spawn helper', err)
         return false
@@ -151,6 +248,9 @@ class InputHelper {
         return false
       }
       this.ready = true
+      this.version = Number(ready.version ?? 1)
+      logInput({ ready })
+      if (this.version < 3) console.warn('[input] old helper protocol', this.version, '— rebuild build/helper/deepe-input.exe')
       if (this.panic) this.send(this.panic)
       return true
     })().finally(() => {
@@ -192,54 +292,63 @@ class InputHelper {
     if (this.isReady()) this.send(this.panic)
   }
 
-  async block(enabled: boolean): Promise<void> {
-    if (!enabled && !this.isReady()) return
-    if (!(await this.start())) return
-    this.send(`block ${enabled ? 1 : 0}`)
+  /** Блокировка ввода пользователя. Ответ helper говорит, стоят ли хуки (без них ввод не блокируется). */
+  async block(enabled: boolean): Promise<InputOutcome> {
+    if (!enabled && !this.isReady()) return { ok: true, result: null }
+    return this.request(`block ${enabled ? 1 : 0}`, 3000)
   }
 
-  async move(x: number, y: number): Promise<boolean> {
-    if (!(await this.start())) return false
-    this.send(`move ${Math.round(x)} ${Math.round(y)}`)
-    return true
+  /** Команда с номером: ждём ответ helper с тем же id и пишем всё в журнал. */
+  private async request(command: string, timeoutMs = 8000): Promise<InputOutcome> {
+    if (!(await this.start())) return { ok: false, result: null, missing: true }
+    const id = this.nextId++
+    const pending = this.waitFor((e) => (e.event === 'result' || e.event === 'pos') && e.id === id, timeoutMs)
+    this.send(`@${id} ${command}`)
+    const event = (await pending) as HelperResult | null
+    const result: HelperResult = event ?? {
+      event: 'result',
+      id,
+      ok: false,
+      reason: this.version > 0 && this.version < 3 ? 'old-helper' : 'timeout'
+    }
+    logInput({ command, result })
+    return { ok: result.ok === true, result }
   }
 
-  async click(x: number, y: number, button: 'left' | 'right' = 'left'): Promise<boolean> {
-    if (!(await this.start())) return false
-    this.send(`click ${Math.round(x)} ${Math.round(y)} ${button}`)
-    return true
+  async move(x: number, y: number): Promise<InputOutcome> {
+    const p = toPhysical(x, y)
+    return this.request(`move ${p.x} ${p.y}`)
   }
 
-  async doubleClick(x: number, y: number): Promise<boolean> {
-    if (!(await this.start())) return false
-    this.send(`dblclick ${Math.round(x)} ${Math.round(y)}`)
-    return true
+  async click(x: number, y: number, button: 'left' | 'right' = 'left', count = 1, force = false): Promise<InputOutcome> {
+    const p = toPhysical(x, y)
+    return this.request(`click ${p.x} ${p.y} ${button} ${count}${force ? ' force' : ''}`)
   }
 
-  async type(text: string): Promise<boolean> {
-    if (!(await this.start())) return false
-    this.send(`type ${Buffer.from(text, 'utf8').toString('base64')}`)
-    return true
+  async type(text: string): Promise<InputOutcome> {
+    return this.request(`type ${Buffer.from(text, 'utf8').toString('base64')}`, 15000 + text.length * 40)
   }
 
-  async key(vk: number): Promise<boolean> {
-    if (!(await this.start())) return false
-    this.send(`key ${Math.round(vk)}`)
-    return true
+  /** vk: виртуальный код; modifiers: ctrl, alt, shift, win. */
+  async key(vk: number, modifiers: string[] = []): Promise<InputOutcome> {
+    const mods = modifiers.map((m) => m.toLowerCase().trim()).filter((m) => ['ctrl', 'alt', 'shift', 'win'].includes(m))
+    return this.request(`key ${Math.round(vk)}${mods.length > 0 ? ` ${mods.join('+')}` : ''}`)
   }
 
-  async scroll(delta: number): Promise<boolean> {
-    if (!(await this.start())) return false
-    this.send(`scroll ${Math.round(delta)}`)
-    return true
+  async scroll(delta: number): Promise<InputOutcome> {
+    return this.request(`scroll ${Math.round(delta)}`)
+  }
+
+  /** Проверка окружения без кликов: рабочий стол, права, DPI, тест SendInput и SetCursorPos. */
+  async diagnose(): Promise<InputOutcome> {
+    return this.request('diag')
   }
 
   async cursor(): Promise<{ x: number; y: number } | null> {
-    if (!(await this.start())) return null
-    const pending = this.waitFor((e) => e.event === 'pos', 1500)
-    this.send('where')
-    const event = await pending
-    return event ? { x: Number(event.x ?? 0), y: Number(event.y ?? 0) } : null
+    const outcome = await this.request('where', 1500)
+    const r = outcome.result
+    if (!r || r.event !== 'pos') return null
+    return toDip(Number(r.x ?? 0), Number(r.y ?? 0))
   }
 
   stop(): void {

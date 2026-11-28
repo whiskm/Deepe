@@ -239,7 +239,7 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
       const area = el('textarea')
       area.dataset.key = field.key
       area.value = String(value)
-      area.rows = field.key === 'model.systemPrompt' || field.key === 'memory.notes' ? 4 : 3
+      area.rows = field.key === 'model.systemPrompt' || field.key === 'memory.notes' ? 6 : 3
       // сохраняем по ходу набора: закрытие окна не теряет текст
       area.addEventListener('input', () => commit(field.key, area.value, 600))
       area.addEventListener('change', () => commit(field.key, area.value, 0))
@@ -286,7 +286,8 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
 }
 
 function makeField(field: FieldDef): HTMLElement {
-  const row = el('div', 'field')
+  // длинный текст (характер, память, папки) — поле во всю ширину под подписью
+  const row = el('div', field.type === 'textarea' ? 'field wide' : 'field')
   row.dataset.field = field.key
   const value = values[field.key] ?? field.default
   row.append(el('div', 'field-label', field.label), makeControl(field, value))
@@ -459,7 +460,7 @@ function chatEmptyState(): HTMLElement {
       'hello-sub',
       hasKey
         ? 'Спроси что угодно — я читаю файлы, ищу в интернете, смотрю на экран и умею управлять ПК.'
-        : 'Чтобы я заговорила, вставь API-ключ DeepSeek: Настройки → Модель.'
+        : 'Чтобы я заговорила, вставь API-ключ DeepSeek прямо сюда, в поле ниже (или в Настройки → Модель).'
     )
   )
   const go = el('button', 'tool-btn', hasKey ? 'Начать диалог' : 'Открыть настройки')
@@ -527,7 +528,9 @@ function renderChat(): void {
   eye.addEventListener('click', () => window.deepe.chatCaptureScreen())
   const input = el('textarea')
   input.rows = 1
-  input.placeholder = `Сообщение для ${characterName(values)}…`
+  const keySet = String(values['model.apiKey'] ?? '').length > 0
+  input.placeholder = keySet ? `Сообщение для ${characterName(values)}…` : 'Вставь сюда API-ключ DeepSeek (sk-…)'
+  log.hasKey = keySet
   input.addEventListener('input', () => {
     input.style.height = 'auto'
     input.style.height = `${Math.min(110, input.scrollHeight)}px`
@@ -986,6 +989,10 @@ function applyBundle(bundle: SettingsBundle): void {
   brandName.textContent = name
   brandLogo.textContent = name.slice(0, 1).toUpperCase()
   document.title = name
+  // ключ вставили прямо в чат: поле ввода и маскирование сразу знают об этом
+  const keySet = String(values['model.apiKey'] ?? '').length > 0
+  if (log) log.hasKey = keySet
+  if (composerInput) composerInput.placeholder = keySet ? `Сообщение для ${name}…` : 'Вставь сюда API-ключ DeepSeek (sk-…)'
 }
 
 window.deepe.onSettings((bundle) => {

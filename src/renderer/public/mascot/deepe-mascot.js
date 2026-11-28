@@ -282,6 +282,42 @@
     g.setTransform(1, 0, 0, 0.25, 0, 24); g.fillStyle = grd; g.beginPath(); g.arc(128, 32, 128, 0, Math.PI * 2); g.fill();
     return c;
   }
+  function heartTex() {
+    const c = makeCanvas(128, 128), g = c.getContext('2d');
+    const heart = () => { g.beginPath(); g.moveTo(64, 112); g.bezierCurveTo(10, 78, 4, 40, 30, 24); g.bezierCurveTo(48, 13, 60, 24, 64, 38); g.bezierCurveTo(68, 24, 80, 13, 98, 24); g.bezierCurveTo(124, 40, 118, 78, 64, 112); g.closePath(); };
+    const grd = g.createLinearGradient(0, 16, 0, 112); grd.addColorStop(0, '#ff9ac0'); grd.addColorStop(1, '#ff4f8b');
+    heart(); g.fillStyle = grd; g.fill(); g.lineWidth = 5; g.strokeStyle = '#c2185b'; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.75)'; g.beginPath(); g.ellipse(38, 40, 9, 6, -0.6, 0, Math.PI * 2); g.fill();
+    return c;
+  }
+  function tearTex() {
+    const c = makeCanvas(64, 96), g = c.getContext('2d');
+    g.beginPath(); g.moveTo(32, 6); g.bezierCurveTo(40, 30, 56, 46, 56, 64); g.arc(32, 64, 24, 0, Math.PI); g.bezierCurveTo(8, 46, 24, 30, 32, 6); g.closePath();
+    const grd = g.createLinearGradient(0, 6, 0, 88); grd.addColorStop(0, '#d8f1ff'); grd.addColorStop(1, '#6ec3ff');
+    g.fillStyle = grd; g.fill(); g.lineWidth = 4; g.strokeStyle = '#3a7fd0'; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.85)'; g.beginPath(); g.ellipse(24, 62, 5, 9, 0.3, 0, Math.PI * 2); g.fill();
+    return c;
+  }
+  function angerTex() {
+    // «💢»: четыре изогнутые скобки
+    const c = makeCanvas(128, 128), g = c.getContext('2d');
+    g.translate(64, 64); g.lineCap = 'round'; g.lineJoin = 'round';
+    for (let i = 0; i < 4; i++) {
+      g.save(); g.rotate(i * Math.PI / 2 + Math.PI / 4);
+      g.beginPath(); g.moveTo(-16, -44); g.quadraticCurveTo(-12, -14, -44, -16);
+      g.strokeStyle = '#8f1020'; g.lineWidth = 17; g.stroke();
+      g.strokeStyle = '#ff3b4f'; g.lineWidth = 10; g.stroke();
+      g.restore();
+    }
+    return c;
+  }
+  function questionTex() {
+    const c = makeCanvas(112, 150), g = c.getContext('2d');
+    g.font = 'bold 132px "Segoe UI", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineJoin = 'round'; g.lineWidth = 14; g.strokeStyle = '#ffffff'; g.strokeText('?', 56, 80);
+    g.fillStyle = '#3a3f8f'; g.fillText('?', 56, 80);
+    return c;
+  }
   function arcTex() {
     const c = makeCanvas(128, 128), g = c.getContext('2d');
     g.lineCap = 'round'; g.strokeStyle = '#2b2f7a'; g.lineWidth = 9;
@@ -296,9 +332,9 @@
     idle:        { pose: 'idle', loop: true },
     attentive:   { pose: 'attentive', loop: true },
     blink:       { pose: null, dur: 260 },
-    'look-left': { pose: 'look-left', dur: 1500, same: true },
-    'look-right':{ pose: 'look-right', dur: 1500, same: true },
-    'ear-twitch':{ pose: 'ear-twitch', dur: 700, same: true },
+    'look-left': { pose: 'look-left', dur: 1500 },
+    'look-right':{ pose: 'look-right', dur: 1500 },
+    'ear-twitch':{ pose: 'ear-twitch', dur: 700 },
     'tail-up':   { pose: 'tail-up', loop: true },
     'tail-low':  { pose: 'tail-low', loop: true },
     happy:       { pose: 'happy', dur: 1600 },
@@ -307,7 +343,6 @@
     surprised:   { pose: 'surprised', dur: 1500 },
     thinking:    { pose: 'thinking', loop: true },
     sad:         { pose: 'sad', dur: 2600 },
-    cry:         { pose: 'sad', dur: 2600 },
     error:       { pose: 'sad', dur: 2200 },
     permission:  { pose: 'permission', loop: true },
     sleep:       { pose: 'sleep', loop: true },
@@ -325,10 +360,16 @@
     'tab-pressed': { pose: 'tab-pressed', dur: 1700 },
     relieved:    { pose: 'relieved', dur: 2400 },
     'low-limit': { pose: 'low-limit', loop: true },
+    // эмоции без отдельного арта: готовая поза + движение + процедурные эффекты
+    cry:         { pose: 'sad', dur: 3800 },
+    scared:      { pose: 'tab-pressed', dur: 2400 },
+    angry:       { pose: 'sad', dur: 2800 },
+    confused:    { pose: 'thinking', dur: 2600 },
+    love:        { pose: 'happy', dur: 2600 },
   };
 
   // в спокойном режиме (низкая интенсивность эмоций) не показываем эмоциональные эффекты
-  const CALM_SKIP = { sparkles: true, sweat: true, tears: true };
+  const CALM_SKIP = { sparkles: true, sweat: true, hearts: true, tears: true };
 
   // базовые параметры «характера» движения для каждого состояния
   const STYLE = {
@@ -354,6 +395,11 @@
     relieved:   { br: 0.02, brT: 4.4, sway: 0.3, head: 0.6, tail: 4, tailT: 3.2 },
     yawn:       { br: 0.012, brT: 4, sway: 0.2, head: 0.5, tail: 3, tailT: 3.6, blink: false },
     waking:     { br: 0.01, brT: 4, sway: 0.1, head: 0.3, tail: 4, tailT: 2.6, blink: false },
+    cry:        { br: 0.02, brT: 1.3, sway: 0.15, head: 0.4, tail: 2, tailT: 4.6, tailBias: -6, fin: -9 },
+    scared:     { br: 0.016, brT: 1.1, sway: 0.1, head: 0.4, tail: 3, tailT: 0.7, tailBias: -4, fin: -8, blink: false },
+    angry:      { br: 0.02, brT: 1.6, sway: 0.2, head: 0.5, tail: 10, tailT: 0.55, fin: -3 },
+    confused:   { br: 0.014, brT: 4, sway: 0.3, head: 0.5, tail: 4, tailT: 3 },
+    love:       { br: 0.02, brT: 2.8, sway: 0.45, head: 1.1, tail: 9, tailT: 1.1, fin: 4 },
     blink:      {},
   };
 
@@ -370,7 +416,7 @@
      *   onState: (name) => {} — колбэк смены состояния
      */
     constructor(el, o = {}) {
-      this.el = el; this.o = Object.assign({ base: './deepe/', rig: 'rig.json', padding: [48, 70, 8, 70], lookAtPointer: true, autoIdle: true, maxTextures: 10, dpr: 0 }, o);
+      this.el = el; this.o = Object.assign({ base: './deepe/', rig: 'rig.json', padding: [48, 70, 8, 70], lookAtPointer: true, autoIdle: true, maxTextures: 12, dpr: 0 }, o);
       this.canvas = document.createElement('canvas');
       Object.assign(this.canvas.style, { width: '100%', height: '100%', display: 'block' });
       el.appendChild(this.canvas);
@@ -387,6 +433,7 @@
         sx: new Spring(1, 260, 15), sy: new Spring(1, 260, 15), y: new Spring(0, 170, 16), rot: new Spring(0, 40, 4.2),
         look: new Spring(0, 60, 13), lookY: new Spring(0, 60, 13), ahoge: new Spring(0, 90, 5.5), finL: new Spring(0, 160, 9), finR: new Spring(0, 160, 9),
         hairL: new Spring(0, 70, 6), hairR: new Spring(0, 70, 6), headRot: new Spring(0, 50, 11),
+        hcx: new Spring(0, 260, 27), hcy: new Spring(0, 260, 27),
       };
       this.blinkAt = 1.2; this.blinkT = -1; this.doubleBlink = false;
       this.nextIdleAct = 3.5; this.lookTarget = null; this.pointer = null;
@@ -410,7 +457,7 @@
       if (def.loop) this.persist = name;
       this.state = name; this.stateDef = def; this.stateT = 0; this.stateDur = opts.duration ?? def.dur ?? 0;
       this._events = {};
-      if (def.pose) this._toPose(def.pose, def.same ? 'fade' : 'auto');
+      if (def.pose) this._toPose(def.pose, 'auto');
       this._onEnter(name);
       if (this.o.onState) this.o.onState(name);
       return this;
@@ -419,7 +466,7 @@
     set(name) { return this.play(name); }
     /** Моргнуть сейчас */
     blink(double = false) { this.blinkT = 0; this.doubleBlink = double; return this; }
-    /** Эффект поверх: 'zzz' | 'exclamation' | 'sweat' | 'thought' | 'sparkles' | 'motion' */
+    /** Эффект поверх: 'zzz' | 'exclamation' | 'sweat' | 'thought' | 'sparkles' | 'motion' | 'hearts' | 'tears' | 'anger' | 'question' */
     effect(name, opt = {}) { if (this.o.calm && CALM_SKIP[name]) return this; this._spawnFx(name, opt); return this; }
     /** Смотреть в точку экрана (clientX/Y). null — вернуть взгляд. */
     lookAt(x, y) { this.lookTarget = x == null ? null : { x, y }; return this; }
@@ -443,7 +490,8 @@
     async _load() {
       const o = this.o;
       this.rig = typeof o.rig === 'string' ? await (await fetch(o.base + o.rig)).json() : o.rig;
-      this.procTex = { sparkle: this._texFrom(sparkleTex()), dot: this._texFrom(dotTex()), arc: this._texFrom(arcTex()), shadow: this._texFrom(shadowTex()) };
+      this.procTex = { sparkle: this._texFrom(sparkleTex()), dot: this._texFrom(dotTex()), arc: this._texFrom(arcTex()), shadow: this._texFrom(shadowTex()),
+        heart: this._texFrom(heartTex()), tear: this._texFrom(tearTex()), anger: this._texFrom(angerTex()), question: this._texFrom(questionTex()) };
       const initialPose = this.stateDef.pose;
       const pre = new Set([initialPose, 'idle', '@blink-eyes', 'look-left', 'look-right', 'ear-twitch', 'happy']);
       await Promise.all(Array.from(pre, p => this._ensure(p)));
@@ -453,7 +501,7 @@
       if (!this.manual) this.resume();
       this._render();
       // фоном подгружаем остальное
-      setTimeout(() => { Object.keys(this.rig.poses).forEach((p, i) => setTimeout(() => this._ensure(p), 120 * i)); }, 400);
+      setTimeout(() => { Object.values(this.rig.poses).forEach((p, i) => setTimeout(() => { fetch(this.o.base + p.src).catch(() => {}); }, 80 * i)); }, 400);
       return this;
     }
     _texFrom(src) {
@@ -490,7 +538,7 @@
       return this._img(this.o.base + meta.src).then(img => { this.tex.set('fx:' + name, this._texFrom(img)); });
     }
     _evict() {
-      const keep = new Set(['idle', '@blink-eyes']);
+      const keep = new Set(['idle', '@blink-eyes', this.stateDef && this.stateDef.pose, this._pending, this._lastGood].filter(Boolean));
       for (const l of this.layers) { keep.add(l.pose); const mm = this.meshes.get(l.pose); if (mm && mm.patchName) keep.add(mm.patchName); }
       const poses = [...this.tex.entries()].filter(([k]) => !k.startsWith('fx:') && !keep.has(k));
       if (poses.length + keep.size <= this.o.maxTextures) return;
@@ -567,25 +615,46 @@
     // ───────── смена поз
     _toPose(pose, mode) {
       const cur = this.layers[this.layers.length - 1];
-      if (cur && cur.pose === pose && this.layers.length === 1) return;
+      if (cur && cur.pose === pose && this.layers.length === 1) { this._cancelTrans(); return; }
       const go = () => {
-        if (this.stateDef.pose !== pose && this.state !== 'idle') { /* состояние уже сменилось */ }
+        this._cancelTrans();
         const from = this.layers[this.layers.length - 1]?.pose;
-        const sameBody = from && this.rig.poses[from] && this.rig.poses[pose] && (this.rig.poses[from].body || from) === (this.rig.poses[pose].body || pose);
-        const fade = mode === 'fade' || sameBody;
-        this.layers = [{ pose: from, a: 1 }, { pose, a: 0 }].filter(l => l.pose);
-        if (this.layers.length === 1) { this.layers[0].a = 1; return; }
-        const dur = fade ? 0.12 : 0.1, delay = fade ? 0 : 0.055;
-        if (!fade) { this.sp.sy.kick(-1.7); this.sp.sx.kick(1.15); this.sp.ahoge.kick(-90); }
-        this._tween(delay + dur, (u) => {
-          const k = easeInOut(clamp((u * (delay + dur) - delay) / dur, 0, 1));
-          if (this.layers.length === 2) { this.layers[1].a = k; this.layers[0].a = 1 - k; }
-        }, () => { if (this.layers.length === 2 && this.layers[1].pose === pose) this.layers = [{ pose, a: 1 }]; });
+        if (!from || from === pose) { this.layers = [{ pose, a: 1 }]; return; }
+        const pf = this.rig.poses[from], pt = this.rig.poses[pose];
+        const sameBody = pf && pt && (pf.body || from) === (pt.body || pose);
+        if (sameBody || mode === 'cut') {
+          // одно тело, другое лицо: глаза переключаются мгновенно (как настоящий взгляд),
+          // а голова плавно доезжает до своего места в новой позе — без «двойных глаз».
+          const a = (this.rig.rigs[from] || {}).headShift || [0, 0], b = (this.rig.rigs[pose] || {}).headShift || [0, 0];
+          const dx = a[0] - b[0], dy = a[1] - b[1];
+          this.sp.hcx.x += dx; this.sp.hcy.x += dy;
+          this.sp.ahoge.kick(-dx * 9); this.sp.hairL.kick(-dx * 2.5); this.sp.hairR.kick(-dx * 2.5);
+          this.sp.headRot.kick(-dx * 0.35);
+          this.layers = [{ pose, a: 1 }];
+          return;
+        }
+        // разные тела: «сжатие» → в нижней точке мгновенная смена позы (без растворения,
+        // чтобы не было двойных глаз) → голова доезжает до места, тело распрямляется с отскоком.
+        const a = (this.rig.rigs[from] || {}).headShift || [0, 0], b = (this.rig.rigs[pose] || {}).headShift || [0, 0];
+        const dx = clamp((a[0] - b[0]) * 0.7, -20, 20), dy = clamp((a[1] - b[1]) * 0.7, -20, 20);
+        this.sp.sy.kick(-1.7); this.sp.sx.kick(1.15); this.sp.ahoge.kick(-90);
+        this._pending = pose;
+        this._tween(0.07, () => {}, () => {
+          this._pending = null;
+          this.layers = [{ pose, a: 1 }];
+          this.sp.hcx.x += dx; this.sp.hcy.x += dy;
+          this.sp.ahoge.kick(-dx * 6); this.sp.hairL.kick(-dx * 2); this.sp.hairR.kick(-dx * 2);
+        }, 'trans');
       };
       if (this.tex.has(pose) && this.meshes.has(pose)) go();
       else this._ensure(pose).then(() => { if (this.stateDef.pose === pose || this.layers.length === 0) go(); });
     }
-    _tween(dur, fn, done) { this.tw.push({ t: 0, dur, fn, done }); }
+    // прервать незавершённый переход: оставить ту позу, что уже преобладает
+    _cancelTrans() {
+      this.tw = this.tw.filter(w => w.tag !== 'trans'); this._pending = null;
+      if (this.layers.length > 1) { const top = this.layers.reduce((p, c) => (c.a >= p.a ? c : p)); this.layers = [{ pose: top.pose, a: 1 }]; }
+    }
+    _tween(dur, fn, done, tag) { this.tw.push({ t: 0, dur, fn, done, tag }); }
 
     // ───────── эффекты
     _anchor(kind) {
@@ -602,14 +671,6 @@
       } else if (name === 'exclamation') {
         const [x, y] = this._anchor('mark');
         push({ tex: 'fx:exclamation', x, y, w: 150, life: o.life || 1.3, kind: 'pop', seed: Math.random() * 10 });
-      } else if (name === 'tears') {
-        const eyes = this.rig.rigs.sad.eyes;
-        eyes.forEach(([x, y, width, height], i) => {
-          for (let drop = 0; drop < 3; drop++) {
-            push({ tex: 'fx:sweat', x, y: y + height / 2, w: width / 2,
-              life: 0.9, delay: drop * 0.55 + i * 0.18, kind: 'tear' });
-          }
-        });
       } else if (name === 'sweat') {
         const [x, y] = this._anchor('sweat');
         push({ tex: 'fx:sweat', x, y, w: 62, life: 1.7, kind: 'sweat' });
@@ -626,17 +687,37 @@
           const a = (i / n) * Math.PI * 2 + rnd(-0.3, 0.3), r = rnd(380, 520);
           push({ tex: 'sparkle', x: c[0] + Math.cos(a) * r * 0.95, y: c[1] + Math.sin(a) * r * 0.75, w: rnd(60, 105), life: rnd(0.9, 1.3), delay: rnd(0, 0.35), kind: 'twinkle', seed: rnd(0, 6) });
         }
+      } else if (name === 'hearts') {
+        const c = this._anchor('head'), n = o.count || 5;
+        for (let i = 0; i < n; i++) push({ tex: 'heart', x: c[0] + (i % 2 ? 1 : -1) * rnd(170, 340), y: c[1] + rnd(140, 320), w: rnd(100, 140), life: rnd(1.6, 2.2), delay: i * 0.18 + rnd(0, 0.1), kind: 'rise', seed: rnd(0, 6) });
+      } else if (name === 'tears') {
+        // по капле из уголка каждого глаза текущей позы
+        for (const [x, y, side] of this._eyeCorners()) push({ tex: 'tear', x: x + side * rnd(0, 6), y, w: 62, life: 1.05, delay: rnd(0, 0.12), kind: 'tear', drift: side * rnd(4, 14) });
+      } else if (name === 'anger') {
+        const [x, y] = this._anchor('mark');
+        push({ tex: 'anger', x: x - 40, y: y + 40, w: 150, life: o.life || 2.0, kind: 'throb', tag: 'anger' });
+      } else if (name === 'question') {
+        const [x, y] = this._anchor('mark');
+        push({ tex: 'question', x: x - 20, y, w: 130, life: o.life || 2.2, kind: 'pop', seed: Math.random() * 10 });
+        push({ tex: 'question', x: x - 150, y: y + 80, w: 84, life: (o.life || 2.2) - 0.3, delay: 0.25, kind: 'pop', seed: Math.random() * 10 });
       } else if (name === 'motion') {
         const [x, y] = o.at || this._anchor('hand');
         push({ tex: 'arc', x, y, w: 90, life: 0.55, kind: 'arc', flip: o.flip ? -1 : 1, delay: o.delay || 0 });
       }
+    }
+    /** Уголки глаз (внешние, снизу) для слёз: из рига текущей позы. [x, y, сторона] */
+    _eyeCorners() {
+      const top = this.layers[this.layers.length - 1]; const rig = top && this.rig.rigs[this.rig.poses[top.pose]?.rig || top.pose] || this.rig.rigs.idle;
+      const eyes = rig.eyes || this.rig.rigs.idle.eyes || [[455, 466, 64, 50], [680, 462, 64, 50]];
+      const cx = (eyes[0][0] + eyes[1][0]) / 2;
+      return eyes.map(([x, y, w, h]) => { const side = x < cx ? -1 : 1; return [x + side * w * 0.55, y + h * 0.75, side]; });
     }
     _clearFx(tag) { this.fx = this.fx.filter(f => f.tag !== tag || f.dying); this.fx.forEach(f => { if (f.tag === tag && !f.dying) { f.dying = this.time; } }); }
     _fadeFx(tag) { this.fx.forEach(f => { if (f.tag === tag && !f.dying) f.dying = this.time; }); }
 
     // ───────── вход в состояние: одноразовые события
     _onEnter(name) {
-      this._fadeFx('thought'); if (name !== 'sleep') this._fadeFx('zzz');
+      this._fadeFx('thought'); this._fadeFx('anger'); if (name !== 'sleep') this._fadeFx('zzz');
       const sp = this.sp;
       switch (name) {
         case 'happy': this._hop(26, 0.42, 0.05); this._hop(14, 0.34, 0.55); this.effect('sparkles', { count: 5 }); sp.ahoge.kick(160); break;
@@ -644,7 +725,6 @@
         case 'celebrate': this._hop(40, 0.5, 0.06); this._hop(30, 0.46, 0.72); this._hop(16, 0.36, 1.35); this.effect('sparkles', { count: 8 }); sp.ahoge.kick(200); break;
         case 'surprised': this._hop(34, 0.36, 0.0, true); this.effect('exclamation'); sp.finL.kick(120); sp.finR.kick(120); sp.ahoge.kick(-260); break;
         case 'tab-pressed': this.effect('exclamation', { life: 1.1 }); setTimeout(() => this.state === 'tab-pressed' && this.effect('sweat'), 450); sp.ahoge.kick(-200); break;
-        case 'cry': this.effect('tears'); sp.ahoge.kick(-60); break;
         case 'sad': case 'error': this.effect('sweat'); sp.ahoge.kick(-60); break;
         case 'thinking': this.effect('thought'); break;
         case 'greet': case 'wave': sp.ahoge.kick(90); break;
@@ -654,6 +734,11 @@
         case 'waking': sp.ahoge.kick(120); break;
         case 'listening': sp.finL.kick(90); sp.finR.kick(90); break;
         case 'low-limit': this.effect('sweat'); break;
+        case 'cry': this.effect('tears'); sp.ahoge.kick(-90); sp.finL.kick(-80); sp.finR.kick(-80); break;
+        case 'scared': this._hop(20, 0.26, 0.0, true); this.effect('exclamation', { life: 1.0 }); setTimeout(() => this.state === 'scared' && this.effect('sweat'), 380); sp.ahoge.kick(-280); sp.finL.kick(-140); sp.finR.kick(-140); break;
+        case 'angry': this.effect('anger'); this._hop(8, 0.18, 0.05, true); this._hop(8, 0.18, 0.42, true); sp.ahoge.kick(220); sp.finL.kick(-90); sp.finR.kick(-90); break;
+        case 'confused': this.effect('question'); sp.ahoge.kick(-120); sp.finL.kick(70); break;
+        case 'love': this._hop(16, 0.38, 0.05); this.effect('hearts', { count: 5 }); sp.ahoge.kick(150); break;
         case 'idle': case 'attentive': this.nextIdleAct = this.stateT + rnd(2.5, 5); break;
       }
     }
@@ -754,7 +839,7 @@
         case 'pilot': { const nx = noise1(s * 1.3, 5), ny = noise1(s * 1.1, 9); ex.mouse = nx * 9; ex['mouse.y'] = ny * 5; headRot += nx * 0.8; break; }
         case 'listening': headRot += -1.2 + Math.sin(s * 1.2) * 1.0; if ((s % 3.6) < dt && s > 1) { sp.finL.kick(110); } break;
         case 'tab-pressed': { const k = 1 - sstep(0.15, 0.75, s); headX += Math.sin(s * 2 * Math.PI * 17) * 3.5 * k; P.extras.shiver = Math.sin(s * 2 * Math.PI * 17) * 2.5 * k; break; }
-        case 'cry': case 'sad': case 'error': case 'low-limit': headRot += -0.9 + Math.sin(s * 0.9) * 0.4; headY += 4; if (st === 'low-limit' && Math.floor(s / 4.5) !== this._events.sw) { this._events.sw = Math.floor(s / 4.5); if (s > 1) this.effect('sweat'); } break;
+        case 'sad': case 'error': case 'low-limit': headRot += -0.9 + Math.sin(s * 0.9) * 0.4; headY += 4; if (st === 'low-limit' && Math.floor(s / 4.5) !== this._events.sw) { this._events.sw = Math.floor(s / 4.5); if (s > 1) this.effect('sweat'); } break;
         case 'relieved': {
           // глубокий вдох — и шумный выдох
           const inh = sstep(0, 0.9, s) * (1 - sstep(1.0, 1.7, s));
@@ -766,11 +851,29 @@
         case 'waking': { const k = sstep(0.05, 0.6, s) * (1 - sstep(1.4, 1.9, s)); P.breath += k * 0.035; headY += -k * 10; ex.arms = Math.sin(s * 2 * Math.PI * 7) * 1.2 * k * sstep(0.5, 0.7, s); break; }
         case 'dragged': { headRot += Math.sin(t * 1.7) * 0.8; break; }
         case 'surprised': headY += -sstep(0, 0.1, s) * 6 * (1 - sstep(0.5, 1.2, s)); break;
+        case 'cry': {
+          // всхлипы: голова опущена и вздрагивает, слёзы капают
+          const sob = Math.max(0, Math.sin(s * 2 * Math.PI * 1.7)) * (1 - sstep(this.stateDur / 1000 - 0.6, this.stateDur / 1000, s));
+          headRot += -1.2 + Math.sin(s * 0.9) * 0.5; headY += 6 - sob * 4; P.breath += sob * 0.012;
+          if (s < this.stateDur / 1000 - 1.1 && Math.floor(s / 0.55) !== this._events.tear) { this._events.tear = Math.floor(s / 0.55); if (s > 0.3) this.effect('tears'); }
+          break;
+        }
+        case 'scared': { const k = 1 - sstep(1.4, 2.2, s); headX += Math.sin(s * 2 * Math.PI * 14) * 2.6 * k; headY += 3; P.extras.shiver = Math.sin(s * 2 * Math.PI * 14) * 2.2 * k; break; }
+        case 'angry': {
+          // мотает головой «хмф», потом демонстративно отворачивается
+          const shake = 1 - sstep(0.7, 1.0, s);
+          headRot += Math.sin(s * 2 * Math.PI * 3.2) * 2.6 * shake + 2.8 * sstep(0.85, 1.25, s) * (1 - sstep(2.3, 2.7, s));
+          headX += 7 * sstep(0.85, 1.25, s) * (1 - sstep(2.3, 2.7, s));
+          if (s > 1.4 && !this._events.anger2) { this._events.anger2 = 1; this.effect('anger', { life: 1.2 }); }
+          break;
+        }
+        case 'confused': headRot += 3.4 * sstep(0, 0.45, s) * (1 - sstep(2.0, 2.5, s)) + Math.sin(s * 1.3) * 0.4; headX += 6 * sstep(0, 0.45, s) * (1 - sstep(2.0, 2.5, s)); break;
+        case 'love': headRot += Math.sin(s * 2 * Math.PI * 0.7) * 1.6; if (s > 1.1 && !this._events.hearts2) { this._events.hearts2 = 1; this.effect('hearts', { count: 3 }); } break;
       }
 
       // пружины
       P.headRot = sp.headRot.step(dt) + headRot; sp.headRot.target = 0;
-      P.headX = headX; P.headY = headY;
+      P.headX = headX + this.sp.hcx.step(dt); P.headY = headY + this.sp.hcy.step(dt);
       P.faceX = LX * 9 + (P.faceScan || 0) * 6; P.faceY = LY * 6; P.faceScan = 0;
       // вторичные движения тянутся за головой
       const hv = (P.headRot - (this._prevHead ?? P.headRot)) / Math.max(dt, 1e-3); this._prevHead = P.headRot;
@@ -859,8 +962,14 @@
       // позы: аддитивное смешивание премультиплицированных цветов → честный кроссфейд без «просвета»
       const n = this.layers.length;
       gl.blendFunc(gl.ONE, n > 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
-      for (const L of this.layers) {
-        const m = this.meshes.get(L.pose), tx = this.tex.get(L.pose); if (!m || !tx || L.a <= 0.001) continue;
+      for (let L of this.layers) {
+        let m = this.meshes.get(L.pose), tx = this.tex.get(L.pose);
+        if (!m || !tx) {
+          this._ensure(L.pose).catch(() => {});
+          if (!this._lastGood || !this.meshes.get(this._lastGood) || !this.tex.get(this._lastGood)) continue;
+          L = { pose: this._lastGood, a: L.a }; m = this.meshes.get(L.pose); tx = this.tex.get(L.pose);
+        } else if (n === 1) this._lastGood = L.pose;
+        if (L.a <= 0.001) continue;
         tx.used = this.time;
         const blinkAllowed = !!m.patch;
         const PP = blinkAllowed ? P : Object.assign({}, P, { blinkL: 0, blinkR: 0 });
@@ -908,15 +1017,13 @@
         switch (f.kind) {
           case 'z': { const k = age / f.life; x += k * 120 + Math.sin(age * 2.4 + f.seed) * 14; y -= k * 190; s = 0.55 + 0.6 * easeOut(Math.min(1, k * 1.6)); a = sstep(0, 0.15, k) * (1 - sstep(0.6, 1, k)); r = Math.sin(age * 1.8 + f.seed) * 10 - 8; break; }
           case 'pop': { const k = age; s = k < 0.18 ? easeOut(k / 0.18) * 1.18 : 1 + 0.18 * Math.exp(-(k - 0.18) * 9) * Math.cos((k - 0.18) * 22); r = Math.sin(k * 16) * 9 * Math.exp(-k * 3.2); a = 1 - sstep(f.life - 0.3, f.life, age); y -= easeOut(Math.min(1, k / 0.2)) * 10; break; }
-          case 'tear': {
-            y += 90 * u * u;
-            a = sstep(0, 0.15, u) * (1 - sstep(0.7, 1, u));
-            break;
-          }
           case 'sweat': { const k = age / f.life; s = sstep(0, 0.15, k) * 0.2 + 0.85; y += easeInOut(sstep(0.25, 1, k)) * 40; a = sstep(0, 0.12, k) * (1 - sstep(0.75, 1, k)); r = -12; break; }
           case 'bubble': { s = age < 0.22 ? easeOut(age / 0.22) * 1.08 : 1 + 0.08 * Math.exp(-(age - 0.22) * 8) * Math.cos((age - 0.22) * 20); y += Math.sin(t * 1.6 + (f.cloud ? 0 : 1.3)) * 5; a = 1 - sstep(f.life - 0.3, f.life, age); break; }
           case 'dots': { const ph = (t * 2.2 - f.i * 0.33) % 1.6; s = 0.75 + 0.35 * Math.max(0, Math.sin(Math.min(ph, 1) * Math.PI)); y += Math.sin(t * 1.6) * 5 - Math.max(0, Math.sin(Math.min(ph, 1) * Math.PI)) * 8; a = sstep(0, 0.25, age) * (1 - sstep(f.life - 0.3, f.life, age)); break; }
           case 'twinkle': { const k = age / f.life; s = Math.sin(Math.min(1, k) * Math.PI) * (0.9 + 0.2 * Math.sin(age * 20 + f.seed)); r = age * 90 + f.seed * 30; a = 1; break; }
+          case 'rise': { const k = age / f.life; y -= easeOut(k) * 230; x += Math.sin(age * 3 + f.seed) * 16; s = (k < 0.15 ? easeOut(k / 0.15) : 1) * (1 - k * 0.25); r = Math.sin(age * 2.6 + f.seed) * 12; a = 1 - sstep(0.65, 1, k); break; }
+          case 'tear': { const k = age / f.life; s = 0.55 + sstep(0, 0.25, k) * 0.45; y += k * k * 170; x += f.drift * k; a = sstep(0, 0.1, k) * (1 - sstep(0.7, 1, k)); break; }
+          case 'throb': { s = (age < 0.16 ? easeOut(age / 0.16) * 1.15 : 1) * (1 + 0.13 * Math.max(0, Math.sin(age * 2 * Math.PI * 2.4))); a = 1 - sstep(f.life - 0.3, f.life, age); break; }
           case 'arc': { const k = age / f.life; s = 0.8 + k * 0.4; a = sstep(0, 0.2, k) * (1 - sstep(0.5, 1, k)); x += f.flip * k * 10; break; }
         }
         if (f.dying) a *= 1 - clamp((t - f.dying) / 0.3, 0, 1);

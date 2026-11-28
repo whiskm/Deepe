@@ -1,9 +1,14 @@
-import type { LimitState, SettingsBundle } from '../../shared/api'
+import type { LimitState, SettingsBundle, ShowcaseItem } from '../../shared/api'
 import fallbackSvg from './deepe.svg?raw'
+
+interface DeepeMascotClass {
+  new (el: HTMLElement, options: Record<string, unknown>): DeepeMascotInstance
+  STATES?: Record<string, { loop?: boolean; dur?: number }>
+}
 
 declare global {
   interface Window {
-    DeepeMascot?: new (el: HTMLElement, options: Record<string, unknown>) => DeepeMascotInstance
+    DeepeMascot?: DeepeMascotClass
   }
 }
 
@@ -118,14 +123,21 @@ const BASE_MAP: Record<string, string> = {
   'low-limit': 'low-limit'
 }
 
-/** Режимы из main → короткие реакции; после них плеер сам возвращается в фоновую позу. */
+/**
+ * Режимы из main → короткие реакции; после них плеер сам возвращается в фоновую позу.
+ * Эмоции ответа (happy, cry, scared…) приходят сюда же: их выбирает модель тегом [[mood:X]].
+ */
 const REACTION_MAP: Record<string, string> = {
   success: 'happy',
   happy: 'happy',
+  laugh: 'laugh',
+  love: 'love',
   error: 'sad',
   sad: 'sad',
   cry: 'cry',
-  laugh: 'laugh',
+  scared: 'scared',
+  angry: 'angry',
+  confused: 'confused',
   yawn: 'yawn',
   wake: 'waking',
   greet: 'greet',
@@ -138,6 +150,62 @@ const REACTION_MAP: Record<string, string> = {
 
 /** Эти фоновые состояния важнее любой реакции и включаются сразу. */
 const URGENT = new Set(['permission', 'sleep', 'pilot', 'dragged'])
+
+/* ------------------------------ показ анимаций из чата ------------------------------ */
+
+let showcasing = false
+let showcaseQueue: ShowcaseItem[] = []
+let showcaseTimer = 0
+
+function stopShowcase(): void {
+  window.clearTimeout(showcaseTimer)
+  showcaseQueue = []
+  showcasing = false
+}
+
+/** Проиграть одну анимацию из очереди. Возвращает время до следующей, мс. */
+function playShowcaseItem(item: ShowcaseItem): number {
+  if (!mascot) return 0
+  // по прямой просьбе показываем всё, даже при низкой интенсивности эмоций
+  const calm = mascot.o.calm
+  mascot.o.calm = false
+  try {
+    if (item.kind === 'effect') {
+      mascot.effect(item.name)
+    } else {
+      const def = window.DeepeMascot?.STATES?.[item.name]
+      if (def && !def.loop) mascot.persist = effectiveBase()
+      mascot.play(item.name)
+      if (def && !def.loop && def.dur) return def.dur + 250
+    }
+  } catch (err) {
+    console.warn('[chibi] showcase failed', item.name, err)
+  } finally {
+    mascot.o.calm = calm
+  }
+  return item.ms
+}
+
+function nextShowcase(): void {
+  const item = showcaseQueue.shift()
+  if (!item || !mascot) {
+    showcasing = false
+    showBase()
+    return
+  }
+  const ms = playShowcaseItem(item)
+  // скорость анимаций в настройках растягивает и реакции плеера
+  const speed = mascot.speed > 0 ? mascot.speed : 1
+  showcaseTimer = window.setTimeout(nextShowcase, Math.max(200, ms / speed))
+}
+
+function startShowcase(items: ShowcaseItem[]): void {
+  if (!mascot || items.length === 0) return
+  stopShowcase()
+  showcaseQueue = items.slice()
+  showcasing = true
+  nextShowcase()
+}
 
 function reactionPlaying(): boolean {
   return Boolean(mascot && mascot.stateDef && !mascot.stateDef.loop)
@@ -162,6 +230,11 @@ function showBase(): void {
     }
     return
   }
+  if (showcasing) {
+    // идёт показ анимаций по просьбе: фон меняем только для срочных состояний
+    if (!URGENT.has(target)) return
+    stopShowcase()
+  }
   try {
     if (reactionPlaying() && !URGENT.has(target)) {
       // реакция (радость, грусть, приветствие) доиграет и вернётся сюда сама
@@ -180,6 +253,8 @@ function setBase(state: string): void {
 }
 
 function react(name: string): boolean {
+  // во время показа анимаций реакции не перебивают очередь
+  if (showcasing) return false
   const intensity = num('character.emotionIntensity', 80)
   // без эмоций: только фоновые позы
   if (intensity <= 0 && name !== 'waking') return false
@@ -302,20 +377,28 @@ window.deepe.onPresence((presence) => {
 
 window.deepe.onMode((mode) => {
   receivedMode = true
+  if (mode === 'done') {
+    // задача закончена: звук (если включён) и спокойная поза; эмоцию уже показал тег ответа
+    if (flag('ui.sound', false)) chime()
+    setBase('idle')
+    return
+  }
   if (mode === 'wake') {
     base = 'idle'
+    if (showcasing) return
     if (mascot) mascot.persist = 'idle'
     if (!react('waking')) showBase()
     return
   }
   const reaction = REACTION_MAP[mode]
   if (reaction) {
-    if (mode === 'success' && flag('ui.sound', false)) chime()
     react(reaction)
     return
   }
   setBase(BASE_MAP[mode] ?? mode)
 })
+
+window.deepe.onShowcase((items) => startShowcase(items))
 
 void init()
 
@@ -373,6 +456,8 @@ mascotEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || !e.isPrimary) return
   if (down) finishPointer(null)
   e.preventDefault()
+  // взяли мышкой: показ анимаций заканчивается, дальше обычное поведение
+  if (showcasing) stopShowcase()
   down = { sx: e.screenX, sy: e.screenY, dragging: false, id: e.pointerId }
   try {
     // отпускание кнопки придёт сюда, даже если курсор соскочил с окна

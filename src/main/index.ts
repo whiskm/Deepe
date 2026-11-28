@@ -18,6 +18,7 @@ import {
   listSessions,
   readSession,
   resolveConfirmation,
+  sendLocalAssistant,
   sendLocalExchange,
   sendMessage,
   setAttachment,
@@ -26,13 +27,17 @@ import {
   switchSession
 } from './chat'
 import { ANIMATIONS, parseAppCommand, socialReaction } from './commands'
-import { fetchBalance } from './balance'
+import { checkApiKey, fetchBalance } from './balance'
+import { hasApiKey, saveApiKey } from './secrets'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, setAppControlHandler, setCaptureWrapper } from './tools'
+import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setAppControlHandler, setCaptureWrapper } from './tools'
+import { buildShowcase } from '../shared/animations'
+import { onMemoryChange } from './memory'
+import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
@@ -166,13 +171,18 @@ function sendChatEvent(channel: string, payload: unknown): void {
     chibiMode('working')
   } else if (type === 'confirm') {
     chibiMode('permission')
+  } else if (type === 'mood') {
+    // эмоция, которую модель выбрала для ответа; none — без реакции
+    const mood = String(data.mood ?? '')
+    if (mood && mood !== 'none' && get('character.reactToMessages') !== false && !turnReaction) chibiMode(mood)
   } else if (type === 'done') {
     if (data.local) return
     if (data.aborted) {
       chibiMode('awake')
       return
     }
-    if (!turnReaction) chibiMode('success')
+    // без радостного прыжка после каждого ответа: эмоцию выбрала модель (событие mood) или быстрая реакция на сообщение
+    chibiMode('done')
     notifyDone()
   } else if (type === 'error') {
     chibiMode('error')
@@ -559,17 +569,14 @@ function runAppAction(action: string, source: 'user' | 'agent' = 'user'): string
     case 'open_settings':
       hidePopup()
       openPanel('settings')
-      chibiMode('happy')
       return 'Открыла настройки.'
     case 'open_stats':
       hidePopup()
       openPanel('stats')
-      chibiMode('happy')
       return 'Открыла статистику.'
     case 'open_chat':
       hidePopup()
       openPanel('chat')
-      chibiMode('happy')
       return 'Открыла панель чата.'
     case 'open_dialog':
       if (presence !== 'awake') wake()
@@ -589,9 +596,86 @@ function runAppAction(action: string, source: 'user' | 'agent' = 'user'): string
       return 'Возвращаю управление.'
     case 'version':
       return `Версия ${app.getVersion()}.`
+    case 'animations_all':
+      return showAnimations(['all'], 0)
     default:
       return 'Не знаю такую команду.'
   }
+}
+
+const KEY_GREETING = [
+  'Привет! Я Дипи 👋 Чтобы мы могли поговорить, мне нужен API-ключ DeepSeek.',
+  '',
+  `1. Открой [platform.deepseek.com/api_keys](${API_KEYS_URL}) и нажми «Create new API key».`,
+  '2. Скопируй ключ (он начинается с `sk-`) и вставь его сюда, в поле ниже, обычным сообщением.',
+  '',
+  'Ключ сохранится зашифрованным только на этом компьютере. В историю чата и модели он не попадёт.'
+].join('\n')
+
+const NEED_KEY_REPLY = `Я пока без ключа и не могу ответить 🙈 Вставь сюда API-ключ DeepSeek (начинается с \`sk-\`), и начнём. Взять его: [platform.deepseek.com/api_keys](${API_KEYS_URL})`
+
+/** Первый запуск без ключа: Дипи просыпается, открывает диалог и сама просит ключ. */
+function startKeyOnboarding(): void {
+  if (hasApiKey() || getState().keyGreeted) return
+  saveState({ keyGreeted: true })
+  setTimeout(() => {
+    if (hasApiKey()) return
+    if (presence !== 'awake') wake()
+    sendLocalAssistant(KEY_GREETING)
+    setTimeout(() => {
+      openPopup()
+      chibiMode('greet')
+    }, 900)
+  }, 1200)
+}
+
+/** Ключ из сообщения: проверяем запросом баланса, сохраняем, в чате остаётся маска. */
+async function acceptKeyFromChat(value: string, key: string): Promise<{ ok: boolean; sessionId?: string; local?: boolean; error?: string }> {
+  const hadKey = hasApiKey()
+  const masked = maskApiKeyInText(value, hadKey)
+  const check = await checkApiKey(key)
+  let reply: string
+  if (check.ok) {
+    saveApiKey(key)
+    void fetchBalance(true)
+    const balance = check.total ? ` На балансе ${check.total} ${check.currency ?? ''}.`.trimEnd() : ''
+    reply = `${hadKey ? 'Новый ключ принят' : 'Ключ принят'} ✅${balance} Теперь можем общаться: спрашивай что угодно!`
+    chibiMode('happy')
+  } else if (check.status === 401 || check.status === 403) {
+    reply = `DeepSeek не принял этот ключ (HTTP ${check.status}). Проверь, что он скопирован целиком, и пришли ещё раз. Ключи здесь: [platform.deepseek.com/api_keys](${API_KEYS_URL})`
+    chibiMode('confused')
+  } else {
+    // сеть или нестандартный Base URL: ключ сохраняем, проверка случится на первом запросе
+    saveApiKey(key)
+    reply = `Ключ сохранила, но проверить не вышло (${check.error ?? 'неизвестная ошибка'}). Попробуй что-нибудь спросить.`
+  }
+  broadcastSettings()
+  const result = sendLocalExchange(masked, reply)
+  return { ok: true, sessionId: result.sessionId, local: true }
+}
+
+/** Проигрывает анимации по очереди (просьба из чата). Возвращает текст для модели и пользователя. */
+function showAnimations(names: string[], seconds: number): string {
+  const { items, unknown } = buildShowcase(names, seconds || undefined)
+  const missing = unknown.length > 0 ? ` Таких анимаций нет: ${unknown.join(', ')}.` : ''
+  if (items.length === 0) return `Нечего показывать.${missing}`
+  const wasAwake = presence === 'awake'
+  if (!wasAwake) wake()
+  const send = (): void => {
+    if (chibi && !chibi.isDestroyed()) chibi.webContents.send('chibi:showcase', items)
+  }
+  // после пробуждения даём доиграть потягивание
+  if (wasAwake) send()
+  else setTimeout(send, 600)
+  const totalMs = items.reduce((sum, item) => sum + item.ms, 0)
+  // пока идёт показ, не засыпаем: считаем его активностью до самого конца
+  lastActivity = Math.max(lastActivity, Date.now() + totalMs)
+  resetSleepTimer()
+  const total = Math.round(totalMs / 1000)
+  const n = items.length
+  const word = n % 10 === 1 && n % 100 !== 11 ? 'анимацию' : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? 'анимации' : 'анимаций'
+  const list = n > 8 ? `${n} ${word}` : items.map((item) => item.name).join(', ')
+  return `Показываю: ${list} (около ${total} с).${missing}`
 }
 
 function moveDrag(): void {
@@ -931,10 +1015,25 @@ function registerIpc(): void {
   ipcMain.handle('chat:new', () => createSession())
   ipcMain.handle('chat:load', (_e, id: string) => ({ meta: switchSession(String(id)), messages: readSession(String(id)), busy: isBusy() }))
   ipcMain.handle('chat:delete', (_e, id: string) => deleteSession(String(id)))
-  ipcMain.handle('chat:send', (_e, text: string) => {
+  ipcMain.handle('chat:send', async (_e, text: string) => {
     const value = String(text ?? '')
     touchActivity()
+    // ключ, вставленный прямо в чат, сохраняем и в историю/модель не отправляем
+    const pastedKey = findApiKey(value, hasApiKey())
+    if (pastedKey) {
+      if (isBusy()) return { ok: false, error: 'Подожди, пока я закончу, и пришли ключ ещё раз.' }
+      return await acceptKeyFromChat(value, pastedKey)
+    }
     const command = hasAttachment() ? null : parseAppCommand(value)
+    if (command?.action === 'input_diag' && !isBusy()) {
+      try {
+        const report = await inputDiagnosticsReport()
+        const result = sendLocalExchange(value.trim(), report)
+        return { ok: true, sessionId: result.sessionId, local: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
     if (command && !isBusy()) {
       try {
         const reply = runAppAction(command.action, 'user') || command.reply
@@ -945,7 +1044,13 @@ function registerIpc(): void {
       }
     }
     if (isBusy()) return { ok: false, error: 'Deepe ещё не закончила' }
-    turnReaction = socialReaction(value)
+    if (!hasApiKey()) {
+      // без ключа модель недоступна: Дипи сама объясняет, что делать (быстрые команды выше работают и без ключа)
+      const result = sendLocalExchange(value.trim() || 'Снимок экрана', NEED_KEY_REPLY)
+      return { ok: true, sessionId: result.sessionId, local: true }
+    }
+    // мгновенная реакция на явную похвалу или ругань; тогда тег эмоции из ответа второй раз не играет
+    turnReaction = get('character.reactToMessages') !== false ? socialReaction(value) : null
     if (turnReaction) {
       if (presence !== 'awake') wake()
       chibiMode(turnReaction)
@@ -1107,6 +1212,9 @@ if (!gotLock) {
     createShield()
     startTopmostGuard()
     setAppControlHandler((action) => runAppAction(action, 'agent'))
+    setAnimationHandler((names, seconds) => showAnimations(names, seconds))
+    // память поменялась из чата: панель настроек сразу показывает новый текст
+    onMemoryChange(() => broadcastSettings())
     onPanic(() => panic())
 
     startForegroundWatcher()
@@ -1165,6 +1273,7 @@ if (!gotLock) {
     wake()
     if (get('presence.startAsleep')) goSleep()
 
+    startKeyOnboarding()
     runDevHooks()
   })
 

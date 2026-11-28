@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path'
 
 export interface RuntimeState {
   chibiPos?: { x: number; y: number }
+  /** приветствие с просьбой вставить ключ уже показывали (первый запуск) */
+  keyGreeted?: boolean
 }
 
 let state: RuntimeState = {}

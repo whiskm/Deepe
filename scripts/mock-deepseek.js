@@ -66,7 +66,28 @@ function validate(payload) {
       }
     }
   }
+  if ('reasoning_effort' in payload) {
+    // MOCK_NO_EFFORT=1 изображает API или прокси, который не знает параметра
+    if (process.env.MOCK_NO_EFFORT) return 'Unrecognized request argument supplied: reasoning_effort'
+    if (!['low', 'high', 'max'].includes(payload.reasoning_effort)) return `Invalid reasoning_effort: ${payload.reasoning_effort}`
+  }
   return null
+}
+
+/** Эмоция для тестов: как выбрала бы модель по тексту пользователя. */
+function moodFor(text) {
+  if (/дура|тупая|ненавижу|бесишь/i.test(text)) return 'cry'
+  if (/^бу\b|бу!|испуга|страшн/i.test(text)) return 'scared'
+  if (/спасибо|умница|люблю/i.test(text)) return 'love'
+  if (/шутк|анекдот/i.test(text)) return 'laugh'
+  if (/непонятн|абракадабр/i.test(text)) return 'confused'
+  return 'none'
+}
+
+/** Тег в начале ответа, разрезанный на куски, как его режет настоящий поток токенов. */
+function withMood(words, mood) {
+  if (!mood) return words
+  return ['[[mo', `od:${mood}]`, '] ', ...words]
 }
 
 let callCounter = 0
@@ -147,6 +168,12 @@ function answer(res, words) {
 
 const server = http.createServer((req, res) => {
   if (req.method === 'GET' && req.url && req.url.startsWith('/user/balance')) {
+    // ключ со словом bad изображает неверный ключ: так проверяется вставка ключа прямо в чат
+    if (/bad/i.test(String(req.headers.authorization || ''))) {
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'Authentication Fails', type: 'authentication_error' } }))
+      return
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ is_available: true, balance_infos: [{ currency: 'USD', total_balance: '4.20' }] }))
     return
@@ -178,6 +205,10 @@ const server = http.createServer((req, res) => {
       payload.model,
       '| thinking:',
       JSON.stringify(payload.thinking ?? null),
+      '| effort:',
+      payload.reasoning_effort ?? '-',
+      '| max_tokens:',
+      payload.max_tokens,
       '| image:',
       hasImage,
       '| user:',
@@ -192,6 +223,9 @@ const server = http.createServer((req, res) => {
       return
     }
     const thinking = Boolean(payload.thinking && payload.thinking.type === 'enabled')
+    // клиент просит ставить тег эмоции, только если включены реакции на сообщения
+    const moodsOn = String((messages[0] && messages[0].content) || '').includes('[[mood:')
+    const reply = (words, mood) => answer(res, withMood(words, moodsOn ? mood ?? moodFor(userText) : null))
 
     const systemText = String((messages[0] && messages[0].content) || '')
     if (systemText.includes('знаю о пользователе')) {
@@ -207,6 +241,11 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    if (systemText.includes('сжимаешь память')) {
+      // сжатие памяти: оставляем первые 5 фактов, как сделала бы модель
+      reply([userText.split('\n').slice(0, 5).join('\n')])
+      return
+    }
     if (/сожми|обнови сводку|сводк/i.test(userText)) {
       answer(res, ['Сводка:', ' пользователь', ' спрашивал', ' время', ' и', ' файлы', '.', ' Договорились', ' помочь', ' с', ' проектом.'])
       return
@@ -246,6 +285,23 @@ const server = http.createServer((req, res) => {
         answer(res, ['Команда', ' выполнена', '. ', 'Вывод', ' получила', ' и', ' передаю', ' его', ' тебе.'])
         return
       }
+      if (last.name === 'ui_move' && /дважды/i.test(userText)) {
+        // второй шаг управления: проверка, что после TAB агент не забирает управление обратно
+        toolCalls(res, [['ui_click', JSON.stringify({ x: 320, y: 320 })]], thinking)
+        return
+      }
+      if (last.name === 'ui_move' || last.name === 'ui_click') {
+        reply(['Ответ', ' инструмента: ', String(last.content).slice(0, 160)])
+        return
+      }
+      if (last.name === 'memory') {
+        reply(['Готово. ', String(last.content).slice(0, 200)], 'happy')
+        return
+      }
+      if (last.name === 'show_animation') {
+        reply(['Смотри', ' — ', String(last.content).slice(0, 80)], 'happy')
+        return
+      }
       if (last.name === 'app_control') {
         answer(res, ['Готово', ' — ', 'интерфейс', ' обновлён', '.'])
         return
@@ -269,6 +325,41 @@ const server = http.createServer((req, res) => {
         slow({ choices: [{ index: 0, delta: { content: `слово${n} ` } }] })
         n += 1
       }, 250)
+      return
+    }
+
+    // память между чатами: «запомни, что …», «забудь …», «что ты обо мне помнишь»
+    const rememberMatch = /^запомни[,:]?\s*(?:что\s+)?(.+)$/i.exec(userText.trim())
+    if (rememberMatch) {
+      toolCalls(res, [['memory', JSON.stringify({ action: 'remember', text: rememberMatch[1] })]], thinking)
+      return
+    }
+    const forgetMatch = /^забудь[,:]?\s*(?:про|о|об|что)?\s*(.+)$/i.exec(userText.trim())
+    if (forgetMatch) {
+      toolCalls(res, [['memory', JSON.stringify(/^вс[её]$/i.test(forgetMatch[1]) ? { action: 'clear' } : { action: 'forget', text: forgetMatch[1] })]], thinking)
+      return
+    }
+    if (/что ты (обо мне )?помнишь/i.test(userText)) {
+      const block = systemText.split('Что ты помнишь:\n')[1]
+      reply([block ? `Помню вот что:\n${block.split('\n').filter((l) => l.startsWith('- ')).join('\n')}` : 'Пока ничего не помню.'], 'none')
+      return
+    }
+
+    if (/покажи.*(анимац|как ты|эмоц)|изобрази/i.test(userText)) {
+      const names = /все/i.test(userText) ? ['all'] : /плач/i.test(userText) ? ['cry'] : /испуг|пуга/i.test(userText) ? ['scared'] : ['love', 'angry', 'confused']
+      toolCalls(res, [['show_animation', JSON.stringify({ names, seconds: 2 })]], thinking)
+      return
+    }
+    if (/дура|тупая|бу!|испуга|спасибо|умница|шутк|непонятн|привет/i.test(userText)) {
+      const lines = {
+        cry: ['Это', ' очень', ' обидно', '...'],
+        scared: ['Ой!', ' Ты', ' меня', ' напугал!'],
+        love: ['Пожалуйста!', ' Мне', ' приятно.'],
+        laugh: ['Ха-ха,', ' смешно!'],
+        confused: ['Не', ' поняла,', ' о', ' чём', ' ты.'],
+        none: ['Привет!', ' Чем', ' помочь?']
+      }
+      reply(lines[moodFor(userText)])
       return
     }
 

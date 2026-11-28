@@ -1,6 +1,7 @@
 import type { Presence, SettingsBundle } from '../../shared/api'
 import { ChatLog } from '../shared/chat-log'
 import { applyTheme, characterName } from '../shared/ui'
+import { API_KEYS_URL } from '../../shared/keys'
 
 const messagesEl = document.getElementById('messages') as HTMLDivElement
 const input = document.getElementById('input') as HTMLTextAreaElement
@@ -22,8 +23,12 @@ let pilot = false
 let waitingConfirm = false
 let attached = false
 let typing = false
+let hasKey = true
+
+const KEY_PLACEHOLDER = 'Вставь сюда API-ключ DeepSeek (sk-…)'
 
 function statusText(): string {
+  if (!hasKey) return 'Ждёт API-ключ'
   if (waitingConfirm) return 'Ждёт разрешения…'
   if (pilot) return 'Управляет ПК · TAB — вернуть'
   if (log.busy) return 'Думает…'
@@ -39,6 +44,15 @@ function refreshStatus(): void {
 function emptyState(): HTMLElement {
   const empty = document.createElement('div')
   empty.className = 'chat-empty'
+  if (!hasKey) {
+    // без ключа: та же просьба, что в приветствии, со ссылкой на страницу ключей
+    empty.append('Чтобы начать, вставь сюда API-ключ DeepSeek. Взять его: ')
+    const link = document.createElement('a')
+    link.href = API_KEYS_URL
+    link.textContent = 'platform.deepseek.com/api_keys'
+    empty.append(link)
+    return empty
+  }
   empty.textContent = 'Спроси что-нибудь — я рядом. Alt+Shift+S приложит снимок экрана.'
   return empty
 }
@@ -145,7 +159,7 @@ window.deepe.onChatEvent((event) => {
       attachmentText.textContent = w && h ? `Снимок экрана приложен (${w}×${h})` : 'Снимок экрана приложен'
       input.placeholder = 'Что спросить про этот снимок?'
     } else {
-      input.placeholder = 'Спроси что-нибудь…'
+      input.placeholder = hasKey ? 'Спроси что-нибудь…' : KEY_PLACEHOLDER
     }
     return
   }
@@ -165,6 +179,14 @@ window.deepe.onPilot((state) => {
 
 function applySettings(bundle: SettingsBundle): void {
   applyTheme(bundle.values)
+  // в настройках ключ виден маской; пусто — ключа нет
+  const keyNow = String(bundle.values['model.apiKey'] ?? '').length > 0
+  if (keyNow !== hasKey) {
+    hasKey = keyNow
+    log.hasKey = keyNow
+    if (!attached) input.placeholder = hasKey ? 'Спроси что-нибудь…' : KEY_PLACEHOLDER
+    refreshStatus()
+  }
   const name = characterName(bundle.values)
   nameEl.textContent = name
   avatarEl.textContent = name.slice(0, 1).toUpperCase()

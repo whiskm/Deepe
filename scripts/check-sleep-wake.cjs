@@ -15,6 +15,9 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
     'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': ''
   }
 }))
+// Профиль без API-ключа: первый запуск будит Дипи и просит ключ в чате. Здесь проверяется
+// повторный запуск спящей Дипи, поэтому приветствие помечено как уже показанное.
+writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true }))
 
 let menu
 let finishSleep

@@ -155,6 +155,8 @@ export function bindLinks(container: HTMLElement): void {
 
 const TOOL_LABELS: Record<string, string> = {
   app_control: 'интерфейс',
+  show_animation: 'анимация',
+  memory: 'память',
   get_time: 'время',
   list_dir: 'папка',
   read_file: 'читаю файл',
@@ -188,12 +190,17 @@ function parseArgs(args: string): Record<string, unknown> | null {
 export function toolSummary(name: string, args: string, max = 56): string {
   const obj = parseArgs(args)
   let detail = ''
-  if (obj) {
+  if (obj && name === 'memory') {
+    const verbs: Record<string, string> = { remember: 'запомнить', forget: 'забыть', list: 'показать', clear: 'забыть всё' }
+    const action = verbs[String(obj.action ?? '')] ?? String(obj.action ?? '')
+    detail = obj.text ? `${action}: «${String(obj.text)}»` : action
+  } else if (obj) {
     if (typeof obj.command === 'string') detail = obj.command
     else if (typeof obj.path === 'string') detail = obj.path
     else if (typeof obj.url === 'string') detail = obj.url
     else if (typeof obj.query === 'string') detail = obj.query
     else if (typeof obj.action === 'string') detail = obj.action
+    else if (Array.isArray(obj.names)) detail = obj.names.join(', ')
     else if (typeof obj.text === 'string') detail = `«${obj.text}»`
     else if (typeof obj.x === 'number' && typeof obj.y === 'number') detail = `${Math.round(obj.x)}, ${Math.round(obj.y)}`
     else

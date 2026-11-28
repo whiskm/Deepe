@@ -44,6 +44,7 @@ export const SCHEMA: SectionDef[] = [
       { key: 'character.blinkMax', label: 'Моргание: пауза макс, с', type: 'range', min: 2, max: 15, step: 0.1, default: 7 },
       { key: 'character.emotionIntensity', label: 'Интенсивность эмоций', type: 'range', min: 0, max: 100, step: 1, default: 80, unit: '%', help: '0 — без реакций, до 30 — без эффектов (искры, капли), выше — всё' },
       { key: 'character.followCursor', label: 'Следить взглядом за курсором', type: 'boolean', default: true },
+      { key: 'character.reactToMessages', label: 'Реагировать на сообщения', type: 'boolean', default: true, help: 'Модель сама выбирает эмоцию: на обычные вопросы реакции нет, на обиду плачет, на испуг пугается. Стоит ~10 токенов на ответ' },
       { key: 'character.reactToClicks', label: 'Радоваться клику', type: 'boolean', default: true, help: 'Диалог по клику открывается в любом случае' },
       { key: 'character.shadow', label: 'Тень под персонажем', type: 'boolean', default: false }
     ]
@@ -83,6 +84,15 @@ export const SCHEMA: SectionDef[] = [
         { value: 'deepseek-flash', label: 'deepseek-flash' }
       ] },
       { key: 'model.thinking', label: 'Режим размышления', type: 'boolean', default: true },
+      { key: 'model.reasoningEffort', label: 'Усилие размышления', type: 'select', default: 'high', options: [
+        { value: 'high', label: 'Обычное' },
+        { value: 'max', label: 'Максимум' }
+      ], help: 'Сколько модель думает перед ответом (reasoning_effort: high или max). «Максимум» умнее, но дольше и дороже: рассуждение оплачивается как ответ, а лимит ответа поднимается до 32 768 токенов' },
+      { key: 'model.visionEffort', label: 'Усилие на скриншотах', type: 'select', default: 'max', options: [
+        { value: 'same', label: 'Как текст' },
+        { value: 'high', label: 'Обычное' },
+        { value: 'max', label: 'Максимум' }
+      ], help: 'Шаги, где модель смотрит на снимок экрана (вопрос по скрину, управление ПК). Там ошибки дороже всего, поэтому по умолчанию «Максимум»' },
       { key: 'model.temperature', label: 'Температура', type: 'range', min: 0, max: 2, step: 0.05, default: 0.7 },
       { key: 'model.maxTokens', label: 'Максимум токенов ответа', type: 'number', min: 256, max: 65536, step: 256, default: 8192 },
       { key: 'model.historyMessages', label: 'Помнить сообщений', type: 'number', min: 4, max: 100, step: 2, default: 30, help: 'Сколько последних сообщений отправлять модели' },
@@ -95,13 +105,14 @@ export const SCHEMA: SectionDef[] = [
     title: 'Память',
     description: 'Что Deepe помнит о тебе между разговорами.',
     fields: [
-      { key: 'memory.enabled', label: 'Учитывать заметки о тебе', type: 'boolean', default: true },
+      { key: 'memory.enabled', label: 'Помнить между чатами', type: 'boolean', default: true, help: 'Попроси «запомни, что…», и Deepe будет знать это в каждом новом диалоге' },
+      { key: 'memory.auto', label: 'Запоминать самой', type: 'boolean', default: true, help: 'Deepe сама сохраняет устойчивые факты: имя, предпочтения, проекты. Пароли и ключи не сохраняет' },
       {
         key: 'memory.notes',
-        label: 'Заметки о тебе',
+        label: 'Что Deepe помнит',
         type: 'textarea',
         default: '',
-        help: 'Факты и предпочтения, которые Deepe будет учитывать в каждом диалоге'
+        help: 'Краткая выжимка, по факту на строку. Можно править вручную. Больше ~1800 символов сжимается моделью'
       }
     ]
   },
