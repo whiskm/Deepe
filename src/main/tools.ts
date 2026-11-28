@@ -1,9 +1,11 @@
-import { app, desktopCapturer, screen } from 'electron'
+import { app, BrowserWindow, desktopCapturer, screen } from 'electron'
 import { exec, execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
-import { input } from './input'
+import { ANIMATIONS } from './commands'
+import { helperPath, input } from './input'
+import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
 
 export interface ToolDef {
@@ -369,25 +371,64 @@ async function saveScreenshot(jpeg: Buffer): Promise<void> {
   }
 }
 
+type CaptureWrapper = <T>(take: () => Promise<T>) => Promise<T>
+let withCapture: CaptureWrapper = (take) => take()
+
+export function setCaptureWrapper(wrapper: CaptureWrapper): void {
+  withCapture = wrapper
+}
+
+function captureSize(display: Electron.Display): Electron.Size {
+  const scale = Math.min(1, 1920 / display.size.width)
+  return { width: Math.round(display.size.width * scale), height: Math.round(display.size.height * scale) }
+}
+
+async function captureMonitor(target: Electron.Display): Promise<Screenshot> {
+  const size = captureSize(target)
+  let shot: Screenshot
+  if (IS_WIN) {
+    const rect = screen.dipToScreenRect(null, target.bounds)
+    const args = [rect.x, rect.y, rect.width, rect.height, size.width, size.height].map(String)
+    const helper = join(dirname(helperPath()), 'deepe-capture.exe')
+    const { stdout } = await promisify(execFile)(helper, args, {
+      windowsHide: true, encoding: 'buffer', timeout: 10_000, maxBuffer: 32 * 1024 * 1024
+    })
+    if (!stdout.length) throw new Error('Пустой снимок экрана.')
+    shot = { data: stdout, mime: 'image/jpeg', ...size }
+  } else {
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size })
+    const source = sources.find((s) => String(s.display_id) === String(target.id)) ?? sources[0]
+    if (!source || source.thumbnail.isEmpty()) throw new Error('Не удалось получить изображение экрана.')
+    shot = { data: source.thumbnail.toJPEG(82), mime: 'image/jpeg', ...source.thumbnail.getSize() }
+  }
+  shotMapping = {
+    scale: shot.width / target.size.width,
+    offsetX: target.bounds.x,
+    offsetY: target.bounds.y,
+    primary: target.id === screen.getPrimaryDisplay().id
+  }
+  void saveScreenshot(shot.data)
+  return shot
+}
+
 export const TOOLS: ToolDef[] = [
   {
     name: 'app_control',
     description:
-      'Управляет самим приложением Deepe: открыть настройки, статистику, панель чата или диалог, лечь спать, проснуться, скрыть/показать точку в углу, включить или выключить управление компьютером, узнать версию. Используй этот инструмент, когда просят открыть настройки Deepe или изменить её состояние. Не используй shell_run для управления Deepe.',
+      'Управляет самим приложением Deepe: открыть настройки, статистику, панель чата или диалог, лечь спать, проснуться, показать анимацию персонажа, включить или выключить управление компьютером, узнать версию. Используй этот инструмент, когда просят открыть настройки Deepe или изменить её состояние. Не используй shell_run для управления Deepe.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
           enum: [
+            ...Object.keys(ANIMATIONS),
             'open_settings',
             'open_stats',
             'open_chat',
             'open_dialog',
             'sleep',
             'wake',
-            'hide_dot',
-            'show_dot',
             'pilot_start',
             'pilot_stop',
             'version'
@@ -730,7 +771,8 @@ export const TOOLS: ToolDef[] = [
       },
       additionalProperties: false
     },
-    run: async (args) => {
+    run: (args) => withCapture(async () => {
+      lastScreenshot = null
       const primary = screen.getPrimaryDisplay()
       const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
       const index = Math.max(0, Math.floor(Number(args.display ?? 1)) - 1)
@@ -738,14 +780,13 @@ export const TOOLS: ToolDef[] = [
       const defaultTarget = String(get<string>('vision.captureMode') ?? 'full-screen') === 'active-window' ? 'window' : 'screen'
       const wantWindow = (args.target ?? defaultTarget) === 'window'
 
-      // снимок в логических пикселях (DIP): тогда координаты на картинке совпадают с координатами мыши
-      const scale = Math.min(1, 1920 / target.size.width)
-      const size = { width: Math.round(target.size.width * scale), height: Math.round(target.size.height * scale) }
+      const size = captureSize(target)
 
       if (wantWindow) {
         const title = lastForeground()?.title ?? ''
         if (title) {
-          const windows = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: size })
+          const own = new Set(BrowserWindow.getAllWindows().map(w => w.getMediaSourceId()))
+          const windows = (await desktopCapturer.getSources({ types: ['window'], thumbnailSize: size })).filter(w => !own.has(w.id))
           const win = windows.find((s) => s.name === title) ?? windows.find((s) => title && s.name.includes(title))
           if (win && !win.thumbnail.isEmpty()) {
             const jpeg = win.thumbnail.toJPEG(82)
@@ -758,35 +799,20 @@ export const TOOLS: ToolDef[] = [
         }
       }
 
-      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size })
-      const source = sources.find((s) => String(s.display_id) === String(target.id)) ?? sources[0]
-      if (!source || source.thumbnail.isEmpty()) return 'Не удалось получить изображение экрана.'
-      const s = source.thumbnail.getSize()
-      const jpeg = source.thumbnail.toJPEG(82)
-      lastScreenshot = { data: jpeg, mime: 'image/jpeg', width: s.width, height: s.height }
-      shotMapping = {
-        scale: s.width / target.size.width,
-        offsetX: target.bounds.x,
-        offsetY: target.bounds.y,
-        primary: target.id === primary.id
-      }
-      void saveScreenshot(jpeg)
-      return `Снимок экрана готов (${s.width}×${s.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.`
-    }
+      lastScreenshot = await captureMonitor(target)
+      return `Снимок экрана готов (${lastScreenshot.width}×${lastScreenshot.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.`
+    })
   }
 ]
 
 /** Снимок всего основного экрана прямо сейчас (хоткей «Снимок экрана для Deepe»). */
 export async function captureScreenNow(): Promise<Screenshot | null> {
-  const tool = TOOLS.find((t) => t.name === 'screen_capture')
-  if (!tool) return null
   try {
-    await tool.run({ target: 'screen', display: 1 })
+    return await withCapture(() => captureMonitor(screen.getPrimaryDisplay()))
   } catch (err) {
     console.error('[vision] capture failed', err)
     return null
   }
-  return takeScreenshot()
 }
 
 export function toolsSchema(): unknown[] {

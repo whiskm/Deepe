@@ -10,20 +10,10 @@ export interface SettingsBundle {
 
 export interface AppStatus {
   presence: Presence
-  hiddenDot: boolean
   version: string
   display: { width: number; height: number }
   busy: boolean
   pilot: boolean
-}
-
-export interface MenuStatus {
-  presence: Presence
-  hiddenDot: boolean
-  working: boolean
-  name: string
-  limitPercent: number | null
-  limitWindow: 'day' | 'week' | null
 }
 
 export interface HeatmapData {
@@ -146,30 +136,22 @@ export interface DeepeApi {
   onSettings(cb: (bundle: SettingsBundle) => void): void
   onPresence(cb: (p: Presence) => void): void
   onPanelView(cb: (view: PanelView) => void): void
-  onMenuStatus(cb: (s: MenuStatus) => void): void
   onCursor(cb: (p: { dx: number; dy: number; dist: number }) => void): void
   onHover(cb: (over: boolean) => void): void
   onDragDelta(cb: (dx: number) => void): void
   onPopupFocus(cb: () => void): void
   /** awake, sleep, wake, working, success, error, permission, pilot, read, type, search, look-screen и т.д. */
   onMode(cb: (m: string) => void): void
-  onHiddenDot(cb: (hidden: boolean) => void): void
   activity(): void
   wake(): void
   sleep(): void
-  hideDot(): void
-  showDot(): void
   openPanel(view?: PanelView): void
   closePanel(): void
   dragStart(offsetX: number, offsetY: number): void
+  dragMove(): void
   dragEnd(): void
   chibiClick(): void
   quit(): void
-  pointLeft(): void
-  pointRight(): void
-  menuAction(action: string): void
-  /** меню подгоняет высоту окна под содержимое */
-  menuResize(height: number): void
   openExternal(url: string): void
   chatList(): Promise<ChatSessionMeta[]>
   chatNew(): Promise<ChatSessionMeta>

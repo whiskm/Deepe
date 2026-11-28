@@ -40,11 +40,12 @@ pnpm exec electron-builder --dir --config.win.signAndEditExecutable=false
 распаковка которого требует прав на симлинки). Иконку ставим отдельно:
 
 ```powershell
+$version = (Get-Content package.json -Raw | ConvertFrom-Json).version
 node_modules\rcedit\bin\rcedit-x64.exe `
   release\win-unpacked\Deepe.exe `
   --set-icon build\icon.ico `
-  --set-file-version "0.7.1" `
-  --set-product-version "0.7.1"
+  --set-file-version $version `
+  --set-product-version $version
 
 pnpm exec electron-builder --win nsis --prepackaged release/win-unpacked `
   --config.win.signAndEditExecutable=false
@@ -79,11 +80,16 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
 во время блокировки ввода глобальные хоткеи Windows не срабатывают, поэтому аварийную комбинацию
 ловит сам helper. Без нового helper TAB продолжает работать, а аварийная комбинация — только вне pilot.
 
+Снимок монитора и JPEG-кодирование выполняет отдельная программа без хуков ввода. Чтобы пересобрать её из корня репозитория, выполни
+
+```powershell
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /r:System.Drawing.dll /out:build\helper\deepe-capture.exe .\build\helper\ScreenCapture.cs
+```
+
 ## Иконки
 
 ```powershell
-python build\make_icons.py   # build/icon.png (256) и build/tray.png (32)
-python build\ico.py          # build/icon.ico из icon.png
+python build\make_icons.py   # build/icon.png → build/icon.ico и build/tray.png
 ```
 
 ## Тестовый API (без реального ключа)
@@ -169,15 +175,13 @@ gh release create v0.8.1 `
 | `DEEPE_TEST_MESSAGE=текст` | отправить сообщение от имени пользователя |
 | `DEEPE_TEST_DELAY=мс` | задержка перед отправкой |
 | `DEEPE_EVAL=js` | выполнить JS в окне перед скриншотом |
-| `DEEPE_EVAL_TARGET=chibi\|popup\|menu` | в каком окне выполнять `DEEPE_EVAL` (по умолчанию панель) |
+| `DEEPE_EVAL_TARGET=chibi\|popup` | в каком окне выполнять `DEEPE_EVAL` (по умолчанию панель) |
 | `DEEPE_POPUP=1` | открыть компактный диалог |
-| `DEEPE_MENU=1` | открыть меню точки |
 | `DEEPE_MODE=sleep\|success\|error\|working\|pilot` | послать режим персонажу |
 | `DEEPE_SLEEP_AFTER=мс` | усыпить через N мс |
 | `DEEPE_PILOT=1` | включить управление ПК |
-| `DEEPE_FAKE_FULLSCREEN=1` | сымитировать полноэкранное приложение |
 | `DEEPE_CAPTURE=путь` | сохранить скриншот окна |
-| `DEEPE_CAPTURE_TARGET=chibi\|panel\|popup\|menu\|point\|shield` | какое окно снимать |
+| `DEEPE_CAPTURE_TARGET=chibi\|panel\|popup\|shield` | какое окно снимать |
 | `DEEPE_CAPTURE_DELAY=мс` | задержка перед снимком |
 | `DEEPE_CAPTURE_EXIT=1` | закрыть приложение после снимка |
 | `DEEPE_AUTO_APPROVE=1` | автоматически подтверждать запросы инструментов |
