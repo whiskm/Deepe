@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dist-electron/
+out/
+release/
+build/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+*.tsbuildinfo
+coverage/
+.pnpm-store/
