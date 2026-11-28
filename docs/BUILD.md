@@ -40,11 +40,12 @@ pnpm exec electron-builder --dir --config.win.signAndEditExecutable=false
 распаковка которого требует прав на симлинки). Иконку ставим отдельно:
 
 ```powershell
+$version = (Get-Content package.json -Raw | ConvertFrom-Json).version
 node_modules\rcedit\bin\rcedit-x64.exe `
   release\win-unpacked\Deepe.exe `
   --set-icon build\icon.ico `
-  --set-file-version "0.7.1" `
-  --set-product-version "0.7.1"
+  --set-file-version $version `
+  --set-product-version $version
 
 pnpm exec electron-builder --win nsis --prepackaged release/win-unpacked `
   --config.win.signAndEditExecutable=false
@@ -88,8 +89,7 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
 ## Иконки
 
 ```powershell
-python build\make_icons.py   # build/icon.png (256) и build/tray.png (32)
-python build\ico.py          # build/icon.ico из icon.png
+python build\make_icons.py   # build/icon.png → build/icon.ico и build/tray.png
 ```
 
 ## Тестовый API (без реального ключа)

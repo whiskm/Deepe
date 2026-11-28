@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, protocol, screen, shell } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, protocol, screen, shell } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
@@ -44,9 +44,6 @@ import {
   loadPage,
   preloadPath
 } from './windows'
-
-const TRAY_B64 =
-  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABI0lEQVR4nM1WSw6CMBAdJm7QBWsTb8BZ3LuQW8COG8AtcOGFvIGJC1cslKWmREiD/UxbaHlJk7Y83psPCQNggPL4/MzJY0AIDKQSh6x02VF5AzZgger8loq37Wv+CpSTbGQm03tKFRACI9KVWlXSJNmNex2vuGwjowAqRZ9tIQoCfZnLdBECA31lL9NHn+YiH4TAQBNy3sT9cuUIA6g05edFZQYUztQPKVEOYunh1C+RAYXj1IL0Jzrdm3KsA1gKSCHVWQe3+3U8sz27M+U4zQM1ZyATpnCsA6CKUo3/WlBIfpdLYfBDCAxcVQCFpzbwPqh6qELexA/VmWLOYDWWM9RZt+dN2dlGJ1rlTLjE92A8Fc9VDV0iOIeIy3tWwqqKmAb7Bd5amwjSVt+7AAAAAElFTkSuQmCC'
 
 const POPUP_W = 380
 const POPUP_H = 440
@@ -301,6 +298,7 @@ function createShield(): BrowserWindow {
 
 function createPanel(): BrowserWindow {
   panel = new BrowserWindow({
+    icon: iconPath('icon.png'),
     width: 430,
     height: 660,
     frame: false,
@@ -635,14 +633,15 @@ function setWorking(value: boolean): void {
   rebuildTray()
 }
 
-function trayImage(): Electron.NativeImage {
-  return nativeImage.createFromDataURL(`data:image/png;base64,${TRAY_B64}`)
+function iconPath(name: 'icon.png' | 'tray.png'): string {
+  const dir = app.isPackaged ? join(process.resourcesPath, 'icons') : join(app.getAppPath(), 'build')
+  return join(dir, name)
 }
 
 function rebuildTray(): void {
   if (!tray) {
     try {
-      tray = new Tray(trayImage())
+      tray = new Tray(iconPath('tray.png'))
       tray.setToolTip('Deepe')
       tray.on('click', () => {
         if (presence === 'awake') openPanel('chat')
