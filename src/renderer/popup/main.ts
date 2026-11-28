@@ -383,5 +383,9 @@ window.deepe.onPresence((p) => {
   statusEl.textContent = statusText()
 })
 
+window.deepe.onPopupFocus(() => {
+  input.focus()
+})
+
 void loadCurrent()
 input.focus()

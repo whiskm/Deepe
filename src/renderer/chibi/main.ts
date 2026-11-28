@@ -133,14 +133,12 @@ window.deepe.onMode((mode) => {
 
 let hover = false
 
-document.addEventListener('mousemove', (e) => {
-  const el = document.elementFromPoint(e.clientX, e.clientY)
-  const over = Boolean(el && (el as Element).closest('#art'))
-  if (over !== hover) {
-    hover = over
-    window.deepe.setInteractive(over)
-    root.classList.toggle('hover', over)
-  }
+window.deepe.onHover((over) => {
+  hover = over
+  root.classList.toggle('hover', over)
+})
+
+document.addEventListener('mousemove', () => {
   if (Date.now() - lastInput > 2500) {
     lastInput = Date.now()
     window.deepe.activity()
@@ -150,7 +148,6 @@ document.addEventListener('mousemove', (e) => {
 document.addEventListener('mouseleave', () => {
   if (hover) {
     hover = false
-    window.deepe.setInteractive(false)
     root.classList.remove('hover')
   }
 })

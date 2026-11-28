@@ -45,6 +45,8 @@ let autoHidden = false
 let pendingPanelView: PanelView = 'chat'
 let dragTimer: NodeJS.Timeout | null = null
 let dragOrigin = { x: 0, y: 0, t: 0 }
+let chibiInteractive = true
+let popupOpenedAt = 0
 
 const webPrefs = {
   preload: preloadPath(),
@@ -130,9 +132,13 @@ function createChibi(): BrowserWindow {
   })
   chibi.setAlwaysOnTop(Boolean(get('character.alwaysOnTop')), 'screen-saver')
   chibi.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  chibi.setIgnoreMouseEvents(true, { forward: true })
+  chibi.setIgnoreMouseEvents(false)
+  chibiInteractive = true
   chibi.on('show', () => {
-    if (chibi && !chibi.isDestroyed()) chibi.setAlwaysOnTop(Boolean(get('character.alwaysOnTop')), 'screen-saver')
+    if (chibi && !chibi.isDestroyed()) {
+      chibi.setAlwaysOnTop(Boolean(get('character.alwaysOnTop')), 'screen-saver')
+      chibi.setIgnoreMouseEvents(!chibiInteractive)
+    }
   })
   loadPage(chibi, 'chibi')
   chibi.on('closed', () => {
@@ -244,9 +250,11 @@ function createPopup(): BrowserWindow {
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   loadPage(popup, 'popup')
   popup.on('blur', () => {
+    if (pendingConfirm) return
+    if (Date.now() - popupOpenedAt < 800) return
     setTimeout(() => {
-      if (popup && !popup.isDestroyed() && !popup.isFocused()) popup.hide()
-    }, 200)
+      if (popup && !popup.isDestroyed() && !popup.isFocused() && !pendingConfirm) popup.hide()
+    }, 240)
   })
   popup.on('closed', () => {
     popup = null
@@ -269,12 +277,15 @@ function popupBounds(): { x: number; y: number; width: number; height: number } 
 
 function openPopup(): void {
   if (!popup || popup.isDestroyed()) createPopup()
+  popupOpenedAt = Date.now()
+  if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[popup] open')
   const bounds = popupBounds()
   popup!.setBounds(bounds)
   popup!.setAlwaysOnTop(true, 'screen-saver')
   popup!.show()
   popup!.moveTop()
   popup!.focus()
+  popup!.webContents.send('popup:focus')
   if (pendingConfirm) popup!.webContents.send('chat:event', pendingConfirm)
 }
 
@@ -410,6 +421,7 @@ function hideMenu(): void {
 }
 
 function openMenu(): void {
+  if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[menu] open')
   if (!menu || menu.isDestroyed()) createMenu()
   const pos = menuPos(252, 286)
   menu!.setBounds({ x: pos.x, y: pos.y, width: 252, height: 286 })
@@ -453,8 +465,11 @@ function showDot(): void {
 }
 
 function startDrag(offsetX: number, offsetY: number): void {
+  if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[drag] start', offsetX, offsetY)
   stopDrag(false)
   if (!chibi || chibi.isDestroyed()) return
+  chibiInteractive = true
+  chibi.setIgnoreMouseEvents(false)
   const started = Date.now()
   const cursor = screen.getCursorScreenPoint()
   dragOrigin = { x: cursor.x, y: cursor.y, t: started }
@@ -484,6 +499,7 @@ function stopDrag(save: boolean): void {
     const b = chibi.getBounds()
     saveState({ chibiPos: { x: b.x, y: b.y } })
   }
+  chibiInteractive = false
 }
 
 function setWorking(value: boolean): void {  working = value
@@ -615,12 +631,23 @@ function startCursorLoop(): void {
   if (cursorTimer) clearInterval(cursorTimer)
   cursorTimer = setInterval(() => {
     if (!chibi || chibi.isDestroyed() || !chibi.isVisible()) return
-    if (!get('character.followCursor')) return
     const p = screen.getCursorScreenPoint()
     const b = chibi.getBounds()
     const dx = p.x - (b.x + b.width / 2)
     const dy = p.y - (b.y + b.height * 0.42)
     const dist = Math.hypot(dx, dy)
+
+    // попадание в персонажа: центральная область окна (без прозрачных углов)
+    const insideX = Math.abs(p.x - (b.x + b.width / 2)) < b.width * 0.45
+    const insideY = Math.abs(p.y - (b.y + b.height * 0.52)) < b.height * 0.46
+    const over = insideX && insideY
+    if (!dragTimer && over !== chibiInteractive) {
+      chibiInteractive = over
+      chibi.setIgnoreMouseEvents(!over)
+      chibi.webContents.send('hover', over)
+    }
+
+    if (!get('character.followCursor')) return
     chibi.webContents.send('cursor', { dx, dy, dist })
   }, 55)
 }
@@ -880,6 +907,7 @@ function registerIpc(): void {
   ipcMain.on('chibi:click', () => togglePopup())
   ipcMain.on('popup:close', () => hidePopup())
   ipcMain.on('chibi:interactive', (_e, interactive: boolean) => {
+    if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[interactive]', interactive)
     if (chibi && !chibi.isDestroyed()) chibi.setIgnoreMouseEvents(!interactive, { forward: true })
   })
   ipcMain.on('window:dragStart', (_e, offsetX: number, offsetY: number) => {
@@ -958,6 +986,14 @@ if (!gotLock) {
         console.log('[window] chibi topmost:', chibi?.isAlwaysOnTop(), 'visible:', chibi?.isVisible())
         console.log('[window] popup topmost:', popup?.isAlwaysOnTop(), 'visible:', popup?.isVisible())
       }, 2500)
+    }
+    if (process.env['DEEPE_DEBUG_BOUNDS']) {
+      setInterval(() => {
+        if (chibi && !chibi.isDestroyed()) {
+          const cursor = screen.getCursorScreenPoint()
+          console.log('[bounds]', JSON.stringify(chibi.getBounds()), 'cursor', JSON.stringify(cursor))
+        }
+      }, 1000)
     }
 
     onPilotChange((state) => {

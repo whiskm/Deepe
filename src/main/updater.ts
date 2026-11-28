@@ -46,6 +46,22 @@ function notifyDownloaded(version: string): void {
   }
 }
 
+function configureFeed(): void {
+  const token = getUpdateToken()
+  autoUpdater.requestHeaders = token ? { authorization: `token ${token}` } : {}
+  try {
+    autoUpdater.setFeedURL({
+      provider: 'github',
+      owner: 'whiskm',
+      repo: 'deepe',
+      releaseType: 'release',
+      ...(token ? { private: true, token } : {})
+    } as never)
+  } catch (err) {
+    console.error('[update] cannot set feed url', err)
+  }
+}
+
 export function initUpdater(): void {
   if (!app.isPackaged) {
     emit({ status: 'disabled', message: 'Обновления доступны в установленной версии' })
@@ -58,22 +74,7 @@ export function initUpdater(): void {
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.allowPrerelease = false
 
-  const token = getUpdateToken()
-  if (token) {
-    autoUpdater.requestHeaders = { authorization: `token ${token}` }
-  }
-
-  try {
-    autoUpdater.setFeedURL({
-      provider: 'github',
-      owner: 'whiskm',
-      repo: 'deepe',
-      releaseType: 'release',
-      ...(token ? { private: true, token } : {})
-    } as never)
-  } catch (err) {
-    console.error('[update] cannot set feed url', err)
-  }
+  configureFeed()
 
   autoUpdater.on('checking-for-update', () => emit({ status: 'checking' }))
   autoUpdater.on('update-available', (info) => {
@@ -81,7 +82,7 @@ export function initUpdater(): void {
     if (Boolean(get('system.autoUpdate'))) void download()
   })
   autoUpdater.on('update-not-available', () => emit({ status: 'none', checkedAt: Date.now() }))
-  autoUpdater.on('error', (err) => emit({ status: 'error', message: err instanceof Error ? err.message : String(err) }))
+  autoUpdater.on('error', (err) => emit({ status: 'error', message: friendlyError(err) }))
   autoUpdater.on('download-progress', (progress) =>
     emit({ status: 'downloading', percent: Math.round(progress.percent) })
   )
@@ -111,9 +112,22 @@ export async function check(manual = false): Promise<UpdateState> {
     const result = await autoUpdater.checkForUpdates()
     if (!result) emit({ status: 'none', checkedAt: Date.now() })
   } catch (err) {
-    emit({ status: 'error', message: err instanceof Error ? err.message : String(err) })
+    emit({ status: 'error', message: friendlyError(err) })
   }
   return state
+}
+
+function friendlyError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err)
+  const hasToken = Boolean(getUpdateToken())
+  if (!hasToken && /releases\.atom|404|Not Found|Unauthorized|401/i.test(raw)) {
+    return 'Репозиторий приватный — добавь GitHub-токен: Настройки → Система → «GitHub-токен для обновлений».'
+  }
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|network/i.test(raw)) {
+    return 'Нет связи с GitHub. Проверь интернет.'
+  }
+  const firstLine = raw.split('\n')[0]
+  return firstLine.length > 160 ? `${firstLine.slice(0, 160)}…` : firstLine
 }
 
 export async function download(): Promise<void> {
@@ -152,7 +166,6 @@ export function shutdownUpdater(): void {
 }
 
 export function applyUpdateSettings(): void {
-  const token = getUpdateToken()
-  autoUpdater.requestHeaders = token ? { authorization: `token ${token}` } : {}
+  configureFeed()
   schedule()
 }

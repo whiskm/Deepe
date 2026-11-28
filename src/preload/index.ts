@@ -35,6 +35,12 @@ const api: DeepeApi = {
   onCursor: (cb) => {
     ipcRenderer.on('cursor', (_e, p: { dx: number; dy: number; dist: number }) => cb(p))
   },
+  onHover: (cb) => {
+    ipcRenderer.on('hover', (_e, over: boolean) => cb(over))
+  },
+  onPopupFocus: (cb) => {
+    ipcRenderer.on('popup:focus', () => cb())
+  },
   onMode: (cb) => {
     ipcRenderer.on('mode', (_e, m: 'awake' | 'sleep' | 'wake' | 'working') => cb(m))
   },

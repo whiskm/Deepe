@@ -51,6 +51,16 @@ function buildUpdateBlock(): HTMLElement {
   const status = document.createElement('div')
   status.className = 'update-status'
 
+  if (String(values['system.updateToken'] ?? '').length === 0) {
+    const hint = document.createElement('div')
+    hint.className = 'update-hint'
+    hint.textContent =
+      'Репозиторий приватный: добавь «GitHub-токен для обновлений» в разделе «Система» ниже.'
+    body.append(hint)
+  }
+
+  body.append(status)
+
   const progress = document.createElement('div')
   progress.className = 'bar update-progress'
   const fill = document.createElement('div')
@@ -313,13 +323,15 @@ function renderSettings(): void {
     presetRow.append(button)
   }
   content.append(presetRow)
-  content.append(buildUpdateBlock())
+  const updateCard = buildUpdateBlock()
+  content.append(updateCard)
 
   const list = document.createElement('div')
 
   const rebuild = (query: string): void => {
     list.innerHTML = ''
     const q = query.trim().toLowerCase()
+    updateCard.style.display = q.length > 0 ? 'none' : ''
     let shown = 0
     for (const section of sections) {
       const sectionMatches =
@@ -1214,8 +1226,11 @@ function render(): void {
   if (currentView === 'settings') renderSettings()
   else {
     updateRenderer = null
-    if (currentView === 'stats') void renderStats()
-    else renderChat()
+    if (currentView === 'stats') {
+      void renderStats().catch((err) => console.error('[panel] stats failed', err))
+    } else {
+      renderChat()
+    }
   }
 }
 

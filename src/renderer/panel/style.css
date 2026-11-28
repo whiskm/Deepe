@@ -485,6 +485,16 @@ body {
   color: #cfc8ee;
 }
 
+.update-hint {
+  padding: 7px 9px;
+  border-radius: 9px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.08);
+  border: 1px dashed rgba(251, 191, 36, 0.3);
+}
+
 .update-actions {
   display: flex;
   gap: 6px;
