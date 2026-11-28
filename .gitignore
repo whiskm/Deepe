@@ -27,3 +27,4 @@ Thumbs.db
 *.tsbuildinfo
 coverage/
 .pnpm-store/
+build/run.out
