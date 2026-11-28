@@ -119,3 +119,20 @@ button.danger:hover {
   border-bottom: 1px solid rgba(139, 92, 246, 0.14);
   margin-bottom: 4px;
 }
+
+.balance .warn {
+  color: #fbbf24;
+}
+
+#limit {
+  margin-top: 2px;
+}
+
+#limit[hidden] {
+  display: none;
+}
+
+/* высота окна подгоняется под содержимое (menu:resize), поэтому пункты не растягиваем */
+.items {
+  flex: 0 0 auto;
+}

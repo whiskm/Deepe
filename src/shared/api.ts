@@ -13,6 +13,29 @@ export interface AppStatus {
   hiddenDot: boolean
   version: string
   display: { width: number; height: number }
+  busy: boolean
+  pilot: boolean
+}
+
+export interface MenuStatus {
+  presence: Presence
+  hiddenDot: boolean
+  working: boolean
+  name: string
+  limitPercent: number | null
+  limitWindow: 'day' | 'week' | null
+}
+
+export interface HeatmapData {
+  requests: { cells: number[][]; costs: number[][]; max: number; days: number }
+  /** среднее время на экране по часам суток, мс */
+  awake: number[]
+}
+
+export interface ChatView {
+  meta: ChatSessionMeta | null
+  messages: StoredChatMessage[]
+  busy: boolean
 }
 
 export type PanelView = 'chat' | 'settings' | 'stats'
@@ -30,7 +53,9 @@ export interface StoredChatMessage {
   content: string
   reasoning?: string
   tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>
+  tool_call_id?: string
   name?: string
+  image?: boolean
   ts: number
 }
 
@@ -121,12 +146,13 @@ export interface DeepeApi {
   onSettings(cb: (bundle: SettingsBundle) => void): void
   onPresence(cb: (p: Presence) => void): void
   onPanelView(cb: (view: PanelView) => void): void
-  onMenuStatus(cb: (s: { presence: Presence; hiddenDot: boolean; working: boolean }) => void): void
+  onMenuStatus(cb: (s: MenuStatus) => void): void
   onCursor(cb: (p: { dx: number; dy: number; dist: number }) => void): void
   onHover(cb: (over: boolean) => void): void
   onDragDelta(cb: (dx: number) => void): void
   onPopupFocus(cb: () => void): void
-  onMode(cb: (m: 'awake' | 'sleep' | 'wake' | 'working') => void): void
+  /** awake, sleep, wake, working, success, error, permission, pilot, read, type, search, look-screen и т.д. */
+  onMode(cb: (m: string) => void): void
   onHiddenDot(cb: (hidden: boolean) => void): void
   activity(): void
   wake(): void
@@ -142,27 +168,34 @@ export interface DeepeApi {
   pointLeft(): void
   pointRight(): void
   menuAction(action: string): void
+  /** меню подгоняет высоту окна под содержимое */
+  menuResize(height: number): void
   openExternal(url: string): void
-  setWorking(working: boolean): void
-  setInteractive(interactive: boolean): void
   chatList(): Promise<ChatSessionMeta[]>
   chatNew(): Promise<ChatSessionMeta>
-  chatLoad(id: string): Promise<{ meta: ChatSessionMeta | null; messages: StoredChatMessage[] }>
-  chatSend(text: string): Promise<{ ok: boolean; error?: string }>
+  chatLoad(id: string): Promise<ChatView>
+  chatSend(text: string): Promise<{ ok: boolean; error?: string; local?: boolean }>
   chatStop(): void
   chatDelete(id: string): Promise<void>
-  chatCurrent(): Promise<{ meta: ChatSessionMeta | null; messages: StoredChatMessage[] }>
+  chatCurrent(): Promise<ChatView>
   chatConfirm(id: string, approved: boolean): void
+  chatClearAttachment(): void
+  /** пользователь печатает в диалоге: персонаж «слушает» */
+  typing(active: boolean): void
+  chatCaptureScreen(): void
   closePopup(): void
   getBalance(force?: boolean): Promise<BalanceInfo>
   limitsState(): Promise<LimitState>
-  limitsSetPassword(password: string): Promise<{ ok: boolean; error?: string }>
+  limitsSetPassword(password: string, current?: string): Promise<{ ok: boolean; error?: string }>
   limitsReset(password: string): Promise<{ ok: boolean; error?: string; state: LimitState }>
   statsSummary(): Promise<StatsSummary>
   statsDaily(days: number): Promise<Array<{ date: string; cost: number; requests: number }>>
+  statsHeatmap(days: number): Promise<HeatmapData>
   statsExport(): Promise<{ ok: boolean; path?: string; rows?: number; error?: string }>
   statsActivity(): Promise<{ awakeMs: number; pilotMs: number; wakeups: number }>
   settingsExport(): Promise<{ ok: boolean; path?: string; error?: string }>
+  settingsImport(): Promise<{ ok: boolean; count?: number; bundle?: SettingsBundle; error?: string; canceled?: boolean }>
+  hotkeyErrors(): Promise<string[]>
   showItem(path: string): void
   pilotState(): Promise<{ active: boolean }>
   pilotToggle(): void

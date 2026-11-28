@@ -24,9 +24,15 @@ win:
     - target: nsis
       arch:
         - x64
+    - target: portable
+      arch:
+        - x64
   icon: build/icon.png
-  artifactName: Deepe-Setup-${version}.${ext}
+# portable: один exe без установки; сам не обновляется (см. updater.ts)
+portable:
+  artifactName: Deepe-Portable-${version}.${ext}
 nsis:
+  artifactName: Deepe-Setup-${version}.${ext}
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

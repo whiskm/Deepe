@@ -16,12 +16,18 @@ export interface AppCommand {
   reply: string
 }
 
-const OPEN_VERB = /^(открой|открывай|открыть|покажи|показать|запусти|запустить|перейди|зайди|open|show)(\s|$)/
+const OPEN_VERB = /^(открой|открывай|открыть|покажи|показать|запусти|запустить|перейди|зайди|вызови|open|show)(\s|$)/
+
+// обращение и вежливые слова в начале: «Дипи, пожалуйста, открой настройки»
+const PREFIX = /^((дипи|deepe|дипа|эй|слушай|ну|давай|пожалуйста|плиз|please|можешь|можно|могла бы ты|будь добра)[\s,]+)+/
+// вопросы про то, «как» что-то сделать, — это вопрос к модели, а не команда
+const QUESTION = /^(как|почему|зачем|что|где|когда|куда|сколько|какой|какая|какие|можно ли|а как|how|why|what|where|when)(\s|$)/
 
 function normalize(raw: string): string {
   return raw
     .toLowerCase()
-    .replace(/[.!?…]+$/g, '')
+    .replace(/ё/g, 'е')
+    .replace(/[.!…]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -31,29 +37,38 @@ function normalize(raw: string): string {
  * Возвращает null, если текст не похож на команду (тогда идёт обычный чат).
  */
 export function parseAppCommand(raw: string): AppCommand | null {
-  const text = normalize(raw)
+  let text = normalize(raw)
   if (!text || text.length > 70) return null
+  if (QUESTION.test(text)) return null
+  const polite = PREFIX.test(text)
+  text = text.replace(PREFIX, '').replace(/[,\s]+(пожалуйста|плиз|please)$/, '').trim()
+  // «можешь открыть настройки?» — просьба; «настройки?» без глагола — вопрос
+  if (text.endsWith('?')) {
+    if (!polite) return null
+    text = text.replace(/\?+$/, '').trim()
+  }
+  if (!text) return null
 
   if (/^(версия|version)$/.test(text)) return { action: 'version', reply: '' }
 
-  if (/^(усни|засни|спи|спать|ложись|отдохни|спрячься|sleep)$/.test(text)) {
+  if (/^(усни|засни|спи|спать|иди спать|ложись( спать)?|отдохни|спрячься|sleep)$/.test(text)) {
     return { action: 'sleep', reply: 'Ухожу в режим ожидания.' }
   }
-  if (/^(проснись|вставай|встань|wake)$/.test(text)) {
+  if (/^(проснись|вставай|встань|wake( up)?)$/.test(text)) {
     return { action: 'wake', reply: 'Просыпаюсь.' }
   }
 
-  if (/(скрой|убери|спрячь).{0,14}точк/.test(text)) {
+  if (/^(скрой|убери|спрячь|скрыть|убрать|спрятать)\s.{0,14}точк/.test(text)) {
     return { action: 'hide_dot', reply: 'Скрыла точку в углу.' }
   }
-  if (/(покажи|верни).{0,14}точк/.test(text)) {
+  if (/^(покажи|верни|показать|вернуть)\s.{0,14}точк/.test(text)) {
     return { action: 'show_dot', reply: 'Точка снова в углу.' }
   }
 
-  if (/(включи|включить|возьми|активируй).{0,24}(управлен|пилот|pilot)/.test(text)) {
+  if (/^(включи|включить|возьми|взять|активируй|начни)\s.{0,24}(управлен|пилот|pilot)/.test(text)) {
     return { action: 'pilot_start', reply: 'Включаю управление компьютером. TAB вернёт управление.' }
   }
-  if (/(выключи|верни|отпусти|заверши|стоп).{0,24}(управлен|пилот|pilot)/.test(text) || /^отпусти$/.test(text)) {
+  if (/^(выключи|выключить|верни|вернуть|отпусти|заверши|останови|стоп)\s.{0,24}(управлен|пилот|pilot)/.test(text) || /^отпусти$/.test(text)) {
     return { action: 'pilot_stop', reply: 'Возвращаю управление.' }
   }
 

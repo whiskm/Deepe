@@ -1,7 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
-import { app } from 'electron'
+import { helperAvailable, helperPath } from './input'
 
 export interface ForegroundInfo {
   fullscreen: boolean
@@ -12,32 +10,42 @@ type Listener = (info: ForegroundInfo) => void
 
 let proc: ChildProcessWithoutNullStreams | null = null
 let buffer = ''
+let last: ForegroundInfo | null = null
+let stopping = false
+let restarts = 0
 const listeners: Listener[] = []
-
-function helperPath(): string {
-  const packed = join(process.resourcesPath, 'helper', 'deepe-input.exe')
-  if (app.isPackaged && existsSync(packed)) return packed
-  return join(app.getAppPath(), 'build', 'helper', 'deepe-input.exe')
-}
 
 export function onForeground(cb: Listener): void {
   listeners.push(cb)
 }
 
+/** Последнее известное активное окно (заголовок нужен для снимка «активное окно»). */
+export function lastForeground(): ForegroundInfo | null {
+  return last
+}
+
 export function startForegroundWatcher(): void {
   if (proc) return
-  const path = helperPath()
-  if (!existsSync(path)) {
-    console.error('[watcher] helper not found:', path)
+  stopping = false
+  if (!helperAvailable()) {
+    console.error('[watcher] helper unavailable:', helperPath())
     return
   }
+  let child: ChildProcessWithoutNullStreams
   try {
-    proc = spawn(path, ['--watch'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    child = spawn(helperPath(), ['--watch'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
   } catch (err) {
     console.error('[watcher] cannot spawn', err)
     return
   }
-  proc.stdout.on('data', (chunk: Buffer) => {
+  proc = child
+  buffer = ''
+  child.on('error', (err) => {
+    console.error('[watcher] helper error', err)
+    if (proc === child) proc = null
+  })
+  child.stdin.on('error', () => undefined)
+  child.stdout.on('data', (chunk: Buffer) => {
     buffer += chunk.toString('utf8')
     let index = buffer.indexOf('\n')
     while (index >= 0) {
@@ -47,9 +55,14 @@ export function startForegroundWatcher(): void {
       index = buffer.indexOf('\n')
     }
   })
-  proc.stderr.on('data', (chunk: Buffer) => console.error('[watcher]', chunk.toString('utf8').trim()))
-  proc.on('exit', () => {
-    proc = null
+  child.stderr.on('data', (chunk: Buffer) => console.error('[watcher]', chunk.toString('utf8').trim()))
+  child.on('exit', () => {
+    if (proc === child) proc = null
+    // упал сам — перезапускаем пару раз, чтобы автопрятание не пропадало молча
+    if (!stopping && restarts < 3) {
+      restarts += 1
+      setTimeout(startForegroundWatcher, 3000)
+    }
   })
 }
 
@@ -58,6 +71,7 @@ function handleLine(line: string): void {
     const event = JSON.parse(line) as { event?: string; fullscreen?: boolean; title?: string }
     if (event.event !== 'fg') return
     const info: ForegroundInfo = { fullscreen: Boolean(event.fullscreen), title: String(event.title ?? '') }
+    last = info
     for (const cb of listeners) cb(info)
   } catch {
     /* ignore */
@@ -65,14 +79,20 @@ function handleLine(line: string): void {
 }
 
 export function stopForegroundWatcher(): void {
-  if (!proc) return
+  stopping = true
+  const child = proc
+  if (!child) return
   try {
-    proc.stdin.write('quit\n')
+    child.stdin.write('quit\n')
   } catch {
     /* ignore */
   }
   setTimeout(() => {
-    if (proc) proc.kill()
+    try {
+      child.kill()
+    } catch {
+      /* ignore */
+    }
   }, 400)
   proc = null
 }

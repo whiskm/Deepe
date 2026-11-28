@@ -1,6 +1,6 @@
 {
   "name": "deepe",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "Deepe - chibi AI agent widget for Windows",
   "main": "out/main/index.js",
   "author": "whiskm",
@@ -11,7 +11,9 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "dist": "electron-vite build && electron-builder --win"
+    "dist": "electron-vite build && electron-builder --win",
+    "dist:setup": "electron-vite build && electron-builder --win nsis",
+    "mock": "node scripts/mock-deepseek.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

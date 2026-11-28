@@ -326,6 +326,9 @@
     'low-limit': { pose: 'low-limit', loop: true },
   };
 
+  // в спокойном режиме (низкая интенсивность эмоций) не показываем эмоциональные эффекты
+  const CALM_SKIP = { sparkles: true, sweat: true };
+
   // базовые параметры «характера» движения для каждого состояния
   const STYLE = {
     _:          { br: 0.016, brT: 3.8, sway: 0.35, head: 0.9, tail: 5, tailT: 2.7, tailBias: 0, fin: 0, blink: true },
@@ -414,7 +417,7 @@
     /** Моргнуть сейчас */
     blink(double = false) { this.blinkT = 0; this.doubleBlink = double; return this; }
     /** Эффект поверх: 'zzz' | 'exclamation' | 'sweat' | 'thought' | 'sparkles' | 'motion' */
-    effect(name, opt = {}) { this._spawnFx(name, opt); return this; }
+    effect(name, opt = {}) { if (this.o.calm && CALM_SKIP[name]) return this; this._spawnFx(name, opt); return this; }
     /** Смотреть в точку экрана (clientX/Y). null — вернуть взгляд. */
     lookAt(x, y) { this.lookTarget = x == null ? null : { x, y }; return this; }
     /** Перетаскивание (для desktop-pet): начать/двигать/отпустить */
@@ -665,7 +668,8 @@
       const sty = Object.assign({}, STYLE._, STYLE[st] || {});
       // завершение реакции
       if (!this.stateDef.loop && this.stateDur && this.stateT * 1000 >= this.stateDur) {
-        const nx = this.stateDef.next || this.persist; this.play(nx === st ? 'idle' : nx);
+        // next (например, waking → idle) только если фоново ничего не идёт; иначе возвращаемся в фоновое
+        const nx = this.stateDef.next && (this.persist === 'idle' || this.persist === 'sleep') ? this.stateDef.next : this.persist; this.play(nx === st ? 'idle' : nx);
         return this._step(0);
       }
       // твины
@@ -811,7 +815,7 @@
       if (b < CLOSE) k = easeOut(b / CLOSE); else if (b < CLOSE + HOLD) k = 1; else k = 1 - easeInOut((b - CLOSE - HOLD) / OPEN);
       if (b >= tot) {
         k = 0;
-        if (this.doubleBlink) { this.doubleBlink = false; this.blinkT = -0.12; this.blinkAt = 0; } else { this.blinkT = -1; this.blinkAt = rnd(2.2, 5.8); }
+        if (this.doubleBlink) { this.doubleBlink = false; this.blinkT = -0.12; this.blinkAt = 0; } else { this.blinkT = -1; this.blinkAt = rnd(this.o.blinkMin || 2.2, Math.max(this.o.blinkMin || 2.2, this.o.blinkMax || 5.8)); }
       }
       if (this.blinkT < 0 && this.blinkAt === 0) { this.blinkT = -1; this.blinkAt = 0.11; }
       P.blinkL = P.blinkR = k; P.blinkPatch = k > 0.6 ? 1 : 0;

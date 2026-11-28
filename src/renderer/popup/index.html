@@ -8,15 +8,23 @@
   <body>
     <div class="popup">
       <header class="pop-head">
-        <div class="avatar">D</div>
+        <div class="avatar" id="avatar">D</div>
         <div class="who">
-          <div class="name">Deepe</div>
+          <div class="name" id="name">Deepe</div>
           <div id="status" class="status">На экране</div>
         </div>
+        <button id="newBtn" class="head-btn" title="Новый диалог">＋</button>
+        <button id="panelBtn" class="head-btn" title="Открыть полную панель">⤢</button>
         <button id="closeBtn" class="close" title="Закрыть">✕</button>
       </header>
       <div id="messages" class="messages"></div>
+      <div id="attachment" class="attachment" hidden>
+        <span class="attachment-icon">📷</span>
+        <span id="attachmentText">Снимок экрана приложен</span>
+        <button id="attachmentDrop" class="attachment-drop" title="Убрать снимок">✕</button>
+      </div>
       <div class="composer">
+        <button id="eyeBtn" class="eye" title="Снять экран и приложить к сообщению">👁</button>
         <textarea id="input" rows="1" placeholder="Спроси что-нибудь…"></textarea>
         <button id="stopBtn" class="stop" title="Остановить" hidden>■</button>
         <button id="sendBtn" class="send" title="Отправить">↑</button>

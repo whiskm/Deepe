@@ -19,6 +19,12 @@ interface DeepeMascotInstance {
   pause(): void
   resume(): void
   destroy(): void
+  // внутреннее состояние плеера: нужно, чтобы фоновые режимы не обрывали реакции
+  state: string
+  persist: string
+  stateDef?: { loop?: boolean }
+  speed: number
+  o: Record<string, unknown>
 }
 
 const root = document.getElementById('deepe') as HTMLDivElement
@@ -27,13 +33,21 @@ const fallbackEl = document.getElementById('fallback') as HTMLDivElement
 
 let values: Record<string, string | number | boolean> = {}
 let mascot: DeepeMascotInstance | null = null
-let currentMode = 'idle'
+/** фоновое состояние (имя позы плеера): idle, sleep, thinking, read, … */
+let base = 'idle'
+let hovered = false
+let lowLimit = false
 let lastPoke = 0
 let lastInput = Date.now()
 
 function flag(key: string, fallback: boolean): boolean {
   const v = values[key]
   return typeof v === 'boolean' ? v : fallback
+}
+
+function num(key: string, fallback: number): number {
+  const v = Number(values[key])
+  return Number.isFinite(v) ? v : fallback
 }
 
 function hasWebGL2(): boolean {
@@ -62,10 +76,11 @@ function initFallback(): void {
 
 /* ------------------------------ состояния ------------------------------ */
 
-const STATE_MAP: Record<string, string> = {
+/** Режимы из main → фоновые позы плеера (зацикленные). */
+const BASE_MAP: Record<string, string> = {
   awake: 'idle',
+  idle: 'idle',
   sleep: 'sleep',
-  wake: 'waking',
   working: 'thinking',
   thinking: 'thinking',
   reading: 'read',
@@ -78,47 +93,118 @@ const STATE_MAP: Record<string, string> = {
   'look-screen': 'look-screen',
   pilot: 'pilot',
   permission: 'permission',
+  listening: 'listening',
+  attentive: 'attentive',
+  'low-limit': 'low-limit'
+}
+
+/** Режимы из main → короткие реакции; после них плеер сам возвращается в фоновую позу. */
+const REACTION_MAP: Record<string, string> = {
   success: 'happy',
   happy: 'happy',
   error: 'sad',
   sad: 'sad',
-  listening: 'listening',
-  attentive: 'attentive',
-  'low-limit': 'low-limit',
-  'tab-pressed': 'tab-pressed',
-  relieved: 'relieved',
-  dragged: 'dragged',
+  wake: 'waking',
   greet: 'greet',
   wave: 'wave',
   celebrate: 'celebrate',
-  surprised: 'surprised'
+  surprised: 'surprised',
+  'tab-pressed': 'tab-pressed',
+  relieved: 'relieved'
 }
 
-function play(name: string): void {
-  const state = STATE_MAP[name] ?? name
-  currentMode = state
+/** Эти фоновые состояния важнее любой реакции и включаются сразу. */
+const URGENT = new Set(['permission', 'sleep', 'pilot', 'dragged'])
+
+function reactionPlaying(): boolean {
+  return Boolean(mascot && mascot.stateDef && !mascot.stateDef.loop)
+}
+
+/** Поза, которую надо показывать в покое с учётом наведения и низкого лимита. */
+function effectiveBase(): string {
+  if (base === 'idle') {
+    if (lowLimit) return 'low-limit'
+    if (hovered) return 'attentive'
+  }
+  return base
+}
+
+function showBase(): void {
   if (!mascot) return
+  const target = effectiveBase()
   try {
-    mascot.play(state)
+    if (reactionPlaying() && !URGENT.has(target)) {
+      // реакция (радость, грусть, приветствие) доиграет и вернётся сюда сама
+      mascot.persist = target
+      return
+    }
+    if (mascot.state !== target) mascot.play(target)
   } catch (err) {
-    console.warn('[chibi] cannot play', state, err)
+    console.warn('[chibi] cannot play', target, err)
   }
 }
 
-function applyEffectFor(state: string): void {
-  if (!mascot) return
-  if (state === 'success' || state === 'happy' || state === 'celebrate') mascot.effect('sparkles')
-  else if (state === 'error' || state === 'sad') mascot.effect('sweat')
-  else if (state === 'permission') mascot.effect('exclamation')
-  else if (state === 'tab-pressed') mascot.effect('exclamation')
+function setBase(state: string): void {
+  base = state
+  showBase()
+}
+
+function react(name: string): boolean {
+  const intensity = num('character.emotionIntensity', 80)
+  // без эмоций: только фоновые позы
+  if (intensity <= 0 && name !== 'waking') return false
+  if (!mascot) return false
+  try {
+    mascot.persist = effectiveBase()
+    mascot.play(name)
+  } catch (err) {
+    console.warn('[chibi] cannot play', name, err)
+    return false
+  }
+  return true
+}
+
+/* ------------------------------ звук ------------------------------ */
+
+function chime(): void {
+  try {
+    const ctx = new AudioContext()
+    const now = ctx.currentTime
+    ;[659.25, 987.77].forEach((freq, i) => {
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      const start = now + i * 0.11
+      osc.type = 'sine'
+      osc.frequency.value = freq
+      gain.gain.setValueAtTime(0.0001, start)
+      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.38)
+      osc.connect(gain).connect(ctx.destination)
+      osc.start(start)
+      osc.stop(start + 0.42)
+    })
+    window.setTimeout(() => void ctx.close(), 1000)
+  } catch (err) {
+    console.warn('[chibi] sound failed', err)
+  }
 }
 
 /* ------------------------------ настройки ------------------------------ */
+
+function applyMascotOptions(): void {
+  if (!mascot) return
+  mascot.speed = Math.min(2, Math.max(0.5, num('character.breathSpeed', 1)))
+  mascot.o.shadow = flag('character.shadow', false)
+  mascot.o.blinkMin = num('character.blinkMin', 2.4)
+  mascot.o.blinkMax = num('character.blinkMax', 7)
+  mascot.o.calm = num('character.emotionIntensity', 80) < 30
+}
 
 function apply(bundle: SettingsBundle): void {
   values = bundle.values
   root.style.setProperty('--accent', String(values['character.accentColor'] ?? '#8FB8FF'))
   root.style.opacity = String(typeof values['character.opacity'] === 'number' ? values['character.opacity'] : 1)
+  applyMascotOptions()
 }
 
 void window.deepe.getSettings().then(apply)
@@ -142,9 +228,11 @@ async function init(): Promise<void> {
     })
     await mascot.ready
     ;(window as unknown as { __deepeMascot?: DeepeMascotInstance }).__deepeMascot = mascot
-    play(currentMode === 'idle' ? 'idle' : currentMode)
+    applyMascotOptions()
+    showBase()
   } catch (err) {
     console.error('[chibi] mascot init failed', err)
+    mascot = null
     initFallback()
   }
 }
@@ -154,26 +242,32 @@ void init()
 /* ------------------------------ режимы ------------------------------ */
 
 void window.deepe.getStatus().then((status) => {
-  if (status.presence !== 'awake') {
-    currentMode = 'sleep'
-    play('sleep')
-  }
+  if (status.presence !== 'awake') setBase('sleep')
+  else if (status.pilot) setBase('pilot')
+  else if (status.busy) setBase('thinking')
 })
 
 window.deepe.onMode((mode) => {
-  if (mode === 'awake') {
-    play('idle')
+  if (mode === 'wake') {
+    base = 'idle'
+    if (mascot) mascot.persist = 'idle'
+    if (!react('waking')) showBase()
     return
   }
-  applyEffectFor(mode)
-  play(mode)
+  const reaction = REACTION_MAP[mode]
+  if (reaction) {
+    if (mode === 'success' && flag('ui.sound', false)) chime()
+    react(reaction)
+    return
+  }
+  setBase(BASE_MAP[mode] ?? mode)
 })
 
 /* ------------------------------ взгляд ------------------------------ */
 
 window.deepe.onCursor(({ dx, dy }) => {
   if (!mascot) return
-  if (!flag('character.followCursor', true) || currentMode === 'sleep') {
+  if (!flag('character.followCursor', true) || base === 'sleep') {
     mascot.lookAt(null)
     return
   }
@@ -186,33 +280,71 @@ window.deepe.onCursor(({ dx, dy }) => {
 
 window.deepe.onHover((over) => {
   root.classList.toggle('hover', over)
+  if (hovered === over) return
+  hovered = over
+  if (base === 'idle' && !down) showBase()
 })
 
-let down: { sx: number; sy: number; t: number; dragging: boolean } | null = null
+let down: { sx: number; sy: number; t: number; dragging: boolean; id: number } | null = null
+
+function finishPointer(e: PointerEvent | null): void {
+  if (!down) return
+  const { sx, sy, t, dragging } = down
+  const dist = e ? Math.hypot(e.screenX - sx, e.screenY - sy) : 99
+  const quick = Date.now() - t < 600
+  down = null
+  root.classList.remove('dragging')
+  window.deepe.dragEnd()
+  try {
+    mascot?.dragEnd()
+    // после приземления — обратно в текущее фоновое состояние, а не всегда в покой
+    if (mascot) mascot.persist = effectiveBase()
+  } catch {
+    /* ignore */
+  }
+  if (e && !dragging && dist < 10 && quick) {
+    const now = Date.now()
+    if (now - lastPoke > 400 && flag('character.reactToClicks', true)) {
+      lastPoke = now
+      react('greet')
+    }
+    window.deepe.chibiClick()
+  }
+}
 
 mascotEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return
   e.preventDefault()
-  down = { sx: e.screenX, sy: e.screenY, t: Date.now(), dragging: false }
-  window.deepe.dragStart(e.clientX, e.clientY)
+  down = { sx: e.screenX, sy: e.screenY, t: Date.now(), dragging: false, id: e.pointerId }
   try {
-    mascot?.dragStart()
+    // отпускание кнопки придёт сюда, даже если курсор соскочил с окна
+    mascotEl.setPointerCapture(e.pointerId)
   } catch {
     /* ignore */
   }
+  window.deepe.dragStart(e.clientX, e.clientY)
 })
 
 mascotEl.addEventListener('pointermove', (e) => {
   if (!down) return
+  if (e.buttons === 0) {
+    finishPointer(e)
+    return
+  }
   const dist = Math.hypot(e.screenX - down.sx, e.screenY - down.sy)
   if (!down.dragging && dist > 6) {
     down.dragging = true
     root.classList.add('dragging')
+    try {
+      mascot?.dragStart()
+    } catch {
+      /* ignore */
+    }
   }
 })
 
 window.deepe.onDragDelta((dx) => {
-  if (!mascot) return
+  if (!mascot || !down?.dragging) return
   // инерция: рука уходит влево — тело отстаёт вправо (и наоборот)
   const strength = Math.max(-16, Math.min(16, dx))
   try {
@@ -222,40 +354,10 @@ window.deepe.onDragDelta((dx) => {
   }
 })
 
-mascotEl.addEventListener('pointerup', (e) => {
-  if (!down) return
-  const { sx, sy, t, dragging } = down
-  const dist = Math.hypot(e.screenX - sx, e.screenY - sy)
-  const quick = Date.now() - t < 600
-  down = null
-  root.classList.remove('dragging')
-  window.deepe.dragEnd()
-  try {
-    mascot?.dragEnd()
-  } catch {
-    /* ignore */
-  }
-  if (!dragging && dist < 10 && quick) {
-    const now = Date.now()
-    if (now - lastPoke > 400) {
-      lastPoke = now
-      play('greet')
-      mascot?.effect('sparkles')
-      window.setTimeout(() => play('idle'), 1400)
-    }
-    window.deepe.chibiClick()
-  }
-})
-
-mascotEl.addEventListener('pointercancel', () => {
-  down = null
-  root.classList.remove('dragging')
-  window.deepe.dragEnd()
-  try {
-    mascot?.dragEnd()
-  } catch {
-    /* ignore */
-  }
+mascotEl.addEventListener('pointerup', (e) => finishPointer(e))
+mascotEl.addEventListener('pointercancel', () => finishPointer(null))
+mascotEl.addEventListener('lostpointercapture', () => {
+  if (down) finishPointer(null)
 })
 
 document.addEventListener('mousemove', () => {
@@ -274,20 +376,27 @@ const gaugeLabel = document.getElementById('gauge-label') as HTMLDivElement
 function applyLimits(state: LimitState): void {
   if (!state.enabled || state.percent === null) {
     gauge.hidden = true
+    if (lowLimit) {
+      lowLimit = false
+      showBase()
+    }
     return
   }
   gauge.hidden = false
   const percent = Math.round(state.percent)
-  const color = percent < 10 ? '#f87171' : percent < 30 ? '#fbbf24' : '#8fb8ff'
+  const color = percent < 10 ? '#f87171' : percent < 30 ? '#fbbf24' : 'var(--accent, #8fb8ff)'
   root.style.setProperty('--gauge-color', color)
   gaugeFill.style.width = `${Math.max(0, Math.min(100, percent))}%`
   gaugeLabel.textContent = `${percent}%`
-  gauge.title =
-    state.window === 'day' ? `Остаток дневного лимита: ${percent}%` : `Остаток недельного лимита: ${percent}%`
+  const spent = state.window === 'day' ? state.spentToday : state.spentWeek
+  const limit = state.window === 'day' ? state.dayLimit : state.weekLimit
+  const label = state.window === 'day' ? 'дневного' : 'недельного'
+  gauge.title = `Осталось ${percent}% ${label} лимита ($${spent.toFixed(4)} из $${(limit ?? 0).toFixed(2)})`
 
-  if (percent < 10 && currentMode !== 'sleep' && currentMode !== 'low-limit') {
-    play('low-limit')
-    mascot?.effect('sweat')
+  const low = percent < 10
+  if (low !== lowLimit) {
+    lowLimit = low
+    showBase()
   }
 }
 

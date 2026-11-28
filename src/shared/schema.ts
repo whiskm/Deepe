@@ -40,26 +40,19 @@ export const SCHEMA: SectionDef[] = [
   {
     id: 'character',
     title: 'Персонаж',
-    description: 'Внешний вид, размер и живость. Площадь виджета ограничена 5% экрана.',
+    description: 'Размер и живость. Арт не перекрашивается и не искажается. Площадь виджета ограничена 5% экрана.',
     fields: [
-      { key: 'character.name', label: 'Имя', type: 'text', default: 'Deepe' },
+      { key: 'character.name', label: 'Имя', type: 'text', default: 'Deepe', help: 'Показывается в заголовках окон' },
       { key: 'character.scale', label: 'Общий размер', type: 'range', min: 0.5, max: 1.8, step: 0.05, default: 1, help: 'Ограничивается автоматически, чтобы не занимать больше 5% экрана' },
       { key: 'character.opacity', label: 'Непрозрачность', type: 'range', min: 0.3, max: 1, step: 0.05, default: 1 },
-      { key: 'character.headScale', label: 'Размер головы', type: 'range', min: 0.85, max: 1.15, step: 0.01, default: 1 },
-      { key: 'character.eyeScale', label: 'Размер глаз', type: 'range', min: 0.8, max: 1.25, step: 0.01, default: 1 },
-      { key: 'character.bodyScale', label: 'Размер тела', type: 'range', min: 0.85, max: 1.15, step: 0.01, default: 1 },
-      { key: 'character.skinColor', label: 'Цвет кожи', type: 'color', default: '#FFE3D3' },
-      { key: 'character.hairColor', label: 'Цвет волос', type: 'color', default: '#8B5CF6' },
-      { key: 'character.outfitColor', label: 'Цвет одежды', type: 'color', default: '#6D4AFF' },
-      { key: 'character.accentColor', label: 'Акцентный цвет', type: 'color', default: '#C4B5FD' },
-      { key: 'character.themeColors', label: 'Перекрашивать волосы и кожу', type: 'boolean', default: false, help: 'По умолчанию арт остаётся авторским' },
-      { key: 'character.breathSpeed', label: 'Скорость дыхания', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1 },
+      { key: 'character.accentColor', label: 'Акцентный цвет', type: 'color', default: '#C4B5FD', help: 'Аура и индикатор лимита' },
+      { key: 'character.breathSpeed', label: 'Скорость анимаций', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1, help: 'Дыхание, хвост, переходы между позами' },
       { key: 'character.blinkMin', label: 'Моргание: пауза мин, с', type: 'range', min: 1, max: 8, step: 0.1, default: 2.4 },
       { key: 'character.blinkMax', label: 'Моргание: пауза макс, с', type: 'range', min: 2, max: 15, step: 0.1, default: 7 },
-      { key: 'character.emotionIntensity', label: 'Интенсивность эмоций', type: 'range', min: 0, max: 100, step: 1, default: 80, unit: '%' },
+      { key: 'character.emotionIntensity', label: 'Интенсивность эмоций', type: 'range', min: 0, max: 100, step: 1, default: 80, unit: '%', help: '0 — без реакций, до 30 — без эффектов (искры, капли), выше — всё' },
       { key: 'character.followCursor', label: 'Следить взглядом за курсором', type: 'boolean', default: true },
-      { key: 'character.reactToClicks', label: 'Реагировать на клики', type: 'boolean', default: true },
-      { key: 'character.shadow', label: 'Тень под персонажем', type: 'boolean', default: true },
+      { key: 'character.reactToClicks', label: 'Радоваться клику', type: 'boolean', default: true, help: 'Диалог по клику открывается в любом случае' },
+      { key: 'character.shadow', label: 'Тень под персонажем', type: 'boolean', default: false },
       { key: 'character.alwaysOnTop', label: 'Поверх всех окон', type: 'boolean', default: true }
     ]
   },
@@ -79,18 +72,17 @@ export const SCHEMA: SectionDef[] = [
   {
     id: 'hotkeys',
     title: 'Горячие клавиши',
-    badge: 'beta',
+    description: 'Формат: Control+Alt+D, Alt+Shift+S, F9. Пустое поле — без хоткея.',
     fields: [
       { key: 'hotkeys.toggle', label: 'Показать / спрятать', type: 'text', default: 'Control+Alt+D' },
       { key: 'hotkeys.pilot', label: 'Вкл / выкл управление ПК', type: 'text', default: 'Control+Alt+P' },
-      { key: 'hotkeys.screenshot', label: 'Снимок экрана для Deepe', type: 'text', default: 'Alt+Shift+S' },
-      { key: 'hotkeys.panic', label: 'Аварийный возврат управления', type: 'text', default: 'Control+Alt+Q' }
+      { key: 'hotkeys.screenshot', label: 'Снимок экрана для Deepe', type: 'text', default: 'Alt+Shift+S', help: 'Снимает экран и прикладывает к следующему сообщению в диалоге' },
+      { key: 'hotkeys.panic', label: 'Аварийный возврат управления', type: 'text', default: 'Control+Alt+Q', help: 'Останавливает задачу и снимает блокировку ввода, работает и во время управления ПК' }
     ]
   },
   {
     id: 'model',
     title: 'Модель',
-    badge: 'v0.2',
     description: 'Подключение к DeepSeek API.',
     fields: [
       { key: 'model.apiKey', label: 'API-ключ', type: 'password', default: '' },
@@ -128,7 +120,6 @@ export const SCHEMA: SectionDef[] = [
   {
     id: 'agent',
     title: 'Агент',
-    badge: 'v0.3',
     description: 'Что Deepe разрешено делать на компьютере.',
     fields: [
       { key: 'agent.confirmations', label: 'Подтверждения', type: 'select', default: 'dangerous', options: [
@@ -150,8 +141,7 @@ export const SCHEMA: SectionDef[] = [
   {
     id: 'limits',
     title: 'Лимиты трат',
-    badge: 'v0.4',
-    description: 'Выключены по умолчанию. Включаются только здесь.',
+    description: 'Выключены по умолчанию. Пароль сброса задаётся во вкладке «Статистика».',
     fields: [
       { key: 'limits.enabled', label: 'Включить лимиты', type: 'boolean', default: false },
       { key: 'limits.dailyUsd', label: 'Лимит в сутки, $', type: 'number', min: 0.01, max: 100, step: 0.01, default: 0.1 },
@@ -170,15 +160,12 @@ export const SCHEMA: SectionDef[] = [
   {
     id: 'vision',
     title: 'Зрение',
-    badge: 'v0.4',
     fields: [
-      { key: 'vision.captureMode', label: 'Что снимать по умолчанию', type: 'select', default: 'active-window', options: [
-        { value: 'active-window', label: 'Активное окно' },
+      { key: 'vision.captureMode', label: 'Что снимать по умолчанию', type: 'select', default: 'full-screen', options: [
         { value: 'full-screen', label: 'Весь экран' },
-        { value: 'region', label: 'Выделенная область' }
-      ] },
-      { key: 'vision.keepScreenshots', label: 'Хранить последние снимки', type: 'number', min: 0, max: 100, step: 1, default: 0 },
-      { key: 'vision.blurPrivate', label: 'Размывать области с паролями', type: 'boolean', default: false, help: 'В разработке' }
+        { value: 'active-window', label: 'Активное окно' }
+      ], help: 'Для управления мышью Deepe всё равно снимает весь экран' },
+      { key: 'vision.keepScreenshots', label: 'Хранить последние снимки', type: 'number', min: 0, max: 100, step: 1, default: 0, help: 'Папка screenshots в данных Deepe; 0 — не хранить' }
     ]
   },
   {
@@ -189,12 +176,12 @@ export const SCHEMA: SectionDef[] = [
         { value: 'dark', label: 'Тёмная фиолетовая' },
         { value: 'light', label: 'Светлая' }
       ] },
-      { key: 'ui.language', label: 'Язык', type: 'select', default: 'ru', options: [
+      { key: 'ui.language', label: 'Язык ответов Deepe', type: 'select', default: 'ru', options: [
         { value: 'ru', label: 'Русский' },
         { value: 'en', label: 'English' }
-      ] },
-      { key: 'ui.toasts', label: 'Уведомления Windows', type: 'boolean', default: true },
-      { key: 'ui.sound', label: 'Звук уведомлений', type: 'boolean', default: false }
+      ], help: 'Интерфейс пока только на русском' },
+      { key: 'ui.toasts', label: 'Уведомления Windows', type: 'boolean', default: true, help: 'Когда задача закончилась, а окна Deepe закрыты' },
+      { key: 'ui.sound', label: 'Звук уведомлений', type: 'boolean', default: false, help: 'Короткий сигнал по завершении задачи' }
     ]
   },
   {

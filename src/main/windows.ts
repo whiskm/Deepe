@@ -16,16 +16,25 @@ export function loadPage(win: BrowserWindow, page: string): void {
   else void win.loadFile(join(__dirname, `../renderer/${page}/index.html`))
 }
 
-export function maxArea(): number {
-  const d = screen.getPrimaryDisplay()
-  return d.bounds.width * d.bounds.height * 0.05
+/** Монитор, на котором стоит окно (по центру), или основной. */
+export function displayFor(bounds?: { x: number; y: number; width: number; height: number } | null): Electron.Display {
+  if (!bounds) return screen.getPrimaryDisplay()
+  return screen.getDisplayNearestPoint({
+    x: Math.round(bounds.x + bounds.width / 2),
+    y: Math.round(bounds.y + bounds.height / 2)
+  })
 }
 
-export function chibiSize(): { width: number; height: number } {
+/** 5% площади монитора, на котором живёт персонаж. */
+export function maxArea(display: Electron.Display = screen.getPrimaryDisplay()): number {
+  return display.bounds.width * display.bounds.height * 0.05
+}
+
+export function chibiSize(display?: Electron.Display): { width: number; height: number } {
   const scale = Number(get('character.scale')) || 1
   let width = Math.round(BASE_W * scale)
   let height = Math.round(BASE_H * scale)
-  const limit = maxArea()
+  const limit = maxArea(display)
   if (width * height > limit) {
     const k = Math.sqrt(limit / (width * height))
     width = Math.floor(width * k)
@@ -49,6 +58,23 @@ export function clampToDisplay(x: number, y: number, width: number, height: numb
     x: Math.min(Math.max(x, minX), maxX),
     y: Math.min(Math.max(y, minY), maxY)
   }
+}
+
+/** Позиция окна рядом с персонажем (слева, иначе справа), в пределах того же монитора. */
+export function besideChibi(
+  chibiBounds: { x: number; y: number; width: number; height: number } | null,
+  width: number,
+  height: number,
+  gap = 12
+): { x: number; y: number } {
+  const d = displayFor(chibiBounds).workArea
+  const b = chibiBounds
+  let x = b ? b.x - width - gap : d.x + d.width - width - 24
+  if (x < d.x + 8) x = b ? b.x + b.width + gap : d.x + 24
+  x = Math.min(Math.max(x, d.x + 8), d.x + d.width - width - 8)
+  let y = b ? b.y + b.height - height : d.y + d.height - height - 24
+  y = Math.min(Math.max(y, d.y + 8), d.y + d.height - height - 8)
+  return { x, y }
 }
 
 export function defaultChibiPos(width: number, height: number): { x: number; y: number } {
