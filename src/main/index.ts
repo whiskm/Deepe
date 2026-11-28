@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, s
 import { writeFileSync } from 'node:fs'
 import { get, loadSettings, resetAll, setValue, bundle } from './settings'
 import { getState, loadState, saveState } from './state'
+import { createSession, deleteSession, initChat, listSessions, readSession, sendMessage, stopGeneration, switchSession } from './chat'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
   DOT_WINDOW,
@@ -45,6 +46,11 @@ function broadcastSettings(): void {
   for (const w of BrowserWindow.getAllWindows()) {
     if (!w.isDestroyed()) w.webContents.send('settings:changed', b)
   }
+}
+
+function sendChatEvent(channel: string, payload: unknown): void {
+  const type = channel.startsWith('chat:') ? channel.slice(5) : channel
+  if (panel && !panel.isDestroyed()) panel.webContents.send('chat:event', { type, payload })
 }
 
 function broadcastPresence(): void {
@@ -401,27 +407,69 @@ function runDevHooks(): void {
   const panelView = process.env['DEEPE_PANEL']
   if (panelView) openPanel(panelView as PanelView)
 
+  const testMessage = process.env['DEEPE_TEST_MESSAGE']
+  if (testMessage) {
+    setTimeout(() => {
+      try {
+        sendMessage(testMessage)
+      } catch (err) {
+        console.error('[dev] test message failed', err)
+      }
+    }, Number(process.env['DEEPE_TEST_DELAY'] ?? 1500))
+  }
+
   const target = process.env['DEEPE_CAPTURE']
   if (!target) return
   setTimeout(() => {
-    const which =
-      process.env['DEEPE_CAPTURE_TARGET'] === 'panel'
-        ? panel
-        : process.env['DEEPE_CAPTURE_TARGET'] === 'menu'
-          ? menu
-          : chibi
-    if (!which || which.isDestroyed()) return
-    void which.webContents
-      .capturePage()
-      .then((image) => writeFileSync(target, image.toPNG()))
-      .catch((err) => console.error('[dev] capture failed', err))
-      .finally(() => {
+    void (async () => {
+      const dumpPath = process.env['DEEPE_DUMP_COMPOSER']
+      if (dumpPath && panel && !panel.isDestroyed()) {
+        try {
+          const html = await panel.webContents.executeJavaScript(`
+            (() => {
+              const out = []
+              const composer = document.querySelector('.composer')
+              if (!composer) return 'no composer'
+              for (const el of composer.querySelectorAll('*')) {
+                const r = el.getBoundingClientRect()
+                const cs = getComputedStyle(el)
+                out.push({
+                  tag: el.tagName,
+                  cls: el.className,
+                  x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+                  display: cs.display, overflowY: cs.overflowY, background: cs.backgroundColor, border: cs.borderColor
+                })
+              }
+              const stack = document.elementsFromPoint(208, 600).map(e => e.tagName + '.' + e.className)
+              return JSON.stringify({ out, stack }, null, 2)
+            })()
+          `)
+          writeFileSync(dumpPath, String(html))
+        } catch (err) {
+          console.error('[dev] dump failed', err)
+        }
+      }
+      const which =
+        process.env['DEEPE_CAPTURE_TARGET'] === 'panel'
+          ? panel
+          : process.env['DEEPE_CAPTURE_TARGET'] === 'menu'
+            ? menu
+            : chibi
+      if (!which || which.isDestroyed()) return
+      try {
+        const image = await which.webContents.capturePage()
+        writeFileSync(target, image.toPNG())
+      } catch (err) {
+        console.error('[dev] capture failed', err)
+      } finally {
         if (process.env['DEEPE_CAPTURE_EXIT']) app.quit()
-      })
+      }
+    })()
   }, Number(process.env['DEEPE_CAPTURE_DELAY'] ?? 2200))
 }
 
-function registerIpc(): void {  ipcMain.handle('settings:get', () => bundle())
+function registerIpc(): void {
+  ipcMain.handle('settings:get', () => bundle())
   ipcMain.handle('settings:set', (_e, key: string, value: string | number | boolean) => {
     setValue(key, value)
     applySettings()
@@ -441,6 +489,20 @@ function registerIpc(): void {  ipcMain.handle('settings:get', () => bundle())
       display: { width: d.bounds.width, height: d.bounds.height }
     }
   })
+
+  ipcMain.handle('chat:list', () => listSessions())
+  ipcMain.handle('chat:new', () => createSession())
+  ipcMain.handle('chat:load', (_e, id: string) => ({ meta: switchSession(id), messages: readSession(id) }))
+  ipcMain.handle('chat:delete', (_e, id: string) => deleteSession(id))
+  ipcMain.handle('chat:send', (_e, text: string) => {
+    try {
+      const result = sendMessage(text)
+      return { ok: true, sessionId: result.sessionId }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+  ipcMain.on('chat:stop', () => stopGeneration())
 
   ipcMain.on('app:working', (_e, value: boolean) => setWorking(Boolean(value)))
   ipcMain.on('presence:activity', () => touchActivity())
@@ -502,6 +564,7 @@ if (!gotLock) {
     app.setAppUserModelId('com.whiskm.deepe')
     loadSettings()
     loadState()
+    initChat(sendChatEvent, (working) => setWorking(working))
     registerIpc()
 
     createPoint()

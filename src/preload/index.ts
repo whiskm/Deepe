@@ -1,5 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AppStatus, DeepeApi, PanelView, Presence, SettingsBundle } from '../shared/api'
+import type {
+  AppStatus,
+  ChatEvent,
+  ChatSessionMeta,
+  DeepeApi,
+  PanelView,
+  Presence,
+  SettingsBundle,
+  StoredChatMessage
+} from '../shared/api'
 
 const api: DeepeApi = {
   getSettings: () => ipcRenderer.invoke('settings:get') as Promise<SettingsBundle>,
@@ -45,7 +54,17 @@ const api: DeepeApi = {
     void url
   },
   setWorking: (value) => ipcRenderer.send('app:working', value),
-  setInteractive: (value) => ipcRenderer.send('chibi:interactive', value)
+  setInteractive: (value) => ipcRenderer.send('chibi:interactive', value),
+  chatList: () => ipcRenderer.invoke('chat:list') as Promise<ChatSessionMeta[]>,
+  chatNew: () => ipcRenderer.invoke('chat:new') as Promise<ChatSessionMeta>,
+  chatLoad: (id) =>
+    ipcRenderer.invoke('chat:load', id) as Promise<{ meta: ChatSessionMeta | null; messages: StoredChatMessage[] }>,
+  chatSend: (text) => ipcRenderer.invoke('chat:send', text) as Promise<{ ok: boolean; error?: string }>,
+  chatStop: () => ipcRenderer.send('chat:stop'),
+  chatDelete: (id) => ipcRenderer.invoke('chat:delete', id) as Promise<void>,
+  onChatEvent: (cb) => {
+    ipcRenderer.on('chat:event', (_e, event: ChatEvent) => cb(event))
+  }
 }
 
 contextBridge.exposeInMainWorld('deepe', api)

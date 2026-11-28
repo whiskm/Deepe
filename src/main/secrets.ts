@@ -1,0 +1,71 @@
+﻿import { app, safeStorage } from 'electron'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+interface SecretsFile {
+  apiKey?: string
+}
+
+function secretsPath(): string {
+  return join(app.getPath('userData'), 'secrets.json')
+}
+
+function load(): SecretsFile {
+  try {
+    if (existsSync(secretsPath())) return JSON.parse(readFileSync(secretsPath(), 'utf8').replace(/^\uFEFF/, '')) as SecretsFile
+  } catch (err) {
+    console.error('[secrets] read failed', err)
+  }
+  return {}
+}
+
+function save(data: SecretsFile): void {
+  try {
+    mkdirSync(dirname(secretsPath()), { recursive: true })
+    writeFileSync(secretsPath(), JSON.stringify(data, null, 2), 'utf8')
+  } catch (err) {
+    console.error('[secrets] write failed', err)
+  }
+}
+
+function encrypt(value: string): string {
+  if (safeStorage.isEncryptionAvailable()) {
+    return `enc:${safeStorage.encryptString(value).toString('base64')}`
+  }
+  return `plain:${Buffer.from(value, 'utf8').toString('base64')}`
+}
+
+function decrypt(raw: string): string {
+  try {
+    if (raw.startsWith('enc:')) {
+      if (!safeStorage.isEncryptionAvailable()) return ''
+      return safeStorage.decryptString(Buffer.from(raw.slice(4), 'base64'))
+    }
+    if (raw.startsWith('plain:')) return Buffer.from(raw.slice(6), 'base64').toString('utf8')
+  } catch (err) {
+    console.error('[secrets] decrypt failed', err)
+  }
+  return ''
+}
+
+export function saveApiKey(key: string): void {
+  const data = load()
+  if (!key.trim()) {
+    delete data.apiKey
+    save(data)
+    return
+  }
+  data.apiKey = encrypt(key.trim())
+  save(data)
+}
+
+export function getApiKey(): string {
+  const data = load()
+  if (!data.apiKey) return ''
+  return decrypt(data.apiKey)
+}
+
+export function hasApiKey(): boolean {
+  return getApiKey().length > 0
+}
+

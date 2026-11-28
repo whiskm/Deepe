@@ -1,0 +1,192 @@
+export interface ToolCall {
+  id: string
+  type: 'function'
+  function: { name: string; arguments: string }
+}
+
+export interface Usage {
+  prompt_tokens?: number
+  completion_tokens?: number
+  total_tokens?: number
+  prompt_cache_hit_tokens?: number
+}
+
+export interface CompletionResult {
+  content: string
+  reasoning: string
+  toolCalls: ToolCall[]
+  usage: Usage
+  finishReason?: string
+}
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool'
+  content: string | null
+  reasoning?: string
+  tool_calls?: ToolCall[]
+  tool_call_id?: string
+  name?: string
+}
+
+export class LlmError extends Error {
+  constructor(
+    public status: number,
+    message: string
+  ) {
+    super(message)
+    this.name = 'LlmError'
+  }
+}
+
+function endpoint(baseUrl: string): string {
+  const base = baseUrl.trim().replace(/\/+$/, '')
+  if (base.endsWith('/chat/completions')) return base
+  if (base.endsWith('/v1')) return `${base}/chat/completions`
+  return `${base}/chat/completions`
+}
+
+export interface StreamOptions {
+  baseUrl: string
+  apiKey: string
+  model: string
+  messages: ChatMessage[]
+  tools?: unknown[]
+  temperature: number
+  maxTokens: number
+  signal: AbortSignal
+  onDelta?: (text: string) => void
+  onReasoning?: (text: string) => void
+  onToolCall?: (call: ToolCall) => void
+}
+
+interface StreamDelta {
+  content?: string
+  reasoning_content?: string
+  tool_calls?: Array<{
+    index?: number
+    id?: string
+    type?: string
+    function?: { name?: string; arguments?: string }
+  }>
+}
+
+export async function streamCompletion(opts: StreamOptions): Promise<CompletionResult> {
+  const body: Record<string, unknown> = {
+    model: opts.model,
+    messages: opts.messages,
+    stream: true,
+    stream_options: { include_usage: true },
+    temperature: opts.temperature,
+    max_tokens: opts.maxTokens
+  }
+  if (opts.tools && opts.tools.length > 0) body.tools = opts.tools
+
+  const res = await fetch(endpoint(opts.baseUrl), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${opts.apiKey}`
+    },
+    body: JSON.stringify(body),
+    signal: opts.signal
+  })
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new LlmError(res.status, `HTTP ${res.status}: ${text.slice(0, 600)}`)
+  }
+  if (!res.body) throw new LlmError(0, 'Пустой ответ от API')
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let content = ''
+  let reasoning = ''
+  let finishReason: string | undefined
+  const usage: Usage = {}
+  const toolAcc = new Map<number, ToolCall>()
+
+  const handleData = (data: string, done: () => void): void => {
+    if (data === '[DONE]') {
+      done()
+      return
+    }
+    let json: {
+      choices?: Array<{ delta?: StreamDelta; finish_reason?: string | null }>
+      usage?: Usage
+    }
+    try {
+      json = JSON.parse(data)
+    } catch {
+      return
+    }
+    if (json.usage) Object.assign(usage, json.usage)
+    const choice = json.choices?.[0]
+    if (!choice) return
+    if (choice.finish_reason) finishReason = choice.finish_reason
+    const delta = choice.delta
+    if (!delta) return
+    if (typeof delta.content === 'string' && delta.content.length > 0) {
+      content += delta.content
+      opts.onDelta?.(delta.content)
+    }
+    if (typeof delta.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+      reasoning += delta.reasoning_content
+      opts.onReasoning?.(delta.reasoning_content)
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const part of delta.tool_calls) {
+        const index = part.index ?? 0
+        const existing =
+          toolAcc.get(index) ??
+          ({ id: part.id ?? `call_${index}`, type: 'function', function: { name: '', arguments: '' } } as ToolCall)
+        if (part.id) existing.id = part.id
+        if (part.function?.name) {
+          existing.function.name = existing.function.name
+            ? `${existing.function.name}${part.function.name}`
+            : part.function.name
+        }
+        if (part.function?.arguments) existing.function.arguments += part.function.arguments
+        toolAcc.set(index, existing)
+      }
+    }
+  }
+
+  let finished = false
+  const markDone = (): void => {
+    finished = true
+  }
+
+  while (!finished) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let sep = buffer.indexOf('\n\n')
+    while (sep >= 0) {
+      const chunk = buffer.slice(0, sep)
+      buffer = buffer.slice(sep + 2)
+      for (const rawLine of chunk.split(/\r?\n/)) {
+        const line = rawLine.trim()
+        if (!line.startsWith('data:')) continue
+        handleData(line.slice(5).trim(), markDone)
+        if (finished) break
+      }
+      if (finished) break
+      sep = buffer.indexOf('\n\n')
+    }
+  }
+  try {
+    reader.releaseLock()
+  } catch {
+    /* ignore */
+  }
+
+  const toolCalls = Array.from(toolAcc.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, call]) => call)
+    .filter((call) => call.function.name.length > 0)
+
+  for (const call of toolCalls) opts.onToolCall?.(call)
+
+  return { content, reasoning, toolCalls, usage, finishReason }
+}

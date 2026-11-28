@@ -1,0 +1,15 @@
+
+[chat-event] chat:user
+[chat-event] chat:start
+[chat-event] chat:assistant
+[chat-event] chat:tool
+[chat-event] chat:tool
+[chat-event] chat:delta
+[chat-event] chat:delta
+[chat-event] chat:delta
+[chat-event] chat:delta
+[chat-event] chat:delta
+[chat-event] chat:delta
+[chat-event] chat:delta
+[chat-event] chat:assistant
+[chat-event] chat:done

@@ -17,6 +17,28 @@ export interface AppStatus {
 
 export type PanelView = 'chat' | 'settings' | 'stats'
 
+export interface ChatSessionMeta {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  count: number
+}
+
+export interface StoredChatMessage {
+  role: 'user' | 'assistant' | 'tool'
+  content: string
+  reasoning?: string
+  tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>
+  name?: string
+  ts: number
+}
+
+export interface ChatEvent {
+  type: string
+  payload: Record<string, unknown>
+}
+
 export interface DeepeApi {
   getSettings(): Promise<SettingsBundle>
   setSetting(key: string, value: string | number | boolean): Promise<SettingsBundle>
@@ -46,4 +68,11 @@ export interface DeepeApi {
   openExternal(url: string): void
   setWorking(working: boolean): void
   setInteractive(interactive: boolean): void
+  chatList(): Promise<ChatSessionMeta[]>
+  chatNew(): Promise<ChatSessionMeta>
+  chatLoad(id: string): Promise<{ meta: ChatSessionMeta | null; messages: StoredChatMessage[] }>
+  chatSend(text: string): Promise<{ ok: boolean; error?: string }>
+  chatStop(): void
+  chatDelete(id: string): Promise<void>
+  onChatEvent(cb: (event: ChatEvent) => void): void
 }

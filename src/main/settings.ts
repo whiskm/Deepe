@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { SettingsBundle } from '../shared/api'
 import { SCHEMA, defaultsFromSchema, fieldByKey } from '../shared/schema'
+import { hasApiKey, saveApiKey } from './secrets'
+
+export const API_KEY_MASK = '••••••••'
 
 type Value = string | number | boolean
 type Values = Record<string, Value>
@@ -53,7 +56,7 @@ export function loadSettings(): Values {
   let stored: Values = {}
   try {
     if (existsSync(settingsPath())) {
-      const parsed = JSON.parse(readFileSync(settingsPath(), 'utf8'))
+      const parsed = JSON.parse(readFileSync(settingsPath(), 'utf8').replace(/^\uFEFF/, ''))
       if (parsed && typeof parsed === 'object' && parsed.values && typeof parsed.values === 'object') {
         stored = parsed.values as Values
       }
@@ -87,6 +90,11 @@ export function get<K extends Value>(key: string): K {
 
 export function setValue(key: string, raw: unknown): Values {
   if (!fieldByKey(key)) return getValues()
+  if (key === 'model.apiKey') {
+    const value = String(raw ?? '')
+    if (value !== API_KEY_MASK) saveApiKey(value)
+    return getValues()
+  }
   values[key] = coerce(key, raw)
   saveSettings()
   return getValues()
@@ -99,5 +107,8 @@ export function resetAll(): Values {
 }
 
 export function bundle(): SettingsBundle {
-  return { sections: SCHEMA, values: getValues(), version: app.getVersion() }
+  const current = getValues()
+  current['model.apiKey'] = hasApiKey() ? API_KEY_MASK : ''
+  return { sections: SCHEMA, values: current, version: app.getVersion() }
 }
+
