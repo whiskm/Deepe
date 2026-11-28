@@ -66,6 +66,9 @@ const api: DeepeApi = {
   chatSend: (text) => ipcRenderer.invoke('chat:send', text) as Promise<{ ok: boolean; error?: string }>,
   chatStop: () => ipcRenderer.send('chat:stop'),
   chatDelete: (id) => ipcRenderer.invoke('chat:delete', id) as Promise<void>,
+  chatCurrent: () =>
+    ipcRenderer.invoke('chat:current') as Promise<{ meta: ChatSessionMeta | null; messages: StoredChatMessage[] }>,
+  closePopup: () => ipcRenderer.send('popup:close'),
   chatConfirm: (id, approved) => ipcRenderer.send('chat:confirm', id, approved),
   getBalance: (force) => ipcRenderer.invoke('balance:get', Boolean(force)) as Promise<BalanceInfo>,
   limitsState: () => ipcRenderer.invoke('limits:state') as Promise<LimitState>,

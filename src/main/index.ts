@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { get, getValues, loadSettings, resetAll, setValue, bundle } from './settings'
 import { getState, loadState, saveState } from './state'
-import { createSession, deleteSession, initChat, listSessions, readSession, resolveConfirmation, sendMessage, setLimitsListener, stopGeneration, switchSession } from './chat'
+import { createSession, currentView, deleteSession, initChat, listSessions, readSession, resolveConfirmation, sendMessage, setLimitsListener, stopGeneration, switchSession } from './chat'
 import { fetchBalance } from './balance'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
 import { byModel, dailyTotals, exportCsv, monthStart, recent, summary } from './ledger'
@@ -28,9 +28,11 @@ const TRAY_B64 =
 let chibi: BrowserWindow | null = null
 let point: BrowserWindow | null = null
 let panel: BrowserWindow | null = null
+let popup: BrowserWindow | null = null
 let menu: BrowserWindow | null = null
 let shield: BrowserWindow | null = null
 let tray: Tray | null = null
+let topmostTimer: NodeJS.Timeout | null = null
 
 let presence: Presence = 'asleep'
 let dotHidden = false
@@ -57,9 +59,16 @@ function broadcastSettings(): void {
   }
 }
 
+let pendingConfirm: { type: string; payload: unknown } | null = null
+
 function sendChatEvent(channel: string, payload: unknown): void {
   const type = channel.startsWith('chat:') ? channel.slice(5) : channel
-  if (panel && !panel.isDestroyed()) panel.webContents.send('chat:event', { type, payload })
+  const event = { type, payload }
+  if (type === 'confirm') pendingConfirm = event
+  if (type === 'done' || type === 'error') pendingConfirm = null
+  for (const win of [panel, popup]) {
+    if (win && !win.isDestroyed()) win.webContents.send('chat:event', event)
+  }
   if (chibi && !chibi.isDestroyed()) {
     const data = payload as Record<string, unknown>
     if (type === 'done' && !data.aborted) {
@@ -67,7 +76,7 @@ function sendChatEvent(channel: string, payload: unknown): void {
       setTimeout(() => {
         if (chibi && !chibi.isDestroyed() && presence === 'awake') chibi.webContents.send('mode', 'awake')
       }, 1600)
-      if (Boolean(get('ui.toasts')) && (!panel || !panel.isVisible() || !panel.isFocused())) {
+      if (Boolean(get('ui.toasts')) && (!panel || !panel.isVisible() || !panel.isFocused()) && (!popup || !popup.isVisible())) {
         try {
           new Notification({ title: 'Deepe', body: 'Задача выполнена' }).show()
         } catch (err) {
@@ -121,6 +130,9 @@ function createChibi(): BrowserWindow {
   chibi.setAlwaysOnTop(Boolean(get('character.alwaysOnTop')), 'screen-saver')
   chibi.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   chibi.setIgnoreMouseEvents(true, { forward: true })
+  chibi.on('show', () => {
+    if (chibi && !chibi.isDestroyed()) chibi.setAlwaysOnTop(Boolean(get('character.alwaysOnTop')), 'screen-saver')
+  })
   loadPage(chibi, 'chibi')
   chibi.on('closed', () => {
     chibi = null
@@ -210,6 +222,85 @@ function createPanel(): BrowserWindow {
   return panel
 }
 
+function createPopup(): BrowserWindow {
+  popup = new BrowserWindow({
+    width: 380,
+    height: 440,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: webPrefs
+  })
+  popup.setAlwaysOnTop(true, 'screen-saver')
+  popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  loadPage(popup, 'popup')
+  popup.on('blur', () => {
+    setTimeout(() => {
+      if (popup && !popup.isDestroyed() && !popup.isFocused()) popup.hide()
+    }, 200)
+  })
+  popup.on('closed', () => {
+    popup = null
+  })
+  return popup
+}
+
+function popupBounds(): { x: number; y: number; width: number; height: number } {
+  const d = screen.getPrimaryDisplay().workArea
+  const width = 380
+  const height = 440
+  const b = chibi && !chibi.isDestroyed() ? chibi.getBounds() : null
+  let x = b ? b.x - width - 12 : d.x + d.width - width - 24
+  if (x < d.x + 8) x = b ? b.x + b.width + 12 : d.x + 24
+  x = Math.min(Math.max(x, d.x + 8), d.x + d.width - width - 8)
+  let y = b ? b.y + b.height - height : d.y + d.height - height - 24
+  y = Math.min(Math.max(y, d.y + 8), d.y + d.height - height - 8)
+  return { x, y, width, height }
+}
+
+function openPopup(): void {
+  if (!popup || popup.isDestroyed()) createPopup()
+  const bounds = popupBounds()
+  popup!.setBounds(bounds)
+  popup!.setAlwaysOnTop(true, 'screen-saver')
+  popup!.show()
+  popup!.moveTop()
+  popup!.focus()
+  if (pendingConfirm) popup!.webContents.send('chat:event', pendingConfirm)
+}
+
+function hidePopup(): void {
+  if (popup && !popup.isDestroyed()) popup.hide()
+}
+
+function togglePopup(): void {
+  if (popup && !popup.isDestroyed() && popup.isVisible()) {
+    hidePopup()
+    return
+  }
+  openPopup()
+}
+
+function startTopmostGuard(): void {
+  if (topmostTimer) clearInterval(topmostTimer)
+  topmostTimer = setInterval(() => {
+    if (!Boolean(get('character.alwaysOnTop'))) return
+    for (const win of [chibi, point, popup]) {
+      if (win && !win.isDestroyed() && win.isVisible()) {
+        win.setAlwaysOnTop(true, 'screen-saver')
+      }
+    }
+  }, 5000)
+}
+
 function createMenu(): BrowserWindow {
   menu = new BrowserWindow({
     width: 252,
@@ -243,6 +334,7 @@ function handleForeground(info: { fullscreen: boolean; title: string }): void {
     autoHidden = true
     chibi?.hide()
     point?.hide()
+    hidePopup()
     presence = 'hidden'
     fallAsleep()
     broadcastPresence()
@@ -280,7 +372,13 @@ function wake(): void {
   wakeUp()
   hideMenu()
   if (chibi && !chibi.isVisible()) chibi.showInactive()
-  if (chibi && wasAsleep) chibi.webContents.send('mode', 'wake')
+  if (chibi) {
+    if (Boolean(get('character.alwaysOnTop'))) {
+      chibi.setAlwaysOnTop(true, 'screen-saver')
+      chibi.moveTop()
+    }
+    if (wasAsleep) chibi.webContents.send('mode', 'wake')
+  }
   touchActivity()
   resetSleepTimer()
   broadcastPresence()
@@ -291,6 +389,7 @@ function goSleep(): void {
   if (presence !== 'awake') return
   presence = 'asleep'
   working = false
+  hidePopup()
   fallAsleep()
   chibi?.webContents.send('mode', 'sleep')
   const target = chibi
@@ -420,10 +519,21 @@ function rebuildTray(): void {
     Menu.buildFromTemplate([
       { label: `Deepe — ${statusText}`, enabled: false },
       { type: 'separator' },
-      { label: presence === 'awake' ? 'Показать панель' : 'Разбудить', click: () => (presence === 'awake' ? openPanel('chat') : wake()) },
+      { label: presence === 'awake' ? 'Открыть диалог' : 'Разбудить', click: () => (presence === 'awake' ? openPopup() : wake()) },
+      { label: 'Показать панель', click: () => openPanel('chat') },
       { label: 'Настройки', click: () => openPanel('settings') },
       { label: 'Статистика', click: () => openPanel('stats') },
       { type: 'separator' },
+      {
+        label: 'Поверх всех окон',
+        type: 'checkbox',
+        checked: Boolean(get('character.alwaysOnTop')),
+        click: (item) => {
+          setValue('character.alwaysOnTop', item.checked)
+          applySettings()
+          rebuildTray()
+        }
+      },
       { label: dotHidden ? 'Показать точку' : 'Скрыть точку', click: () => (dotHidden ? showDot() : hideDot()) },
       { type: 'separator' },
       { label: 'Выход', click: () => app.quit() }
@@ -480,6 +590,7 @@ function applySettings(): void {
     point.setBounds({ x: p.x, y: p.y, width: DOT_WINDOW, height: DOT_WINDOW })
   }
   if (panel && !panel.isDestroyed()) panel.setAlwaysOnTop(Boolean(get('system.alwaysOnTopPanel')))
+  if (popup && !popup.isDestroyed()) popup.setAlwaysOnTop(true, 'screen-saver')
   if (sleepTimer) {
     clearTimeout(sleepTimer)
     sleepTimer = null
@@ -514,6 +625,9 @@ function runDevHooks(): void {
       void enterPilot('dev')
     }, 900)
   }
+  if (process.env['DEEPE_POPUP']) {
+    setTimeout(() => openPopup(), 700)
+  }
   if (process.env['DEEPE_FAKE_FULLSCREEN']) {
     setTimeout(() => handleForeground({ fullscreen: true, title: 'fake fullscreen' }), 1500)
     setTimeout(() => handleForeground({ fullscreen: false, title: 'fake window' }), 4000)
@@ -544,9 +658,17 @@ function runDevHooks(): void {
   setTimeout(() => {
     void (async () => {
       const evalCode = process.env['DEEPE_EVAL']
-      if (evalCode && panel && !panel.isDestroyed()) {
+      const evalTarget =
+        process.env['DEEPE_EVAL_TARGET'] === 'chibi'
+          ? chibi
+          : process.env['DEEPE_EVAL_TARGET'] === 'popup'
+            ? popup
+            : process.env['DEEPE_EVAL_TARGET'] === 'menu'
+              ? menu
+              : panel
+      if (evalCode && evalTarget && !evalTarget.isDestroyed()) {
         try {
-          const result = await panel.webContents.executeJavaScript(evalCode)
+          const result = await evalTarget.webContents.executeJavaScript(evalCode)
           console.log('[dev] eval result:', String(result).slice(0, 500))
           await new Promise((resolve) => setTimeout(resolve, 500))
         } catch (err) {
@@ -589,7 +711,9 @@ function runDevHooks(): void {
               ? shield
               : process.env['DEEPE_CAPTURE_TARGET'] === 'point'
                 ? point
-                : chibi
+                : process.env['DEEPE_CAPTURE_TARGET'] === 'popup'
+                  ? popup
+                  : chibi
       if (!which || which.isDestroyed()) return
       try {
         const image = await which.webContents.capturePage()
@@ -668,8 +792,12 @@ function registerIpc(): void {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   })
+  ipcMain.handle('chat:current', () => currentView())
   ipcMain.on('chat:stop', () => stopGeneration())
-  ipcMain.on('chat:confirm', (_e, id: string, approved: boolean) => resolveConfirmation(id, Boolean(approved)))
+  ipcMain.on('chat:confirm', (_e, id: string, approved: boolean) => {
+    pendingConfirm = null
+    resolveConfirmation(id, Boolean(approved))
+  })
   ipcMain.handle('balance:get', (_e, force: boolean) => fetchBalance(Boolean(force)))
   ipcMain.handle('limits:state', () => computeState())
   ipcMain.handle('limits:setPassword', (_e, password: string) => {
@@ -729,7 +857,8 @@ function registerIpc(): void {
   ipcMain.on('app:quit', () => app.quit())
   ipcMain.on('panel:open', (_e, view: PanelView) => openPanel(view))
   ipcMain.on('panel:close', () => panel?.hide())
-  ipcMain.on('chibi:click', () => openPanel('chat'))
+  ipcMain.on('chibi:click', () => togglePopup())
+  ipcMain.on('popup:close', () => hidePopup())
   ipcMain.on('chibi:interactive', (_e, interactive: boolean) => {
     if (chibi && !chibi.isDestroyed()) chibi.setIgnoreMouseEvents(!interactive, { forward: true })
   })
@@ -788,10 +917,19 @@ if (!gotLock) {
     point?.showInactive()
     createChibi()
     createPanel()
+    createPopup()
     createShield()
+    startTopmostGuard()
 
     startForegroundWatcher()
     onForeground(handleForeground)
+
+    if (process.env['DEEPE_DEBUG_WINDOWS']) {
+      setTimeout(() => {
+        console.log('[window] chibi topmost:', chibi?.isAlwaysOnTop(), 'visible:', chibi?.isVisible())
+        console.log('[window] popup topmost:', popup?.isAlwaysOnTop(), 'visible:', popup?.isVisible())
+      }, 2500)
+    }
 
     onPilotChange((state) => {
       for (const w of BrowserWindow.getAllWindows()) {
@@ -822,6 +960,7 @@ if (!gotLock) {
 
   app.on('will-quit', () => {
     if (cursorTimer) clearInterval(cursorTimer)
+    if (topmostTimer) clearInterval(topmostTimer)
     persistActivity()
     shutdownPilot()
     stopForegroundWatcher()

@@ -129,7 +129,9 @@ export interface DeepeApi {
   chatSend(text: string): Promise<{ ok: boolean; error?: string }>
   chatStop(): void
   chatDelete(id: string): Promise<void>
+  chatCurrent(): Promise<{ meta: ChatSessionMeta | null; messages: StoredChatMessage[] }>
   chatConfirm(id: string, approved: boolean): void
+  closePopup(): void
   getBalance(force?: boolean): Promise<BalanceInfo>
   limitsState(): Promise<LimitState>
   limitsSetPassword(password: string): Promise<{ ok: boolean; error?: string }>

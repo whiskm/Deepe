@@ -224,6 +224,11 @@ export function ensureSession(): SessionMeta {
   return createSession()
 }
 
+export function currentView(): { meta: SessionMeta; messages: StoredMessage[] } {
+  const meta = ensureSession()
+  return { meta, messages: readSession(meta.id) }
+}
+
 export function switchSession(id: string): SessionMeta | null {
   const found = readIndex().find((s) => s.id === id)
   if (found) activeSessionId = found.id

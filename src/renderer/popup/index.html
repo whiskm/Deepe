@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Deepe</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="popup">
+      <header class="pop-head">
+        <div class="avatar">D</div>
+        <div class="who">
+          <div class="name">Deepe</div>
+          <div id="status" class="status">На экране</div>
+        </div>
+        <button id="closeBtn" class="close" title="Закрыть">✕</button>
+      </header>
+      <div id="messages" class="messages"></div>
+      <div class="composer">
+        <textarea id="input" rows="1" placeholder="Спроси что-нибудь…"></textarea>
+        <button id="stopBtn" class="stop" title="Остановить" hidden>■</button>
+        <button id="sendBtn" class="send" title="Отправить">↑</button>
+      </div>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -73,7 +73,7 @@ export const SCHEMA: SectionDef[] = [
       { key: 'presence.dotOpacity', label: 'Яркость точки', type: 'range', min: 0.3, max: 1, step: 0.05, default: 1 },
       { key: 'presence.sleepTimeoutMin', label: 'Засыпать через, мин', type: 'range', min: 1, max: 60, step: 1, default: 7 },
       { key: 'presence.startAsleep', label: 'Запускаться спящей', type: 'boolean', default: true },
-      { key: 'presence.autoHideFullscreen', label: 'Прятаться в полноэкранных приложениях', type: 'boolean', default: true, help: 'Работает в v0.2' }
+      { key: 'presence.autoHideFullscreen', label: 'Прятаться в полноэкранных приложениях', type: 'boolean', default: false, help: 'По умолчанию Deepe остаётся поверх всех окон' }
     ]
   },
   {

@@ -14,6 +14,17 @@ svg.removeAttribute('width')
 svg.removeAttribute('height')
 svg.setAttribute('preserveAspectRatio', 'xMidYMid meet')
 
+// прозрачная зона захвата на всю область персонажа:
+// клики работают даже по «пустым» местам внутри силуэта
+const hitRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+hitRect.setAttribute('x', '20')
+hitRect.setAttribute('y', '8')
+hitRect.setAttribute('width', '560')
+hitRect.setAttribute('height', '640')
+hitRect.setAttribute('fill', 'rgba(0,0,0,0.001)')
+hitRect.setAttribute('id', 'hit-area')
+svg.insertBefore(hitRect, svg.firstChild)
+
 function num(key: string, fallback: number): number {
   const v = values[key]
   return typeof v === 'number' ? v : fallback
@@ -166,11 +177,11 @@ art.addEventListener('pointerup', (e) => {
   if (!down) return
   const { sx, sy, t, dragging } = down
   const dist = Math.hypot(e.screenX - sx, e.screenY - sy)
-  const quick = Date.now() - t < 420
+  const quick = Date.now() - t < 600
   down = null
   root.classList.remove('dragging')
   window.deepe.dragEnd()
-  if (!dragging && dist < 7 && quick) {
+  if (!dragging && dist < 10 && quick) {
     const now = Date.now()
     if (now - lastPoke > 350) {
       lastPoke = now
