@@ -261,8 +261,31 @@ body {
   gap: 7px;
   padding: 10px;
   border-radius: 12px;
-  background: rgba(251, 191, 36, 0.08);
+  background: #241c12;
   border: 1px solid rgba(251, 191, 36, 0.3);
+}
+
+.confirm-card.resolved {
+  gap: 0;
+  padding: 8px 10px;
+  background: rgba(139, 92, 246, 0.1);
+  border-color: rgba(139, 92, 246, 0.22);
+}
+
+.confirm-card.resolved.allowed {
+  background: rgba(74, 222, 128, 0.08);
+  border-color: rgba(74, 222, 128, 0.25);
+}
+
+.confirm-card.resolved.denied {
+  background: rgba(244, 63, 94, 0.08);
+  border-color: rgba(244, 63, 94, 0.22);
+}
+
+.confirm-resolved-title {
+  font-size: 10.5px;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  color: #cfc8ee;
 }
 
 .confirm-title {

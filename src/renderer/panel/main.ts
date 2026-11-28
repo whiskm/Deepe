@@ -593,12 +593,11 @@ function addConfirmationCard(id: string, name: string, args: string, pilot = fal
   const finish = (approved: boolean): void => {
     window.deepe.chatConfirm(id, approved)
     card.classList.add(approved ? 'approved' : 'declined')
-    yes.disabled = true
-    no.disabled = true
-    const note = document.createElement('div')
-    note.className = 'confirm-note'
-    note.textContent = approved ? 'Разрешено' : 'Отклонено'
-    card.append(note)
+    card.classList.add('resolved')
+    row.remove()
+    body.remove()
+    title.className = 'confirm-resolved-title'
+    title.textContent = `${approved ? '✓' : '✕'} ${name} — ${approved ? 'разрешено' : 'отклонено'}`
   }
 
   yes.addEventListener('click', () => finish(true))
@@ -624,6 +623,7 @@ function addToolChip(name: string, args: string, status: 'start' | 'done' | 'den
   } catch {
     /* keep raw */
   }
+  if (parsed.length > 56) parsed = `${parsed.slice(0, 54)}…`
   chip.textContent = `${icon} ${name} ${parsed}`.trim()
   if (status === 'done' && output) chip.title = output
   messagesEl.append(chip)

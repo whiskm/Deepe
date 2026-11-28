@@ -105,6 +105,7 @@ function addTool(name: string, args: string, status: 'start' | 'done' | 'denied'
   } catch {
     /* keep raw */
   }
+  if (pretty.length > 48) pretty = `${pretty.slice(0, 46)}…`
   const icon = status === 'start' ? '⚙' : status === 'denied' ? '✕' : '✓'
   chip.textContent = `${icon} ${name} ${pretty}`.trim()
   messagesEl.append(chip)
@@ -210,15 +211,18 @@ function addConfirmation(id: string, name: string, pilot: boolean): void {
   no.textContent = 'Отклонить'
   const finish = (approved: boolean): void => {
     window.deepe.chatConfirm(id, approved)
-    yes.disabled = true
-    no.disabled = true
-    title.textContent = approved ? 'Разрешено' : 'Отклонено'
+    card.classList.add('resolved', approved ? 'allowed' : 'denied')
+    actions.remove()
+    title.className = 'confirm-resolved-title'
+    title.textContent = `${approved ? '✓' : '✕'} ${name} — ${approved ? 'разрешено' : 'отклонено'}`
+    statusEl.textContent = busy ? 'Думает…' : statusText()
   }
   yes.addEventListener('click', () => finish(true))
   no.addEventListener('click', () => finish(false))
   actions.append(yes, no)
   card.append(title, actions)
   messagesEl.append(card)
+  statusEl.textContent = 'Ждёт разрешения…'
   scrollBottom()
 }
 

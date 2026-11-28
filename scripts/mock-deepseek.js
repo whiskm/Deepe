@@ -173,6 +173,10 @@ const server = http.createServer((req, res) => {
         answer(res, ['Команда', ' выполнена', '. ', 'Вывод', ' получила', ' и', ' передаю', ' его', ' тебе.'])
         return
       }
+      if (last.name === 'app_control') {
+        answer(res, ['Готово', ' — ', 'интерфейс', ' обновлён', '.'])
+        return
+      }
       answer(res, ['Проверила', ' время:', ' ', new Date().toLocaleTimeString('ru-RU'), '. ', 'Всё', ' работает.'])
       return
     }
@@ -202,6 +206,10 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    if (/интерфейс|прилож|app_control/i.test(userText)) {
+      toolCall(res, 'app_control', JSON.stringify({ action: 'open_stats' }))
+      return
+    }
     if (/экран/i.test(userText)) {
       toolCall(res, 'screen_capture', '{"display":1}')
       return

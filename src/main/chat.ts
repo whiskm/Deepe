@@ -255,7 +255,8 @@ function systemPrompt(): string {
     `Сейчас: ${now}.`,
     dirs.length > 0 ? `Разрешённые папки: ${dirs.join('; ')}.` : 'Доступ к файлам не настроен.',
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
-    'Для доступа к файлам, интернету и времени используй инструменты, а не догадки.'
+    'Для доступа к файлам, интернету и времени используй инструменты, а не догадки.',
+    'Своим интерфейсом управляй инструментом app_control: открыть настройки, статистику, панель или диалог, лечь спать, проснуться, скрыть/показать точку, включить/выключить управление компьютером, узнать версию. Не используй shell_run для управления Deepe.'
   ]
   const notes = String(get<string>('memory.notes') ?? '').trim()
   if (Boolean(get<boolean>('memory.enabled')) && notes) {
@@ -543,6 +544,18 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
   }
 
   emit('chat:done', { sessionId, usage: lastUsage, note: 'Достигнут лимит шагов' })
+}
+
+export function sendLocalExchange(text: string, reply: string): { sessionId: string } {
+  const session = ensureSession()
+  const userMessage: StoredMessage = { role: 'user', content: text, ts: Date.now() }
+  appendMessage(session.id, userMessage)
+  emit('chat:user', { sessionId: session.id, message: userMessage })
+  const assistantMessage: StoredMessage = { role: 'assistant', content: reply, ts: Date.now() }
+  appendMessage(session.id, assistantMessage)
+  emit('chat:assistant', { sessionId: session.id, message: assistantMessage })
+  emit('chat:done', { sessionId: session.id })
+  return { sessionId: session.id }
 }
 
 export function sendMessage(text: string): { sessionId: string } {

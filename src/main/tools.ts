@@ -113,7 +113,48 @@ function runShell(command: string, cwd: string, timeoutMs: number): Promise<stri
   })
 }
 
+let appControlHandler: ((action: string) => Promise<string> | string) | null = null
+
+export function setAppControlHandler(handler: (action: string) => Promise<string> | string): void {
+  appControlHandler = handler
+}
+
 export const TOOLS: ToolDef[] = [
+  {
+    name: 'app_control',
+    description:
+      'Управляет самим приложением Deepe: открыть настройки, статистику, панель чата или диалог, лечь спать, проснуться, скрыть/показать точку в углу, включить или выключить управление компьютером, узнать версию. Используй этот инструмент, когда просят открыть настройки Deepe или изменить её состояние. Не используй shell_run для управления Deepe.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'open_settings',
+            'open_stats',
+            'open_chat',
+            'open_dialog',
+            'sleep',
+            'wake',
+            'hide_dot',
+            'show_dot',
+            'pilot_start',
+            'pilot_stop',
+            'version'
+          ],
+          description: 'Что сделать'
+        }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const action = String(args.action ?? '')
+      if (!action) return 'Не указано действие.'
+      if (!appControlHandler) return 'Управление интерфейсом сейчас недоступно.'
+      return await appControlHandler(action)
+    }
+  },
   {
     name: 'get_time',
     description: 'Текущие дата и время на компьютере пользователя.',

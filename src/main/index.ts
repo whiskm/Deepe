@@ -8,13 +8,15 @@ protocol.registerSchemesAsPrivileged([
 ])
 import { get, getValues, loadSettings, resetAll, setValue, bundle } from './settings'
 import { getState, loadState, saveState } from './state'
-import { createSession, currentView, deleteSession, initChat, listSessions, readSession, resolveConfirmation, sendMessage, setLimitsListener, stopGeneration, switchSession } from './chat'
+import { createSession, currentView, deleteSession, initChat, isBusy, listSessions, readSession, resolveConfirmation, sendLocalExchange, sendMessage, setLimitsListener, stopGeneration, switchSession } from './chat'
+import { parseAppCommand } from './commands'
 import { fetchBalance } from './balance'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
 import { byModel, dailyTotals, exportCsv, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
+import { setAppControlHandler } from './tools'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, schedule as scheduleUpdate, shutdownUpdater } from './updater'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
@@ -531,6 +533,60 @@ function showDot(): void {
   rebuildTray()
 }
 
+function pulseMode(mode: string): void {
+  if (chibi && !chibi.isDestroyed()) chibi.webContents.send('mode', mode)
+}
+
+/**
+ * Быстрые команды приложению. Используются и локальным парсером (мгновенно, без модели),
+ * и инструментом app_control из агентного цикла.
+ */
+function runAppAction(action: string): string {
+  switch (action) {
+    case 'open_settings':
+      hidePopup()
+      openPanel('settings')
+      pulseMode('happy')
+      return 'Открыла настройки.'
+    case 'open_stats':
+      hidePopup()
+      openPanel('stats')
+      pulseMode('happy')
+      return 'Открыла статистику.'
+    case 'open_chat':
+      hidePopup()
+      openPanel('chat')
+      pulseMode('happy')
+      return 'Открыла панель чата.'
+    case 'open_dialog':
+      openPopup()
+      return 'Открыла диалог.'
+    case 'sleep':
+      goSleep()
+      return 'Ухожу в режим ожидания.'
+    case 'wake':
+      wake()
+      return 'Просыпаюсь.'
+    case 'hide_dot':
+      hideDot()
+      return 'Скрыла точку в углу.'
+    case 'show_dot':
+      showDot()
+      return 'Точка снова в углу.'
+    case 'pilot_start':
+      void enterPilot('user')
+      pulseMode('pilot')
+      return 'Включаю управление компьютером. TAB вернёт управление.'
+    case 'pilot_stop':
+      exitPilot('user')
+      return 'Возвращаю управление.'
+    case 'version':
+      return `Версия ${app.getVersion()}.`
+    default:
+      return 'Не знаю такую команду.'
+  }
+}
+
 function startDrag(offsetX: number, offsetY: number): void {
   if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[drag] start', offsetX, offsetY)
   stopDrag(false)
@@ -897,8 +953,19 @@ function registerIpc(): void {
   ipcMain.handle('chat:load', (_e, id: string) => ({ meta: switchSession(id), messages: readSession(id) }))
   ipcMain.handle('chat:delete', (_e, id: string) => deleteSession(id))
   ipcMain.handle('chat:send', (_e, text: string) => {
+    const value = String(text ?? '')
+    const command = parseAppCommand(value)
+    if (command && !isBusy()) {
+      try {
+        const reply = runAppAction(command.action) || command.reply
+        const result = sendLocalExchange(value, reply)
+        return { ok: true, sessionId: result.sessionId, local: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
     try {
-      const result = sendMessage(text)
+      const result = sendMessage(value)
       return { ok: true, sessionId: result.sessionId }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -1039,13 +1106,13 @@ if (!gotLock) {
     createPopup()
     createShield()
     startTopmostGuard()
+    setAppControlHandler((action) => runAppAction(action))
 
     startForegroundWatcher()
     onForeground(handleForeground)
 
     initUpdater()
-    onUpdateChange((state) => {
-      if (process.env['DEEPE_UPDATE_DEBUG']) console.log('[update]', JSON.stringify(state))
+    onUpdateChange((state) => {      if (process.env['DEEPE_UPDATE_DEBUG']) console.log('[update]', JSON.stringify(state))
       for (const win of [panel, popup]) {
         if (win && !win.isDestroyed()) win.webContents.send('update:state', state)
       }
