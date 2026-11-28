@@ -41,3 +41,4 @@ build/*.out
 build/*.err
 build/fresh-profile/
 build/packed-data*/
+build/*-profile/

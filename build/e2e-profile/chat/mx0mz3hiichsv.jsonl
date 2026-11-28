@@ -1,4 +1,0 @@
-{"role":"user","content":"time please","ts":1795884021763}
-{"role":"assistant","content":"","ts":1795884021827,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_time","arguments":"{}"}}]}
-{"role":"tool","content":"суббота, 28 ноября 2026 г. в 19:40:21","tool_call_id":"call_1","name":"get_time","ts":1795884021828}
-{"role":"assistant","content":"Проверила время: 19:40:21. Всё работает.","ts":1795884023637,"reasoning":"думаю над ответом "}
