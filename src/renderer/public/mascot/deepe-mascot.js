@@ -296,9 +296,9 @@
     idle:        { pose: 'idle', loop: true },
     attentive:   { pose: 'attentive', loop: true },
     blink:       { pose: null, dur: 260 },
-    'look-left': { pose: 'look-left', dur: 1500, same: true },
-    'look-right':{ pose: 'look-right', dur: 1500, same: true },
-    'ear-twitch':{ pose: 'ear-twitch', dur: 700, same: true },
+    'look-left': { pose: 'look-left', dur: 1500 },
+    'look-right':{ pose: 'look-right', dur: 1500 },
+    'ear-twitch':{ pose: 'ear-twitch', dur: 700 },
     'tail-up':   { pose: 'tail-up', loop: true },
     'tail-low':  { pose: 'tail-low', loop: true },
     happy:       { pose: 'happy', dur: 1600 },
@@ -368,7 +368,7 @@
      *   onState: (name) => {} — колбэк смены состояния
      */
     constructor(el, o = {}) {
-      this.el = el; this.o = Object.assign({ base: './deepe/', rig: 'rig.json', padding: [48, 70, 8, 70], lookAtPointer: true, autoIdle: true, maxTextures: 10, dpr: 0 }, o);
+      this.el = el; this.o = Object.assign({ base: './deepe/', rig: 'rig.json', padding: [48, 70, 8, 70], lookAtPointer: true, autoIdle: true, maxTextures: 12, dpr: 0 }, o);
       this.canvas = document.createElement('canvas');
       Object.assign(this.canvas.style, { width: '100%', height: '100%', display: 'block' });
       el.appendChild(this.canvas);
@@ -384,6 +384,7 @@
         sx: new Spring(1, 260, 15), sy: new Spring(1, 260, 15), y: new Spring(0, 170, 16), rot: new Spring(0, 40, 4.2),
         look: new Spring(0, 60, 13), lookY: new Spring(0, 60, 13), ahoge: new Spring(0, 90, 5.5), finL: new Spring(0, 160, 9), finR: new Spring(0, 160, 9),
         hairL: new Spring(0, 70, 6), hairR: new Spring(0, 70, 6), headRot: new Spring(0, 50, 11),
+        hcx: new Spring(0, 260, 27), hcy: new Spring(0, 260, 27),
       };
       this.blinkAt = 1.2; this.blinkT = -1; this.doubleBlink = false;
       this.nextIdleAct = 3.5; this.lookTarget = null; this.pointer = null;
@@ -407,7 +408,7 @@
       if (def.loop) this.persist = name;
       this.state = name; this.stateDef = def; this.stateT = 0; this.stateDur = opts.duration ?? def.dur ?? 0;
       this._events = {};
-      if (def.pose) this._toPose(def.pose, def.same ? 'fade' : 'auto');
+      if (def.pose) this._toPose(def.pose, 'auto');
       this._onEnter(name);
       if (this.o.onState) this.o.onState(name);
       return this;
@@ -448,7 +449,7 @@
       if (!this.manual) this.resume();
       this._render();
       // фоном подгружаем остальное
-      setTimeout(() => { Object.keys(this.rig.poses).forEach((p, i) => setTimeout(() => this._ensure(p), 120 * i)); }, 400);
+      setTimeout(() => { Object.values(this.rig.poses).forEach((p, i) => setTimeout(() => { fetch(this.o.base + p.src).catch(() => {}); }, 80 * i)); }, 400);
       return this;
     }
     _texFrom(src) {
@@ -485,7 +486,7 @@
       return this._img(this.o.base + meta.src).then(img => { this.tex.set('fx:' + name, this._texFrom(img)); });
     }
     _evict() {
-      const keep = new Set(['idle', '@blink-eyes']);
+      const keep = new Set(['idle', '@blink-eyes', this.stateDef && this.stateDef.pose, this._pending, this._lastGood].filter(Boolean));
       for (const l of this.layers) { keep.add(l.pose); const mm = this.meshes.get(l.pose); if (mm && mm.patchName) keep.add(mm.patchName); }
       const poses = [...this.tex.entries()].filter(([k]) => !k.startsWith('fx:') && !keep.has(k));
       if (poses.length + keep.size <= this.o.maxTextures) return;
@@ -562,25 +563,46 @@
     // ───────── смена поз
     _toPose(pose, mode) {
       const cur = this.layers[this.layers.length - 1];
-      if (cur && cur.pose === pose && this.layers.length === 1) return;
+      if (cur && cur.pose === pose && this.layers.length === 1) { this._cancelTrans(); return; }
       const go = () => {
-        if (this.stateDef.pose !== pose && this.state !== 'idle') { /* состояние уже сменилось */ }
+        this._cancelTrans();
         const from = this.layers[this.layers.length - 1]?.pose;
-        const sameBody = from && this.rig.poses[from] && this.rig.poses[pose] && (this.rig.poses[from].body || from) === (this.rig.poses[pose].body || pose);
-        const fade = mode === 'fade' || sameBody;
-        this.layers = [{ pose: from, a: 1 }, { pose, a: 0 }].filter(l => l.pose);
-        if (this.layers.length === 1) { this.layers[0].a = 1; return; }
-        const dur = fade ? 0.12 : 0.1, delay = fade ? 0 : 0.055;
-        if (!fade) { this.sp.sy.kick(-1.7); this.sp.sx.kick(1.15); this.sp.ahoge.kick(-90); }
-        this._tween(delay + dur, (u) => {
-          const k = easeInOut(clamp((u * (delay + dur) - delay) / dur, 0, 1));
-          if (this.layers.length === 2) { this.layers[1].a = k; this.layers[0].a = 1 - k; }
-        }, () => { if (this.layers.length === 2 && this.layers[1].pose === pose) this.layers = [{ pose, a: 1 }]; });
+        if (!from || from === pose) { this.layers = [{ pose, a: 1 }]; return; }
+        const pf = this.rig.poses[from], pt = this.rig.poses[pose];
+        const sameBody = pf && pt && (pf.body || from) === (pt.body || pose);
+        if (sameBody || mode === 'cut') {
+          // одно тело, другое лицо: глаза переключаются мгновенно (как настоящий взгляд),
+          // а голова плавно доезжает до своего места в новой позе — без «двойных глаз».
+          const a = (this.rig.rigs[from] || {}).headShift || [0, 0], b = (this.rig.rigs[pose] || {}).headShift || [0, 0];
+          const dx = a[0] - b[0], dy = a[1] - b[1];
+          this.sp.hcx.x += dx; this.sp.hcy.x += dy;
+          this.sp.ahoge.kick(-dx * 9); this.sp.hairL.kick(-dx * 2.5); this.sp.hairR.kick(-dx * 2.5);
+          this.sp.headRot.kick(-dx * 0.35);
+          this.layers = [{ pose, a: 1 }];
+          return;
+        }
+        // разные тела: «сжатие» → в нижней точке мгновенная смена позы (без растворения,
+        // чтобы не было двойных глаз) → голова доезжает до места, тело распрямляется с отскоком.
+        const a = (this.rig.rigs[from] || {}).headShift || [0, 0], b = (this.rig.rigs[pose] || {}).headShift || [0, 0];
+        const dx = clamp((a[0] - b[0]) * 0.7, -20, 20), dy = clamp((a[1] - b[1]) * 0.7, -20, 20);
+        this.sp.sy.kick(-1.7); this.sp.sx.kick(1.15); this.sp.ahoge.kick(-90);
+        this._pending = pose;
+        this._tween(0.07, () => {}, () => {
+          this._pending = null;
+          this.layers = [{ pose, a: 1 }];
+          this.sp.hcx.x += dx; this.sp.hcy.x += dy;
+          this.sp.ahoge.kick(-dx * 6); this.sp.hairL.kick(-dx * 2); this.sp.hairR.kick(-dx * 2);
+        }, 'trans');
       };
       if (this.tex.has(pose) && this.meshes.has(pose)) go();
       else this._ensure(pose).then(() => { if (this.stateDef.pose === pose || this.layers.length === 0) go(); });
     }
-    _tween(dur, fn, done) { this.tw.push({ t: 0, dur, fn, done }); }
+    // прервать незавершённый переход: оставить ту позу, что уже преобладает
+    _cancelTrans() {
+      this.tw = this.tw.filter(w => w.tag !== 'trans'); this._pending = null;
+      if (this.layers.length > 1) { const top = this.layers.reduce((p, c) => (c.a >= p.a ? c : p)); this.layers = [{ pose: top.pose, a: 1 }]; }
+    }
+    _tween(dur, fn, done, tag) { this.tw.push({ t: 0, dur, fn, done, tag }); }
 
     // ───────── эффекты
     _anchor(kind) {
@@ -756,7 +778,7 @@
 
       // пружины
       P.headRot = sp.headRot.step(dt) + headRot; sp.headRot.target = 0;
-      P.headX = headX; P.headY = headY;
+      P.headX = headX + this.sp.hcx.step(dt); P.headY = headY + this.sp.hcy.step(dt);
       P.faceX = LX * 9 + (P.faceScan || 0) * 6; P.faceY = LY * 6; P.faceScan = 0;
       // вторичные движения тянутся за головой
       const hv = (P.headRot - (this._prevHead ?? P.headRot)) / Math.max(dt, 1e-3); this._prevHead = P.headRot;
@@ -845,8 +867,14 @@
       // позы: аддитивное смешивание премультиплицированных цветов → честный кроссфейд без «просвета»
       const n = this.layers.length;
       gl.blendFunc(gl.ONE, n > 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
-      for (const L of this.layers) {
-        const m = this.meshes.get(L.pose), tx = this.tex.get(L.pose); if (!m || !tx || L.a <= 0.001) continue;
+      for (let L of this.layers) {
+        let m = this.meshes.get(L.pose), tx = this.tex.get(L.pose);
+        if (!m || !tx) {
+          this._ensure(L.pose).catch(() => {});
+          if (!this._lastGood || !this.meshes.get(this._lastGood) || !this.tex.get(this._lastGood)) continue;
+          L = { pose: this._lastGood, a: L.a }; m = this.meshes.get(L.pose); tx = this.tex.get(L.pose);
+        } else if (n === 1) this._lastGood = L.pose;
+        if (L.a <= 0.001) continue;
         tx.used = this.time;
         const blinkAllowed = !!m.patch;
         const PP = blinkAllowed ? P : Object.assign({}, P, { blinkL: 0, blinkR: 0 });
