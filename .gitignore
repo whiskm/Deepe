@@ -30,3 +30,9 @@ coverage/
 build/run.out
 build/packed-data/
 build/release-notes.md
+build/helper/T*.cs
+build/helper/T*.exe
+build/helper/*.out
+build/helper/*.ps1
+build/helper/runT2.cmd
+build/helper/selftest.txt
