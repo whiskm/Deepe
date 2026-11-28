@@ -288,6 +288,49 @@ body {
   transform-origin: 110px 118px;
 }
 
+.pilot #aura {
+  opacity: 1;
+  animation: auraPulse 1.3s ease-in-out infinite;
+  transform-box: view-box;
+  transform-origin: 110px 118px;
+}
+
+.pilot #art {
+  filter: drop-shadow(0 0 14px rgba(167, 139, 250, 0.7));
+}
+
+/* успех и ошибка */
+.success #art {
+  animation: successBounce 0.55s ease 2;
+}
+
+@keyframes successBounce {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  40% {
+    transform: translateY(-9px) scale(1.03);
+  }
+}
+
+.error #art {
+  animation: errorShake 0.32s ease 3;
+}
+
+@keyframes errorShake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
+}
+
 @keyframes auraPulse {
   0%,
   100% {

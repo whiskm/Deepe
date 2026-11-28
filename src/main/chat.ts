@@ -8,6 +8,7 @@ import { runTool, takeScreenshot, toolIsDangerous, toolsSchema } from './tools'
 import { checkBudget, computeState } from './limits'
 import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
+import { enterPilot, exitPilot, isPilotActive, touchWatchdog } from './pilot'
 
 export interface StoredMessage {
   role: 'user' | 'assistant' | 'tool'
@@ -60,7 +61,8 @@ function needsConfirmation(name: string): boolean {
 function requestConfirmation(
   sessionId: string,
   call: ToolCall,
-  signal: AbortSignal
+  signal: AbortSignal,
+  pilot = false
 ): Promise<boolean> {
   return new Promise((resolvePromise) => {
     const id = call.id
@@ -87,7 +89,8 @@ function requestConfirmation(
       sessionId,
       id,
       name: call.function.name,
-      args: call.function.arguments
+      args: call.function.arguments,
+      pilot
     })
   })
 }
@@ -324,9 +327,11 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
     for (const call of result.toolCalls) {
       if (signal.aborted) return
       const toolName = call.function.name
+      const isUiTool = toolName.startsWith('ui_')
+      const skippedByPilot = isUiTool && isPilotActive()
 
-      if (needsConfirmation(toolName)) {
-        const approved = await requestConfirmation(sessionId, call, signal)
+      if (needsConfirmation(toolName) && !skippedByPilot) {
+        const approved = await requestConfirmation(sessionId, call, signal, isUiTool)
         if (signal.aborted) return
         if (!approved) {
           const denied: StoredMessage = {
@@ -348,6 +353,28 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
         }
       }
 
+      if (isUiTool && !isPilotActive()) {
+        const entered = await enterPilot('agent')
+        if (!entered) {
+          const failed: StoredMessage = {
+            role: 'tool',
+            content: 'Не удалось включить режим управления ПК (helper недоступен).',
+            tool_call_id: call.id,
+            name: toolName,
+            ts: Date.now()
+          }
+          appendMessage(sessionId, failed)
+          emit('chat:tool', {
+            sessionId,
+            status: 'denied',
+            name: toolName,
+            args: call.function.arguments,
+            output: 'управление ПК недоступно'
+          })
+          continue
+        }
+      }
+
       emit('chat:tool', {
         sessionId,
         status: 'start',
@@ -355,6 +382,7 @@ async function runLoop(sessionId: string, model: string, apiKey: string, baseUrl
         args: call.function.arguments
       })
       const output = await runTool(toolName, call.function.arguments)
+      if (isUiTool) touchWatchdog()
 
       if (toolName === 'screen_capture') {
         const png = takeScreenshot()
@@ -426,6 +454,7 @@ export function sendMessage(text: string): { sessionId: string } {
       busy = false
       abortController = null
       onBusyChange(false)
+      exitPilot('turn-end')
     })
 
   return { sessionId: session.id }

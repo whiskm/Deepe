@@ -29,9 +29,17 @@ const timers = new Map<string, number>()
 /* ----------------------------- общее ----------------------------- */
 
 function statusText(p: Presence): string {
+  if (pilotActive) return 'Управляет ПК · TAB'
   if (p === 'awake') return 'На экране'
   if (p === 'hidden') return 'Скрыта'
   return 'Сплю в углу'
+}
+
+let pilotActive = false
+
+function setPilot(active: boolean): void {
+  pilotActive = active
+  statusLine.textContent = statusText(presence)
 }
 
 function setPresence(p: Presence): void {
@@ -352,7 +360,7 @@ function esc(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-function addConfirmationCard(id: string, name: string, args: string): void {
+function addConfirmationCard(id: string, name: string, args: string, pilot = false): void {
   if (!messagesEl) return
   dropEmptyState()
 
@@ -361,7 +369,9 @@ function addConfirmationCard(id: string, name: string, args: string): void {
 
   const title = document.createElement('div')
   title.className = 'confirm-title'
-  title.innerHTML = `Deepe просит разрешение: <code>${esc(name)}</code>`
+  title.innerHTML = pilot
+    ? `Deepe просит разрешение на <b>управление компьютером</b> — <code>${esc(name)}</code>`
+    : `Deepe просит разрешение: <code>${esc(name)}</code>`
 
   const body = document.createElement('pre')
   body.className = 'confirm-body'
@@ -711,7 +721,12 @@ function handleChatEvent(type: string, payload: Record<string, unknown>): void {
       break
     }
     case 'confirm': {
-      addConfirmationCard(String(payload.id ?? ''), String(payload.name ?? ''), String(payload.args ?? ''))
+      addConfirmationCard(
+        String(payload.id ?? ''),
+        String(payload.name ?? ''),
+        String(payload.args ?? ''),
+        Boolean(payload.pilot)
+      )
       break
     }
     case 'done': {
@@ -939,6 +954,7 @@ window.addEventListener('keydown', (e) => {
 
 window.deepe.onPanelView((view) => setView(view))
 window.deepe.onPresence((p) => setPresence(p))
+window.deepe.onPilot((state) => setPilot(state.active))
 window.deepe.onChatEvent((event) => handleChatEvent(event.type, event.payload))
 
 void window.deepe.getSettings().then((bundle: SettingsBundle) => {

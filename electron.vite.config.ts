@@ -27,7 +27,8 @@ export default defineConfig({
           chibi: resolve(__dirname, 'src/renderer/chibi/index.html'),
           point: resolve(__dirname, 'src/renderer/point/index.html'),
           panel: resolve(__dirname, 'src/renderer/panel/index.html'),
-          menu: resolve(__dirname, 'src/renderer/menu/index.html')
+          menu: resolve(__dirname, 'src/renderer/menu/index.html'),
+          shield: resolve(__dirname, 'src/renderer/shield/index.html')
         }
       }
     }

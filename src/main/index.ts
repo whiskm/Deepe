@@ -6,6 +6,7 @@ import { createSession, deleteSession, initChat, listSessions, readSession, reso
 import { fetchBalance } from './balance'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
 import { byModel, monthStart, recent, summary } from './ledger'
+import { attachShield, enterPilot, exitPilot, isPilotActive, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
 import {
   DOT_WINDOW,
@@ -25,6 +26,7 @@ let chibi: BrowserWindow | null = null
 let point: BrowserWindow | null = null
 let panel: BrowserWindow | null = null
 let menu: BrowserWindow | null = null
+let shield: BrowserWindow | null = null
 let tray: Tray | null = null
 
 let presence: Presence = 'asleep'
@@ -54,6 +56,20 @@ function broadcastSettings(): void {
 function sendChatEvent(channel: string, payload: unknown): void {
   const type = channel.startsWith('chat:') ? channel.slice(5) : channel
   if (panel && !panel.isDestroyed()) panel.webContents.send('chat:event', { type, payload })
+  if (chibi && !chibi.isDestroyed()) {
+    const data = payload as Record<string, unknown>
+    if (type === 'done' && !data.aborted) {
+      chibi.webContents.send('mode', 'success')
+      setTimeout(() => {
+        if (chibi && !chibi.isDestroyed() && presence === 'awake') chibi.webContents.send('mode', 'awake')
+      }, 1600)
+    } else if (type === 'error') {
+      chibi.webContents.send('mode', 'error')
+      setTimeout(() => {
+        if (chibi && !chibi.isDestroyed() && presence === 'awake') chibi.webContents.send('mode', 'awake')
+      }, 1600)
+    }
+  }
 }
 
 function broadcastLimits(state: LimitState): void {
@@ -99,6 +115,37 @@ function createChibi(): BrowserWindow {
     chibi = null
   })
   return chibi
+}
+
+function createShield(): BrowserWindow {
+  const display = screen.getPrimaryDisplay()
+  shield = new BrowserWindow({
+    x: display.bounds.x,
+    y: display.bounds.y,
+    width: display.bounds.width,
+    height: display.bounds.height,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    focusable: false,
+    show: false,
+    alwaysOnTop: true,
+    webPreferences: webPrefs
+  })
+  shield.setAlwaysOnTop(true, 'screen-saver')
+  shield.setIgnoreMouseEvents(true, { forward: true })
+  loadPage(shield, 'shield')
+  attachShield(shield)
+  shield.on('closed', () => {
+    shield = null
+  })
+  return shield
 }
 
 function createPoint(): BrowserWindow {
@@ -372,6 +419,14 @@ function registerHotkeys(): void {
       console.error('[hotkey] cannot register toggle', err)
     }
   }
+  const pilotHotkey = String(get('hotkeys.pilot') || '')
+  if (pilotHotkey) {
+    try {
+      globalShortcut.register(pilotHotkey, () => togglePilot())
+    } catch (err) {
+      console.error('[hotkey] cannot register pilot', err)
+    }
+  }
 }
 
 function applySettings(): void {
@@ -415,6 +470,11 @@ function runDevHooks(): void {
   if (process.env['DEEPE_MENU']) openMenu()
   const panelView = process.env['DEEPE_PANEL']
   if (panelView) openPanel(panelView as PanelView)
+  if (process.env['DEEPE_PILOT']) {
+    setTimeout(() => {
+      void enterPilot('dev')
+    }, 900)
+  }
 
   const testMessage = process.env['DEEPE_TEST_MESSAGE']
   if (testMessage) {
@@ -463,7 +523,9 @@ function runDevHooks(): void {
           ? panel
           : process.env['DEEPE_CAPTURE_TARGET'] === 'menu'
             ? menu
-            : chibi
+            : process.env['DEEPE_CAPTURE_TARGET'] === 'shield'
+              ? shield
+              : chibi
       if (!which || which.isDestroyed()) return
       try {
         const image = await which.webContents.capturePage()
@@ -531,6 +593,8 @@ function registerIpc(): void {
     recent: recent(5),
     limits: computeState()
   }))
+  ipcMain.handle('pilot:state', () => ({ active: isPilotActive() }))
+  ipcMain.on('pilot:toggle', () => togglePilot())
 
   ipcMain.on('app:working', (_e, value: boolean) => setWorking(Boolean(value)))
   ipcMain.on('presence:activity', () => touchActivity())
@@ -600,6 +664,14 @@ if (!gotLock) {
     point?.showInactive()
     createChibi()
     createPanel()
+    createShield()
+
+    onPilotChange((state) => {
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (!w.isDestroyed()) w.webContents.send('pilot:state', state)
+      }
+      if (chibi && !chibi.isDestroyed()) chibi.webContents.send('mode', state.active ? 'pilot' : 'awake')
+    })
 
     rebuildTray()
     registerHotkeys()
@@ -623,6 +695,7 @@ if (!gotLock) {
 
   app.on('will-quit', () => {
     if (cursorTimer) clearInterval(cursorTimer)
+    shutdownPilot()
     globalShortcut.unregisterAll()
   })
 }

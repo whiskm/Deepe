@@ -152,6 +152,10 @@ const server = http.createServer((req, res) => {
       toolCall(res, 'screen_capture', '{"display":1}')
       return
     }
+    if (/управл|клик|мыш/i.test(userText)) {
+      toolCall(res, 'ui_move', JSON.stringify({ x: 300, y: 300 }))
+      return
+    }
     if (/команд|консоль|shell/i.test(userText)) {
       toolCall(res, 'shell_run', JSON.stringify({ command: 'dir' }))
       return

@@ -3,6 +3,7 @@ import { exec } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { isAbsolute, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
+import { input } from './input'
 
 export interface ToolDef {
   name: string
@@ -253,6 +254,110 @@ export const TOOLS: ToolDef[] = [
       const contentType = res.headers.get('content-type') ?? ''
       const body = contentType.includes('json') ? raw : htmlToText(raw)
       return truncate(`HTTP ${res.status} ${url}\n\n${body}`)
+    }
+  },
+  {
+    name: 'ui_move',
+    description: 'Переместить курсор мыши в точку экрана. Работает в режиме управления ПК.',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number', description: 'Координата X в пикселях' },
+        y: { type: 'number', description: 'Координата Y в пикселях' }
+      },
+      required: ['x', 'y'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const x = Number(args.x)
+      const y = Number(args.y)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
+      await input.move(x, y)
+      return `Курсор перемещён в (${Math.round(x)}, ${Math.round(y)}).`
+    }
+  },
+  {
+    name: 'ui_click',
+    description: 'Кликнуть мышью в точке экрана. Работает в режиме управления ПК.',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number', description: 'Координата X' },
+        y: { type: 'number', description: 'Координата Y' },
+        button: { type: 'string', enum: ['left', 'right'], description: 'Кнопка мыши' },
+        double: { type: 'boolean', description: 'Двойной клик' }
+      },
+      required: ['x', 'y'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const x = Number(args.x)
+      const y = Number(args.y)
+      const button = args.button === 'right' ? 'right' : 'left'
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
+      if (args.double) await input.doubleClick(x, y)
+      else await input.click(x, y, button)
+      return `${args.double ? 'Двойной клик' : 'Клик'} (${Math.round(x)}, ${Math.round(y)}).`
+    }
+  },
+  {
+    name: 'ui_type',
+    description: 'Ввести текст с клавиатуры в активное окно. Работает в режиме управления ПК.',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Текст для ввода' }
+      },
+      required: ['text'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const text = String(args.text ?? '')
+      if (!text) return 'Пустой текст.'
+      if (text.length > 2000) return 'Слишком длинный текст для ввода (максимум 2000 символов).'
+      await input.type(text)
+      return `Введено ${text.length} символов.`
+    }
+  },
+  {
+    name: 'ui_key',
+    description: 'Нажать клавишу по виртуальному коду Windows (например, 13 — Enter, 27 — Esc, 112 — F1).',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        vk: { type: 'number', description: 'Виртуальный код клавиши' }
+      },
+      required: ['vk'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const vk = Number(args.vk)
+      if (!Number.isFinite(vk) || vk < 1 || vk > 255) return 'Нужен код клавиши от 1 до 255.'
+      await input.key(vk)
+      return `Нажата клавиша VK ${Math.round(vk)}.`
+    }
+  },
+  {
+    name: 'ui_scroll',
+    description: 'Прокрутить колесо мыши в активном окне. Работает в режиме управления ПК.',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        delta: { type: 'number', description: 'Положительное — вверх, отрицательное — вниз' }
+      },
+      required: ['delta'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const delta = Number(args.delta ?? 0)
+      if (!Number.isFinite(delta)) return 'Нужно число.'
+      await input.scroll(delta)
+      return `Прокручено на ${Math.round(delta)}.`
     }
   },
   {

@@ -1,0 +1,1 @@
+{"event":"selftest","ok":false,"err":2}

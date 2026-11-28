@@ -81,6 +81,7 @@ export const SCHEMA: SectionDef[] = [
     badge: 'beta',
     fields: [
       { key: 'hotkeys.toggle', label: 'Показать / спрятать', type: 'text', default: 'Control+Alt+D' },
+      { key: 'hotkeys.pilot', label: 'Вкл / выкл управление ПК', type: 'text', default: 'Control+Alt+P' },
       { key: 'hotkeys.screenshot', label: 'Снимок экрана для Deepe', type: 'text', default: 'Alt+Shift+S' },
       { key: 'hotkeys.panic', label: 'Аварийный возврат управления', type: 'text', default: 'Control+Alt+Q' }
     ]

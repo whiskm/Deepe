@@ -182,8 +182,21 @@ window.deepe.onMode((mode) => {
     sleeping = false
     root.classList.remove('sleeping')
     root.classList.remove('working')
+    root.classList.remove('pilot')
   } else if (mode === 'working') {
     root.classList.add('working')
+  } else if (mode === 'pilot') {
+    sleeping = false
+    root.classList.remove('sleeping')
+    root.classList.add('pilot')
+    root.classList.add('working')
+  } else if (mode === 'success') {
+    root.classList.add('happy', 'success')
+    window.setTimeout(() => root.classList.remove('success'), 1500)
+    window.setTimeout(() => root.classList.remove('happy'), 1500)
+  } else if (mode === 'error') {
+    root.classList.add('error')
+    window.setTimeout(() => root.classList.remove('error'), 1500)
   }
 })
 

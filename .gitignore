@@ -29,3 +29,4 @@ coverage/
 .pnpm-store/
 build/run.out
 build/packed-data/
+build/release-notes.md

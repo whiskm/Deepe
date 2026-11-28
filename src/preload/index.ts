@@ -73,6 +73,14 @@ const api: DeepeApi = {
   limitsReset: (password) =>
     ipcRenderer.invoke('limits:reset', password) as Promise<{ ok: boolean; error?: string; state: LimitState }>,
   statsSummary: () => ipcRenderer.invoke('stats:summary') as Promise<StatsSummary>,
+  pilotState: () => ipcRenderer.invoke('pilot:state') as Promise<{ active: boolean }>,
+  pilotToggle: () => ipcRenderer.send('pilot:toggle'),
+  onPilot: (cb) => {
+    ipcRenderer.on('pilot:state', (_e, state: { active: boolean }) => cb(state))
+  },
+  onShield: (cb) => {
+    ipcRenderer.on('shield:state', (_e, state: { active: boolean }) => cb(state))
+  },
   onLimits: (cb) => {
     ipcRenderer.on('limits:changed', (_e, state: LimitState) => cb(state))
   },

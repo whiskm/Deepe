@@ -7,6 +7,11 @@ files:
   - out/**
   - package.json
   - '!**/*.map'
+extraResources:
+  - from: build/helper
+    to: helper
+    filter:
+      - '**/*.exe'
 win:
   target:
     - target: nsis

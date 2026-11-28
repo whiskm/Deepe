@@ -134,6 +134,10 @@ export interface DeepeApi {
   limitsSetPassword(password: string): Promise<{ ok: boolean; error?: string }>
   limitsReset(password: string): Promise<{ ok: boolean; error?: string; state: LimitState }>
   statsSummary(): Promise<StatsSummary>
+  pilotState(): Promise<{ active: boolean }>
+  pilotToggle(): void
+  onPilot(cb: (state: { active: boolean }) => void): void
+  onShield(cb: (state: { active: boolean }) => void): void
   onLimits(cb: (state: LimitState) => void): void
   onChatEvent(cb: (event: ChatEvent) => void): void
 }
