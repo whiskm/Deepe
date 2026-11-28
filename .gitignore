@@ -43,3 +43,4 @@ build/fresh-profile/
 build/packed-data*/
 build/*-profile/
 build/anim-src/
+build/*profile*/
