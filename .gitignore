@@ -36,3 +36,4 @@ build/helper/*.out
 build/helper/*.ps1
 build/helper/runT2.cmd
 build/helper/selftest.txt
+build/fg.*
