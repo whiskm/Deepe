@@ -29,7 +29,7 @@ import {
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, runAbility, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA } from '../shared/schema'
-import { isWalking, stopWalk, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
+import { isWalking, setWalkSpeed, stopWalk, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
 import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
@@ -1531,6 +1531,12 @@ function registerIpc(): void {
   ipcMain.on('app:quit', () => app.quit())
   ipcMain.on('panel:open', (_e, view: PanelView) => openPanel(view))
   ipcMain.on('panel:close', () => panel?.hide())
+  ipcMain.on('chibi:walk-speed', (e, velocity: unknown, supported: unknown) => {
+    if (!chibi || chibi.isDestroyed() || e.sender !== chibi.webContents) return
+    if (process.env['DEEPE_DEBUG_WALK']) console.log('[walk] speed', velocity, supported, chibi.getBounds().width)
+    setWalkSpeed(chibi, Number(velocity) || 0, supported === true)
+  })
+
   ipcMain.on('chibi:click', () => {
     touchActivity()
     if (presence !== 'awake') wake()

@@ -154,6 +154,8 @@
       });
       defs.push({ kind: 'tail', cx: sp[0][0], cy: sp[0][1], ...s });
     }
+    // 9b. ноги при ходьбе: сдвиг нижней части ног (ступня сдвигается целиком, голень наклоняется)
+    if (R.legs) defs.push({ kind: 'legs', ...sparse((x, y) => maskW(R.legs.mask, x, y)) });
     // 10. дыхание
     const waist = R.waist, top = R.neck[1];
     const sb = sparse((x, y) => sstep(waist + 40, waist - 70, y));
@@ -220,6 +222,7 @@
           rot(d, (w, t) => w * (bias * t + A * Math.pow(t, 1.15) * Math.sin(ph - lag * t)));
           break;
         }
+        case 'legs': tr(d, P.legShear || 0, 0); break;
         case 'breath': {
           const { ids, w, w2, waist, top, cx } = d, b = P.breath, bx = P.breathX;
           const span = waist - top;
@@ -366,17 +369,26 @@
     angry:       { pose: 'sad', dur: 2800 },
     confused:    { pose: 'thinking', dur: 2600 },
     love:        { pose: 'happy', dur: 2600 },
-    // ходьба и бег по экрану (окно двигает приложение). Свой арт: поза walk/run или кадры walk-1…walk-N
-    // в rig.json; без него — look-left/look-right с шагами-подскоками. См. face().
-    walk:        { pose: 'walk', loop: true, motion: true },
-    run:         { pose: 'run', loop: true, motion: true },
+    // ходьба: цикл из 3 кадров (rig.walk), фоновая — идёт, пока не сменишь состояние
+    'walk-right': { pose: 'walk-r2', loop: true, walk: 'right' },
+    'walk-left':  { pose: 'walk-l2', loop: true, walk: 'left' },
+    // бег: те же кадры, цикл в RUN_RATE раз чаще, корпус наклонён вперёд, подскок выше.
+    // 'walk' и 'run' без стороны — в ту сторону, куда смотрит face().
+    'run-right':  { pose: 'walk-r2', loop: true, walk: 'right', run: true },
+    'run-left':   { pose: 'walk-l2', loop: true, walk: 'left', run: true },
   };
+  /** Во сколько раз бег быстрее ходьбы (и цикл кадров, и walkVelocity()). */
+  const RUN_RATE = 1.75;
 
   // в спокойном режиме (низкая интенсивность эмоций) не показываем эмоциональные эффекты
   const CALM_SKIP = { sparkles: true, sweat: true, hearts: true, tears: true };
 
   // базовые параметры «характера» движения для каждого состояния
   const STYLE = {
+    'walk-right': { br: 0.006, brT: 3, sway: 0, head: 0.25, tail: 6, tailT: 1, fin: 2 },
+    'walk-left':  { br: 0.006, brT: 3, sway: 0, head: 0.25, tail: 6, tailT: 1, fin: 2 },
+    'run-right':  { br: 0.008, brT: 2, sway: 0, head: 0.2, tail: 9, tailT: 0.6, fin: 5 },
+    'run-left':   { br: 0.008, brT: 2, sway: 0, head: 0.2, tail: 9, tailT: 0.6, fin: 5 },
     _:          { br: 0.016, brT: 3.8, sway: 0.35, head: 0.9, tail: 5, tailT: 2.7, tailBias: 0, fin: 0, blink: true },
     sleep:      { br: 0.028, brT: 5.6, sway: 0.15, head: 0.4, tail: 3, tailT: 5.2, tailBias: -2, fin: -5, blink: false },
     sad:        { br: 0.012, brT: 4.6, sway: 0.2, head: 0.5, tail: 2.5, tailT: 4.2, tailBias: -5, fin: -7 },
@@ -404,8 +416,6 @@
     angry:      { br: 0.02, brT: 1.6, sway: 0.2, head: 0.5, tail: 10, tailT: 0.55, fin: -3 },
     confused:   { br: 0.014, brT: 4, sway: 0.3, head: 0.5, tail: 4, tailT: 3 },
     love:       { br: 0.02, brT: 2.8, sway: 0.45, head: 1.1, tail: 9, tailT: 1.1, fin: 4 },
-    walk:       { br: 0.012, brT: 2.4, sway: 0, head: 0.4, tail: 9, tailT: 0.8, fin: 2 },
-    run:        { br: 0.016, brT: 1.6, sway: 0, head: 0.3, tail: 13, tailT: 0.42, fin: 5 },
     blink:      {},
   };
 
@@ -433,14 +443,15 @@
       this.tex = new Map(); this.meshes = new Map(); this.loading = new Map();
       this.layers = []; this.fx = []; this.tw = [];
       this.time = 0; this.stateT = 0;
-      this.state = STATES[o.initialState]?.loop && !STATES[o.initialState].motion ? o.initialState : 'idle';
-      this.persist = this.state; this.stateDef = STATES[this.state]; this.statePose = this.stateDef.pose;
-      this.facing = 1;
+      this.state = STATES[o.initialState]?.loop && !STATES[o.initialState].walk ? o.initialState : 'idle';
+      this.persist = this.state; this.stateDef = STATES[this.state];
+      /** Куда смотрит при ходьбе (-1 влево, 1 вправо) и множитель скорости шага (Настройки → Прогулки). */
+      this.facing = 1; this.walkRate = 1;
       this.sp = {
         sx: new Spring(1, 260, 15), sy: new Spring(1, 260, 15), y: new Spring(0, 170, 16), rot: new Spring(0, 40, 4.2),
         look: new Spring(0, 60, 13), lookY: new Spring(0, 60, 13), ahoge: new Spring(0, 90, 5.5), finL: new Spring(0, 160, 9), finR: new Spring(0, 160, 9),
         hairL: new Spring(0, 70, 6), hairR: new Spring(0, 70, 6), headRot: new Spring(0, 50, 11),
-        hcx: new Spring(0, 260, 27), hcy: new Spring(0, 260, 27),
+        hcx: new Spring(0, 260, 27), hcy: new Spring(0, 260, 27), fcx: new Spring(0, 200, 26), fcy: new Spring(0, 200, 26),
       };
       this.blinkAt = 1.2; this.blinkT = -1; this.doubleBlink = false;
       this.nextIdleAct = 3.5; this.lookTarget = null; this.pointer = null;
@@ -459,14 +470,21 @@
     // ───────── публичный API
     /** Переключить состояние. Фоновые (loop) запоминаются, реакции проигрываются и возвращают в фоновое. */
     play(name, opts = {}) {
+      if (name === 'walk' || name === 'run') name = `${name}-${this.facing < 0 ? 'left' : 'right'}`;
       const def = STATES[name]; if (!def) { console.warn('DeepeMascot: нет состояния', name); return this; }
       if (name === 'blink') { this.blink(); return this; }
       if (def.loop) this.persist = name;
       this.state = name; this.stateDef = def; this.stateT = 0; this.stateDur = opts.duration ?? def.dur ?? 0;
       this._events = {};
-      // у ходьбы поза зависит от того, есть ли свой арт и куда смотрим
-      this.statePose = def.motion ? this._motionPose(name) : def.pose;
-      if (this.statePose) this._toPose(this.statePose, 'auto');
+      const prevWalk = this._prevDef && this._prevDef.walk;
+      this._prevDef = def; this.tw = this.tw.filter(w => w.tag !== 'turn');
+      if (def.walk) this.facing = def.walk === 'left' ? -1 : 1;
+      if (def.walk && this.rig && this.rig.walk) { this._walkT = 0; this._walkIdx = -1; (this.rig.walk[def.walk].frames || []).forEach(f => this._ensure(f).catch(() => {})); }
+      if (def.walk && prevWalk && prevWalk !== def.walk && this.meshes.has('idle')) {
+        // разворот на ходу: на миг лицом к зрителю, потом в другую сторону
+        this._toPose('idle', 'auto');
+        this._tween(0.2, () => {}, () => { if (this.stateDef === def) this._toPose(def.pose, 'auto'); }, 'turn');
+      } else if (def.pose) this._toPose(def.pose, 'auto');
       this._onEnter(name);
       if (this.o.onState) this.o.onState(name);
       return this;
@@ -483,18 +501,6 @@
     dragStart() { this._drag = { vx: 0, last: null }; this.play('dragged'); return this; }
     dragMove(dx) { if (!this._drag) return this; this._drag.vx = lerp(this._drag.vx, dx, 0.5); this.sp.rot.kick(-dx * 0.9); return this; }
     dragEnd() { if (!this._drag) return this; this._drag = null; this.persist = 'idle'; this.play('surprised'); this._land(1.0); return this; }
-    /**
-     * Куда смотреть при ходьбе: -1 влево, 1 вправо.
-     * Свой арт ходьбы по умолчанию смотрит вправо (в rig.json у позы можно faces: "left") и отражается по горизонтали.
-     * Без своего арта берутся позы look-left / look-right.
-     */
-    face(dir) {
-      const was = this.facing; this.facing = dir < 0 ? -1 : 1;
-      if (was !== this.facing && this.stateDef && this.stateDef.motion && !this._motionFrames(this.state)) {
-        this.statePose = this._motionPose(this.state); this._toPose(this.statePose, 'cut');
-      }
-      return this;
-    }
     pause() { cancelAnimationFrame(this._raf); this._raf = 0; return this; }
     resume() { if (!this._raf && !this.manual) { this._last = performance.now(); this._raf = requestAnimationFrame(this._frame); } return this; }
     destroy() {
@@ -506,6 +512,23 @@
     /** Ручной шаг (для тестов/рендера видео) */
     advance(ms) { this._step(ms / 1000); this._render(); }
     get states() { return Object.keys(STATES); }
+    /** Повернуться при ходьбе: -1 влево, 1 вправо. На ходу Дипи разворачивается через «лицом к зрителю». */
+    face(dir) {
+      this.facing = dir < 0 ? -1 : 1;
+      const d = this.stateDef;
+      if (d && d.walk && d.walk !== (this.facing < 0 ? 'left' : 'right')) this.play((d.run ? 'run' : 'walk'), { keep: true });
+      return this;
+    }
+    _walkRate() { return Math.max(0.25, this.walkRate || 1) * (this.stateDef && this.stateDef.run ? RUN_RATE : 1); }
+    /** Скорость ходьбы в CSS-пикселях в секунду (со знаком: + вправо, − влево), 0 — стоит.
+     *  Двигай контейнер/окно на walkVelocity() * dt каждый кадр (удобно в onTick), и ноги не будут скользить. */
+    walkVelocity() {
+      const d = this.stateDef && this.stateDef.walk, W = d && this.rig && this.rig.walk && this.rig.walk[d];
+      if (!W || !this._walking || !this.viewport) return 0;
+      const per = W.ms.reduce((a, b) => a + b, 0) / 1000;
+      const cssPerRig = this.viewport.s / (this.canvas.width / Math.max(1, this.canvas.getBoundingClientRect().width || this.canvas.width));
+      return W.dir * (W.stride / per) * cssPerRig * (this.speed || 1) * this._walkRate();
+    }
 
     // ───────── загрузка
     async _load() {
@@ -559,9 +582,8 @@
       return this._img(this.o.base + meta.src).then(img => { this.tex.set('fx:' + name, this._texFrom(img)); });
     }
     _evict() {
-      const keep = new Set(['idle', '@blink-eyes', this.statePose, this._pending, this._lastGood].filter(Boolean));
-      // кадры ходьбы не выгружаем, пока идём: иначе они будут грузиться заново на каждом шаге
-      if (this.stateDef && this.stateDef.motion) (this._motionFrames(this.state) || []).forEach(f => keep.add(f));
+      const keep = new Set(['idle', '@blink-eyes', this.stateDef && this.stateDef.pose, this._pending, this._lastGood].filter(Boolean));
+      const wd = this.stateDef && this.stateDef.walk; if (wd && this.rig.walk && this.rig.walk[wd]) this.rig.walk[wd].frames.forEach(f => keep.add(f));
       for (const l of this.layers) { keep.add(l.pose); const mm = this.meshes.get(l.pose); if (mm && mm.patchName) keep.add(mm.patchName); }
       const poses = [...this.tex.entries()].filter(([k]) => !k.startsWith('fx:') && !keep.has(k));
       if (poses.length + keep.size <= this.o.maxTextures) return;
@@ -574,8 +596,6 @@
     _mesh(name) {
       const meta = this.rig.poses[name], rig = this.rig.rigs[meta.rig || name] || this.rig.rigs.idle;
       const m = compileRig(meta, rig); m.rig = rig; m.meta = meta;
-      // "rig": "static" — картинка без деформаций (кадры ходьбы с другим силуэтом): двигается только целиком
-      if (meta.rig === 'static') { m.defs = []; m.static = true; }
       const gl = this.gl;
       m.vao = gl.createVertexArray(); gl.bindVertexArray(m.vao);
       m.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, m.vbo); gl.bufferData(gl.ARRAY_BUFFER, m.buf.byteLength, gl.DYNAMIC_DRAW);
@@ -584,7 +604,7 @@
       m.ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.idx, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
       // патч закрытых глаз — отдельная маленькая сетка, которая едет вместе с лицом
-      const pn = m.static ? null : typeof rig.blinkPatch === 'string' ? rig.blinkPatch : (rig.blinkPatch ? '@blink-eyes' : null);
+      const pn = typeof rig.blinkPatch === 'string' ? rig.blinkPatch : (rig.blinkPatch ? '@blink-eyes' : null);
       if (pn && this.rig.poses[pn]) {
         const pm = this.rig.poses[pn];
         const pmesh = compileRig(pm, rig); pmesh.defs = pmesh.defs.filter(d => d.kind !== 'blink');
@@ -637,28 +657,6 @@
       return [(px - v.ox) / v.s, (py - v.oy) / v.s];
     }
 
-    // ───────── ходьба
-    /** Свои кадры ходьбы из рига: walk-1…walk-N или одна поза walk; null — своего арта нет. */
-    _motionFrames(name) {
-      this._frames = this._frames || {};
-      if (name in this._frames) return this._frames[name];
-      const re = new RegExp('^' + name + '-(\\d+)$');
-      const list = Object.keys(this.rig.poses).filter(k => re.test(k)).sort((a, b) => +a.match(re)[1] - +b.match(re)[1]);
-      return (this._frames[name] = list.length ? list : (this.rig.poses[name] ? [name] : null));
-    }
-    _motionPose(name) {
-      const frames = this._motionFrames(name);
-      if (frames) return frames[0];
-      return this.facing < 0 ? 'look-left' : 'look-right';
-    }
-    /** Свой арт смотрит не туда, куда идём: отражаем. */
-    _mirrored() {
-      if (!this.stateDef || !this.stateDef.motion) return false;
-      const frames = this._motionFrames(this.state); if (!frames) return false;
-      const native = this.rig.poses[frames[0]].faces === 'left' ? -1 : 1;
-      return native !== this.facing;
-    }
-
     // ───────── смена поз
     _toPose(pose, mode) {
       const cur = this.layers[this.layers.length - 1];
@@ -669,6 +667,10 @@
         if (!from || from === pose) { this.layers = [{ pose, a: 1 }]; return; }
         const pf = this.rig.poses[from], pt = this.rig.poses[pose];
         const sameBody = pf && pt && (pf.body || from) === (pt.body || pose);
+        if (sameBody) {
+          const a0 = (this.rig.rigs[from] || {}).headShift || [0, 0], b0 = (this.rig.rigs[pose] || {}).headShift || [0, 0];
+          if (Math.hypot(a0[0] - b0[0], a0[1] - b0[1]) > 8) { this._headTurn(from, pose, a0, b0); return; }
+        }
         if (sameBody || mode === 'cut') {
           // одно тело, другое лицо: глаза переключаются мгновенно (как настоящий взгляд),
           // а голова плавно доезжает до своего места в новой позе — без «двойных глаз».
@@ -694,12 +696,52 @@
         }, 'trans');
       };
       if (this.tex.has(pose) && this.meshes.has(pose)) go();
-      else this._ensure(pose).then(() => { if (this.statePose === pose || this.layers.length === 0) go(); });
+      else this._ensure(pose).then(() => { if (this.stateDef.pose === pose || this.layers.length === 0) go(); });
+    }
+    // Плавный поворот головы (look-left/right и обратно).
+    // В этих позах лицо нарисовано в развороте: волосы сдвинуты на ~25 px, глаза — на 50–60 px.
+    // Чтобы не было ни рывка, ни двойных глаз, смена позы прячется за морганием:
+    //   туда:   моргает в исходной позе, голова начинает поворот → открывает глаза уже в новой позе;
+    //   обратно: сразу закрывает глаза (в позе с рисунком закрытых глаз) → голова возвращается → открывает.
+    // Волосы и лицо (глаза, рот) каждой позы совмещены и плавно доезжают на место (ease-in-out).
+    _headTurn(from, pose, a, b) {
+      const DUR = 0.56;
+      const R = (n) => this.rig.rigs[n] || {};
+      const hs = (n) => R(n).headShift || [0, 0], es = (n) => R(n).eyeShift || hs(n);
+      const ea = es(from), eb = es(pose);
+      const hasP = (n) => !!R(n).blinkPatch && this.meshes.has(n);
+      // какую позу показывать в момент u: закрытые глаза берём у той, где они нарисованы
+      let seg;
+      if (hasP(pose)) seg = [[0, pose, 0.42]];                       // сразу закрыть (в новой позе), открыть на 0.42
+      else if (hasP(from)) seg = [[0, from, -1], [0.34, pose, 0]];   // моргнуть в старой, открыть уже в новой
+      else seg = [[0, 'idle', -1], [0.4, pose, 0]];                  // «вправо → влево»: через закрытые глаза idle
+      if (!this.meshes.has('idle')) seg = seg.filter(x => x[1] !== 'idle');
+      const L = { pose: seg[0][1], a: 1, hx: 0, hy: 0, fx: 0, fy: 0 };
+      this.layers = [L];
+      this._pending = pose;
+      this.blinkT = -1; this.blinkAt = Math.max(this.blinkAt, 1.4);
+      const dir = Math.sign(b[0] - a[0]) || 1;
+      this.sp.ahoge.kick(-(b[0] - a[0]) * 3); this.sp.hairL.kick(-(b[0] - a[0]) * 1); this.sp.hairR.kick(-(b[0] - a[0]) * 1);
+      this._tween(DUR, (u) => {
+        const e = easeInOut(u);
+        const Hx = a[0] + (b[0] - a[0]) * e, Hy = a[1] + (b[1] - a[1]) * e;
+        const Ex = ea[0] + (eb[0] - ea[0]) * e, Ey = ea[1] + (eb[1] - ea[1]) * e;
+        let cur = seg[0]; for (const sg of seg) if (u >= sg[0]) cur = sg;
+        const sp_ = cur[1], h0 = hs(sp_), e0 = es(sp_);
+        L.pose = sp_;
+        L.hx = Hx - h0[0]; L.hy = Hy - h0[1];
+        L.fx = (Ex - e0[0]) - L.hx; L.fy = (Ey - e0[1]) - L.hy;
+        // закрытые глаза: -1 — весь сегмент закрыты; t>0 — закрыты до t, потом быстро открываются
+        const cl = cur[2];
+        this._forceClosed = cl < 0 ? 1 : cl > 0 ? (u < cl ? 1 : 1 - easeInOut(clamp((u - cl) / 0.07, 0, 1))) : 0;
+        this._turnRot = dir * 1.3 * Math.sin(Math.PI * u);
+      }, () => { this.layers = [{ pose, a: 1 }]; this._forceClosed = 0; this._turnRot = 0; this._pending = null; }, 'trans');
     }
     // прервать незавершённый переход: оставить ту позу, что уже преобладает
     _cancelTrans() {
-      this.tw = this.tw.filter(w => w.tag !== 'trans'); this._pending = null;
-      if (this.layers.length > 1) { const top = this.layers.reduce((p, c) => (c.a >= p.a ? c : p)); this.layers = [{ pose: top.pose, a: 1 }]; }
+      this.tw = this.tw.filter(w => w.tag !== 'trans'); this._pending = null; this._forceClosed = 0; this._turnRot = 0;
+      if (this.layers.length === 1 && (this.layers[0].hx || this.layers[0].fx)) { const l = this.layers[0]; this.sp.hcx.x += l.hx || 0; this.sp.hcy.x += l.hy || 0; this.sp.fcx.x += l.fx || 0; this.sp.fcy.x += l.fy || 0; this.layers = [{ pose: l.pose, a: 1 }]; }
+      if (this.layers.length > 1) { const top = this.layers.reduce((p, c) => (c.a >= p.a ? c : p)); this.sp.hcx.x += top.hx || 0; this.sp.hcy.x += top.hy || 0; this.layers = [{ pose: top.pose, a: 1 }]; }
     }
     _tween(dur, fn, done, tag) { this.tw.push({ t: 0, dur, fn, done, tag }); }
 
@@ -754,8 +796,11 @@
     }
     /** Уголки глаз (внешние, снизу) для слёз: из рига текущей позы. [x, y, сторона] */
     _eyeCorners() {
-      const top = this.layers[this.layers.length - 1]; const rig = top && this.rig.rigs[this.rig.poses[top.pose]?.rig || top.pose] || this.rig.rigs.idle;
-      const eyes = rig.eyes || this.rig.rigs.idle.eyes || [[455, 466, 64, 50], [680, 462, 64, 50]];
+      // глаза позы, в которую идём (во время перехода верхний слой ещё старый)
+      const pn = (this.stateDef && this.stateDef.pose) || (this.layers[this.layers.length - 1] || {}).pose;
+      const rig = (pn && this.rig.rigs[this.rig.poses[pn]?.rig || pn]) || this.rig.rigs.idle;
+      const ok = (e) => Array.isArray(e) && e.length >= 2;
+      const eyes = ok(rig.eyes) ? rig.eyes : ok(this.rig.rigs.idle.eyes) ? this.rig.rigs.idle.eyes : [[455, 466, 64, 50], [680, 462, 64, 50]];
       const cx = (eyes[0][0] + eyes[1][0]) / 2;
       return eyes.map(([x, y, w, h]) => { const side = x < cx ? -1 : 1; return [x + side * w * 0.55, y + h * 0.75, side]; });
     }
@@ -787,7 +832,6 @@
         case 'confused': this.effect('question'); sp.ahoge.kick(-120); sp.finL.kick(70); break;
         case 'love': this._hop(16, 0.38, 0.05); this.effect('hearts', { count: 5 }); sp.ahoge.kick(150); break;
         case 'idle': case 'attentive': this.nextIdleAct = this.stateT + rnd(2.5, 5); break;
-        case 'walk': case 'run': (this._motionFrames(name) || []).forEach(f => this._ensure(f).catch(() => {})); sp.ahoge.kick(80); break;
       }
     }
     _hop(h, dur, delay = 0, sharp = false) {
@@ -806,6 +850,7 @@
     _frame(now) {
       const dt = Math.min(0.05, (now - this._last) / 1000) * this.speed; this._last = now;
       this._step(dt); this._render();
+      if (this.o.onTick) { try { this.o.onTick(dt, this); } catch (e) { console.error(e); } }
       this._raf = requestAnimationFrame(this._frame);
     }
     _step(dt) {
@@ -821,7 +866,7 @@
       }
       // твины
       for (const w of this.tw) { w.t += dt; w.fn(clamp(w.t / w.dur, 0, 1)); }
-      this.tw = this.tw.filter(w => { if (w.t >= w.dur) { w.done && w.done(); return false; } return true; });
+      { const fin = this.tw.filter(w => w.t >= w.dur); if (fin.length) { this.tw = this.tw.filter(w => w.t < w.dur); for (const w of fin) w.done && w.done(); } }
 
       // базовое «живое» движение
       const brPh = (t / sty.brT) * Math.PI * 2;
@@ -832,8 +877,8 @@
       let headRot = sty.head * (Math.sin(t * 1.1 + 0.6) * 0.6 + noise1(t * 0.4, 7) * 0.7) + Math.sin(brPh - 0.6) * sty.head * 0.25;
       let headX = 0, headY = -Math.sin(brPh - 0.5) * sty.br * 60;
       P.tailAmp = sty.tail; P.tailPhase = (t / sty.tailT) * Math.PI * 2; P.tailLag = 1.7; P.tailBias = sty.tailBias + noise1(t * 0.3, 11) * 1.5;
-      let finBias = sty.fin, ahogeBias = 0, lean = 0;
-      P.extras = {}; P.walkHop = 0;
+      let finBias = sty.fin, ahogeBias = 0;
+      P.extras = {};
 
       // взгляд
       let lx = 0, ly = 0;
@@ -843,15 +888,17 @@
         const f = this._anchor('center');
         lx = clamp((bx - f[0]) / 700, -1, 1); ly = clamp((by - (f[1] - 280)) / 700, -1, 1);
       } else if (this._idleLook) { lx = this._idleLook[0]; ly = this._idleLook[1]; }
-      const lookOK = !['sleep', 'dragged', 'waking', 'yawn', 'look-left', 'look-right', 'walk', 'run'].includes(st);
+      const lookOK = !['sleep', 'dragged', 'waking', 'yawn', 'look-left', 'look-right', 'walk-right', 'walk-left', 'run-right', 'run-left'].includes(st);
       sp.look.target = lookOK ? lx : 0; sp.lookY.target = lookOK ? ly : 0;
       const LX = sp.look.step(dt), LY = sp.lookY.step(dt);
       headRot += LX * 1.6; headX += LX * 5;
 
       // поведение по состояниям
       const s = this.stateT, ex = P.extras;
+      P.walkY = 0; P.legShear = 0; P.walkLean = 0; this._walking = false;
       switch (st) {
         case 'idle': case 'attentive': case 'tail-up': case 'tail-low': this._idleBrain(dt); break;
+        case 'walk-right': case 'walk-left': case 'run-right': case 'run-left': { const w = this._walkStep(dt); headY += w.headY; headRot += w.headRot; break; }
         case 'sleep': {
           headRot += Math.sin(brPh - 0.9) * 1.2 - 1.0; headY += Math.sin(brPh - 0.8) * 4;
           if (!this._events.z || t - this._events.z > 2.4) { this._events.z = t; this._spawnFx('zzz'); }
@@ -917,39 +964,12 @@
         }
         case 'confused': headRot += 3.4 * sstep(0, 0.45, s) * (1 - sstep(2.0, 2.5, s)) + Math.sin(s * 1.3) * 0.4; headX += 6 * sstep(0, 0.45, s) * (1 - sstep(2.0, 2.5, s)); break;
         case 'love': headRot += Math.sin(s * 2 * Math.PI * 0.7) * 1.6; if (s > 1.1 && !this._events.hearts2) { this._events.hearts2 = 1; this.effect('hearts', { count: 3 }); } break;
-        case 'walk': case 'run': {
-          // шаги: подскок на каждом шаге, наклон вперёд по ходу, перекат с ноги на ногу
-          const run = st === 'run', k = sstep(0, 0.3, s);
-          const ph = s * (run ? 3.2 : 1.9); // шагов в секунду
-          const bounce = Math.abs(Math.sin(ph * Math.PI));
-          P.walkHop = -(run ? 26 : 11) * bounce * k;
-          lean = this.facing * (run ? 6 : 2.4) * k + Math.cos(ph * Math.PI) * (run ? 0.8 : 1.6) * k;
-          headRot += Math.sin(ph * Math.PI * 2) * (run ? 0.4 : 0.7); headY += bounce * (run ? 5 : 2.5);
-          const step = Math.floor(ph);
-          if (step !== this._events.step) {
-            this._events.step = step;
-            if (s > 0.05) {
-              // приземление: сжатие, ушки и хохолок подпрыгивают
-              sp.sy.kick(run ? -0.9 : -0.45); sp.sx.kick(run ? 0.6 : 0.3);
-              sp.ahoge.kick(run ? -110 : -55); sp.finL.kick(run ? 60 : 28); sp.finR.kick(run ? 60 : 28);
-              if (run && step % 2 === 0) { const c = this._anchor('center'); this._spawnFx('motion', { at: [c[0] - this.facing * 360, c[1] - 160], flip: this.facing < 0 }); }
-            }
-          }
-          // свои кадры: полный цикл на два шага, кадры меняются без переходов
-          const frames = this._motionFrames(st);
-          if (frames && frames.length > 1) {
-            const f = frames[Math.floor((ph / 2) * frames.length) % frames.length];
-            if (this.tex.has(f) && this.meshes.has(f) && (this.layers.length !== 1 || this.layers[0].pose !== f)) { this.layers = [{ pose: f, a: 1 }]; this.statePose = f; }
-            else if (!this.tex.has(f)) this._ensure(f).catch(() => {});
-          }
-          break;
-        }
       }
 
       // пружины
-      P.headRot = sp.headRot.step(dt) + headRot; sp.headRot.target = 0;
+      P.headRot = sp.headRot.step(dt) + headRot + (this._turnRot || 0); sp.headRot.target = 0;
       P.headX = headX + this.sp.hcx.step(dt); P.headY = headY + this.sp.hcy.step(dt);
-      P.faceX = LX * 9 + (P.faceScan || 0) * 6; P.faceY = LY * 6; P.faceScan = 0;
+      P.faceX = LX * 9 + (P.faceScan || 0) * 6 + this.sp.fcx.step(dt); P.faceY = LY * 6 + this.sp.fcy.step(dt); P.faceScan = 0;
       // вторичные движения тянутся за головой
       const hv = (P.headRot - (this._prevHead ?? P.headRot)) / Math.max(dt, 1e-3); this._prevHead = P.headRot;
       const hyv = (P.headY + (P.hop || 0) - (this._prevHY ?? 0)) / Math.max(dt, 1e-3); this._prevHY = P.headY + (P.hop || 0);
@@ -968,11 +988,59 @@
       sp.sx.target = 1; sp.sy.target = 1;
       P.sx = sp.sx.step(dt); P.sy = sp.sy.step(dt);
       if (st === 'dragged') { sp.rot.target = 0; P.rot = sp.rot.step(dt) * 0.5 + Math.sin(t * 2.2) * 1.2; }
-      else { sp.rot.target = 0; P.rot = sp.rot.step(dt) * 0.3 + sway + lean; }
-      P.rootY = (P.hop || 0) + (P.walkHop || 0);
+      else { sp.rot.target = 0; P.rot = sp.rot.step(dt) * 0.3 + sway + (P.walkLean || 0); }
+      P.rootY = (P.hop || 0) + (P.walkY || 0);
 
       // эффекты
       this.fx = this.fx.filter(f => (t - f.t0 - (f.delay || 0)) < f.life && !(f.dying && (t - f.dying > 0.35 || t - f.t0 < (f.delay || 0))));
+    }
+    // Ходьба: кадры меняются резко (как в рисованной анимации), а между ними работает «живая» часть:
+    // подпрыгивание тела в такт шагу, кивок головы, пружинящий хохолок, взмахи хвоста и ушей.
+    _walkStep(dt) {
+      const P = this.P, sp = this.sp, W = this.rig.walk && this.rig.walk[this.stateDef.walk];
+      P.walkY = 0; P.legShear = 0;
+      const L = this.layers[0];
+      const ready = W && !this._pending && this.layers.length === 1 && L && W.frames.includes(L.pose);
+      this._walking = !!ready;
+      if (!ready) return { headY: 0, headRot: 0 };
+      const run = !!this.stateDef.run;
+      this._walkT += dt * this._walkRate();
+      const per = W.ms.reduce((a, b) => a + b, 0) / 1000, tt = this._walkT % per, u = tt / per;
+      let idx = 0, acc = 0; for (let i = 0; i < W.ms.length; i++) { acc += W.ms[i] / 1000; if (tt < acc) { idx = i; break; } }
+      if (idx !== this._walkIdx) {
+        const f = W.frames[idx];
+        if (this.meshes.has(f) && this.tex.has(f)) {
+          L.pose = f; this._walkIdx = idx;
+          if (idx === 0) {
+            const k = run ? 1.8 : 1;
+            sp.sy.kick(-0.45 * k); sp.sx.kick(0.3 * k); sp.ahoge.kick(-55 * k); sp.finL.kick(-35 * k); sp.finR.kick(-35 * k);
+            // бег: пыльные «штрихи» позади раз в два шага
+            if (run && (this._runSteps = (this._runSteps || 0) + 1) % 2 === 0) {
+              const c = this._anchor('center'); this._spawnFx('motion', { at: [c[0] - W.dir * 360, c[1] - 160], flip: W.dir < 0 });
+            }
+          }
+        }
+      }
+      // опорная ступня: пока кадр держится, тело едет вперёд, а голень наклоняется назад —
+      // ступня остаётся на месте (частично, comp), на смене кадра всё сходится без скачка.
+      if (W.adv) {
+        if (!W._sched) {
+          const v = W.stride / per, D = W.ms.map(m => v * m / 1000), st = [0];
+          for (let i = 0; i < D.length - 1; i++) st.push(st[i] - D[i] + W.adv[i]);
+          const lo = Math.min(...st.map((s0, i) => s0 - D[i])), hi = Math.max(...st);
+          W._sched = { st: st.map(s0 => s0 - (lo + hi) / 2), v };
+        }
+        const t0 = W.ms.slice(0, this._walkIdx).reduce((a, b) => a + b, 0) / 1000;
+        const sh = W._sched.st[this._walkIdx] - W._sched.v * Math.max(0, tt - t0);
+        P.legShear = W.dir * (W.comp ?? 0.55) * sh;
+      }
+      // тело: ниже всего на «переносе веса», выше всего в «проходе ноги»
+      const B = run ? 15 : 9;
+      if (run) P.walkLean = W.dir * 5;
+      P.walkY = -B * (0.5 - 0.5 * Math.cos(2 * Math.PI * (u - 0.3)));
+      // хвост: один взмах на два шага, в противофазе шагу
+      P.tailPhase = Math.PI * (this._walkT / per); P.tailAmp = run ? 9 : 6; P.tailLag = 1.4;
+      return { headY: 2.5 * Math.cos(2 * Math.PI * (u - 0.35)), headRot: W.dir * 0.6 + 0.5 * Math.sin(2 * Math.PI * u) };
     }
     _idleBrain(dt) {
       if (!this.o.autoIdle) return;
@@ -998,19 +1066,20 @@
           this.blinkAt -= dt;
           if (this.blinkAt <= 0) { this.blinkT = 0; this.doubleBlink = Math.random() < 0.18; }
         }
-        P.blinkL = P.blinkR = 0; P.blinkPatch = 0;
+        P.blinkL = P.blinkR = 0; P.blinkPatch = this._forceClosed || 0;
         return;
       }
       this.blinkT += dt;
-      const b = this.blinkT, CLOSE = 0.05, HOLD = 0.06, OPEN = 0.085, tot = CLOSE + HOLD + OPEN;
-      let k;
-      if (b < CLOSE) k = easeOut(b / CLOSE); else if (b < CLOSE + HOLD) k = 1; else k = 1 - easeInOut((b - CLOSE - HOLD) / OPEN);
+      // закрываются мгновенно (как в аниме), держим ~0.1 с, открываются мягко за ~55 мс.
+      // Глаз не сжимаем: сжатие оставляло реснички на месте и давало «рваный» кадр.
+      const b = this.blinkT, HOLD = 0.105, OPEN = 0.04, tot = HOLD + OPEN;
+      let k = b < HOLD ? 1 : 1 - easeInOut(clamp((b - HOLD) / OPEN, 0, 1));
       if (b >= tot) {
         k = 0;
         if (this.doubleBlink) { this.doubleBlink = false; this.blinkT = -0.12; this.blinkAt = 0; } else { this.blinkT = -1; this.blinkAt = rnd(this.o.blinkMin || 2.2, Math.max(this.o.blinkMin || 2.2, this.o.blinkMax || 5.8)); }
       }
       if (this.blinkT < 0 && this.blinkAt === 0) { this.blinkT = -1; this.blinkAt = 0.11; }
-      P.blinkL = P.blinkR = k; P.blinkPatch = k > 0.6 ? 1 : 0;
+      P.blinkL = P.blinkR = 0; P.blinkPatch = Math.max(k, this._forceClosed || 0);
     }
 
     // ───────── отрисовка
@@ -1046,15 +1115,12 @@
         } else if (n === 1) this._lastGood = L.pose;
         if (L.a <= 0.001) continue;
         tx.used = this.time;
-        const blinkAllowed = !!m.patch;
-        const PP = blinkAllowed ? P : Object.assign({}, P, { blinkL: 0, blinkR: 0 });
-        const hasPatch = n === 1 && m.patch && P.blinkPatch > 0 && this.tex.has(m.patchName);
-        const PPP = hasPatch ? Object.assign({}, PP, { blinkL: PP.blinkL * 0.55, blinkR: PP.blinkR * 0.55 }) : (m.rig.blinkMax ? Object.assign({}, PP, { blinkL: PP.blinkL * m.rig.blinkMax, blinkR: PP.blinkR * m.rig.blinkMax }) : PP);
-        this._drawMesh(m, tx, PPP, root, L.a);
-        if (hasPatch) {
+        const PP = (L.hx || L.hy || L.fx || L.fy) ? Object.assign({}, P, { headX: P.headX + (L.hx || 0), headY: P.headY + (L.hy || 0), faceX: P.faceX + (L.fx || 0), faceY: P.faceY + (L.fy || 0) }) : P;
+        this._drawMesh(m, tx, PP, root, L.a);
+        const pa = n === 1 && m.patch && this.tex.has(m.patchName) ? (P.blinkPatch || 0) : 0;
+        if (pa > 0.001) {
           gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-          if (n > 1) gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-          this._drawMesh(m.patch, this.tex.get(m.patchName), PP, root, L.a);
+          this._drawMesh(m.patch, this.tex.get(m.patchName), PP, root, L.a * pa);
           gl.blendFunc(gl.ONE, n > 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
         }
       }
@@ -1065,8 +1131,6 @@
       const P = this.P, rig = this.rig.rigs.idle;
       const gx = rig.cx ?? 570, gy = rig.ground ?? 1285;
       let m = about(S(P.sx ?? 1, P.sy ?? 1), gx, gy);
-      // свой арт ходьбы смотрит в другую сторону: отражаем всё тело вокруг центра
-      if (this._mirrored()) m = mat3mul(m, about(S(-1, 1), gx, gy));
       if (this.state === 'dragged') { const piv = this._anchor('grip'); m = mat3mul(about(Rz((P.rot || 0) * DEG), piv[0], piv[1]), m); }
       else m = mat3mul(about(Rz((P.rot || 0) * DEG), gx, gy), m);
       m = mat3mul(T(0, P.rootY || 0), m);

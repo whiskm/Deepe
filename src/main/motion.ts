@@ -3,18 +3,26 @@ import type { Pace, Target } from '../shared/abilities'
 
 /**
  * Ходьба и бег: окно персонажа едет по экрану, рендерер в это время играет walk/run.
- * Скорость считается в ширинах окна в секунду, поэтому на любом масштабе шаги выглядят одинаково.
+ *
+ * Скорость задаёт плеер: он знает длину шага и присылает walkVelocity() (px/с) через
+ * chibi:walk-speed. Окно едет ровно с этой скоростью, поэтому ноги не скользят, а пока Дипи
+ * трогается с места или разворачивается (скорость 0), окно стоит.
+ * Если плеер скорость не прислал (запасная картинка без WebGL), окно едет со скоростью SPEED.
  */
 
-/** Ширин окна в секунду. */
-const SPEED: Record<Pace, number> = { walk: 0.5, run: 1.45 }
+/** Ширин окна в секунду при шаге 1×: столько же даёт плеер с текущими кадрами ходьбы. */
+const SPEED: Record<Pace, number> = { walk: 0.65, run: 1.14 }
+/** Сколько ждать первую скорость от плеера, прежде чем ехать со SPEED. */
+const WAIT_MS = 1500
+/** Быстрее этого шаг не ускоряем, даже если цель далеко. */
+const MAX_RATE = 2.6
 
 /** Сколько ширин окна проходит прогулка «куда-нибудь» (Настройки → Прогулки → Как далеко уходить). */
 export const WANDER_DISTANCE: Record<string, [number, number]> = { near: [0.6, 1.4], medium: [0.9, 2.6], far: [2.2, 6] }
 /** Дольше этого одна прогулка не длится: дальние цели проходятся быстрее. */
 const MAX_MS = 20_000
-/** Разгон и торможение, мс. */
-const EASE_MS = 260
+/** Сколько обычно занимает «тронуться с места» в плеере, мс: для оценки длительности. */
+const START_MS = 300
 const TICK_MS = 16
 
 /** То же, что WalkState в shared/api: что сообщаем окну персонажа. */
@@ -23,6 +31,8 @@ export interface WalkInfo {
   pace?: Pace
   /** -1 влево, 1 вправо */
   dir?: -1 | 1
+  /** множитель скорости шага: настройка «Скорость ходьбы» и ускорение на дальних прогулках */
+  rate?: number
 }
 
 export type StopReason = 'arrived' | 'stopped' | 'drag' | 'sleep' | 'hide' | 'pilot' | 'gone'
@@ -32,8 +42,15 @@ interface Walk {
   from: { x: number; y: number }
   to: { x: number; y: number }
   pace: Pace
-  startedAt: number
-  ms: number
+  /** длина пути для скорости: по горизонтали, чтобы шаг совпадал с движением окна */
+  span: number
+  /** пройденная доля пути, 0…1 */
+  k: number
+  /** px/с от плеера; null — ещё не прислал */
+  speed: number | null
+  fallback: number
+  waitUntil: number
+  last: number
   timer: NodeJS.Timeout
   onEnd: (reason: StopReason) => void
 }
@@ -119,21 +136,6 @@ function send(win: BrowserWindow, info: WalkInfo): void {
   if (!win.isDestroyed()) win.webContents.send('chibi:walk', info)
 }
 
-function ease(elapsed: number, total: number): number {
-  // плавный разгон и торможение, середина пути с постоянной скоростью
-  if (total <= 0) return 1
-  const e = Math.min(EASE_MS, total / 3)
-  const v = 1 / (total - e)
-  if (elapsed <= 0) return 0
-  if (elapsed >= total) return 1
-  if (elapsed < e) return (v * elapsed * elapsed) / (2 * e)
-  if (elapsed > total - e) {
-    const left = total - elapsed
-    return 1 - (v * left * left) / (2 * e)
-  }
-  return v * (elapsed - e / 2)
-}
-
 /**
  * Идти к точке. Возвращает длительность прогулки в мс (0 — уже на месте).
  * onEnd вызывается один раз: дошла, остановили, взяли мышкой и т.д.
@@ -146,22 +148,50 @@ export function walkTo(win: BrowserWindow, to: { x: number; y: number }, pace: P
     onEnd('arrived')
     return 0
   }
-  const speed = SPEED[pace] * b.width * Math.min(2, Math.max(0.5, speedFactor || 1))
-  const ms = Math.round(Math.min(MAX_MS, (dist / speed) * 1000 + EASE_MS))
+  // по горизонтали окно едет со скоростью шага; почти вертикальный путь идём как по диагонали
+  const span = Math.max(Math.abs(to.x - b.x), dist * 0.8)
+  let rate = Math.min(2, Math.max(0.5, speedFactor || 1))
+  const expected = SPEED[pace] * b.width * rate
+  // дальняя цель: шагаем чаще, чтобы уложиться в MAX_MS
+  const plain = (span / expected) * 1000 + START_MS
+  if (plain > MAX_MS) rate = Math.min(MAX_RATE, rate * (plain / MAX_MS))
+  const fallback = SPEED[pace] * b.width * rate
+  const ms = Math.round((span / fallback) * 1000 + START_MS)
   const dir: -1 | 1 = to.x < b.x ? -1 : 1
+  const now = Date.now()
   const walk: Walk = {
     win,
     from: { x: b.x, y: b.y },
     to,
     pace,
-    startedAt: Date.now(),
-    ms,
+    span,
+    k: 0,
+    speed: null,
+    fallback,
+    waitUntil: now + WAIT_MS,
+    last: now,
     onEnd,
     timer: setInterval(() => tick(), TICK_MS)
   }
   current = walk
-  send(win, { active: true, pace, dir })
+  send(win, { active: true, pace, dir, rate: Math.round(rate * 100) / 100 })
   return ms
+}
+
+/**
+ * Скорость от плеера (px/с, со знаком). supported=false — плеер ходить не умеет
+ * (запасная картинка): едем с расчётной скоростью.
+ */
+export function setWalkSpeed(win: BrowserWindow, velocity: number, supported: boolean): void {
+  const walk = current
+  if (!walk || walk.win !== win) return
+  if (!supported) {
+    walk.speed = walk.fallback
+    return
+  }
+  const v = Math.abs(Number(velocity) || 0)
+  // чужие числа из рендерера: не быстрее 4 ширин окна в секунду
+  walk.speed = Math.min(v, win.getBounds().width * 4)
 }
 
 function tick(): void {
@@ -171,7 +201,13 @@ function tick(): void {
     stopWalk('gone')
     return
   }
-  const k = ease(Date.now() - walk.startedAt, walk.ms)
+  const now = Date.now()
+  const dt = Math.min(100, now - walk.last)
+  walk.last = now
+  if (walk.speed === null && now >= walk.waitUntil) walk.speed = walk.fallback
+  if (!walk.speed) return
+  walk.k = Math.min(1, walk.k + (walk.speed * dt) / 1000 / walk.span)
+  const k = walk.k
   const x = Math.round(walk.from.x + (walk.to.x - walk.from.x) * k)
   const y = Math.round(walk.from.y + (walk.to.y - walk.from.y) * k)
   const b = walk.win.getBounds()

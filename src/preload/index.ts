@@ -54,6 +54,7 @@ const api: DeepeApi = {
   onWalk: (cb) => {
     ipcRenderer.on('chibi:walk', (_e, state: WalkState) => cb(state))
   },
+  walkSpeed: (velocity, supported) => ipcRenderer.send('chibi:walk-speed', Number(velocity) || 0, !!supported),
   onPanelSection: (cb) => {
     ipcRenderer.on('panel:section', (_e, id: string) => cb(String(id)))
   },

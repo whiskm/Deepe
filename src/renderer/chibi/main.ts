@@ -22,13 +22,18 @@ interface DeepeMascotInstance {
   dragMove(dx: number): void
   dragEnd(): void
   face(dir: number): void
+  /** скорость ходьбы в CSS px/с со знаком, 0 — стоит или разворачивается */
+  walkVelocity(): number
+  /** множитель скорости шага */
+  walkRate: number
+  rig?: { walk?: Record<string, unknown> }
   pause(): void
   resume(): void
   destroy(): void
   // внутреннее состояние плеера: нужно, чтобы фоновые режимы не обрывали реакции
   state: string
   persist: string
-  stateDef?: { loop?: boolean }
+  stateDef?: { loop?: boolean; walk?: string }
   speed: number
   o: Record<string, unknown>
 }
@@ -426,28 +431,45 @@ window.deepe.onMode((mode) => {
 
 window.deepe.onShowcase((items) => startShowcase(items))
 
+/** Последняя скорость, которую отправили в main: шлём только изменения. */
+let sentVelocity = 0
+
+/** Каждый кадр плеера: если скорость шага изменилась (тронулась, развернулась, сменился размер), сообщаем main. */
+function reportWalkVelocity(): void {
+  if (!walking || !mascot) return
+  const v = mascot.walkVelocity()
+  if (Math.abs(v - sentVelocity) < 0.5) return
+  sentVelocity = v
+  window.deepe.walkSpeed(v, true)
+}
+
 window.deepe.onWalk((state) => {
   if (state.active) {
     walking = state
+    sentVelocity = 0
     if (showcasing) stopShowcase()
     const dir = state.dir ?? 1
-    if (!mascot) {
-      showFallbackPose(dir < 0 ? 'look-left' : 'look-right')
+    if (!mascot || !mascot.rig?.walk) {
+      // запасная картинка: окно едет с расчётной скоростью
+      window.deepe.walkSpeed(0, false)
+      if (!mascot) showFallbackPose(dir < 0 ? 'look-left' : 'look-right')
       return
     }
     try {
-      mascot.face(dir)
-      const pace = state.pace ?? 'walk'
-      if (mascot.state !== pace) mascot.play(pace)
+      mascot.walkRate = state.rate && state.rate > 0 ? state.rate : 1
+      const name = `${state.pace === 'run' ? 'run' : 'walk'}-${dir < 0 ? 'left' : 'right'}`
+      if (mascot.state !== name) mascot.play(name)
+      mascot.o.onTick = reportWalkVelocity
     } catch (err) {
       console.warn('[chibi] cannot walk', err)
+      window.deepe.walkSpeed(0, false)
     }
     return
   }
   if (!walking) return
   walking = null
   // дошла: обратно в текущую фоновую позу
-  if (mascot && (mascot.state === 'walk' || mascot.state === 'run')) {
+  if (mascot && mascot.stateDef?.walk) {
     try {
       mascot.play(effectiveBase())
     } catch {
