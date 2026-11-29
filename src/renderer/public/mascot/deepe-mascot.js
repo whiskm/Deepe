@@ -333,7 +333,8 @@
   // loop: зацикленное «фоновое» состояние; иначе реакция на duration мс и возврат.
   const STATES = {
     idle:        { pose: 'idle', loop: true },
-    attentive:   { pose: 'attentive', loop: true },
+    // позы attentive нет (убрана в 0.14.0): состояние оставлено для совместимости и показывает idle
+    attentive:   { pose: 'idle', loop: true },
     blink:       { pose: null, dur: 260 },
     'look-left': { pose: 'look-left', dur: 1500 },
     'look-right':{ pose: 'look-right', dur: 1500 },
@@ -377,6 +378,8 @@
     'run-right':  { pose: 'walk-r2', loop: true, walk: 'right', run: true },
     'run-left':   { pose: 'walk-l2', loop: true, walk: 'left', run: true },
   };
+  /** Наибольший наклон на весу при перетаскивании, градусы. */
+  const DRAG_MAX_ROT = 18;
   /** Во сколько раз бег быстрее ходьбы (и цикл кадров, и walkVelocity()). */
   const RUN_RATE = 1.75;
 
@@ -452,7 +455,10 @@
         look: new Spring(0, 60, 13), lookY: new Spring(0, 60, 13), ahoge: new Spring(0, 90, 5.5), finL: new Spring(0, 160, 9), finR: new Spring(0, 160, 9),
         hairL: new Spring(0, 70, 6), hairR: new Spring(0, 70, 6), headRot: new Spring(0, 50, 11),
         hcx: new Spring(0, 260, 27), hcy: new Spring(0, 260, 27), fcx: new Spring(0, 200, 26), fcy: new Spring(0, 200, 26),
+        zoom: new Spring(1, 170, 26),
       };
+      /** Увеличение от земли (1 — обычный размер): под курсором приложение ставит 1.06. Рисуется в риге, поэтому без мыла. */
+      this.zoom = 1;
       this.blinkAt = 1.2; this.blinkT = -1; this.doubleBlink = false;
       this.nextIdleAct = 3.5; this.lookTarget = null; this.pointer = null;
       this.P = { extras: {} }; this._events = {};
@@ -987,9 +993,11 @@
       // корень: прыжки, сжатия, раскачивание
       sp.sx.target = 1; sp.sy.target = 1;
       P.sx = sp.sx.step(dt); P.sy = sp.sy.step(dt);
-      if (st === 'dragged') { sp.rot.target = 0; P.rot = sp.rot.step(dt) * 0.5 + Math.sin(t * 2.2) * 1.2; }
+      // качание на весу не больше DRAG_MAX_ROT: при сильном рывке пружина накапливает угол, и Дипи вылетала за окно
+      if (st === 'dragged') { sp.rot.target = 0; P.rot = clamp(sp.rot.step(dt) * 0.5 + Math.sin(t * 2.2) * 1.2, -DRAG_MAX_ROT, DRAG_MAX_ROT); }
       else { sp.rot.target = 0; P.rot = sp.rot.step(dt) * 0.3 + sway + (P.walkLean || 0); }
       P.rootY = (P.hop || 0) + (P.walkY || 0);
+      sp.zoom.target = this.zoom > 0 ? this.zoom : 1; P.zoom = sp.zoom.step(dt);
 
       // эффекты
       this.fx = this.fx.filter(f => (t - f.t0 - (f.delay || 0)) < f.life && !(f.dying && (t - f.dying > 0.35 || t - f.t0 < (f.delay || 0))));
@@ -1134,6 +1142,8 @@
       if (this.state === 'dragged') { const piv = this._anchor('grip'); m = mat3mul(about(Rz((P.rot || 0) * DEG), piv[0], piv[1]), m); }
       else m = mat3mul(about(Rz((P.rot || 0) * DEG), gx, gy), m);
       m = mat3mul(T(0, P.rootY || 0), m);
+      const z = P.zoom || 1;
+      if (Math.abs(z - 1) > 1e-4) m = mat3mul(about(S(z, z), gx, gy), m);
       return m;
     }
     _drawMesh(m, tx, P, root, alpha) {

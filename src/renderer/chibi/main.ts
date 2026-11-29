@@ -1,4 +1,5 @@
 import type { LimitState, SettingsBundle, ShowcaseItem, WalkState } from '../../shared/api'
+import { BASE_H, BASE_W, mascotPadding, roomFractions } from '../../shared/layout'
 import fallbackSvg from './deepe.svg?raw'
 
 interface DeepeMascotClass {
@@ -27,6 +28,8 @@ interface DeepeMascotInstance {
   /** множитель скорости шага */
   walkRate: number
   rig?: { walk?: Record<string, unknown> }
+  /** увеличение персонажа от земли (1 — обычный размер); плеер подводит к нему плавно */
+  zoom: number
   pause(): void
   resume(): void
   destroy(): void
@@ -42,9 +45,14 @@ const root = document.getElementById('deepe') as HTMLDivElement
 const mascotEl = document.getElementById('mascot') as HTMLDivElement
 const fallbackEl = document.getElementById('fallback') as HTMLDivElement
 const assetBase = window.location.protocol === 'file:' ? 'deepe://mascot/' : '../mascot/'
-/** Базовый размер окна персонажа при масштабе 1 — те же числа, что BASE_W / BASE_H в src/main/windows.ts. */
-const BASE_W = 240
-const BASE_H = 262
+/** Насколько Дипи увеличивается под курсором. Плеер рисует её крупнее сам, поэтому картинка остаётся чёткой. */
+const HOVER_ZOOM = 1.06
+
+/** Рамка Дипи внутри окна: вокруг прозрачные поля (src/shared/layout.ts). CSS кладёт шкалу и запасную картинку в рамку. */
+const ROOM = roomFractions()
+document.documentElement.style.setProperty('--room-side', `${(ROOM.side * 100).toFixed(3)}%`)
+document.documentElement.style.setProperty('--room-top', `${(ROOM.top * 100).toFixed(3)}%`)
+document.documentElement.style.setProperty('--room-bottom', `${(ROOM.bottom * 100).toFixed(3)}%`)
 let fallbackPose: HTMLImageElement | null = null
 let fallbackTimer: number | undefined
 
@@ -130,7 +138,8 @@ const BASE_MAP: Record<string, string> = {
   pilot: 'pilot',
   permission: 'permission',
   listening: 'listening',
-  attentive: 'attentive',
+  // позы attentive больше нет: под курсором Дипи просто чуть крупнее (HOVER_ZOOM)
+  attentive: 'idle',
   'low-limit': 'low-limit'
 }
 
@@ -224,11 +233,10 @@ function reactionPlaying(): boolean {
   return Boolean(mascot && mascot.stateDef && !mascot.stateDef.loop)
 }
 
-/** Поза, которую надо показывать в покое с учётом наведения и низкого лимита. */
+/** Поза, которую надо показывать в покое с учётом низкого лимита. */
 function effectiveBase(): string {
   if (base === 'idle') {
     if (lowLimit) return 'low-limit'
-    if (hovered) return 'attentive'
   }
   return base
 }
@@ -327,7 +335,10 @@ function chime(): void {
  * перерастёт персонажа. При старте и при каждом ресайзе значение пересчитывается.
  */
 function syncUiScale(): void {
-  const fit = Math.min(window.innerWidth / BASE_W, window.innerHeight / BASE_H)
+  // рамка Дипи без прозрачных полей
+  const boxW = window.innerWidth * (1 - 2 * ROOM.side)
+  const boxH = window.innerHeight * (1 - ROOM.top - ROOM.bottom)
+  const fit = Math.min(boxW / BASE_W, boxH / BASE_H)
   const scale = Number.isFinite(fit) && fit > 0 ? Math.min(requestedScale, fit) : requestedScale
   document.documentElement.style.setProperty('--ui-scale', String(scale))
 }
@@ -373,7 +384,8 @@ async function init(): Promise<void> {
     const player = new window.DeepeMascot(mascotEl, {
       base: assetBase,
       initialState: effectiveBase(),
-      padding: [10, 16, 4, 16],
+      // поля вокруг рамки: при качании и прыжках Дипи не обрезается краем окна
+      padding: mascotPadding(),
       lookAtPointer: false,
       autoIdle: true,
       shadow: false,
@@ -382,6 +394,7 @@ async function init(): Promise<void> {
     // До ready входящие режимы обновляют base, не меняя незагруженные слои плеера.
     await player.ready
     mascot = player
+    mascot.zoom = hovered ? HOVER_ZOOM : 1
     ;(window as unknown as { __deepeMascot?: DeepeMascotInstance }).__deepeMascot = mascot
     applyMascotOptions()
     showBase()
@@ -490,9 +503,11 @@ window.deepe.onCursor(({ dx, dy }) => {
     mascot.lookAt(null)
     return
   }
+  // dx, dy — от точки на 42% высоты рамки Дипи (main считает так же)
   const w = window.innerWidth
-  const h = window.innerHeight
-  mascot.lookAt(w / 2 + dx, h * 0.42 + dy)
+  const top = window.innerHeight * ROOM.top
+  const boxH = window.innerHeight * (1 - ROOM.top - ROOM.bottom)
+  mascot.lookAt(w / 2 + dx, top + boxH * 0.42 + dy)
 })
 
 /* ------------------------------ жесты мыши ------------------------------ */
@@ -501,7 +516,7 @@ window.deepe.onHover((over) => {
   root.classList.toggle('hover', over)
   if (hovered === over) return
   hovered = over
-  if (base === 'idle' && !down) showBase()
+  if (mascot) mascot.zoom = over ? HOVER_ZOOM : 1
 })
 
 let down: { sx: number; sy: number; dragging: boolean; id: number } | null = null

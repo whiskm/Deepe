@@ -1,0 +1,169 @@
+/**
+ * Опасно ли действие агента. Режим «Подтверждения → Только для опасных действий» спрашивает
+ * только про рискованные вызовы, а не про любой вызов shell_run или write_file.
+ *
+ * Рискованно (спросить):
+ * - скачать из интернета или установить программу (curl, Invoke-WebRequest, git clone, pip/npm/winget install…);
+ * - запустить программу или скрипт (setup.exe, start, Start-Process, python script.py, msiexec…);
+ * - выполнить произвольный код (Invoke-Expression, -EncodedCommand, powershell -Command);
+ * - удалить, перезаписать или переместить файлы (>, Set-Content, move, ren, robocopy /mir…);
+ * - изменить систему (реестр, службы, планировщик, брандмауэр, права, переменные среды, завершить процесс);
+ * - создать файл, который можно запустить (.bat, .ps1, .exe…), или перезаписать существующий файл;
+ * - нажать опасное сочетание клавиш (Win+R, Alt+F4, Ctrl+Shift+Esc, Shift+Delete).
+ *
+ * Безопасно (не спрашивать): чтение и просмотр (dir, type, git status, ipconfig, ping…), создание
+ * новых текстовых файлов и папок, копирование, движение мыши, клики, ввод текста и прокрутка.
+ *
+ * Модуль без Electron: проверяется юнит-тестами.
+ */
+
+export interface Risk {
+  risky: boolean
+  /** почему спрашиваем: показывается в карточке подтверждения */
+  reason?: string
+}
+
+const SAFE: Risk = { risky: false }
+const risky = (reason: string): Risk => ({ risky: true, reason })
+
+/** Файлы, которые Windows может запустить. */
+const RUNNABLE_EXT = /\.(exe|msi|msix|appx|bat|cmd|com|scr|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|jar|reg|lnk|cpl|pif|application|gadget|inf|dll)$/i
+
+interface Rule {
+  re: RegExp
+  reason: string
+}
+
+/** Правила для всей команды: ищутся в любом месте строки. */
+const COMMAND_RULES: Rule[] = [
+  // скачивание
+  { re: /(^|[\s;&|(])(curl|wget|aria2c)(\.exe)?(\s|$)/i, reason: 'скачивает из интернета' },
+  { re: /\b(invoke-webrequest|iwr|invoke-restmethod|irm|start-bitstransfer|bitsadmin)\b/i, reason: 'скачивает из интернета' },
+  { re: /\bcertutil\b[^\n]*-urlcache/i, reason: 'скачивает из интернета' },
+  { re: /\b(net\.webclient|download(file|string|data)(async)?)\b/i, reason: 'скачивает из интернета' },
+  { re: /\bgit\s+(clone|pull|fetch|submodule)\b/i, reason: 'скачивает из интернета' },
+  // установка
+  { re: /\b(pip3?|py\s+-m\s+pip|python\s+-m\s+pip|npm|pnpm|yarn|npx|gem|cargo|go|dotnet)\s+(install|i|add|get|tool\s+install|exec|dlx)\b/i, reason: 'устанавливает программу или пакет' },
+  { re: /\b(winget|choco|scoop)\s+(install|upgrade|uninstall|remove|import)\b/i, reason: 'устанавливает или удаляет программу' },
+  { re: /\b(install|uninstall|update)-(module|package|script)\b/i, reason: 'устанавливает программу или пакет' },
+  { re: /\b(add|remove)-appxpackage\b/i, reason: 'устанавливает или удаляет программу' },
+  { re: /\bmsiexec\b/i, reason: 'устанавливает программу' },
+  // произвольный код
+  { re: /\b(invoke-expression|iex)\b/i, reason: 'выполняет произвольный код' },
+  { re: /(^|\s)-(enc|encodedcommand|e)\s+[a-z0-9+/=]{16,}/i, reason: 'выполняет закодированную команду' },
+  { re: /\b(powershell|pwsh)(\.exe)?\b[^\n]*\s-(c|command|file|f)\b/i, reason: 'запускает вложенную команду PowerShell' },
+  { re: /\bcmd(\.exe)?\s+\/[ck]\b/i, reason: 'запускает вложенную команду' },
+  { re: /\b(rundll32|regsvr32|mshta|wscript|cscript|installutil|regasm|regsvcs)\b/i, reason: 'запускает программу или скрипт' },
+  { re: /\b(start-process|saps|invoke-item)\b/i, reason: 'запускает программу' },
+  { re: /\b(runas|sudo|gsudo)\b|-verb\s+runas/i, reason: 'просит права администратора' },
+  // удаление, перезапись, перемещение
+  { re: /\b(del|erase|rd|rmdir|remove-item|clear-content|clear-recyclebin|clear-item)\b/i, reason: 'удаляет файлы' },
+  { re: /(^|[\s;&|])(rm|ri)\s/i, reason: 'удаляет файлы' },
+  { re: /\b(move|move-item|mv|ren|rename|rename-item)\b/i, reason: 'перемещает или переименовывает файлы' },
+  { re: /\brobocopy\b[^\n]*\/(mir|purge|move|mov)\b/i, reason: 'может удалить файлы (robocopy /mir)' },
+  { re: /\b(set-content|out-file|sc\.exe\s+config)\b/i, reason: 'перезаписывает файл' },
+  // перенаправление в файл: > и >>, но не 2>&1 и не >nul
+  { re: /(^|[^0-9>])>{1,2}\s*(?!nul\b|\$null\b|&)[^\s&|;]/i, reason: 'записывает в файл' },
+  // система
+  { re: /\breg(\.exe)?\s+(add|delete|import|copy|restore|load|unload)\b/i, reason: 'меняет реестр' },
+  { re: /\b(set|new|remove|rename|clear)-itemproperty\b/i, reason: 'меняет реестр' },
+  { re: /\bsc(\.exe)?\s+(config|stop|start|delete|create|failure)\b/i, reason: 'меняет службы Windows' },
+  { re: /\b(stop|start|restart|set|new|remove|suspend)-service\b/i, reason: 'меняет службы Windows' },
+  { re: /\bnet\s+(user|localgroup|share|stop|start|use|accounts)\b/i, reason: 'меняет пользователей, общий доступ или службы' },
+  { re: /\bschtasks\b[^\n]*\/(create|delete|change|run)\b|\b(register|unregister|set|start)-scheduledtask\b/i, reason: 'меняет планировщик заданий' },
+  // netsh … show — только просмотр
+  { re: /\bnetsh\b(?![^\n]*\bshow\b)|\b(new|set|remove|enable|disable)-netfirewall/i, reason: 'меняет сеть или брандмауэр' },
+  { re: /\bset-executionpolicy\b/i, reason: 'меняет политику запуска скриптов' },
+  { re: /\b(set|add|remove)-mppreference\b/i, reason: 'меняет настройки антивируса' },
+  { re: /\b(setx|icacls|cacls|takeown|attrib)\b/i, reason: 'меняет права, атрибуты или переменные среды' },
+  { re: /\b(set-item|new-item)\s+(-path\s+)?['"]?env:/i, reason: 'меняет переменные среды' },
+  { re: /\bwmic\b[^\n]*\b(call|delete|set|create)\b/i, reason: 'меняет систему через WMI' },
+  { re: /\b(invoke-cimmethod|invoke-wmimethod|remove-ciminstance|set-ciminstance)\b/i, reason: 'меняет систему через WMI' },
+  { re: /\bpowercfg\b[^\n]*-(change|setactive|setacvalueindex|setdcvalueindex|h)\b/i, reason: 'меняет электропитание' },
+  { re: /\b(disable|enable)-(windowsoptionalfeature|computerrestore|netadapter|pnpdevice|bitlocker)\b/i, reason: 'включает или выключает компоненты Windows' },
+  { re: /\b(set-date|w32tm|bcdedit|vssadmin|diskpart|format-volume|clear-disk|initialize-disk)\b/i, reason: 'меняет систему' },
+  { re: /\b(shutdown|restart-computer|stop-computer|logoff)\b/i, reason: 'выключает или перезагружает компьютер' },
+  { re: /\b(taskkill|stop-process|kill|pkill|killall)\b/i, reason: 'завершает программу' }
+]
+
+/** Интерпретаторы: «python script.py» запускает код, «python --version» — нет. */
+const INTERPRETER = /^(python3?|py|pythonw|node|deno|bun|ruby|perl|php|java|javaw|bash|sh|wsl|lua|Rscript)(\.exe)?$/i
+const VERSION_ARGS = /^(-v|-V|--version|version|-version|--help|-h|\/\?)$/
+
+/** Первое слово каждой команды в цепочке (a && b; c | d). */
+function commandHeads(command: string): string[][] {
+  return command
+    .split(/&&|\|\||[;&|\r\n]/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const words = part.match(/"[^"]*"|'[^']*'|\S+/g) ?? []
+      // «& 'C:\x.exe'», «call x.bat», «. .\x.ps1» — вызов файла
+      while (words.length > 0 && /^(&|call|\.|start|invoke-item|ii)$/i.test(words[0] ?? '')) words.shift()
+      return words.map((w) => w.replace(/^["']|["']$/g, ''))
+    })
+}
+
+/** Риск команды shell_run. */
+export function shellRisk(command: string): Risk {
+  const text = String(command ?? '').trim()
+  if (!text) return SAFE
+  for (const rule of COMMAND_RULES) if (rule.re.test(text)) return risky(rule.reason)
+  // «start x» и «start "" x»: открывает программу, документ или сайт
+  if (/(^|[\s;&|(])start(\s|$)/i.test(text)) return risky('запускает программу')
+  for (const words of commandHeads(text)) {
+    const head = words[0] ?? ''
+    const name = head.split(/[\\/]/).pop() ?? head
+    if (RUNNABLE_EXT.test(name)) return risky(`запускает ${name}`)
+    if (/^\.[\\/]/.test(head) || /^[a-z]:[\\/]/i.test(head)) {
+      // путь к файлу без расширения или с неизвестным: Windows всё равно может его запустить
+      return risky(`запускает ${name || head}`)
+    }
+    if (INTERPRETER.test(name)) {
+      const rest = words.slice(1)
+      if (rest.length > 0 && !rest.every((w) => VERSION_ARGS.test(w))) return risky(`запускает код через ${name.replace(/\.exe$/i, '')}`)
+    }
+  }
+  return SAFE
+}
+
+/** Риск write_file: запускаемые файлы и перезапись существующего. */
+export function writeRisk(path: string, exists: boolean, append: boolean): Risk {
+  const name = String(path ?? '').split(/[\\/]/).pop() ?? ''
+  if (RUNNABLE_EXT.test(name)) return risky(`создаёт файл, который можно запустить (${name})`)
+  if (/(^|[\\/])(startup|автозагрузка)([\\/]|$)/i.test(path)) return risky('пишет в автозагрузку')
+  if (exists && !append) return risky(`перезаписывает существующий файл ${name}`)
+  return SAFE
+}
+
+/** Виртуальные коды клавиш Windows. */
+const VK = { R: 0x52, X: 0x58, ESC: 0x1b, DELETE: 0x2e, F4: 0x73, L: 0x4c }
+
+/** Риск ui_key: сочетания, которые открывают «Выполнить», закрывают окна или удаляют мимо корзины. */
+export function keyRisk(vk: number, modifiers: string[]): Risk {
+  const mods = new Set(modifiers.map((m) => String(m).toLowerCase()))
+  if (mods.has('win') && vk === VK.R) return risky('открывает «Выполнить» (Win+R)')
+  if (mods.has('win') && vk === VK.X) return risky('открывает меню администрирования (Win+X)')
+  if (mods.has('ctrl') && mods.has('shift') && vk === VK.ESC) return risky('открывает диспетчер задач')
+  if (mods.has('ctrl') && mods.has('alt') && vk === VK.DELETE) return risky('Ctrl+Alt+Delete')
+  if (mods.has('alt') && vk === VK.F4) return risky('закрывает окно (Alt+F4)')
+  if (mods.has('shift') && vk === VK.DELETE) return risky('удаляет мимо корзины (Shift+Delete)')
+  return SAFE
+}
+
+/**
+ * Риск вызова инструмента. exists — есть ли уже файл (для write_file; main проверяет диск).
+ * Инструменты не из списка (чтение, поиск, снимок экрана, память) безопасны.
+ */
+export function toolRisk(name: string, args: Record<string, unknown>, exists = false): Risk {
+  switch (name) {
+    case 'shell_run':
+      return shellRisk(String(args.command ?? ''))
+    case 'write_file':
+      return writeRisk(String(args.path ?? ''), exists, Boolean(args.append))
+    case 'ui_key':
+      return keyRisk(Number(args.vk), Array.isArray(args.modifiers) ? args.modifiers.map(String) : [])
+    default:
+      return SAFE
+  }
+}

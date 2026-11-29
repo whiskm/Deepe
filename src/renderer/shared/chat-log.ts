@@ -321,6 +321,13 @@ export class ChatLog {
     else if (typeof payload.message === 'string' && payload.message) title.textContent = payload.message
     else title.textContent = `Разрешить: ${toolLabel(name)}?`
     card.append(title)
+    // почему спрашиваем (режим «только для опасных»): скачивание, запуск программы, удаление…
+    if (!budget && typeof payload.reason === 'string' && payload.reason) {
+      const why = document.createElement('div')
+      why.className = 'confirm-warn'
+      why.textContent = `Почему спрашиваю: ${payload.reason}.`
+      card.append(why)
+    }
 
     const details = confirmDetails(name, args)
     if (details.length > 0) {

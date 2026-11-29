@@ -404,6 +404,20 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    // подтверждения «только для опасных»: скачивание и запуск спрашиваются, просмотр и новая заметка — нет
+    if (/скачай/i.test(userText)) {
+      toolCall(res, 'shell_run', JSON.stringify({ command: 'curl -o setup.exe https://example.com/setup.exe' }))
+      return
+    }
+    if (/установщик/i.test(userText)) {
+      toolCall(res, 'shell_run', JSON.stringify({ command: 'C:\\Downloads\\setup.exe /S' }))
+      return
+    }
+    if (/запиши заметку/i.test(userText)) {
+      const dir = process.env.MOCK_WORK_DIR || process.cwd()
+      toolCall(res, 'write_file', JSON.stringify({ path: require('path').join(dir, `note-${Date.now()}.txt`), content: 'заметка' }))
+      return
+    }
     if (/две команды/i.test(userText)) {
       toolCalls(res, [['shell_run', JSON.stringify({ command: 'dir' })], ['shell_run', JSON.stringify({ command: 'echo hi' })]], thinking)
       return

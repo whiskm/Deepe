@@ -633,7 +633,8 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'write_file',
-    description: 'Создать или перезаписать текстовый файл. Требует подтверждения пользователя.',
+    description:
+      'Создать или перезаписать текстовый файл. Новый текстовый файл пишется сразу; перезапись существующего файла и запускаемые файлы (.bat, .ps1, .exe…) требуют подтверждения.',
     dangerous: true,
     parameters: {
       type: 'object',
@@ -661,7 +662,8 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'shell_run',
     description:
-      'Выполнить команду Windows. По умолчанию cmd.exe; командлеты вида Get-ChildItem запускаются в PowerShell. Возвращает stdout и stderr. Требует подтверждения.',
+      'Выполнить команду Windows. По умолчанию cmd.exe; командлеты вида Get-ChildItem запускаются в PowerShell. Возвращает stdout и stderr. ' +
+      'Просмотр и чтение (dir, type, git status, ipconfig) выполняются сразу; скачивание, установка, запуск программ и скриптов, удаление, перезапись файлов и изменение системы требуют подтверждения пользователя.',
     dangerous: true,
     parameters: {
       type: 'object',

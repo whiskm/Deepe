@@ -46,6 +46,8 @@ import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, 
 import type { AppStatus, ConfirmChoice, PanelView, Presence } from '../shared/api'
 import {
   besideChibi,
+  chibiFromSaved,
+  chibiSavePos,
   chibiSize,
   clampToDisplay,
   defaultChibiPos,
@@ -53,6 +55,7 @@ import {
   loadPage,
   preloadPath
 } from './windows'
+import { boxOf } from '../shared/layout'
 
 const POPUP_W = 380
 const POPUP_H = 440
@@ -205,7 +208,9 @@ function createChibi(): BrowserWindow {
   const savedPos = getState().chibiPos
   const display = savedPos ? screen.getDisplayNearestPoint(savedPos) : screen.getPrimaryDisplay()
   const size = chibiSize(display)
-  const pos = savedPos ? clampToDisplay(savedPos.x, savedPos.y, size.width, size.height) : defaultChibiPos(size.width, size.height)
+  // сохраняется угол самой Дипи, окно вокруг неё шире на прозрачные поля
+  const fromSaved = savedPos ? chibiFromSaved(savedPos, size.width, size.height) : null
+  const pos = fromSaved ? clampToDisplay(fromSaved.x, fromSaved.y, size.width, size.height) : defaultChibiPos(size.width, size.height)
   chibi = new BrowserWindow({
     width: size.width,
     height: size.height,
@@ -632,7 +637,7 @@ function orderedDisplays(): Electron.Display[] {
 function afterMove(): void {
   if (!chibi || chibi.isDestroyed()) return
   const b = chibi.getBounds()
-  saveState({ chibiPos: { x: b.x, y: b.y } })
+  saveState({ chibiPos: chibiSavePos(b) })
   if (popup && !popup.isDestroyed() && popup.isVisible()) {
     const pos = besideChibi(b, POPUP_W, POPUP_H)
     popup.setBounds({ x: pos.x, y: pos.y, width: POPUP_W, height: POPUP_H })
@@ -1025,7 +1030,7 @@ function stopDrag(save: boolean): void {
   dragOffset = null
   if (save && movedDuringDrag && chibi && !chibi.isDestroyed()) {
     const b = chibi.getBounds()
-    saveState({ chibiPos: { x: b.x, y: b.y } })
+    saveState({ chibiPos: chibiSavePos(b) })
     const size = chibiSize(displayFor(b))
     if (size.width !== b.width || size.height !== b.height) chibi.setSize(size.width, size.height)
   }
@@ -1192,8 +1197,9 @@ function applySettings(): void {
   rebuildTray()
 }
 
-/** Попадание курсора в силуэт персонажа: эллипс по центру окна. */
-function overChibi(p: Electron.Point, b: Electron.Rectangle): boolean {
+/** Попадание курсора в силуэт персонажа: эллипс по центру рамки Дипи. Поля окна вокруг пропускают клики. */
+function overChibi(p: Electron.Point, win: Electron.Rectangle): boolean {
+  const b = boxOf(win)
   const cx = b.x + b.width / 2
   const cy = b.y + b.height * 0.52
   const rx = b.width * 0.45
@@ -1209,8 +1215,9 @@ function startCursorLoop(): void {
     const p = screen.getCursorScreenPoint()
     if (!chibi || chibi.isDestroyed() || !chibi.isVisible()) return
     const b = chibi.getBounds()
-    const dx = p.x - (b.x + b.width / 2)
-    const dy = p.y - (b.y + b.height * 0.42)
+    const box = boxOf(b)
+    const dx = p.x - (box.x + box.width / 2)
+    const dy = p.y - (box.y + box.height * 0.42)
     const dist = Math.hypot(dx, dy)
 
     const over = overChibi(p, b)

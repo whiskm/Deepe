@@ -1,5 +1,6 @@
 import { BrowserWindow, screen } from 'electron'
 import type { Pace, Target } from '../shared/abilities'
+import { boxOf, px, roomFor } from '../shared/layout'
 
 /**
  * Ходьба и бег: окно персонажа едет по экрану, рендерер в это время играет walk/run.
@@ -10,7 +11,7 @@ import type { Pace, Target } from '../shared/abilities'
  * Если плеер скорость не прислал (запасная картинка без WebGL), окно едет со скоростью SPEED.
  */
 
-/** Ширин окна в секунду при шаге 1×: столько же даёт плеер с текущими кадрами ходьбы. */
+/** Ширин рамки Дипи в секунду при шаге 1×: столько же даёт плеер с текущими кадрами ходьбы. */
 const SPEED: Record<Pace, number> = { walk: 0.65, run: 1.14 }
 /** Сколько ждать первую скорость от плеера, прежде чем ехать со SPEED. */
 const WAIT_MS = 1500
@@ -61,7 +62,7 @@ export function isWalking(): boolean {
   return current !== null
 }
 
-/** Где окну можно стоять: почти целиком на рабочей области монитора (без панели задач). */
+/** Где может стоять рамка Дипи (width × height — её размер): почти целиком на рабочей области монитора. */
 export function walkArea(display: Electron.Display, width: number, height: number): { minX: number; maxX: number; minY: number; maxY: number } {
   const wa = display.workArea
   return {
@@ -74,21 +75,33 @@ export function walkArea(display: Electron.Display, width: number, height: numbe
 
 function clampTo(area: ReturnType<typeof walkArea>, x: number, y: number): { x: number; y: number } {
   return {
-    x: Math.round(Math.min(Math.max(x, area.minX), area.maxX)),
-    y: Math.round(Math.min(Math.max(y, area.minY), area.maxY))
+    x: px(Math.min(Math.max(x, area.minX), area.maxX)),
+    y: px(Math.min(Math.max(y, area.minY), area.maxY))
   }
 }
 
 /**
- * Точка назначения окна для цели. Для left/right — несколько шагов в сторону,
- * для random — короткая прогулка туда, где больше места.
+ * Точка назначения окна персонажа (bounds — его границы) для цели. Для left/right — несколько шагов в сторону,
+ * для random — короткая прогулка туда, где больше места. Считается по рамке Дипи, окно сдвигается вместе с ней.
  */
 export function targetPoint(
   target: Target,
-  bounds: Electron.Rectangle,
+  win: Electron.Rectangle,
   display: Electron.Display,
   cursor?: Electron.Point,
   wander: [number, number] = WANDER_DISTANCE.medium
+): { x: number; y: number } {
+  const r = roomFor(win.width, win.height)
+  const p = boxTarget(target, boxOf(win), display, cursor, wander)
+  return { x: px(p.x - r.left), y: px(p.y - r.top) }
+}
+
+function boxTarget(
+  target: Target,
+  bounds: Electron.Rectangle,
+  display: Electron.Display,
+  cursor: Electron.Point | undefined,
+  wander: [number, number]
 ): { x: number; y: number } {
   const { width: w, height: h } = bounds
   const area = walkArea(display, w, h)
@@ -151,11 +164,12 @@ export function walkTo(win: BrowserWindow, to: { x: number; y: number }, pace: P
   // по горизонтали окно едет со скоростью шага; почти вертикальный путь идём как по диагонали
   const span = Math.max(Math.abs(to.x - b.x), dist * 0.8)
   let rate = Math.min(2, Math.max(0.5, speedFactor || 1))
-  const expected = SPEED[pace] * b.width * rate
+  const boxW = boxOf(b).width
+  const expected = SPEED[pace] * boxW * rate
   // дальняя цель: шагаем чаще, чтобы уложиться в MAX_MS
   const plain = (span / expected) * 1000 + START_MS
   if (plain > MAX_MS) rate = Math.min(MAX_RATE, rate * (plain / MAX_MS))
-  const fallback = SPEED[pace] * b.width * rate
+  const fallback = SPEED[pace] * boxW * rate
   const ms = Math.round((span / fallback) * 1000 + START_MS)
   const dir: -1 | 1 = to.x < b.x ? -1 : 1
   const now = Date.now()
@@ -208,10 +222,18 @@ function tick(): void {
   if (!walk.speed) return
   walk.k = Math.min(1, walk.k + (walk.speed * dt) / 1000 / walk.span)
   const k = walk.k
-  const x = Math.round(walk.from.x + (walk.to.x - walk.from.x) * k)
-  const y = Math.round(walk.from.y + (walk.to.y - walk.from.y) * k)
+  // px(): Math.round(-0.3) даёт -0, и setPosition падает с «conversion failure» (было у левого края экрана)
+  const x = px(walk.from.x + (walk.to.x - walk.from.x) * k)
+  const y = px(walk.from.y + (walk.to.y - walk.from.y) * k)
   const b = walk.win.getBounds()
-  if (x !== b.x || y !== b.y) walk.win.setPosition(x, y)
+  try {
+    if (x !== b.x || y !== b.y) walk.win.setPosition(x, y)
+  } catch (err) {
+    // ошибка в таймере стала бы окном «JavaScript error in the main process»: останавливаемся
+    console.error('[walk] setPosition failed', x, y, err)
+    stopWalk('stopped')
+    return
+  }
   if (k >= 1) stopWalk('arrived')
 }
 

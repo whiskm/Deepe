@@ -1,10 +1,11 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
 import { runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import { toolRisk } from '../shared/risk'
 import { auditOverride, checkBudget, computeState } from './limits'
 import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
@@ -93,18 +94,34 @@ export function resolveConfirmation(id: string, approved: boolean, choice?: Conf
   resolver(approved)
 }
 
-function needsConfirmation(name: string, rawArgs: string): boolean {
+/**
+ * Спросить ли пользователя перед вызовом. null — не спрашивать, строка — спросить (почему; может быть пустой).
+ * «Только для опасных» смотрит, что именно делает вызов (src/shared/risk.ts): dir или git status проходят сразу,
+ * скачивание, запуск программ, удаление и изменение системы спрашиваются.
+ */
+function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): string | null {
   const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
   if (name === 'app_control') {
     const tier = appControlTier(rawArgs)
     // защитные настройки спрашиваются всегда, даже при «Не спрашивать»
-    if (tier === 'guarded') return true
-    if (policy === 'never') return false
-    return tier === 'confirm'
+    if (tier === 'guarded') return ''
+    if (policy === 'never') return null
+    return tier === 'confirm' ? '' : null
   }
-  if (policy === 'never') return false
-  if (policy === 'always') return !['get_time', 'show_animation', 'memory'].includes(name)
-  return toolIsDangerous(name)
+  if (policy === 'never') return null
+  if (name.startsWith('ui_')) {
+    // первый ui_* включает управление ПК: это спрашиваем; внутри режима — только опасные сочетания клавиш
+    if (!inPilot) return 'Дипи возьмёт управление мышью и клавиатурой (TAB — вернуть)'
+    const risk = toolRisk(name, toolArgs(rawArgs))
+    return risk.risky ? risk.reason ?? '' : null
+  }
+  if (policy === 'always') return ['get_time', 'show_animation', 'memory'].includes(name) ? null : ''
+  if (!toolIsDangerous(name)) return null
+  const args = toolArgs(rawArgs)
+  const path = String(args.path ?? '')
+  const exists = name === 'write_file' && isAbsolute(path) && existsSync(path)
+  const risk = toolRisk(name, args, exists)
+  return risk.risky ? risk.reason ?? '' : null
 }
 
 /* ------------------------------ внешний текст ------------------------------ */
@@ -199,6 +216,8 @@ interface ConfirmRequest {
   kind?: 'tool' | 'budget' | 'setting'
   message?: string
   setting?: SettingRequest
+  /** почему спрашиваем: «скачивает из интернета», «запускает setup.exe» */
+  reason?: string
 }
 
 function requestConfirmation(sessionId: string, request: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
@@ -230,7 +249,8 @@ function requestConfirmation(sessionId: string, request: ConfirmRequest, signal:
       pilot: Boolean(request.pilot),
       kind: request.kind ?? 'tool',
       message: request.message,
-      setting: request.setting
+      setting: request.setting,
+      reason: request.reason
     })
   })
 }
@@ -828,8 +848,8 @@ async function runLoop(
         setting = checked.request
       }
 
-      const skippedByPilot = isUiTool && isPilotActive()
-      if (needsConfirmation(toolName, callArgs) && !skippedByPilot) {
+      const askWhy = needsConfirmation(toolName, callArgs, isUiTool && isPilotActive())
+      if (askWhy !== null) {
         const approved = await requestConfirmation(
           sessionId,
           {
@@ -839,7 +859,8 @@ async function runLoop(
             pilot: isUiTool,
             kind: setting ? 'setting' : 'tool',
             setting,
-            message: toolName === 'app_control' ? appControlConfirmText(callArgs) : undefined
+            message: toolName === 'app_control' ? appControlConfirmText(callArgs) : undefined,
+            reason: askWhy || undefined
           },
           signal
         )

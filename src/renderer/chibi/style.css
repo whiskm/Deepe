@@ -8,6 +8,10 @@
    и пересчитывается по фактическому размеру окна — см. syncUiScale в main.ts. */
 :root {
   --ui-scale: 1;
+  /* прозрачные поля вокруг рамки Дипи, доли окна; ставятся из src/shared/layout.ts */
+  --room-side: 16.667%;
+  --room-top: 11.864%;
+  --room-bottom: 3.39%;
 }
 
 html,
@@ -36,6 +40,16 @@ body {
   transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.3, 1), opacity 0.25s ease;
 
   --accent: #8fb8ff;
+}
+
+/* рамка Дипи: шкала, аура и запасная картинка живут в ней, холст плеера — на всё окно */
+.box {
+  position: absolute;
+  left: var(--room-side);
+  right: var(--room-side);
+  top: var(--room-top);
+  bottom: var(--room-bottom);
+  pointer-events: none;
 }
 
 .mascot {
@@ -75,6 +89,12 @@ body {
   object-fit: contain;
   pointer-events: none;
   transform-origin: 50% 95%;
+  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+/* без WebGL: под курсором картинка чуть крупнее, как у плеера */
+.deepe.hover .fallback img {
+  transform: scale(1.06);
 }
 
 .fallback[data-state="sleep"] img {
@@ -137,13 +157,8 @@ body {
 
 /* ---------- контейнерные эффекты ---------- */
 
-.deepe.hover {
-  transform: scale(1.015);
-}
-
-.deepe.dragging {
-  transform: scale(1.01);
-}
+/* Наведение и перетаскивание не масштабируют контейнер: CSS растягивает готовый кадр холста,
+   и Дипи становится мыльной. Увеличение под курсором делает плеер (mascot.zoom). */
 
 .deepe.waking {
   animation: wakePop 0.6s cubic-bezier(0.2, 1.2, 0.4, 1);

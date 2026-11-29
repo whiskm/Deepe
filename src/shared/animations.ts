@@ -35,7 +35,6 @@ export const ANIMATIONS: AnimationInfo[] = [
   { name: 'ear-twitch', kind: 'reaction', dur: 700, ru: 'шевелит ушками-плавниками' },
   { name: 'blink', kind: 'reaction', dur: 300, ru: 'моргает' },
   { name: 'idle', kind: 'loop', ru: 'спокойно стоит и дышит, обычная поза' },
-  { name: 'attentive', kind: 'loop', ru: 'внимательно смотрит на пользователя' },
   { name: 'listening', kind: 'loop', ru: 'слушает, рука у уха' },
   { name: 'thinking', kind: 'loop', ru: 'думает: рука у подбородка, облачко мыслей' },
   { name: 'read', kind: 'loop', ru: 'читает листок' },

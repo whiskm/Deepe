@@ -150,7 +150,7 @@ export const SCHEMA: SectionDef[] = [
         { value: 'always', label: 'Спрашивать всегда' },
         { value: 'dangerous', label: 'Только для опасных действий' },
         { value: 'never', label: 'Не спрашивать' }
-      ], agent: 'guarded' },
+      ], agent: 'guarded', help: '«Только для опасных»: спрашивает перед скачиванием, установкой и запуском программ, удалением и перезаписью файлов, изменением системы и перед тем, как взять мышь и клавиатуру. Просмотр папок, чтение и новые заметки — без вопросов.' },
       { key: 'agent.shellMode', label: 'Командная строка', type: 'select', default: 'readonly', options: [
         { value: 'off', label: 'Запрещена' },
         { value: 'readonly', label: 'Только чтение' },
