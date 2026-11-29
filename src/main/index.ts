@@ -32,7 +32,7 @@ import { SCHEMA } from '../shared/schema'
 import { isWalking, stopWalk, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
-import { hasApiKey, saveApiKey } from './secrets'
+import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
@@ -1481,7 +1481,6 @@ function registerIpc(): void {
       const file = join(exportsDir(), `deepe-settings-${stamp}.json`)
       const values = getValues()
       delete values['model.apiKey']
-      delete values['system.updateToken']
       writeFileSync(file, JSON.stringify({ app: 'deepe', version: 2, exportedAt: Date.now(), values }, null, 2), 'utf8')
       return { ok: true, path: file }
     } catch (err) {
@@ -1578,6 +1577,8 @@ if (!gotLock) {
     loadState()
     initChat(sendChatEvent, (busy) => setWorking(busy))
     // журнал изменений настроек: откатить временные, что истекли, пока приложение было закрыто
+    // старый GitHub-токен для приватного репозитория больше не нужен
+    dropUpdateToken()
     initSelfSettings(
       () => applySettings(),
       () => {

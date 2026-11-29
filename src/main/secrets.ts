@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 
 interface SecretsFile {
   apiKey?: string
+  /** GitHub-токен для обновлений из приватного репозитория. Репозиторий публичный: удаляется при запуске */
   updateToken?: string
 }
 
@@ -60,23 +61,6 @@ export function saveApiKey(key: string): void {
   save(data)
 }
 
-export function saveUpdateToken(token: string): void {
-  const data = load()
-  if (!token.trim()) {
-    delete data.updateToken
-    save(data)
-    return
-  }
-  data.updateToken = encrypt(token.trim())
-  save(data)
-}
-
-export function getUpdateToken(): string {
-  const data = load()
-  if (!data.updateToken) return ''
-  return decrypt(data.updateToken)
-}
-
 export function getApiKey(): string {
   const data = load()
   if (!data.apiKey) return ''
@@ -87,3 +71,11 @@ export function hasApiKey(): boolean {
   return getApiKey().length > 0
 }
 
+
+/** Репозиторий стал публичным: токен обновлений не нужен, старый удаляем с диска. */
+export function dropUpdateToken(): void {
+  const data = load()
+  if (!data.updateToken) return
+  delete data.updateToken
+  save(data)
+}

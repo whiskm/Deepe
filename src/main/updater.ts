@@ -1,7 +1,6 @@
 import { app, Notification } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { get } from './settings'
-import { getUpdateToken } from './secrets'
 
 export type UpdateStatus = 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'none' | 'error' | 'disabled'
 
@@ -46,16 +45,14 @@ function notifyDownloaded(version: string): void {
   }
 }
 
+/** Публичный репозиторий: релизы читаются без токена. */
 function configureFeed(): void {
-  const token = getUpdateToken()
-  autoUpdater.requestHeaders = token ? { authorization: `token ${token}` } : {}
   try {
     autoUpdater.setFeedURL({
       provider: 'github',
       owner: 'whiskm',
       repo: 'deepe',
-      releaseType: 'release',
-      ...(token ? { private: true, token } : {})
+      releaseType: 'release'
     } as never)
   } catch (err) {
     console.error('[update] cannot set feed url', err)
@@ -85,7 +82,6 @@ export function initUpdater(): void {
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.allowPrerelease = false
 
-  lastFeedToken = getUpdateToken()
   configureFeed()
 
   autoUpdater.on('checking-for-update', () => emit({ status: 'checking' }))
@@ -135,9 +131,8 @@ export async function check(manual = false): Promise<UpdateState> {
 
 function friendlyError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err)
-  const hasToken = Boolean(getUpdateToken())
-  if (!hasToken && /releases\.atom|404|Not Found|Unauthorized|401/i.test(raw)) {
-    return 'Репозиторий приватный — добавь GitHub-токен: Настройки → Система → «GitHub-токен для обновлений».'
+  if (/releases\.atom|404|Not Found/i.test(raw)) {
+    return 'На GitHub не нашлось релизов Deepe. Попробуй позже.'
   }
   if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|network/i.test(raw)) {
     return 'Нет связи с GitHub. Проверь интернет.'
@@ -188,17 +183,11 @@ export function shutdownUpdater(): void {
   timer = null
 }
 
-let lastFeedToken: string | null = null
 let lastScheduleKey = ''
 
 /** Вызывается при каждом изменении настроек: трогаем фид и таймер, только если что-то поменялось. */
 export function applyUpdateSettings(): void {
   if (!initialized) return
-  const token = getUpdateToken()
-  if (token !== lastFeedToken) {
-    lastFeedToken = token
-    configureFeed()
-  }
   const key = `${Boolean(get('system.autoUpdate'))}:${Number(get('system.updateIntervalHours') ?? 6)}`
   if (key !== lastScheduleKey) {
     lastScheduleKey = key

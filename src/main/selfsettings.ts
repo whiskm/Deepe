@@ -83,8 +83,8 @@ export function durationText(duration: SettingDuration, minutes?: number): strin
 
 /* ------------------------------ проверка ------------------------------ */
 
-/** Ключ, адрес API и токен обновлений модель не видит и не меняет: через адрес API можно увести ключ. */
-const SECRET_KEYS = new Set(['model.apiKey', 'model.baseUrl', 'system.updateToken'])
+/** Ключ и адрес API модель не видит и не меняет: через адрес API можно увести ключ. */
+const SECRET_KEYS = new Set(['model.apiKey', 'model.baseUrl'])
 
 export interface Preview {
   field: FieldDef

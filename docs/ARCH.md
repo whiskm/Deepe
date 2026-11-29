@@ -95,7 +95,7 @@ ledger: append-only { ts, model, kind, tokensIn, tokensOut, cacheHit, costUsd, t
 
 - `electron-builder` → `Deepe-Setup-x.y.z.exe` (NSIS) + portable.
 - Release на GitHub: установщик и `latest.yml` в ассетах.
-- Автообновление в v1 не делаем: приватный репозиторий требует токена в клиенте, это небезопасно.
+- Автообновление: `electron-updater` читает релизы публичного репозитория без токена.
 
 ## Тестирование
 

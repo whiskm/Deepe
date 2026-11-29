@@ -120,11 +120,6 @@ function buildUpdateBlock(): HTMLElement {
 
   const body = el('div', 'update-body')
   const status = el('div', 'update-status')
-  if (String(values['system.updateToken'] ?? '').length === 0) {
-    body.append(
-      el('div', 'update-hint', 'Репозиторий приватный: добавь «GitHub-токен для обновлений» в разделе «Система» ниже.')
-    )
-  }
 
   const progress = el('div', 'bar update-progress')
   const fill = el('div', 'bar-fill update-progress-fill')
