@@ -36,7 +36,7 @@ interface DeepeMascotInstance {
   // внутреннее состояние плеера: нужно, чтобы фоновые режимы не обрывали реакции
   state: string
   persist: string
-  stateDef?: { loop?: boolean; walk?: string }
+  stateDef?: { loop?: boolean; walk2?: string }
   speed: number
   o: Record<string, unknown>
 }
@@ -482,7 +482,7 @@ window.deepe.onWalk((state) => {
   if (!walking) return
   walking = null
   // дошла: обратно в текущую фоновую позу
-  if (mascot && mascot.stateDef?.walk) {
+  if (mascot && mascot.stateDef?.walk2) {
     try {
       mascot.play(effectiveBase())
     } catch {

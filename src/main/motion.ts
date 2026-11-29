@@ -12,7 +12,7 @@ import { boxOf, px, roomFor } from '../shared/layout'
  */
 
 /** Ширин рамки Дипи в секунду при шаге 1×: столько же даёт плеер с текущими кадрами ходьбы. */
-const SPEED: Record<Pace, number> = { walk: 0.65, run: 1.14 }
+const SPEED: Record<Pace, number> = { walk: 0.47, run: 0.83 }
 /** Сколько ждать первую скорость от плеера, прежде чем ехать со SPEED. */
 const WAIT_MS = 1500
 /** Быстрее этого шаг не ускоряем, даже если цель далеко. */
