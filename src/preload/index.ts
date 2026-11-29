@@ -11,6 +11,7 @@ import type {
   PanelView,
   ShowcaseItem,
   Presence,
+  WalkState,
   SettingsBundle,
   StatsSummary,
   UpdateState
@@ -48,6 +49,12 @@ const api: DeepeApi = {
   },
   onShowcase: (cb) => {
     ipcRenderer.on('chibi:showcase', (_e, items: ShowcaseItem[]) => cb(Array.isArray(items) ? items : []))
+  },
+  onWalk: (cb) => {
+    ipcRenderer.on('chibi:walk', (_e, state: WalkState) => cb(state))
+  },
+  onPanelSection: (cb) => {
+    ipcRenderer.on('panel:section', (_e, id: string) => cb(String(id)))
   },
   activity: () => ipcRenderer.send('presence:activity'),
   wake: () => ipcRenderer.send('presence:wake'),

@@ -2,6 +2,8 @@
  * Общие куски интерфейса для панели и компактного диалога:
  * безопасный markdown, подписи инструментов, тема.
  */
+import { abilityByName } from '../../shared/abilities'
+import { fieldByKey } from '../../shared/schema'
 
 export function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -154,7 +156,7 @@ export function bindLinks(container: HTMLElement): void {
 }
 
 const TOOL_LABELS: Record<string, string> = {
-  app_control: 'интерфейс',
+  app_control: 'Дипи',
   show_animation: 'анимация',
   memory: 'память',
   get_time: 'время',
@@ -190,7 +192,22 @@ function parseArgs(args: string): Record<string, unknown> | null {
 export function toolSummary(name: string, args: string, max = 56): string {
   const obj = parseArgs(args)
   let detail = ''
-  if (obj && name === 'memory') {
+  if (obj && name === 'app_control') {
+    // «Дипи: пройтись → cursor, run», «Дипи: изменить настройку Имя = Мику»
+    const def = abilityByName(String(obj.action ?? ''))
+    const title = def?.title.toLowerCase() ?? String(obj.action ?? '')
+    if (def?.name === 'set_setting') {
+      const field = fieldByKey(String(obj.key ?? ''))
+      detail = `${title}: ${field?.label ?? String(obj.key ?? '')} = ${String(obj.value ?? '')}`
+    } else {
+      const extra = ['to', 'pace', 'minutes', 'display', 'section']
+        .filter((k) => obj[k] !== undefined && obj[k] !== '')
+        .map((k) => String(obj[k]))
+      detail = extra.length > 0 ? `${title} → ${extra.join(', ')}` : title
+    }
+    const text = `${toolLabel(name)}: ${detail}`
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  } else if (obj && name === 'memory') {
     const verbs: Record<string, string> = { remember: 'запомнить', forget: 'забыть', list: 'показать', clear: 'забыть всё' }
     const action = verbs[String(obj.action ?? '')] ?? String(obj.action ?? '')
     detail = obj.text ? `${action}: «${String(obj.text)}»` : action
@@ -218,6 +235,11 @@ export function toolSummary(name: string, args: string, max = 56): string {
 export function confirmDetails(name: string, args: string): Array<[string, string]> {
   const obj = parseArgs(args)
   if (!obj) return args.trim() ? [['аргументы', args]] : []
+  if (name === 'app_control') {
+    // вопрос уже сказан словами («Разрешить: закрыть Deepe?»); показываем только что меняется
+    const field = typeof obj.key === 'string' ? fieldByKey(obj.key) : undefined
+    return field ? [['настройка', field.label], ['значение', String(obj.value ?? '')]] : []
+  }
   const rows: Array<[string, string]> = []
   const label: Record<string, string> = {
     command: 'команда',

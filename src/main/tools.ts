@@ -3,7 +3,7 @@ import { exec, execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
-import { ANIMATIONS as APP_ANIMATIONS } from './commands'
+import { appControlDescription, appControlParameters, runAbility } from '../shared/abilities'
 import { helperPath, input, inputLogPath, type InputOutcome, type WindowDiag } from './input'
 import { withShieldHidden } from './pilot'
 import { clearMemory, forget, listMemory, memoryEnabled, remember } from './memory'
@@ -266,11 +266,6 @@ function runShell(command: string, cwd: string, timeoutMs: number, kind: 'cmd' |
   return runProcess(null, [], `chcp 65001>nul & ${command}`, cwd, timeoutMs)
 }
 
-let appControlHandler: ((action: string) => Promise<string> | string) | null = null
-
-export function setAppControlHandler(handler: (action: string) => Promise<string> | string): void {
-  appControlHandler = handler
-}
 
 let animationHandler: ((names: string[], seconds: number) => string) | null = null
 
@@ -497,36 +492,13 @@ async function captureMonitor(target: Electron.Display): Promise<Screenshot> {
 export const TOOLS: ToolDef[] = [
   {
     name: 'app_control',
-    description:
-      'Управляет самим приложением Deepe: открыть настройки, статистику, панель чата или диалог, лечь спать, проснуться, показать анимацию персонажа, включить или выключить управление компьютером, узнать версию. Используй этот инструмент, когда просят открыть настройки Deepe или изменить её состояние. Не используй shell_run для управления Deepe.',
-    parameters: {
-      type: 'object',
-      properties: {
-        action: {
-          type: 'string',
-          enum: [
-            ...Object.keys(APP_ANIMATIONS),
-            'open_settings',
-            'open_stats',
-            'open_chat',
-            'open_dialog',
-            'sleep',
-            'wake',
-            'pilot_start',
-            'pilot_stop',
-            'version'
-          ],
-          description: 'Что сделать'
-        }
-      },
-      required: ['action'],
-      additionalProperties: false
-    },
+    // действия, параметры и список настроек собираются из src/shared/abilities.ts
+    description: appControlDescription(),
+    parameters: appControlParameters(),
     run: async (args) => {
-      const action = String(args.action ?? '')
+      const { action, ...rest } = args
       if (!action) return 'Не указано действие.'
-      if (!appControlHandler) return 'Управление интерфейсом сейчас недоступно.'
-      return await appControlHandler(action)
+      return await runAbility(String(action), rest, 'agent')
     }
   },
   {
@@ -557,7 +529,7 @@ export const TOOLS: ToolDef[] = [
     description:
       'Показать на экране свою анимацию (ты анимированный персонаж). Используй, когда просят показать эмоцию, позу, движение, эффект или все анимации. ' +
       'Подбирай имя по смыслу, даже если описание примерное: «покажи как ты плачешь» → cry, «изобрази испуг» → scared, «покажи как ищешь» → search. ' +
-      'Несколько имён проиграются по очереди; all — все анимации подряд. Доступные: ' +
+      'Несколько имён проиграются по очереди; all — все анимации подряд. Анимация играет на месте: чтобы правда пройтись или пробежаться по экрану, вызови app_control walk. Доступные: ' +
       ANIMATION_CATALOG,
     parameters: {
       type: 'object',

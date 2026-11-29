@@ -26,7 +26,10 @@ import {
   stopGeneration,
   switchSession
 } from './chat'
-import { ANIMATIONS, parseAppCommand, socialReaction } from './commands'
+import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
+import { implementAbilities, runAbility, settingValue, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
+import { SCHEMA, fieldByKey, type FieldDef } from '../shared/schema'
+import { isWalking, stopWalk, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { checkApiKey, fetchBalance } from './balance'
 import { hasApiKey, saveApiKey } from './secrets'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
@@ -34,9 +37,9 @@ import { byModel, dailyTotals, exportCsv, hourlyHeatmap, monthStart, recent, sum
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setAppControlHandler, setCaptureWrapper } from './tools'
+import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setCaptureWrapper } from './tools'
 import { buildShowcase } from '../shared/animations'
-import { onMemoryChange } from './memory'
+import { memoryFacts, onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
 import type { AppStatus, PanelView, Presence } from '../shared/api'
@@ -446,6 +449,7 @@ function resetSleepTimer(): void {
 }
 
 function wake(): void {
+  clearHideTimer()
   if (!chibi || chibi.isDestroyed()) createChibi()
   const wasAsleep = presence !== 'awake'
   presence = 'awake'
@@ -462,6 +466,7 @@ function wake(): void {
 
 function goSleep(): void {
   if (presence !== 'awake') return
+  stopWalk('sleep')
   clearSleepTimer()
   stopDrag(true)
   presence = 'asleep'
@@ -552,55 +557,384 @@ async function withCaptureWindows<T>(take: () => Promise<T>): Promise<T> {
   }
 }
 
-/**
- * Быстрые команды приложению. Используются и локальным парсером (мгновенно, без модели),
- * и инструментом app_control из агентного цикла.
- */
-function runAppAction(action: string, source: 'user' | 'agent' = 'user'): string {
-  if (Object.hasOwn(ANIMATIONS, action)) {
-    const animation = ANIMATIONS[action as keyof typeof ANIMATIONS]
-    if (presence !== 'awake') wake()
-    if (working && turnReaction === animation.mode) return animation.reply
-    if (working) turnReaction = animation.mode
-    chibiMode(animation.mode)
-    return animation.reply
+/* ------------------------------ возможности ------------------------------ */
+
+const TARGET_RU: Record<Target, string> = {
+  left: 'влево',
+  right: 'вправо',
+  'left-edge': 'к левому краю',
+  'right-edge': 'к правому краю',
+  center: 'в центр экрана',
+  'bottom-left': 'в левый нижний угол',
+  'bottom-right': 'в правый нижний угол',
+  'top-left': 'в левый верхний угол',
+  'top-right': 'в правый верхний угол',
+  cursor: 'к курсору',
+  home: 'на своё место',
+  random: 'немного прогуляться'
+}
+
+let hideTimer: NodeJS.Timeout | null = null
+let wanderTimer: NodeJS.Timeout | null = null
+/** Действия модели, которые нельзя делать посреди ответа (новый чат, выход): выполняются, когда ответ закончен. */
+const afterTurn: Array<() => void> = []
+
+function clearHideTimer(): void {
+  if (hideTimer) clearTimeout(hideTimer)
+  hideTimer = null
+}
+
+function minutesText(n: number): string {
+  if (n % 60 === 0) {
+    const h = n / 60
+    return h === 1 ? 'час' : `${h} ${h % 10 >= 2 && h % 10 <= 4 && (h % 100 < 12 || h % 100 > 14) ? 'часа' : 'часов'}`
   }
-  switch (action) {
-    case 'open_settings':
+  const word = n % 10 === 1 && n % 100 !== 11 ? 'минуту' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'минуты' : 'минут'
+  return `${n} ${word}`
+}
+
+/** Спрятаться сразу: окно исчезает, с minutes возвращается само. */
+function hideNow(minutes?: number): string {
+  stopWalk('hide')
+  clearHideTimer()
+  if (presence === 'hidden' && !minutes) return 'Я и так спрятана.'
+  clearSleepTimer()
+  stopDrag(true)
+  hidePopup()
+  if (presence === 'awake') fallAsleep()
+  presence = 'hidden'
+  chibi?.hide()
+  broadcastPresence()
+  rebuildTray()
+  if (minutes) {
+    hideTimer = setTimeout(() => {
+      hideTimer = null
+      if (presence !== 'awake') wake()
+    }, minutes * 60_000)
+    return `Прячусь. Вернусь через ${minutesText(minutes)}.`
+  }
+  const hotkey = String(get('hotkeys.toggle') || '').trim()
+  return `Прячусь. Позови меня: «покажись» в панели, клик по значку в трее${hotkey ? ` или ${hotkey}` : ''}.`
+}
+
+/** Мониторы по порядку: основной первый, остальные слева направо. */
+function orderedDisplays(): Electron.Display[] {
+  const primary = screen.getPrimaryDisplay()
+  const others = screen
+    .getAllDisplays()
+    .filter((d) => d.id !== primary.id)
+    .sort((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y)
+  return [primary, ...others]
+}
+
+/** Персонаж ушёл с места: запоминаем позицию, диалог переезжает к нему. */
+function afterMove(): void {
+  if (!chibi || chibi.isDestroyed()) return
+  const b = chibi.getBounds()
+  saveState({ chibiPos: { x: b.x, y: b.y } })
+  if (popup && !popup.isDestroyed() && popup.isVisible()) {
+    const pos = besideChibi(b, POPUP_W, POPUP_H)
+    popup.setBounds({ x: pos.x, y: pos.y, width: POPUP_W, height: POPUP_H })
+  }
+}
+
+/** Пойти к цели. Возвращает длительность в мс, 0 — уже на месте, -1 — некому идти. */
+function startWalk(to: Target, pace: Pace): number {
+  if (!chibi || chibi.isDestroyed() || !chibi.isVisible()) return -1
+  const b = chibi.getBounds()
+  const distance = WANDER_DISTANCE[String(get('walk.distance'))] ?? WANDER_DISTANCE.medium
+  const point = targetPoint(to, b, displayFor(b), undefined, distance)
+  return walkTo(
+    chibi,
+    point,
+    pace,
+    (reason) => {
+      if (process.env['DEEPE_DEBUG_WALK']) console.log('[walk] end', reason, JSON.stringify(chibi?.getBounds()))
+      afterMove()
+    },
+    Number(get('walk.speed')) || 1
+  )
+}
+
+/** Мгновенно встать в точку, в том числе на другом мониторе. */
+function jumpTo(to: Target, display: Electron.Display): void {
+  if (!chibi || chibi.isDestroyed()) return
+  const b = chibi.getBounds()
+  const size = chibiSize(display)
+  const same = displayFor(b).id === display.id
+  // «влево»/«куда-нибудь» на чужом мониторе не имеют смысла: встаём на обычное место
+  const target: Target = !same && ['left', 'right', 'random'].includes(to) ? 'home' : to
+  const from = same ? b : { x: display.workArea.x, y: display.workArea.y, width: size.width, height: size.height }
+  const p = targetPoint(target, { ...from, width: size.width, height: size.height }, display)
+  chibi.setBounds({ x: p.x, y: p.y, width: size.width, height: size.height })
+  afterMove()
+}
+
+function updateText(st = getUpdateState()): string {
+  switch (st.status) {
+    case 'idle':
+      return 'ещё не проверялись'
+    case 'checking':
+      return 'проверяю…'
+    case 'available':
+      return `есть версия ${st.version ?? ''}, скачиваю`.replace('  ', ' ')
+    case 'downloading':
+      return `скачиваю обновление, ${Math.round(st.percent ?? 0)}%`
+    case 'downloaded':
+      return `версия ${st.version ?? ''} скачана, можно установить`
+    case 'none':
+      return 'новых версий нет'
+    case 'error':
+      return `ошибка: ${st.message ?? 'неизвестно'}`
+    default:
+      return st.message ?? 'выключены'
+  }
+}
+
+/** Где на мониторе стоит персонаж, словами. */
+function placeText(b: Electron.Rectangle, d: Electron.Display): string {
+  const wa = d.workArea
+  const fx = (b.x + b.width / 2 - wa.x) / wa.width
+  const fy = (b.y + b.height / 2 - wa.y) / wa.height
+  const col = fx < 0.33 ? 'слева' : fx > 0.66 ? 'справа' : 'по центру'
+  const row = fy < 0.33 ? 'вверху' : fy > 0.66 ? 'внизу' : 'посередине'
+  return row === 'посередине' && col === 'по центру' ? 'в центре' : `${row} ${col}`
+}
+
+async function statusText(): Promise<string> {
+  const b = chibiBounds()
+  const displays = orderedDisplays()
+  const d = displayFor(b)
+  const index = displays.findIndex((x) => x.id === d.id) + 1
+  const presenceRu = presence === 'awake' ? 'на экране' : presence === 'asleep' ? 'сплю' : 'спрятана'
+  const spend = summary()
+  const limits = computeState()
+  const balance = await fetchBalance(false)
+  const lines = [
+    `Версия ${app.getVersion()}.`,
+    `Состояние: ${presenceRu}${isWalking() ? ', иду' : ''}${isPilotActive() ? ', управляю ПК' : ''}${working ? ', работаю над задачей' : ''}.`,
+    b ? `Экран: монитор ${index} из ${displays.length}, ${placeText(b, d)}; окно ${b.width}×${b.height}, размер ${get('character.scale')}×.` : 'Окна персонажа нет.',
+    balance.ok
+      ? `Баланс DeepSeek: ${balance.total ?? '?'} ${balance.currency ?? ''}`.trimEnd() + '.'
+      : balance.error === 'no-key'
+        ? 'Баланс: нет API-ключа.'
+        : `Баланс: не удалось узнать (${balance.error ?? 'ошибка'}).`,
+    `Траты: сегодня $${spend.today.cost.toFixed(4)} (${spend.today.requests} запросов), за месяц $${spend.month.cost.toFixed(4)}.`,
+    limits.enabled && limits.percent !== null
+      ? `Лимит: осталось ${Math.round(limits.percent)}% ${limits.window === 'week' ? 'недельного' : 'дневного'}${limits.exceeded ? ' (исчерпан)' : ''}.`
+      : 'Лимиты выключены.',
+    `Обновления: ${updateText()}.`,
+    `Память: ${memoryFacts().length} фактов.`
+  ]
+  return lines.join('\n')
+}
+
+function formatValue(field: FieldDef | undefined, value: unknown): string {
+  if (typeof value === 'boolean') return value ? 'вкл' : 'выкл'
+  const option = field?.options?.find((o) => o.value === value)
+  if (option) return option.label
+  return `${String(value)}${field?.unit ? ` ${field.unit}` : ''}`
+}
+
+function setSetting(args: Args, source: Source): string {
+  const key = String(args.key ?? '')
+  const field = fieldByKey(key)
+  if (!field) return `Нет такой настройки: ${key || '(пусто)'}.`
+  if (!field.agent) {
+    const section = SCHEMA.find((s) => s.fields.some((f) => f.key === key))
+    return `«${field.label}» меняет только пользователь: Настройки → ${section?.title ?? 'Настройки'}. Могу открыть настройки (open_settings).`
+  }
+  const current = get(key)
+  const { value, error } = settingValue(field, args.value, current)
+  if (error || value === undefined) return `Не подходит значение для «${field.label}»: ${error ?? 'пусто'}.`
+  if (value === current) return `«${field.label}» уже ${formatValue(field, value)}.`
+  setValue(key, value)
+  applySettings()
+  const now = get(key)
+  const note = key === 'character.scale' && chibi && !chibi.isDestroyed() ? ` Окно ${chibi.getBounds().width}×${chibi.getBounds().height} (не больше 5% экрана).` : ''
+  void source
+  return `«${field.label}»: ${formatValue(field, current)} → ${formatValue(field, now)}.${note}`
+}
+
+/** Выход и перезапуск: модель сначала договаривает, пользователь из трея или чата — сразу. */
+function later(source: Source, fn: () => void): void {
+  if (source === 'agent' && working) afterTurn.push(() => setTimeout(fn, 800))
+  else setTimeout(fn, 900)
+}
+
+function registerAbilityHandlers(): void {
+  const missing = implementAbilities({
+    hide: (args) => hideNow(typeof args.minutes === 'number' ? args.minutes : undefined),
+    show: () => {
+      if (presence === 'awake') return 'Я тут!'
+      wake()
+      return 'Я тут!'
+    },
+    sleep: () => {
+      if (presence === 'hidden') return 'Я спрятана. Сначала позови меня («покажись»).'
+      if (presence === 'asleep') return 'Я уже сплю.'
+      stopWalk('sleep')
+      goSleep()
+      return 'Ухожу в режим ожидания.'
+    },
+    wake: () => {
+      wake()
+      return 'Просыпаюсь.'
+    },
+    walk: (args, source) => {
+      if (get('walk.enabled') === false) {
+        return 'Ходьба выключена в настройках (Прогулки → Ходить по экрану). Перепрыгнуть в угол или на другой монитор могу (move).'
+      }
+      if (isPilotActive()) return 'Сейчас я управляю компьютером, гулять не могу.'
+      if (dragOffset) return 'Меня держат мышкой.'
+      const to = (args.to as Target | undefined) ?? 'random'
+      const pace = (args.pace as Pace | undefined) ?? 'walk'
+      if (source !== 'tray') touchActivity()
+      // курсор на другом мониторе: туда не дойти, перепрыгиваем
+      if (to === 'cursor' && chibi && !chibi.isDestroyed()) {
+        const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+        if (cursorDisplay.id !== displayFor(chibi.getBounds()).id) {
+          if (presence !== 'awake') wake()
+          jumpTo('cursor', cursorDisplay)
+          return 'Курсор на другом мониторе: перепрыгнула к нему.'
+        }
+      }
+      const verb = pace === 'run' ? 'Бегу' : 'Иду'
+      if (presence !== 'awake') {
+        wake()
+        // сначала доиграть пробуждение, потом идти
+        setTimeout(() => startWalk(to, pace), 1400)
+        return `${verb} ${TARGET_RU[to]}.`
+      }
+      const ms = startWalk(to, pace)
+      if (ms < 0) return 'Не вижу себя на экране.'
+      if (ms === 0) return 'Я уже здесь.'
+      return `${verb} ${TARGET_RU[to]} (около ${Math.max(1, Math.round(ms / 1000))} с).`
+    },
+    stop_walk: () => {
+      if (!isWalking()) return 'Я и так стою.'
+      stopWalk('stopped')
+      return 'Стою.'
+    },
+    move: (args) => {
+      stopWalk('stopped')
+      if (presence !== 'awake') wake()
+      if (!chibi || chibi.isDestroyed()) return 'Не вижу себя на экране.'
+      const displays = orderedDisplays()
+      let display = displayFor(chibi.getBounds())
+      if (typeof args.display === 'number') {
+        const picked = displays[args.display - 1]
+        if (!picked) return `Монитора ${args.display} нет: подключено ${displays.length}.`
+        display = picked
+      }
+      let to = args.to as Target | undefined
+      if (!to && typeof args.display !== 'number') return 'Куда переместиться? Укажи to или display.'
+      if (to === 'cursor') display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+      to = to ?? 'home'
+      jumpTo(to, display)
+      chibiMode('surprised')
+      const where = typeof args.display === 'number' ? ` на монитор ${args.display}` : ''
+      return `Готово: переместилась${where} ${TARGET_RU[to]}.`.replace(' на своё место', ', на обычное место')
+    },
+    open_settings: (args) => {
       hidePopup()
       openPanel('settings')
-      return 'Открыла настройки.'
-    case 'open_stats':
+      if (typeof args.section === 'string') panel?.webContents.send('panel:section', args.section)
+      const section = SCHEMA.find((s) => s.id === args.section)
+      return section ? `Открыла настройки, раздел «${section.title}».` : 'Открыла настройки.'
+    },
+    open_stats: () => {
       hidePopup()
       openPanel('stats')
       return 'Открыла статистику.'
-    case 'open_chat':
+    },
+    open_chat: () => {
       hidePopup()
       openPanel('chat')
       return 'Открыла панель чата.'
-    case 'open_dialog':
+    },
+    open_dialog: () => {
       if (presence !== 'awake') wake()
       openPopup()
       return 'Открыла диалог.'
-    case 'sleep':
-      goSleep()
-      return 'Ухожу в режим ожидания.'
-    case 'wake':
-      wake()
-      return 'Просыпаюсь.'
-    case 'pilot_start':
+    },
+    close_windows: () => {
+      hidePopup()
+      if (panel && !panel.isDestroyed()) panel.hide()
+      return 'Закрыла окна.'
+    },
+    set_setting: (args, source) => setSetting(args, source),
+    new_chat: (_args, source) => {
+      if (source === 'agent' && working) {
+        afterTurn.push(() => createSession())
+        return 'Новый чат откроется, когда я закончу этот ответ.'
+      }
+      // сначала в чате появится ответ, потом окна переключатся на пустой чат
+      setTimeout(() => createSession(), 700)
+      return 'Начинаю новый чат.'
+    },
+    status: () => statusText(),
+    version: () => `Версия ${app.getVersion()}.`,
+    check_update: async () => `Обновления: ${updateText(await checkUpdate(true))}.`,
+    install_update: (_args, source) => {
+      if (getUpdateState().status !== 'downloaded') return `Нечего устанавливать: ${updateText()}.`
+      later(source, () => installUpdate())
+      return 'Устанавливаю обновление и перезапускаюсь.'
+    },
+    restart: (_args, source) => {
+      later(source, () => {
+        app.relaunch()
+        app.quit()
+      })
+      return 'Перезапускаюсь.'
+    },
+    quit: (_args, source) => {
+      later(source, () => app.quit())
+      return 'Выключаюсь. Пока!'
+    },
+    pilot_start: (_args, source) => {
+      stopWalk('pilot')
       void enterPilot(source === 'agent' ? 'agent' : 'user-command')
       return 'Включаю управление компьютером. TAB вернёт управление.'
-    case 'pilot_stop':
+    },
+    pilot_stop: (_args, source) => {
       exitPilot(source === 'agent' ? 'agent-stop' : 'user')
       return 'Возвращаю управление.'
-    case 'version':
-      return `Версия ${app.getVersion()}.`
-    case 'animations_all':
-      return showAnimations(['all'], 0)
-    default:
-      return 'Не знаю такую команду.'
+    }
+  })
+  if (missing.length > 0) console.error('[abilities] нет обработчика:', missing.join(', '))
+}
+
+/** Быстрая команда из чата (без модели): жест-анимация, показ всех анимаций или возможность. */
+async function runQuickCommand(command: AppCommand): Promise<string> {
+  if (Object.hasOwn(ANIMATIONS, command.action)) {
+    const animation = ANIMATIONS[command.action as keyof typeof ANIMATIONS]
+    if (presence !== 'awake') wake()
+    chibiMode(animation.mode)
+    return animation.reply
   }
+  if (command.action === 'animations_all') return showAnimations(['all'], 0)
+  return await runAbility(command.action, command.args ?? {}, 'user')
+}
+
+/** Иногда сама прохаживается, когда ничего не происходит (Настройки → Персонаж → Гулять по экрану). */
+function scheduleWander(): void {
+  if (wanderTimer) clearTimeout(wanderTimer)
+  const devSec = Number(process.env['DEEPE_WANDER_SEC'])
+  // «раз в N минут» с разбросом ±40%, чтобы прогулки не шли по часам
+  const every = Math.min(30, Math.max(1, Number(get('walk.wanderMinutes')) || 5)) * 60_000
+  const ms = devSec > 0 ? devSec * 1000 : every * (0.6 + Math.random() * 0.8)
+  wanderTimer = setTimeout(() => {
+    scheduleWander()
+    if (get('walk.enabled') === false || get('walk.wander') === false) return
+    if (presence !== 'awake' || working || isPilotActive() || dragOffset || capturing || isWalking() || lastHover) return
+    // идёт показ анимаций: lastActivity сдвинут в будущее до его конца
+    if (Date.now() < lastActivity) return
+    if (popup && !popup.isDestroyed() && popup.isVisible()) return
+    if (panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused()) return
+    const runChance = Math.min(100, Math.max(0, Number(get('walk.runChance') ?? 15))) / 100
+    startWalk('random', Math.random() < runChance ? 'run' : 'walk')
+  }, ms)
 }
 
 const KEY_GREETING = [
@@ -712,6 +1046,14 @@ function setWorking(value: boolean): void {
   } else {
     // реакции (радость/грусть) доигрывают сами, рендерер вернёт персонажа в покой
     turnReaction = null
+    // новый чат, выход и т.п., о которых модель попросила посреди ответа
+    for (const fn of afterTurn.splice(0)) {
+      try {
+        fn()
+      } catch (err) {
+        console.error('[abilities] after turn failed', err)
+      }
+    }
     if (presence === 'awake') chibiMode('awake')
     touchActivity()
     if (presence === 'awake') resetSleepTimer()
@@ -722,6 +1064,18 @@ function setWorking(value: boolean): void {
 function iconPath(name: 'icon.png' | 'tray.png'): string {
   const dir = app.isPackaged ? join(process.resourcesPath, 'icons') : join(app.getAppPath(), 'build')
   return join(dir, name)
+}
+
+/** Подменю с возможностями из abilities.ts (поле tray), только те, что сейчас имеют смысл. */
+function trayActions(): Electron.MenuItemConstructorOptions[] {
+  const fits: Record<string, () => boolean> = {
+    hide: () => presence !== 'hidden',
+    sleep: () => presence === 'awake',
+    walk: () => presence === 'awake' && !isPilotActive() && get('walk.enabled') !== false
+  }
+  return trayAbilities()
+    .filter((a) => fits[a.name]?.() ?? true)
+    .map((a) => ({ label: a.title, click: () => void runAbility(a.name, a.args, 'tray') }))
 }
 
 function rebuildTray(): void {
@@ -747,7 +1101,8 @@ function rebuildTray(): void {
     { label: presence === 'awake' ? 'Открыть диалог' : 'Разбудить', click: () => (presence === 'awake' ? openPopup() : wake()) },
     { label: 'Показать панель', click: () => openPanel('chat') },
     { label: 'Настройки', click: () => openPanel('settings') },
-    { label: 'Статистика', click: () => openPanel('stats') }
+    { label: 'Статистика', click: () => openPanel('stats') },
+    { label: name, submenu: trayActions() }
   ]
   if (working) items.push({ label: 'Остановить задачу', click: () => stopGeneration() })
   if (isPilotActive()) items.push({ label: 'Вернуть управление', click: () => exitPilot('user') })
@@ -831,6 +1186,9 @@ function applySettings(): void {
   registerHotkeys()
   applyAutostart()
   applyUpdateSettings()
+  // ходьбу выключили посреди прогулки: останавливаемся; новый интервал прогулок применяется сразу
+  if (get('walk.enabled') === false) stopWalk('stopped')
+  if (wanderTimer) scheduleWander()
   broadcastSettings()
   rebuildTray()
 }
@@ -895,6 +1253,12 @@ function runDevHooks(): void {
   if (process.env['DEEPE_SLEEP_AFTER']) {
     setTimeout(() => goSleep(), Number(process.env['DEEPE_SLEEP_AFTER']))
   }
+  const devWalk = process.env['DEEPE_WALK']
+  if (devWalk) {
+    // DEEPE_WALK=left:run — пройтись через 2.5 с после старта (проверка ходьбы)
+    const [to, pace] = devWalk.split(':')
+    setTimeout(() => void runAbility('walk', { to, pace: pace || 'walk' }, 'user').then((r) => console.log('[dev] walk:', r)), Number(process.env['DEEPE_WALK_DELAY'] ?? 2500))
+  }
   const devMode = process.env['DEEPE_MODE']
   if (devMode) {
     setTimeout(() => chibiMode(devMode), 900)
@@ -925,7 +1289,7 @@ function runDevHooks(): void {
       if (evalCode && evalTarget && !evalTarget.isDestroyed()) {
         try {
           const result = await evalTarget.webContents.executeJavaScript(evalCode)
-          console.log('[dev] eval result:', String(result).slice(0, 500))
+          console.log('[dev] eval result:', String(result).slice(0, 4000))
           await new Promise((resolve) => setTimeout(resolve, 500))
         } catch (err) {
           console.error('[dev] eval failed', err)
@@ -1036,7 +1400,7 @@ function registerIpc(): void {
     }
     if (command && !isBusy()) {
       try {
-        const reply = runAppAction(command.action, 'user') || command.reply
+        const reply = (await runQuickCommand(command)) || command.reply
         const result = sendLocalExchange(value.trim(), reply)
         return { ok: true, sessionId: result.sessionId, local: true }
       } catch (err) {
@@ -1168,6 +1532,8 @@ function registerIpc(): void {
   ipcMain.on('popup:close', () => hidePopup())
   ipcMain.on('window:dragStart', (_e, offsetX: number, offsetY: number) => {
     touchActivity()
+    // взяли мышкой посреди прогулки: останавливаемся
+    stopWalk('drag')
     movedDuringDrag = false
     dragOffset = { x: Math.round(offsetX), y: Math.round(offsetY) }
   })
@@ -1211,7 +1577,7 @@ if (!gotLock) {
     createPopup()
     createShield()
     startTopmostGuard()
-    setAppControlHandler((action) => runAppAction(action, 'agent'))
+    registerAbilityHandlers()
     setAnimationHandler((names, seconds) => showAnimations(names, seconds))
     // память поменялась из чата: панель настроек сразу показывает новый текст
     onMemoryChange(() => broadcastSettings())
@@ -1247,6 +1613,7 @@ if (!gotLock) {
     onPilotChange((state) => {
       broadcast('pilot:state', state)
       if (state.active) {
+        stopWalk('pilot')
         if (presence !== 'awake') wake()
         clearSleepTimer()
         chibiMode('pilot')
@@ -1274,6 +1641,7 @@ if (!gotLock) {
     if (get('presence.startAsleep')) goSleep()
 
     startKeyOnboarding()
+    scheduleWander()
     runDevHooks()
   })
 
@@ -1289,6 +1657,9 @@ if (!gotLock) {
     if (cursorTimer) clearInterval(cursorTimer)
     if (topmostTimer) clearInterval(topmostTimer)
     clearSleepTimer()
+    clearHideTimer()
+    if (wanderTimer) clearTimeout(wanderTimer)
+    stopWalk('gone')
     stopDrag(false)
     shutdownUpdater()
     persistActivity()

@@ -303,7 +303,7 @@ const server = http.createServer((req, res) => {
         return
       }
       if (last.name === 'app_control') {
-        answer(res, ['Готово', ' — ', 'интерфейс', ' обновлён', '.'])
+        reply(['Готово. ', String(last.content).slice(0, 300)], 'none')
         return
       }
       answer(res, ['Проверила', ' время:', ' ', new Date().toLocaleTimeString('ru-RU'), '. ', 'Всё', ' работает.'])
@@ -325,6 +325,21 @@ const server = http.createServer((req, res) => {
         slow({ choices: [{ index: 0, delta: { content: `слово${n} ` } }] })
         n += 1
       }, 250)
+      return
+    }
+
+    // возможности Дипи через app_control (фразы, которые быстрые команды не ловят)
+    const ability = [
+      [/спрячься.*(пока|минут)/i, { action: 'hide', minutes: 1 }],
+      [/подойди поближе|прогуляйся к/i, { action: 'walk', to: 'cursor', pace: 'run' }],
+      [/зови себя|переименуйся/i, { action: 'set_setting', key: 'character.name', value: 'Мику' }],
+      [/командн.*строк.*полн/i, { action: 'set_setting', key: 'agent.shellMode', value: 'full' }],
+      [/закрой приложение|выключись совсем/i, { action: 'quit' }],
+      [/включи ходьбу/i, { action: 'set_setting', key: 'walk.enabled', value: 'true' }],
+      [/как ты там|расскажи (свой )?статус/i, { action: 'status' }]
+    ].find(([re]) => re.test(userText))
+    if (ability) {
+      toolCalls(res, [['app_control', JSON.stringify(ability[1])]], thinking)
       return
     }
 

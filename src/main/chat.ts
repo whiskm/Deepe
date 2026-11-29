@@ -12,6 +12,7 @@ import { enterPilot, exitPilot, isPilotActive, reclaimedSince, touchWatchdog } f
 import { extractMood, MoodStream } from './mood'
 import { MOODS } from '../shared/animations'
 import { memoryEnabled, memoryPrompt } from './memory'
+import { appControlConfirmText, appControlNeedsConfirm } from '../shared/abilities'
 
 export interface StoredMessage {
   role: 'user' | 'assistant' | 'tool'
@@ -87,10 +88,12 @@ export function resolveConfirmation(id: string, approved: boolean): void {
   resolver(approved)
 }
 
-function needsConfirmation(name: string): boolean {
+function needsConfirmation(name: string, rawArgs: string): boolean {
   const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
   if (policy === 'never') return false
-  if (policy === 'always') return !['app_control', 'get_time', 'show_animation', 'memory'].includes(name)
+  // действия над собой: подтверждение только для уровня confirm (выход, обновление, управление ПК, дорогие настройки)
+  if (name === 'app_control') return appControlNeedsConfirm(rawArgs)
+  if (policy === 'always') return !['get_time', 'show_animation', 'memory'].includes(name)
   return toolIsDangerous(name)
 }
 
@@ -392,7 +395,8 @@ function systemPrompt(): string {
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
     language,
     'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы — web_fetch.',
-    'Своим интерфейсом управляй инструментом app_control: открыть настройки, статистику, панель или диалог, лечь спать, проснуться, включить/выключить управление компьютером, узнать версию. Не используй shell_run для управления Deepe.',
+    'Собой и приложением управляй инструментом app_control: спрятаться, показаться, ходить и бегать по экрану, перейти на другой монитор, уснуть, открыть окна, менять свои настройки (имя, размер, цвет, прозрачность, тему и др.), узнать состояние, баланс и траты, обновиться. ' +
+      'Прежде чем сказать «не могу» или «нет доступа», проверь список действий app_control. Если нужного действия нет или настройку меняет только пользователь, так и скажи и предложи открыть настройки. Не используй shell_run для управления Deepe.',
     'Для управления мышью и клавиатурой сначала сделай screen_capture: координаты для ui_move и ui_click указывай в пикселях последнего снимка. Если пользователь вернул себе управление (TAB), не пытайся снова управлять ПК, а спроси его. Если ui_* ответил «НЕ выполнено», не говори, что действие сделано.',
     'Ты видна на экране как анимированный персонаж. Если просят показать эмоцию, позу, движение или все свои анимации, вызови show_animation и подбери имена по смыслу описания; «все анимации» — имя all. Если подходящей анимации нет, так и скажи.'
   ]
@@ -710,10 +714,16 @@ async function runLoop(
       }
 
       const skippedByPilot = isUiTool && isPilotActive()
-      if (needsConfirmation(toolName) && !skippedByPilot) {
+      if (needsConfirmation(toolName, call.function.arguments) && !skippedByPilot) {
         const approved = await requestConfirmation(
           sessionId,
-          { id: call.id, name: toolName, args: call.function.arguments, pilot: isUiTool },
+          {
+            id: call.id,
+            name: toolName,
+            args: call.function.arguments,
+            pilot: isUiTool,
+            message: toolName === 'app_control' ? appControlConfirmText(call.function.arguments) : undefined
+          },
           signal
         )
         if (signal.aborted) {

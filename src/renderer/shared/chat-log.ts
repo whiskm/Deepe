@@ -201,6 +201,8 @@ export class ChatLog {
     title.className = 'confirm-title'
     if (budget) title.textContent = String(payload.message ?? 'Лимит исчерпан. Продолжить?')
     else if (pilot) title.innerHTML = `Разрешить <b>управление компьютером</b>: ${toolLabel(name)}?`
+    // своё объяснение (выход, обновление, дорогая настройка) от app_control
+    else if (typeof payload.message === 'string' && payload.message) title.textContent = payload.message
     else title.textContent = `Разрешить: ${toolLabel(name)}?`
     card.append(title)
 

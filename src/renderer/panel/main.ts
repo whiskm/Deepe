@@ -356,6 +356,7 @@ function renderSettings(): void {
       shown += fields.length
 
       const card = el('div', 'section')
+      card.dataset.section = section.id
       const head = el('div', 'section-head')
       head.append(el('div', 'section-title', section.title))
       if (section.badge) head.append(el('div', 'badge', section.badge))
@@ -952,6 +953,22 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('blur', () => flushCommits())
 
 window.deepe.onPanelView((view) => setView(view))
+
+/** «Открой настройки памяти»: прокрутить к разделу и подсветить его. Настройки рисуются асинхронно, поэтому ждём карточку. */
+window.deepe.onPanelSection((id) => {
+  const started = Date.now()
+  const find = (): void => {
+    const card = content.querySelector<HTMLElement>(`[data-section="${CSS.escape(id)}"]`)
+    if (!card) {
+      if (Date.now() - started < 2500) window.setTimeout(find, 80)
+      return
+    }
+    card.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    card.classList.add('flash')
+    window.setTimeout(() => card.classList.remove('flash'), 1600)
+  }
+  find()
+})
 window.deepe.onPresence((p) => setPresence(p))
 window.deepe.onPilot((state) => {
   pilotActive = state.active

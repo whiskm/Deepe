@@ -3,6 +3,13 @@ import type { ShowcaseItem } from './animations'
 
 export type { ShowcaseItem }
 
+export interface WalkState {
+  active: boolean
+  pace?: 'walk' | 'run'
+  /** -1 влево, 1 вправо */
+  dir?: -1 | 1
+}
+
 export type Presence = 'awake' | 'asleep' | 'hidden'
 
 export interface SettingsBundle {
@@ -148,6 +155,10 @@ export interface DeepeApi {
   onMode(cb: (m: string) => void): void
   /** очередь анимаций, которые попросили показать из чата */
   onShowcase(cb: (items: ShowcaseItem[]) => void): void
+  /** окно персонажа идёт или бежит по экрану: играть walk/run лицом в сторону dir */
+  onWalk(cb: (state: WalkState) => void): void
+  /** открыть настройки на нужном разделе (id раздела из схемы) */
+  onPanelSection(cb: (id: string) => void): void
   activity(): void
   wake(): void
   sleep(): void

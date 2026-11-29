@@ -1,23 +1,15 @@
-export type AppAction =
-  | AnimationAction
-  | 'open_settings'
-  | 'open_stats'
-  | 'open_chat'
-  | 'open_dialog'
-  | 'sleep'
-  | 'wake'
-  | 'pilot_start'
-  | 'pilot_stop'
-  | 'version'
-  | 'animations_all'
-  | 'input_diag'
+import { matchAbility, type Args } from '../shared/abilities'
+
+/** Действия быстрых команд: возможности из abilities.ts, жесты-анимации и пара служебных. */
+export type AppAction = string
 
 export interface AppCommand {
   action: AppAction
+  args?: Args
   reply: string
 }
 
-// Одни и те же имена доступны быстрым командам и инструменту app_control.
+// Жесты из чата без модели: «улыбнись», «покажи радость». Модель показывает анимации инструментом show_animation.
 export const ANIMATIONS = {
   show_happy: { mode: 'happy', reply: 'Радуюсь!', words: /^(радост[ьи]|радуюсь|радуешься|улыбку|улыбаешься|счастье|happy)$/ },
   show_cry: { mode: 'cry', reply: 'Показываю, как я плачу.', words: /^(плач|слезы|грусть|грусти|плачешь|грустишь|sad|cry)$/ },
@@ -87,8 +79,6 @@ export function parseAppCommand(raw: string): AppCommand | null {
     }
   }
 
-  if (/^(версия|version)$/.test(text)) return { action: 'version', reply: '' }
-
   // «проверь управление пк»: диагностика helper без кликов, отчёт прямо в чат
   if (/^(проверь|проверить|протестируй|диагностика|тест)\s.{0,24}(управлени|ввод|мыш|клик|пилот|pilot)/.test(text)) {
     return { action: 'input_diag', reply: '' }
@@ -99,19 +89,9 @@ export function parseAppCommand(raw: string): AppCommand | null {
     return { action: 'animations_all', reply: '' }
   }
 
-  if (/^(усни|засни|спи|спать|иди спать|ложись( спать)?|отдохни|спрячься|sleep)$/.test(text)) {
-    return { action: 'sleep', reply: 'Ухожу в режим ожидания.' }
-  }
-  if (/^(проснись|вставай|встань|wake( up)?)$/.test(text)) {
-    return { action: 'wake', reply: 'Просыпаюсь.' }
-  }
-
-  if (/^(включи|включить|возьми|взять|активируй|начни)\s.{0,24}(управлен|пилот|pilot)/.test(text)) {
-    return { action: 'pilot_start', reply: 'Включаю управление компьютером. TAB вернёт управление.' }
-  }
-  if (/^(выключи|выключить|верни|вернуть|отпусти|заверши|останови|стоп)\s.{0,24}(управлен|пилот|pilot)/.test(text) || /^отпусти$/.test(text)) {
-    return { action: 'pilot_stop', reply: 'Возвращаю управление.' }
-  }
+  // спрятаться, пройтись, уснуть, новый чат и т.д.: фразы описаны рядом с самой возможностью
+  const ability = matchAbility(text)
+  if (ability) return { action: ability.name, args: ability.args, reply: '' }
 
   const withVerb = OPEN_VERB.test(text)
   if (/настройк/.test(text) && (withVerb || text === 'настройки')) {

@@ -1,0 +1,564 @@
+import { allFields, fieldByKey, SCHEMA, type FieldDef } from './schema'
+
+/**
+ * Возможности Дипи: всё, что она умеет делать с собой и с приложением.
+ *
+ * Каждая возможность описана здесь один раз. Из этого списка собираются:
+ * - инструмент app_control для модели (действия, параметры, описание);
+ * - быстрые команды из чата без модели (поле phrases);
+ * - пункты меню в трее (поле tray).
+ * Обработчики подключает main (implementAbilities в main/index.ts): им нужны окна Electron. Здесь только описания и проверка аргументов, поэтому файл читают и main, и окна (подписи действий в чате).
+ *
+ * Уровни доступа:
+ * - free: модель вызывает сразу;
+ * - confirm: модель вызывает только после «Разрешить» в чате (как опасные инструменты);
+ * - всё, чего нет в списке, меняет только пользователь: API-ключ, лимиты, режим командной строки,
+ *   разрешённые папки, подтверждения, хоткеи, системный промпт. Чужая веб-страница не уговорит
+ *   модель снять с себя ограничения, потому что у модели нет такого действия.
+ *
+ * Новая возможность = одна запись в ABILITIES + обработчик в implementAbilities (main/index.ts).
+ * Новая настройка становится доступной модели, только если в схеме у поля стоит agent: 'free' | 'confirm'.
+ */
+
+export type Tier = 'free' | 'confirm'
+export type Source = 'user' | 'agent' | 'tray'
+export type Args = Record<string, unknown>
+
+export interface ParamDef {
+  type: 'string' | 'number'
+  description: string
+  enum?: string[]
+  minimum?: number
+  maximum?: number
+}
+
+/** Куда идти или переместиться. */
+export const TARGETS = [
+  'left',
+  'right',
+  'left-edge',
+  'right-edge',
+  'center',
+  'bottom-left',
+  'bottom-right',
+  'top-left',
+  'top-right',
+  'cursor',
+  'home',
+  'random'
+] as const
+export type Target = (typeof TARGETS)[number]
+
+export const PACES = ['walk', 'run'] as const
+export type Pace = (typeof PACES)[number]
+
+/** Настройки, которые модель может менять сама (поле agent в схеме). */
+export function agentSettings(): FieldDef[] {
+  return allFields().filter((f) => f.agent === 'free' || f.agent === 'confirm')
+}
+
+/**
+ * Параметры общие для всех действий: одно имя всегда значит одно и то же.
+ * Так модель видит плоский список полей, а не вложенные схемы для каждого действия.
+ */
+export const PARAMS: Record<string, ParamDef> = {
+  to: {
+    type: 'string',
+    enum: [...TARGETS],
+    description:
+      'walk/move: куда. left/right — на несколько шагов, left-edge/right-edge — к краю экрана, углы и center, cursor — к курсору мыши, home — на обычное место (правый нижний угол), random — куда-нибудь рядом'
+  },
+  pace: { type: 'string', enum: [...PACES], description: 'walk: walk — шагом, run — бегом' },
+  minutes: { type: 'number', minimum: 1, maximum: 480, description: 'hide: через сколько минут вернуться; без него — пока не позовут' },
+  display: { type: 'number', minimum: 1, maximum: 8, description: 'move: номер монитора, 1 — основной' },
+  section: {
+    type: 'string',
+    enum: SCHEMA.map((s) => s.id),
+    description: 'open_settings: раздел настроек'
+  },
+  key: {
+    type: 'string',
+    description: 'set_setting: ключ настройки из списка ниже'
+  },
+  value: {
+    type: 'string',
+    description: 'set_setting: новое значение строкой. Для чисел можно «+0.1» или «-0.1» относительно текущего'
+  }
+}
+
+export interface Phrase {
+  /** Совпадение с уже нормализованным текстом (нижний регистр, ё → е, без обращения и «пожалуйста»). */
+  re: RegExp
+  args?: (m: RegExpMatchArray) => Args
+}
+
+export interface AbilityDef {
+  name: string
+  group: 'presence' | 'windows' | 'motion' | 'settings' | 'chat' | 'info' | 'system' | 'pilot'
+  /** Подпись в меню и в подтверждении: «Спрятаться». */
+  title: string
+  /** Для модели: что делает и когда звать. Пусто — действие не видно модели (только быстрые команды и трей). */
+  description: string
+  tier: Tier | ((args: Args) => Tier)
+  params?: Array<keyof typeof PARAMS>
+  phrases?: Phrase[]
+  /** Пункт меню «Дипи» в трее с этими аргументами. */
+  tray?: Args
+  /** Текст вопроса «Разрешить …?» для уровня confirm. */
+  confirmText?: (args: Args) => string
+}
+
+/* ------------------------------ разбор фраз ------------------------------ */
+
+const NUM_WORDS: Record<string, number> = {
+  одну: 1, одна: 1, один: 1, минуту: 1, две: 2, два: 2, пару: 2, три: 3, четыре: 4, пять: 5, десять: 10, пятнадцать: 15, двадцать: 20, тридцать: 30, сорок: 40
+}
+
+/** «10 минут», «полчаса», «час», «2 часа», «пару минут» → минуты. */
+export function parseMinutes(raw: string | undefined): number | undefined {
+  if (!raw) return undefined
+  const text = raw.trim()
+  if (/^полчаса$/.test(text)) return 30
+  if (/^часок$|^час$/.test(text)) return 60
+  const m = text.match(/^(\d+|[а-я]+)?\s*(минут[уы]?|мин|час(?:а|ов)?|ч)?$/)
+  if (!m) return undefined
+  const count = m[1] ? (/^\d+$/.test(m[1]) ? Number(m[1]) : NUM_WORDS[m[1]]) : 1
+  if (!count) return undefined
+  const hours = m[2] ? /^ч/.test(m[2]) : false
+  if (!m[2] && !/^\d+$/.test(m[1] ?? '') && m[1] !== 'минуту') return undefined
+  return hours ? count * 60 : count
+}
+
+const DIRECTIONS: Record<string, Target> = {
+  влево: 'left', налево: 'left', вправо: 'right', направо: 'right',
+  сюда: 'cursor', 'ко мне': 'cursor', 'к курсору': 'cursor', 'к мышке': 'cursor',
+  'в центр': 'center', 'на середину': 'center', 'в середину': 'center', 'в центр экрана': 'center',
+  'на место': 'home', домой: 'home', 'на свое место': 'home', 'обратно': 'home',
+  'к левому краю': 'left-edge', 'к правому краю': 'right-edge',
+  'в левый угол': 'bottom-left', 'в правый угол': 'bottom-right',
+  'в левый нижний угол': 'bottom-left', 'в правый нижний угол': 'bottom-right',
+  'в левый верхний угол': 'top-left', 'в правый верхний угол': 'top-right'
+}
+
+const DIRECTION_RE = Object.keys(DIRECTIONS)
+  .sort((a, b) => b.length - a.length)
+  .map((d) => d.replace(/ /g, '\\s+'))
+  .join('|')
+
+const ORDINAL: Record<string, number> = { первый: 1, основной: 1, главный: 1, второй: 2, другой: 2, третий: 3, четвертый: 4 }
+
+function paceOf(verb: string): Pace {
+  return /бег|беж/.test(verb) ? 'run' : 'walk'
+}
+
+/* ------------------------------ список возможностей ------------------------------ */
+
+export const ABILITIES: AbilityDef[] = [
+  {
+    name: 'hide',
+    group: 'presence',
+    title: 'Спрятаться',
+    description: 'Спрятаться с экрана сразу (окно персонажа исчезает). С minutes вернётся сама через столько минут. «Спрячься», «исчезни на 10 минут».',
+    tier: 'free',
+    params: ['minutes'],
+    tray: {},
+    phrases: [
+      {
+        re: /^(?:спрячься|прячься|скройся|исчезни|пропади|уйди с экрана|спрячься с экрана)(?:\s+(?:на|минут на)\s+(.+?))?$/,
+        args: (m) => {
+          const minutes = parseMinutes(m[1])
+          return minutes ? { minutes } : {}
+        }
+      }
+    ]
+  },
+  {
+    name: 'show',
+    group: 'presence',
+    title: 'Показаться',
+    description: 'Появиться на экране и проснуться.',
+    tier: 'free',
+    phrases: [{ re: /^(?:покажись|появись|вылезай|выходи|вернись|возвращайся)$/ }]
+  },
+  {
+    name: 'sleep',
+    group: 'presence',
+    title: 'Уснуть',
+    description: 'Лечь спать на месте: персонаж спит на экране, через несколько минут прячется.',
+    tier: 'free',
+    tray: {},
+    phrases: [{ re: /^(?:усни|засни|спи|спать|иди спать|ложись(?: спать)?|отдохни|поспи|sleep)$/ }]
+  },
+  {
+    name: 'wake',
+    group: 'presence',
+    title: 'Проснуться',
+    description: 'Проснуться.',
+    tier: 'free',
+    phrases: [{ re: /^(?:проснись|вставай|встань|просыпайся|wake(?: up)?)$/ }]
+  },
+  {
+    name: 'walk',
+    group: 'motion',
+    title: 'Пройтись',
+    description:
+      'Пойти или побежать по экрану: окно персонажа перемещается с анимацией ходьбы. «Иди сюда» → to=cursor, «пробегись» → to=random, pace=run, «иди в левый угол» → to=bottom-left. ' +
+      'Как часто и далеко гулять самой, скорость и выключатель ходьбы — настройки walk.*.',
+    tier: 'free',
+    params: ['to', 'pace'],
+    tray: { to: 'random', pace: 'walk' },
+    phrases: [
+      { re: /^(?:погуляй|прогуляйся|походи|пройдись|гуляй|прогулка|walk)$/, args: () => ({ to: 'random', pace: 'walk' }) },
+      { re: /^(?:побегай|пробегись|бегай|пробежись|run)$/, args: () => ({ to: 'random', pace: 'run' }) },
+      {
+        re: new RegExp(`^(иди|пойди|подойди|сходи|пройди(?:сь)?|отойди|шагай|двигайся|беги|побеги|подбеги|сбегай|прибеги|пробегись)\\s+(${DIRECTION_RE})$`),
+        args: (m) => ({ to: DIRECTIONS[m[2].replace(/\s+/g, ' ')], pace: paceOf(m[1]) })
+      }
+    ]
+  },
+  {
+    name: 'stop_walk',
+    group: 'motion',
+    title: 'Остановиться',
+    description: 'Остановиться, если идёт или бежит.',
+    tier: 'free',
+    phrases: [{ re: /^(?:стой|остановись|замри|хватит ходить|хватит бегать|стоять)$/ }]
+  },
+  {
+    name: 'move',
+    group: 'motion',
+    title: 'Переместиться',
+    description: 'Мгновенно переместиться: в угол или центр экрана (to) или на другой монитор (display).',
+    tier: 'free',
+    params: ['to', 'display'],
+    phrases: [
+      {
+        re: /^(?:переместись|перейди|перепрыгни|телепортируйся|переберись|прыгни)\s+(?:на|в)\s+(\d|[а-я]+)\s+(?:монитор|экран|дисплей)$/,
+        args: (m) => ({ display: /^\d$/.test(m[1]) ? Number(m[1]) : (ORDINAL[m[1]] ?? 2) })
+      },
+      {
+        re: new RegExp(`^(?:переместись|телепортируйся|перепрыгни|прыгни)\\s+(${DIRECTION_RE})$`),
+        args: (m) => ({ to: DIRECTIONS[m[1].replace(/\s+/g, ' ')] })
+      }
+    ]
+  },
+  {
+    name: 'open_settings',
+    group: 'windows',
+    title: 'Настройки',
+    description: 'Открыть настройки Deepe, можно сразу нужный раздел (section).',
+    tier: 'free',
+    params: ['section']
+  },
+  { name: 'open_stats', group: 'windows', title: 'Статистика', description: 'Открыть статистику расходов.', tier: 'free' },
+  { name: 'open_chat', group: 'windows', title: 'Панель чата', description: 'Открыть большую панель чата.', tier: 'free' },
+  { name: 'open_dialog', group: 'windows', title: 'Диалог', description: 'Открыть маленький диалог рядом с персонажем.', tier: 'free' },
+  {
+    name: 'close_windows',
+    group: 'windows',
+    title: 'Закрыть окна',
+    description: 'Закрыть диалог и панель Deepe (персонаж остаётся).',
+    tier: 'free',
+    phrases: [{ re: /^(?:закрой|убери|спрячь)\s+(?:все\s+)?(?:окна|панель|диалог|чат)$/ }]
+  },
+  {
+    name: 'set_setting',
+    group: 'settings',
+    title: 'Изменить настройку',
+    description:
+      'Изменить свою настройку: имя, размер, прозрачность, цвет, скорость анимаций, эмоции, сон, тему, язык, звук и т.п. Ключи — в списке ниже. ' +
+      'API-ключ, лимиты, командную строку, разрешённые папки, подтверждения, хоткеи и характер меняет только пользователь: предложи открыть настройки.',
+    tier: (args) => (fieldByKey(String(args.key ?? ''))?.agent === 'confirm' ? 'confirm' : 'free'),
+    params: ['key', 'value'],
+    phrases: [
+      { re: /^(?:стань|будь)\s+(?:побольше|больше|крупнее)$|^увеличься$|^подрасти$/, args: () => ({ key: 'character.scale', value: '+0.15' }) },
+      { re: /^(?:стань|будь)\s+(?:поменьше|меньше|мельче)$|^уменьшись$/, args: () => ({ key: 'character.scale', value: '-0.15' }) },
+      { re: /^(?:включи|сделай)\s+(?:светлую|светлая)\s+тему$|^светлая тема$/, args: () => ({ key: 'ui.theme', value: 'light' }) },
+      { re: /^(?:включи|сделай)\s+(?:темную|темная)\s+тему$|^темная тема$/, args: () => ({ key: 'ui.theme', value: 'dark' }) },
+      { re: /^(?:не гуляй(?: сама)?|хватит гулять|перестань гулять|не ходи сама|стой на месте|сиди на месте)$/, args: () => ({ key: 'walk.wander', value: 'false' }) },
+      { re: /^(?:гуляй сама|гулять сама|ходи сама|ходить сама|гуляй когда хочешь)$/, args: () => ({ key: 'walk.wander', value: 'true' }) }
+    ]
+  },
+  {
+    name: 'new_chat',
+    group: 'chat',
+    title: 'Новый чат',
+    description: 'Начать новый чат. Сработает после этого ответа: сначала договори.',
+    tier: 'free',
+    tray: {},
+    phrases: [{ re: /^(?:(?:открой|создай|начни|начать|давай)\s+)?нов(?:ый|ую)\s+(?:чат|диалог|беседу)$|^начнем (?:с начала|сначала)$|^давай с чистого листа$/ }]
+  },
+  {
+    name: 'status',
+    group: 'info',
+    title: 'Состояние',
+    description: 'Узнать своё состояние: версия, монитор и место на экране, баланс DeepSeek, траты за сегодня и месяц, лимиты, обновления, размер памяти.',
+    tier: 'free',
+    phrases: [{ re: /^(?:статус|твой статус|состояние|status)$/ }]
+  },
+  { name: 'version', group: 'info', title: 'Версия', description: '', tier: 'free', phrases: [{ re: /^(?:версия|version)$/ }] },
+  {
+    name: 'check_update',
+    group: 'system',
+    title: 'Проверить обновления',
+    description: 'Проверить, вышла ли новая версия Deepe.',
+    tier: 'free',
+    tray: {},
+    phrases: [{ re: /^(?:проверь|проверить|поищи)\s+обновлени[яе]$/ }]
+  },
+  {
+    name: 'install_update',
+    group: 'system',
+    title: 'Установить обновление',
+    description: 'Установить скачанное обновление: приложение перезапустится.',
+    tier: 'confirm',
+    confirmText: () => 'Разрешить: установить обновление и перезапустить Deepe?'
+  },
+  {
+    name: 'restart',
+    group: 'system',
+    title: 'Перезапуститься',
+    description: 'Перезапустить приложение Deepe.',
+    tier: 'confirm',
+    confirmText: () => 'Разрешить: перезапустить Deepe?'
+  },
+  {
+    name: 'quit',
+    group: 'system',
+    title: 'Выйти',
+    description: 'Закрыть приложение Deepe полностью. Только по прямой просьбе пользователя.',
+    tier: 'confirm',
+    confirmText: () => 'Разрешить: закрыть Deepe полностью?'
+  },
+  {
+    name: 'pilot_start',
+    group: 'pilot',
+    title: 'Управление ПК',
+    description: 'Включить режим управления компьютером: ввод пользователя блокируется, TAB возвращает управление. Обычно не нужно: ui_* включают его сами.',
+    tier: 'confirm',
+    confirmText: () => 'Разрешить управление компьютером? Мышь и клавиатура будут заблокированы, TAB вернёт управление.',
+    phrases: [{ re: /^(?:включи|включить|возьми|взять|активируй|начни)\s.{0,24}(?:управлен|пилот|pilot)/ }]
+  },
+  {
+    name: 'pilot_stop',
+    group: 'pilot',
+    title: 'Вернуть управление',
+    description: 'Выключить режим управления компьютером и вернуть мышь и клавиатуру пользователю.',
+    tier: 'free',
+    phrases: [{ re: /^(?:выключи|выключить|верни|вернуть|отпусти|заверши|останови|стоп)\s.{0,24}(?:управлен|пилот|pilot)|^отпусти$/ }]
+  }
+]
+
+/** Действия, видимые модели. */
+export function agentAbilities(): AbilityDef[] {
+  return ABILITIES.filter((a) => a.description)
+}
+
+export function abilityByName(name: string): AbilityDef | undefined {
+  return ABILITIES.find((a) => a.name === name)
+}
+
+export function tierOf(name: string, args: Args = {}): Tier | null {
+  const def = abilityByName(name)
+  if (!def) return null
+  return typeof def.tier === 'function' ? def.tier(args) : def.tier
+}
+
+/* ------------------------------ быстрые команды ------------------------------ */
+
+export interface AbilityCall {
+  name: string
+  args: Args
+}
+
+/** Ищет возможность по фразе. text уже нормализован (см. parseAppCommand). */
+export function matchAbility(text: string): AbilityCall | null {
+  for (const def of ABILITIES) {
+    for (const phrase of def.phrases ?? []) {
+      const m = text.match(phrase.re)
+      if (m) return { name: def.name, args: phrase.args ? phrase.args(m) : {} }
+    }
+  }
+  return null
+}
+
+/* ------------------------------ схема для модели ------------------------------ */
+
+function settingLine(f: FieldDef): string {
+  let range = ''
+  if (f.type === 'boolean') range = 'true|false'
+  else if (f.type === 'select') range = (f.options ?? []).map((o) => o.value).join('|')
+  else if (f.type === 'color') range = '#RRGGBB'
+  else if (f.type === 'number' || f.type === 'range') range = `${f.min ?? ''}…${f.max ?? ''}${f.unit ? ` ${f.unit}` : ''}`
+  else range = 'текст'
+  const confirm = f.agent === 'confirm' ? ', с подтверждением' : ''
+  return `${f.key} (${f.label}: ${range}${confirm})`
+}
+
+function usedParams(): string[] {
+  const used = new Set<string>()
+  for (const a of agentAbilities()) for (const p of a.params ?? []) used.add(p)
+  return Object.keys(PARAMS).filter((p) => used.has(p))
+}
+
+/** JSON-схема параметров инструмента app_control. */
+export function appControlParameters(): Record<string, unknown> {
+  const properties: Record<string, unknown> = {
+    action: { type: 'string', enum: agentAbilities().map((a) => a.name), description: 'Что сделать' }
+  }
+  for (const p of usedParams()) {
+    const def = PARAMS[p]
+    const schema: Record<string, unknown> = { type: def.type, description: def.description }
+    if (def.enum) schema.enum = def.enum
+    if (p === 'key') schema.enum = agentSettings().map((f) => f.key)
+    if (typeof def.minimum === 'number') schema.minimum = def.minimum
+    if (typeof def.maximum === 'number') schema.maximum = def.maximum
+    properties[p] = schema
+  }
+  return { type: 'object', properties, required: ['action'], additionalProperties: false }
+}
+
+/** Описание инструмента app_control: список действий и доступных настроек. */
+export function appControlDescription(): string {
+  const lines = agentAbilities().map((a) => {
+    const params = a.params?.length ? `(${a.params.join(', ')})` : ''
+    const confirm = tierOf(a.name) === 'confirm' ? ' [спросит разрешение у пользователя]' : ''
+    return `- ${a.name}${params}: ${a.description}${confirm}`
+  })
+  return [
+    'Управление собой и приложением Deepe: где ты на экране, ходьба, сон, окна, свои настройки, состояние, обновления. ' +
+      'Используй его, когда просят что-то сделать с тобой или с Deepe; не используй для этого shell_run.',
+    ...lines,
+    `Настройки для set_setting: ${agentSettings().map(settingLine).join('; ')}.`
+  ].join('\n')
+}
+
+/* ------------------------------ выполнение ------------------------------ */
+
+export type AbilityHandler = (args: Args, source: Source) => string | Promise<string>
+
+const handlers = new Map<string, AbilityHandler>()
+
+/** main подключает обработчики. Возвращает имена возможностей без обработчика (для лога при запуске). */
+export function implementAbilities(map: Record<string, AbilityHandler>): string[] {
+  for (const [name, fn] of Object.entries(map)) handlers.set(name, fn)
+  return ABILITIES.filter((a) => !handlers.has(a.name)).map((a) => a.name)
+}
+
+function checkParam(name: string, value: unknown): string | null {
+  const def = PARAMS[name]
+  if (!def || value === undefined || value === null || value === '') return null
+  if (def.type === 'number') {
+    const n = Number(value)
+    if (!Number.isFinite(n)) return `${name}: нужно число`
+    if (typeof def.minimum === 'number' && n < def.minimum) return `${name}: не меньше ${def.minimum}`
+    if (typeof def.maximum === 'number' && n > def.maximum) return `${name}: не больше ${def.maximum}`
+  } else if (def.enum && !def.enum.includes(String(value))) {
+    return `${name}: одно из ${def.enum.join(', ')}`
+  }
+  return null
+}
+
+/** Аргументы только из списка параметров возможности, числа приведены к числам. */
+export function cleanArgs(def: AbilityDef, raw: Args): { args: Args; error?: string } {
+  const args: Args = {}
+  for (const p of def.params ?? []) {
+    const value = raw[p]
+    const error = checkParam(p, value)
+    if (error) return { args, error }
+    if (value === undefined || value === null || value === '') continue
+    args[p] = PARAMS[p].type === 'number' ? Number(value) : value
+  }
+  return { args }
+}
+
+export async function runAbility(name: string, rawArgs: Args, source: Source): Promise<string> {
+  const def = abilityByName(name)
+  if (!def) return `Не знаю такого действия: ${name}. Доступные: ${agentAbilities().map((a) => a.name).join(', ')}.`
+  if (source === 'agent' && !def.description) return `Действие ${name} доступно только пользователю.`
+  const { args, error } = cleanArgs(def, rawArgs)
+  if (error) return `Неверный параметр: ${error}.`
+  const handler = handlers.get(name)
+  if (!handler) return `Действие «${def.title}» пока не подключено.`
+  try {
+    return await handler(args, source)
+  } catch (err) {
+    return `Не получилось: ${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
+/** Разбор аргументов app_control из вызова модели. */
+export function parseToolArgs(raw: string): { action: string; args: Args } {
+  try {
+    const parsed = raw.trim() ? (JSON.parse(raw) as unknown) : {}
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const { action, ...args } = parsed as Args
+      return { action: String(action ?? ''), args }
+    }
+  } catch {
+    /* ниже */
+  }
+  return { action: '', args: {} }
+}
+
+/** Вызов app_control требует подтверждения пользователя. */
+export function appControlNeedsConfirm(rawArgs: string): boolean {
+  const { action, args } = parseToolArgs(rawArgs)
+  return tierOf(action, args) === 'confirm'
+}
+
+/** Текст вопроса для карточки подтверждения. */
+export function appControlConfirmText(rawArgs: string): string | undefined {
+  const { action, args } = parseToolArgs(rawArgs)
+  const def = abilityByName(action)
+  if (!def) return undefined
+  if (def.confirmText) return def.confirmText(args)
+  if (def.name === 'set_setting') {
+    const field = fieldByKey(String(args.key ?? ''))
+    return `Разрешить: изменить настройку «${field?.label ?? String(args.key)}» на «${String(args.value ?? '')}»?`
+  }
+  return `Разрешить: ${def.title.toLowerCase()}?`
+}
+
+/** Пункты меню «Дипи» в трее. */
+export function trayAbilities(): Array<{ name: string; title: string; args: Args }> {
+  return ABILITIES.filter((a) => a.tray).map((a) => ({ name: a.name, title: a.title, args: a.tray ?? {} }))
+}
+
+/** Значение для set_setting: строка модели → значение нужного типа. Ошибка — строка с объяснением. */
+export function settingValue(field: FieldDef, raw: unknown, current: unknown): { value?: string | number | boolean; error?: string } {
+  const text = String(raw ?? '').trim()
+  switch (field.type) {
+    case 'boolean': {
+      if (typeof raw === 'boolean') return { value: raw }
+      if (/^(true|1|да|вкл|включи(ть)?|on|yes)$/i.test(text)) return { value: true }
+      if (/^(false|0|нет|выкл|выключи(ть)?|off|no)$/i.test(text)) return { value: false }
+      return { error: 'нужно true или false' }
+    }
+    case 'number':
+    case 'range': {
+      const relative = /^[+-]/.test(text) && typeof current === 'number'
+      let n = Number(text.replace(',', '.').replace(/%$/, ''))
+      if (!Number.isFinite(n)) return { error: 'нужно число' }
+      if (relative) n = Number(current) + n
+      const step = field.step ?? 0
+      if (step > 0) n = Math.round(n / step) * step
+      n = Number(n.toFixed(4))
+      if (typeof field.min === 'number' && n < field.min) n = field.min
+      if (typeof field.max === 'number' && n > field.max) n = field.max
+      return { value: n }
+    }
+    case 'select': {
+      const option = field.options?.find((o) => o.value === text || o.label.toLowerCase() === text.toLowerCase())
+      return option ? { value: option.value } : { error: `одно из: ${(field.options ?? []).map((o) => o.value).join(', ')}` }
+    }
+    case 'color': {
+      const hex = text.startsWith('#') ? text : `#${text}`
+      return /^#[0-9a-fA-F]{6}$/.test(hex) ? { value: hex.toUpperCase() } : { error: 'нужен цвет #RRGGBB' }
+    }
+    default: {
+      if (!text) return { error: 'пустое значение' }
+      return { value: text.slice(0, 60) }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 {
   "name": "deepe",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "Deepe - chibi AI agent widget for Windows",
   "main": "out/main/index.js",
   "author": "whiskm",

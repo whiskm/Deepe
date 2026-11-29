@@ -1588,3 +1588,12 @@ input[type='checkbox']:checked::after {
 .messages > * {
   flex-shrink: 0;
 }
+
+/* раздел, к которому перешли из чата («открой настройки памяти») */
+.section.flash {
+  animation: section-flash 1.6s ease-out;
+}
+@keyframes section-flash {
+  0%, 30% { box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.9); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}

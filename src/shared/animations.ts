@@ -49,6 +49,8 @@ export const ANIMATIONS: AnimationInfo[] = [
   { name: 'tail-up', kind: 'loop', ru: 'бодрая, хвост поднят' },
   { name: 'tail-low', kind: 'loop', ru: 'хвост опущен' },
   { name: 'dragged', kind: 'loop', ru: 'висит в воздухе, будто её несут' },
+  { name: 'walk', kind: 'loop', ru: 'шагает на месте (чтобы правда пройтись по экрану — app_control walk)' },
+  { name: 'run', kind: 'loop', ru: 'бежит на месте (чтобы правда пробежаться по экрану — app_control walk с pace=run)' },
   { name: 'sparkles', kind: 'effect', ru: 'эффект: искры вокруг' },
   { name: 'hearts', kind: 'effect', ru: 'эффект: сердечки' },
   { name: 'tears', kind: 'effect', ru: 'эффект: слёзы' },

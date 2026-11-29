@@ -1,4 +1,4 @@
-import type { LimitState, SettingsBundle, ShowcaseItem } from '../../shared/api'
+import type { LimitState, SettingsBundle, ShowcaseItem, WalkState } from '../../shared/api'
 import fallbackSvg from './deepe.svg?raw'
 
 interface DeepeMascotClass {
@@ -21,6 +21,7 @@ interface DeepeMascotInstance {
   dragStart(): void
   dragMove(dx: number): void
   dragEnd(): void
+  face(dir: number): void
   pause(): void
   resume(): void
   destroy(): void
@@ -159,6 +160,8 @@ const URGENT = new Set(['permission', 'sleep', 'pilot', 'dragged'])
 /* ------------------------------ показ анимаций из чата ------------------------------ */
 
 let showcasing = false
+/** Окно идёт по экрану: играем walk/run, фон и реакции ждут до остановки. */
+let walking: WalkState | null = null
 let showcaseQueue: ShowcaseItem[] = []
 let showcaseTimer = 0
 
@@ -227,6 +230,8 @@ function effectiveBase(): string {
 
 function showBase(): void {
   const target = effectiveBase()
+  // на ходу фон не меняем: main сам останавливает прогулку перед сном, управлением ПК и перетаскиванием
+  if (walking) return
   if (!mascot) {
     if (fallbackTimer === undefined || URGENT.has(target)) {
       window.clearTimeout(fallbackTimer)
@@ -258,8 +263,8 @@ function setBase(state: string): void {
 }
 
 function react(name: string): boolean {
-  // во время показа анимаций реакции не перебивают очередь
-  if (showcasing) return false
+  // во время показа анимаций и прогулки реакции не перебивают их
+  if (showcasing || walking) return false
   const intensity = num('character.emotionIntensity', 80)
   // без эмоций: только фоновые позы
   if (intensity <= 0 && name !== 'waking') return false
@@ -420,6 +425,38 @@ window.deepe.onMode((mode) => {
 })
 
 window.deepe.onShowcase((items) => startShowcase(items))
+
+window.deepe.onWalk((state) => {
+  if (state.active) {
+    walking = state
+    if (showcasing) stopShowcase()
+    const dir = state.dir ?? 1
+    if (!mascot) {
+      showFallbackPose(dir < 0 ? 'look-left' : 'look-right')
+      return
+    }
+    try {
+      mascot.face(dir)
+      const pace = state.pace ?? 'walk'
+      if (mascot.state !== pace) mascot.play(pace)
+    } catch (err) {
+      console.warn('[chibi] cannot walk', err)
+    }
+    return
+  }
+  if (!walking) return
+  walking = null
+  // дошла: обратно в текущую фоновую позу
+  if (mascot && (mascot.state === 'walk' || mascot.state === 'run')) {
+    try {
+      mascot.play(effectiveBase())
+    } catch {
+      showBase()
+    }
+    return
+  }
+  showBase()
+})
 
 void init()
 
