@@ -3,6 +3,50 @@ import type { ShowcaseItem } from './animations'
 
 export type { ShowcaseItem }
 
+/** На сколько Дипи меняет настройку: выбирает пользователь в карточке. */
+export type SettingDuration = 'permanent' | 'task' | 'minutes' | 'restart'
+
+/** Ответ пользователя в карточке изменения настройки. */
+export interface ConfirmChoice {
+  duration: SettingDuration
+  minutes?: number
+}
+
+/** Запись журнала: что Дипи поменяла в настройках. */
+export interface SettingChangeInfo {
+  id: string
+  key: string
+  label: string
+  section: string
+  /** значения словами, как в настройках */
+  before: string
+  after: string
+  at: number
+  /** agent — модель, chat — быстрая команда пользователя */
+  by: 'agent' | 'chat'
+  duration: SettingDuration
+  /** до какого времени (для duration = minutes) */
+  until?: number
+  reason?: string
+  revertedAt?: number
+  revertNote?: string
+}
+
+/** Карточка «Дипи хочет изменить настройку». */
+export interface SettingRequest {
+  key: string
+  label: string
+  section: string
+  before: string
+  after: string
+  guarded: boolean
+  duration: SettingDuration
+  minutes?: number
+  reason?: string
+  /** что Дипи прочитала в этом чате до просьбы: сайты, файлы, вывод команд */
+  sources: string[]
+}
+
 export interface WalkState {
   active: boolean
   pace?: 'walk' | 'run'
@@ -177,7 +221,13 @@ export interface DeepeApi {
   chatStop(): void
   chatDelete(id: string): Promise<void>
   chatCurrent(): Promise<ChatView>
-  chatConfirm(id: string, approved: boolean): void
+  /** choice — для карточки настройки: навсегда или на время */
+  chatConfirm(id: string, approved: boolean, choice?: ConfirmChoice): void
+  /** действующие изменения настроек, сделанные Дипи */
+  settingsChanges(): Promise<SettingChangeInfo[]>
+  /** вернуть как было: id записи, ключ или всё */
+  revertSettings(target?: string): Promise<string>
+  onSettingsChanges(cb: (changes: SettingChangeInfo[]) => void): void
   chatClearAttachment(): void
   /** пользователь печатает в диалоге: персонаж «слушает» */
   typing(active: boolean): void

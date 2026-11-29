@@ -1,4 +1,4 @@
-import type { StoredChatMessage } from '../../shared/api'
+import type { SettingDuration, SettingRequest, StoredChatMessage } from '../../shared/api'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
 import { maskApiKeyInText } from '../../shared/keys'
 
@@ -186,10 +186,126 @@ export class ChatLog {
     }
   }
 
+  /**
+   * «Дипи хочет изменить настройку»: было → станет, зачем, что она читала в этом чате.
+   * Кнопки: навсегда, на время (выбор срока), нет. Защитные настройки — красная карточка.
+   */
+  private settingCard(id: string, req: SettingRequest): void {
+    const card = document.createElement('div')
+    card.className = `confirm-card setting${req.guarded ? ' guarded' : ''}`
+    const title = document.createElement('div')
+    title.className = 'confirm-title'
+    title.textContent = req.guarded ? '⚠ Дипи хочет изменить защитную настройку' : 'Дипи хочет изменить настройку'
+    card.append(title)
+
+    const body = document.createElement('div')
+    body.className = 'confirm-body'
+    const rows: Array<[string, string]> = [
+      ['настройка', req.label],
+      ['сейчас', req.before],
+      ['станет', req.after]
+    ]
+    if (req.reason) rows.push(['зачем', req.reason])
+    for (const [key, value] of rows) {
+      const row = document.createElement('div')
+      row.className = 'confirm-row'
+      const k = document.createElement('span')
+      k.className = 'confirm-key'
+      k.textContent = key
+      const v = document.createElement('span')
+      v.className = 'confirm-value'
+      v.textContent = value
+      row.append(k, v)
+      body.append(row)
+    }
+    card.append(body)
+
+    const warnings: string[] = []
+    if (req.guarded) warnings.push('Эта настройка отвечает за защиту. Разрешай, только если это твоя просьба.')
+    if (req.sources.length > 0) {
+      warnings.push(`Просьба появилась после того, как я прочитала: ${req.sources.slice(0, 4).join(', ')}. Если это не твоя просьба, нажми «Нет».`)
+    }
+    for (const text of warnings) {
+      const warn = document.createElement('div')
+      warn.className = 'confirm-warn'
+      warn.textContent = text
+      card.append(warn)
+    }
+
+    // срок «на время»: что предложила Дипи стоит первым
+    const select = document.createElement('select')
+    select.className = 'confirm-select'
+    const options: Array<[string, string]> = [
+      ['task', 'до конца задачи'],
+      ['minutes:10', 'на 10 минут'],
+      ['minutes:60', 'на час'],
+      ['restart', 'до перезапуска']
+    ]
+    if (req.duration === 'minutes' && req.minutes && ![10, 60].includes(req.minutes)) {
+      options.splice(1, 0, [`minutes:${req.minutes}`, `на ${req.minutes} мин`])
+    }
+    for (const [value, label] of options) {
+      const option = document.createElement('option')
+      option.value = value
+      option.textContent = label
+      select.append(option)
+    }
+    const proposed = req.duration === 'minutes' ? `minutes:${req.minutes ?? 10}` : req.duration
+    if (options.some(([value]) => value === proposed)) select.value = proposed
+
+    const actions = document.createElement('div')
+    actions.className = 'confirm-actions'
+    const forever = document.createElement('button')
+    forever.className = 'confirm-yes'
+    forever.textContent = 'Навсегда'
+    const temp = document.createElement('button')
+    temp.className = 'confirm-temp'
+    temp.textContent = 'На время'
+    const no = document.createElement('button')
+    no.className = 'confirm-no'
+    no.textContent = 'Нет'
+    actions.append(forever, temp, select, no)
+    card.append(actions)
+
+    const resolve = (approved: boolean, reason?: string, how?: string): void => {
+      if (card.classList.contains('resolved')) return
+      card.classList.add('resolved', approved ? 'approved' : 'declined')
+      card.replaceChildren()
+      const line = document.createElement('div')
+      line.className = 'confirm-resolved-title'
+      const verdict = approved ? how ?? 'разрешено' : reason === 'timeout' ? 'нет ответа, отклонено' : reason === 'aborted' ? 'задача остановлена' : 'отклонено'
+      line.textContent = `${approved ? '✓' : '✕'} ${req.label}: ${req.before} → ${req.after} — ${verdict}`
+      card.append(line)
+      this.opts.onConfirmPending?.(this.pendingConfirms() > 0)
+    }
+    forever.addEventListener('click', () => {
+      window.deepe.chatConfirm(id, true, { duration: 'permanent' })
+      resolve(true, undefined, 'навсегда')
+    })
+    temp.addEventListener('click', () => {
+      const [kind, n] = select.value.split(':')
+      const duration = (['task', 'minutes', 'restart'].includes(kind) ? kind : 'task') as SettingDuration
+      window.deepe.chatConfirm(id, true, { duration, minutes: n ? Number(n) : undefined })
+      resolve(true, undefined, select.selectedOptions[0]?.textContent ?? 'на время')
+    })
+    no.addEventListener('click', () => {
+      window.deepe.chatConfirm(id, false)
+      resolve(false)
+    })
+    this.cards.set(id, { card, resolve })
+    this.hideThinking()
+    this.append(card, true)
+    this.opts.onConfirmPending?.(true)
+  }
+
   private confirmCard(payload: Record<string, unknown>): void {
     const id = String(payload.id ?? '')
     if (!id) return
     if (this.cards.has(id)) return
+    if (payload.kind === 'setting' && payload.setting && typeof payload.setting === 'object') {
+      this.settingCard(id, payload.setting as SettingRequest)
+      return
+    }
     const name = String(payload.name ?? '')
     const args = String(payload.args ?? '')
     const budget = payload.kind === 'budget'

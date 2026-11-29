@@ -1,4 +1,4 @@
-import type { HeatmapData, PanelView, Presence, SettingsBundle, UpdateState } from '../../shared/api'
+import type { HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, UpdateState } from '../../shared/api'
 import type { FieldDef, SectionDef } from '../../shared/schema'
 import { ChatLog } from '../shared/chat-log'
 import { applyTheme, characterName } from '../shared/ui'
@@ -305,6 +305,66 @@ async function showHotkeyErrors(): Promise<void> {
 
 /* ---------------------------- настройки ---------------------------- */
 
+function changeDuration(c: SettingChangeInfo): string {
+  if (c.duration === 'task') return 'до конца задачи'
+  if (c.duration === 'restart') return 'до перезапуска'
+  if (c.duration === 'minutes' && c.until) {
+    const left = Math.max(1, Math.round((c.until - Date.now()) / 60_000))
+    return `ещё ${left} мин`
+  }
+  return 'навсегда'
+}
+
+/** Блок «Изменения Дипи»: настройка, было → стало, срок, кнопка «Вернуть». */
+function fillChanges(card: HTMLElement, list: SettingChangeInfo[]): void {
+  card.replaceChildren()
+  card.hidden = list.length === 0
+  if (list.length === 0) return
+  const head = el('div', 'section-head')
+  head.append(el('div', 'section-title', 'Изменения Дипи'), el('div', 'badge', String(list.length)))
+  card.append(head)
+  card.append(el('div', 'section-desc', 'Эти настройки поменяла Дипи. «Вернуть» ставит значение, которое было до неё.'))
+  const status = el('div', 'pw-msg')
+  const revert = (target: string | undefined, button: HTMLButtonElement): void => {
+    button.disabled = true
+    void window.deepe.revertSettings(target).then((text) => {
+      status.textContent = text.replace(/\n- /g, ' · ').replace(/:\s*·/, ':')
+    })
+  }
+  for (const c of list) {
+    const row = el('div', 'change-row')
+    const info = el('div', 'change-info')
+    info.append(el('div', 'change-title', `${c.label}: ${c.before} → ${c.after}`))
+    const when = new Date(c.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+    info.append(el('div', 'change-meta', `${c.section} · ${changeDuration(c)} · ${when}${c.reason ? ` · ${c.reason}` : ''}`))
+    const button = el('button', 'tool-btn', 'Вернуть')
+    button.addEventListener('click', () => revert(c.id, button))
+    row.append(info, button)
+    card.append(row)
+  }
+  if (list.length > 1) {
+    const all = el('button', 'tool-btn change-all', 'Вернуть всё как было')
+    all.addEventListener('click', () => revert(undefined, all))
+    card.append(all)
+  }
+  card.append(status)
+}
+
+window.deepe.onSettingsChanges((list) => {
+  const card = content.querySelector<HTMLElement>('.changes-card')
+  if (card) fillChanges(card, list)
+  // значения поменялись (откат или новое изменение): перерисовать поля, если пользователь сейчас ничего не вводит
+  const active = document.activeElement
+  const typing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement
+  if (currentView === 'settings' && !typing) {
+    void window.deepe.getSettings().then((bundle) => {
+      values = bundle.values
+      sections = bundle.sections
+      renderSettings()
+    })
+  }
+})
+
 function renderSettings(): void {
   content.innerHTML = ''
 
@@ -335,6 +395,11 @@ function renderSettings(): void {
     presetRow.append(button)
   }
   content.append(presetRow)
+  // что Дипи поменяла сама: видно сверху, вернуть можно по одному или всё сразу
+  const changesCard = el('div', 'section changes-card')
+  changesCard.hidden = true
+  content.append(changesCard)
+  void window.deepe.settingsChanges().then((list) => fillChanges(changesCard, list))
   const updateCard = buildUpdateBlock()
   content.append(updateCard)
 

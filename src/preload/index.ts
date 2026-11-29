@@ -12,6 +12,7 @@ import type {
   ShowcaseItem,
   Presence,
   WalkState,
+  SettingChangeInfo,
   SettingsBundle,
   StatsSummary,
   UpdateState
@@ -78,7 +79,12 @@ const api: DeepeApi = {
   typing: (active) => ipcRenderer.send('chat:typing', Boolean(active)),
   chatCaptureScreen: () => ipcRenderer.send('chat:captureScreen'),
   closePopup: () => ipcRenderer.send('popup:close'),
-  chatConfirm: (id, approved) => ipcRenderer.send('chat:confirm', id, approved),
+  chatConfirm: (id, approved, choice) => ipcRenderer.send('chat:confirm', id, approved, choice),
+  settingsChanges: () => ipcRenderer.invoke('selfsettings:list') as Promise<SettingChangeInfo[]>,
+  revertSettings: (target) => ipcRenderer.invoke('selfsettings:revert', target) as Promise<string>,
+  onSettingsChanges: (cb) => {
+    ipcRenderer.on('selfsettings:changed', (_e, changes: SettingChangeInfo[]) => cb(Array.isArray(changes) ? changes : []))
+  },
   getBalance: (force) => ipcRenderer.invoke('balance:get', Boolean(force)) as Promise<BalanceInfo>,
   limitsState: () => ipcRenderer.invoke('limits:state') as Promise<LimitState>,
   limitsSetPassword: (password, current) =>

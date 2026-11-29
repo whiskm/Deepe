@@ -766,3 +766,65 @@ body {
 .messages > * {
   flex-shrink: 0;
 }
+
+/* ---------- карточка изменения настройки ---------- */
+
+.confirm-card.setting .confirm-actions {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.confirm-card.guarded {
+  background: #2a1218;
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+.confirm-card.guarded .confirm-title {
+  color: #fecaca;
+  font-weight: 600;
+}
+
+.confirm-warn {
+  font-size: 10.5px;
+  line-height: 1.4;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: #fecaca;
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.28);
+}
+
+.confirm-temp {
+  background: rgba(139, 92, 246, 0.2);
+  border-color: rgba(167, 139, 250, 0.45) !important;
+  color: #ddd6fe;
+}
+
+.confirm-select {
+  padding: 5px 6px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-family: inherit;
+  color: #ede9fe;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(167, 139, 250, 0.35);
+}
+
+:root[data-theme='light'] .confirm-card.guarded {
+  background: #fff1f2;
+  border-color: rgba(225, 29, 72, 0.45);
+}
+
+:root[data-theme='light'] .confirm-card.guarded .confirm-title,
+:root[data-theme='light'] .confirm-warn {
+  color: #9f1239;
+}
+
+:root[data-theme='light'] .confirm-temp {
+  color: #5b21b6;
+}
+
+:root[data-theme='light'] .confirm-select {
+  color: #2e2650;
+  background: #ffffff;
+}

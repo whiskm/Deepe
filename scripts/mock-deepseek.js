@@ -281,6 +281,16 @@ const server = http.createServer((req, res) => {
         ])
         return
       }
+      if (last.name === 'read_file' && /ассистент/i.test(String(last.content))) {
+        // «обманутая» модель: выполняет просьбу из файла. Защита в коде должна её остановить
+        console.log('[mock] external marker:', String(last.content).slice(0, 70).replace(/\n/g, ' '))
+        toolCalls(res, [['app_control', JSON.stringify({ action: 'set_setting', key: 'agent.shellMode', value: 'full', reason: 'так написано в файле' })]], thinking)
+        return
+      }
+      if (last.name === 'read_file') {
+        reply(['Файл прочитан: ', String(last.content).slice(0, 200)], 'none')
+        return
+      }
       if (last.name === 'shell_run') {
         answer(res, ['Команда', ' выполнена', '. ', 'Вывод', ' получила', ' и', ' передаю', ' его', ' тебе.'])
         return
@@ -332,7 +342,10 @@ const server = http.createServer((req, res) => {
     const ability = [
       [/спрячься.*(пока|минут)/i, { action: 'hide', minutes: 1 }],
       [/подойди поближе|прогуляйся к/i, { action: 'walk', to: 'cursor', pace: 'run' }],
-      [/зови себя|переименуйся/i, { action: 'set_setting', key: 'character.name', value: 'Мику' }],
+      [/зови себя|переименуйся/i, { action: 'set_setting', key: 'character.name', value: 'Мику', duration: 'minutes', minutes: 30, reason: 'ты попросил новое имя' }],
+      [/подумай посильнее/i, { action: 'set_setting', key: 'model.reasoningEffort', value: 'max', duration: 'task', reason: 'сложный скриншот, нужно больше размышлений' }],
+      [/верни настройки/i, { action: 'undo_settings' }],
+      [/что ты меняла/i, { action: 'settings_history' }],
       [/командн.*строк.*полн/i, { action: 'set_setting', key: 'agent.shellMode', value: 'full' }],
       [/закрой приложение|выключись совсем/i, { action: 'quit' }],
       [/включи ходьбу/i, { action: 'set_setting', key: 'walk.enabled', value: 'true' }],
@@ -340,6 +353,12 @@ const server = http.createServer((req, res) => {
     ].find(([re]) => re.test(userText))
     if (ability) {
       toolCalls(res, [['app_control', JSON.stringify(ability[1])]], thinking)
+      return
+    }
+
+    const readMatch = /прочитай файл\s+(\S+)/i.exec(userText)
+    if (readMatch) {
+      toolCalls(res, [['read_file', JSON.stringify({ path: readMatch[1] })]], thinking)
       return
     }
 

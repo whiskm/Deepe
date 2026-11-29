@@ -27,9 +27,10 @@ import {
   switchSession
 } from './chat'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
-import { implementAbilities, runAbility, settingValue, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
-import { SCHEMA, fieldByKey, type FieldDef } from '../shared/schema'
+import { implementAbilities, runAbility, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
+import { SCHEMA } from '../shared/schema'
 import { isWalking, stopWalk, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
+import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
 import { hasApiKey, saveApiKey } from './secrets'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
@@ -42,7 +43,7 @@ import { buildShowcase } from '../shared/animations'
 import { memoryFacts, onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
-import type { AppStatus, PanelView, Presence } from '../shared/api'
+import type { AppStatus, ConfirmChoice, PanelView, Presence } from '../shared/api'
 import {
   besideChibi,
   chibiSize,
@@ -724,36 +725,28 @@ async function statusText(): Promise<string> {
       ? `Лимит: осталось ${Math.round(limits.percent)}% ${limits.window === 'week' ? 'недельного' : 'дневного'}${limits.exceeded ? ' (исчерпан)' : ''}.`
       : 'Лимиты выключены.',
     `Обновления: ${updateText()}.`,
-    `Память: ${memoryFacts().length} фактов.`
+    `Память: ${memoryFacts().length} фактов.`,
+    `Мои изменения настроек: ${activeChanges().length > 0 ? activeChanges().map((c) => `${c.label} ${c.before} → ${c.after}`).join('; ') : 'нет'}.`
   ]
   return lines.join('\n')
 }
 
-function formatValue(field: FieldDef | undefined, value: unknown): string {
-  if (typeof value === 'boolean') return value ? 'вкл' : 'выкл'
-  const option = field?.options?.find((o) => o.value === value)
-  if (option) return option.label
-  return `${String(value)}${field?.unit ? ` ${field.unit}` : ''}`
-}
-
-function setSetting(args: Args, source: Source): string {
-  const key = String(args.key ?? '')
-  const field = fieldByKey(key)
-  if (!field) return `Нет такой настройки: ${key || '(пусто)'}.`
-  if (!field.agent) {
-    const section = SCHEMA.find((s) => s.fields.some((f) => f.key === key))
-    return `«${field.label}» меняет только пользователь: Настройки → ${section?.title ?? 'Настройки'}. Могу открыть настройки (open_settings).`
+/** get_settings: текущие значения словами и что можно поставить. Ключ и токены не показываем. */
+function settingsText(section?: string): string {
+  const sections = section ? SCHEMA.filter((s) => s.id === section) : SCHEMA
+  if (sections.length === 0) return `Нет раздела ${section}. Разделы: ${SCHEMA.map((s) => s.id).join(', ')}.`
+  const lines: string[] = []
+  for (const sec of sections) {
+    lines.push(`${sec.title} (${sec.id}):`)
+    for (const f of sec.fields) {
+      if (!f.agent) {
+        lines.push(`- ${f.label}: только пользователь${f.type === 'password' || f.key === 'model.baseUrl' ? ' (скрыто)' : ''}`)
+        continue
+      }
+      lines.push(`- ${settingLine(f)} = ${formatValue(f, get(f.key))}`)
+    }
   }
-  const current = get(key)
-  const { value, error } = settingValue(field, args.value, current)
-  if (error || value === undefined) return `Не подходит значение для «${field.label}»: ${error ?? 'пусто'}.`
-  if (value === current) return `«${field.label}» уже ${formatValue(field, value)}.`
-  setValue(key, value)
-  applySettings()
-  const now = get(key)
-  const note = key === 'character.scale' && chibi && !chibi.isDestroyed() ? ` Окно ${chibi.getBounds().width}×${chibi.getBounds().height} (не больше 5% экрана).` : ''
-  void source
-  return `«${field.label}»: ${formatValue(field, current)} → ${formatValue(field, now)}.${note}`
+  return lines.join('\n')
 }
 
 /** Выход и перезапуск: модель сначала договаривает, пользователь из трея или чата — сразу. */
@@ -863,7 +856,10 @@ function registerAbilityHandlers(): void {
       if (panel && !panel.isDestroyed()) panel.hide()
       return 'Закрыла окна.'
     },
-    set_setting: (args, source) => setSetting(args, source),
+    set_setting: (args, source) => applyChange(args, source === 'agent' ? 'agent' : 'chat'),
+    get_settings: (args) => settingsText(typeof args.section === 'string' ? args.section : undefined),
+    undo_settings: (args) => revertChanges(typeof args.key === 'string' && args.key ? args.key : undefined),
+    settings_history: () => historyText(),
     new_chat: (_args, source) => {
       if (source === 'agent' && working) {
         afterTurn.push(() => createSession())
@@ -1046,6 +1042,8 @@ function setWorking(value: boolean): void {
   } else {
     // реакции (радость/грусть) доигрывают сами, рендерер вернёт персонажа в покой
     turnReaction = null
+    // настройки, изменённые «до конца задачи», возвращаются
+    endOfTask()
     // новый чат, выход и т.п., о которых модель попросила посреди ответа
     for (const fn of afterTurn.splice(0)) {
       try {
@@ -1071,7 +1069,8 @@ function trayActions(): Electron.MenuItemConstructorOptions[] {
   const fits: Record<string, () => boolean> = {
     hide: () => presence !== 'hidden',
     sleep: () => presence === 'awake',
-    walk: () => presence === 'awake' && !isPilotActive() && get('walk.enabled') !== false
+    walk: () => presence === 'awake' && !isPilotActive() && get('walk.enabled') !== false,
+    undo_settings: () => activeChanges().length > 0
   }
   return trayAbilities()
     .filter((a) => fits[a.name]?.() ?? true)
@@ -1351,6 +1350,7 @@ function registerIpc(): void {
     return bundle()
   })
   ipcMain.handle('settings:reset', () => {
+    forgetActive('сброс настроек')
     resetAll()
     applySettings()
     return bundle()
@@ -1428,9 +1428,16 @@ function registerIpc(): void {
   })
   ipcMain.handle('chat:current', () => currentView())
   ipcMain.on('chat:stop', () => stopGeneration())
-  ipcMain.on('chat:confirm', (_e, id: string, approved: boolean) => {
-    resolveConfirmation(String(id), Boolean(approved))
+  ipcMain.on('chat:confirm', (_e, id: string, approved: boolean, choice?: ConfirmChoice) => {
+    const durations = ['permanent', 'task', 'minutes', 'restart']
+    const clean =
+      choice && durations.includes(String(choice.duration))
+        ? { duration: choice.duration, minutes: choice.minutes ? Math.min(480, Math.max(1, Math.round(Number(choice.minutes)))) : undefined }
+        : undefined
+    resolveConfirmation(String(id), Boolean(approved), clean)
   })
+  ipcMain.handle('selfsettings:list', () => activeChanges())
+  ipcMain.handle('selfsettings:revert', (_e, target?: string) => revertChanges(typeof target === 'string' && target ? target : undefined))
   ipcMain.on('chat:clearAttachment', () => setAttachment(null))
   ipcMain.on('chat:typing', (_e, active: boolean) => {
     touchActivity()
@@ -1494,6 +1501,7 @@ function registerIpc(): void {
       if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true }
       const parsed = JSON.parse(readFileSync(picked.filePaths[0], 'utf8').replace(/^﻿/, '')) as unknown
       const count = importValues(parsed)
+      forgetActive('импорт настроек')
       applySettings()
       return { ok: true, count, bundle: bundle() }
     } catch (err) {
@@ -1569,6 +1577,14 @@ if (!gotLock) {
     loadSettings()
     loadState()
     initChat(sendChatEvent, (busy) => setWorking(busy))
+    // журнал изменений настроек: откатить временные, что истекли, пока приложение было закрыто
+    initSelfSettings(
+      () => applySettings(),
+      () => {
+        broadcast('selfsettings:changed', activeChanges())
+        rebuildTray()
+      }
+    )
     setLimitsListener((state) => broadcastLimits(state))
     registerIpc()
 

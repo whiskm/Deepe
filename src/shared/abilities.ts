@@ -12,15 +12,16 @@ import { allFields, fieldByKey, SCHEMA, type FieldDef } from './schema'
  * Уровни доступа:
  * - free: модель вызывает сразу;
  * - confirm: модель вызывает только после «Разрешить» в чате (как опасные инструменты);
- * - всё, чего нет в списке, меняет только пользователь: API-ключ, лимиты, режим командной строки,
- *   разрешённые папки, подтверждения, хоткеи, системный промпт. Чужая веб-страница не уговорит
- *   модель снять с себя ограничения, потому что у модели нет такого действия.
+ * - guarded: защитные настройки (командная строка, папки, подтверждения, лимиты, хоткеи, характер):
+ *   красная карточка, спрашивает даже при «Не спрашивать», и запрещено в чате, где Дипи уже
+ *   читала сайты, файлы или вывод команд (main/chat.ts → externalSources);
+ * - API-ключ, адрес API и токен обновлений модели недоступны совсем.
  *
  * Новая возможность = одна запись в ABILITIES + обработчик в implementAbilities (main/index.ts).
- * Новая настройка становится доступной модели, только если в схеме у поля стоит agent: 'free' | 'confirm'.
+ * Новая настройка доступна модели, только если в схеме у поля стоит agent: 'ask' | 'guarded'.
  */
 
-export type Tier = 'free' | 'confirm'
+export type Tier = 'free' | 'confirm' | 'guarded'
 export type Source = 'user' | 'agent' | 'tray'
 export type Args = Record<string, unknown>
 
@@ -54,8 +55,10 @@ export type Pace = (typeof PACES)[number]
 
 /** Настройки, которые модель может менять сама (поле agent в схеме). */
 export function agentSettings(): FieldDef[] {
-  return allFields().filter((f) => f.agent === 'free' || f.agent === 'confirm')
+  return allFields().filter((f) => f.agent === 'ask' || f.agent === 'guarded')
 }
+
+export const DURATIONS = ['permanent', 'task', 'minutes', 'restart'] as const
 
 /**
  * Параметры общие для всех действий: одно имя всегда значит одно и то же.
@@ -69,7 +72,12 @@ export const PARAMS: Record<string, ParamDef> = {
       'walk/move: куда. left/right — на несколько шагов, left-edge/right-edge — к краю экрана, углы и center, cursor — к курсору мыши, home — на обычное место (правый нижний угол), random — куда-нибудь рядом'
   },
   pace: { type: 'string', enum: [...PACES], description: 'walk: walk — шагом, run — бегом' },
-  minutes: { type: 'number', minimum: 1, maximum: 480, description: 'hide: через сколько минут вернуться; без него — пока не позовут' },
+  minutes: {
+    type: 'number',
+    minimum: 1,
+    maximum: 480,
+    description: 'hide: через сколько минут вернуться (без него — пока не позовут); set_setting с duration=minutes: на сколько минут'
+  },
   display: { type: 'number', minimum: 1, maximum: 8, description: 'move: номер монитора, 1 — основной' },
   section: {
     type: 'string',
@@ -78,12 +86,19 @@ export const PARAMS: Record<string, ParamDef> = {
   },
   key: {
     type: 'string',
-    description: 'set_setting: ключ настройки из списка ниже'
+    description: 'set_setting, undo_settings: ключ настройки. Текущие значения и допустимые варианты — get_settings'
   },
   value: {
     type: 'string',
     description: 'set_setting: новое значение строкой. Для чисел можно «+0.1» или «-0.1» относительно текущего'
-  }
+  },
+  duration: {
+    type: 'string',
+    enum: [...DURATIONS],
+    description:
+      'set_setting: на сколько предлагаешь изменить. permanent — навсегда, task — до конца этой задачи, minutes — на minutes минут, restart — до перезапуска. Окончательно выбирает пользователь в карточке'
+  },
+  reason: { type: 'string', description: 'set_setting: зачем меняешь, одной фразой; пользователь увидит её в карточке' }
 }
 
 export interface Phrase {
@@ -266,10 +281,11 @@ export const ABILITIES: AbilityDef[] = [
     group: 'settings',
     title: 'Изменить настройку',
     description:
-      'Изменить свою настройку: имя, размер, прозрачность, цвет, скорость анимаций, эмоции, сон, тему, язык, звук и т.п. Ключи — в списке ниже. ' +
-      'API-ключ, лимиты, командную строку, разрешённые папки, подтверждения, хоткеи и характер меняет только пользователь: предложи открыть настройки.',
-    tier: (args) => (fieldByKey(String(args.key ?? ''))?.agent === 'confirm' ? 'confirm' : 'free'),
-    params: ['key', 'value'],
+      'Изменить любую свою настройку (внешний вид, прогулки, модель, память, интерфейс, а также защитные: командная строка, папки, подтверждения, лимиты, хоткеи, характер). ' +
+      'Каждое изменение пользователь разрешает в карточке и выбирает: навсегда или на время. Предложи duration и объясни reason. ' +
+      'Защитные настройки спросят красной карточкой и запрещены в чате, где ты читала сайты, файлы или вывод команд. API-ключ, адрес API и токен тебе недоступны.',
+    tier: (args) => (fieldByKey(String(args.key ?? ''))?.agent === 'guarded' ? 'guarded' : 'confirm'),
+    params: ['key', 'value', 'duration', 'minutes', 'reason'],
     phrases: [
       { re: /^(?:стань|будь)\s+(?:побольше|больше|крупнее)$|^увеличься$|^подрасти$/, args: () => ({ key: 'character.scale', value: '+0.15' }) },
       { re: /^(?:стань|будь)\s+(?:поменьше|меньше|мельче)$|^уменьшись$/, args: () => ({ key: 'character.scale', value: '-0.15' }) },
@@ -278,6 +294,35 @@ export const ABILITIES: AbilityDef[] = [
       { re: /^(?:не гуляй(?: сама)?|хватит гулять|перестань гулять|не ходи сама|стой на месте|сиди на месте)$/, args: () => ({ key: 'walk.wander', value: 'false' }) },
       { re: /^(?:гуляй сама|гулять сама|ходи сама|ходить сама|гуляй когда хочешь)$/, args: () => ({ key: 'walk.wander', value: 'true' }) }
     ]
+  },
+  {
+    name: 'get_settings',
+    group: 'settings',
+    title: 'Мои настройки',
+    description: 'Посмотреть свои настройки: текущие значения и допустимые варианты, можно один раздел (section). Перед set_setting, если не уверена в ключе или значении.',
+    tier: 'free',
+    params: ['section']
+  },
+  {
+    name: 'undo_settings',
+    group: 'settings',
+    title: 'Вернуть настройки как было',
+    description: 'Вернуть настройки, которые ты меняла, как было до тебя: все или одну (key). «Верни как было», «отмени изменения».',
+    tier: 'free',
+    params: ['key'],
+    tray: {},
+    phrases: [
+      {
+        re: /^(?:верни|вернуть|отмени|откати)(?:\s+(?:все|всё))?\s+(?:(?:мои|свои|твои)\s+)?(?:настройки|изменения(?:\s+настроек)?|как было|обратно)(?:\s+как было)?$/
+      }
+    ]
+  },
+  {
+    name: 'settings_history',
+    group: 'settings',
+    title: 'Что я меняла',
+    description: 'Список твоих изменений настроек: что, когда, на сколько, вернуто ли.',
+    tier: 'free'
   },
   {
     name: 'new_chat',
@@ -384,15 +429,16 @@ export function matchAbility(text: string): AbilityCall | null {
 
 /* ------------------------------ схема для модели ------------------------------ */
 
-function settingLine(f: FieldDef): string {
+/** Строка для get_settings: «ключ (подпись: допустимые значения)». */
+export function settingLine(f: FieldDef): string {
   let range = ''
   if (f.type === 'boolean') range = 'true|false'
   else if (f.type === 'select') range = (f.options ?? []).map((o) => o.value).join('|')
   else if (f.type === 'color') range = '#RRGGBB'
   else if (f.type === 'number' || f.type === 'range') range = `${f.min ?? ''}…${f.max ?? ''}${f.unit ? ` ${f.unit}` : ''}`
   else range = 'текст'
-  const confirm = f.agent === 'confirm' ? ', с подтверждением' : ''
-  return `${f.key} (${f.label}: ${range}${confirm})`
+  const guarded = f.agent === 'guarded' ? ', защитная' : ''
+  return `${f.key} (${f.label}: ${range}${guarded})`
 }
 
 function usedParams(): string[] {
@@ -418,18 +464,30 @@ export function appControlParameters(): Record<string, unknown> {
   return { type: 'object', properties, required: ['action'], additionalProperties: false }
 }
 
+/** «agent.*, limits.*, hotkeys.*, model.systemPrompt…»: раздел целиком, если защищён весь. */
+function guardedSummary(): string {
+  const out: string[] = []
+  for (const sec of SCHEMA) {
+    const guarded = sec.fields.filter((f) => f.agent === 'guarded')
+    if (guarded.length === 0) continue
+    if (guarded.length === sec.fields.length) out.push(`${sec.id}.*`)
+    else out.push(...guarded.map((f) => f.key))
+  }
+  return out.join(', ')
+}
+
 /** Описание инструмента app_control: список действий и доступных настроек. */
 export function appControlDescription(): string {
   const lines = agentAbilities().map((a) => {
     const params = a.params?.length ? `(${a.params.join(', ')})` : ''
-    const confirm = tierOf(a.name) === 'confirm' ? ' [спросит разрешение у пользователя]' : ''
+    const confirm = tierOf(a.name) !== 'free' ? ' [спросит разрешение у пользователя]' : ''
     return `- ${a.name}${params}: ${a.description}${confirm}`
   })
   return [
     'Управление собой и приложением Deepe: где ты на экране, ходьба, сон, окна, свои настройки, состояние, обновления. ' +
       'Используй его, когда просят что-то сделать с тобой или с Deepe; не используй для этого shell_run.',
     ...lines,
-    `Настройки для set_setting: ${agentSettings().map(settingLine).join('; ')}.`
+    `Разделы настроек: ${SCHEMA.map((sec) => `${sec.id} (${sec.title})`).join(', ')}. Защитные: ${guardedSummary()}.`
   ].join('\n')
 }
 
@@ -501,10 +559,16 @@ export function parseToolArgs(raw: string): { action: string; args: Args } {
   return { action: '', args: {} }
 }
 
+/** Уровень вызова app_control: free — сразу, confirm — карточка, guarded — красная карточка всегда. */
+export function appControlTier(rawArgs: string): Tier | null {
+  const { action, args } = parseToolArgs(rawArgs)
+  return tierOf(action, args)
+}
+
 /** Вызов app_control требует подтверждения пользователя. */
 export function appControlNeedsConfirm(rawArgs: string): boolean {
-  const { action, args } = parseToolArgs(rawArgs)
-  return tierOf(action, args) === 'confirm'
+  const tier = appControlTier(rawArgs)
+  return tier === 'confirm' || tier === 'guarded'
 }
 
 /** Текст вопроса для карточки подтверждения. */
@@ -557,8 +621,8 @@ export function settingValue(field: FieldDef, raw: unknown, current: unknown): {
       return /^#[0-9a-fA-F]{6}$/.test(hex) ? { value: hex.toUpperCase() } : { error: 'нужен цвет #RRGGBB' }
     }
     default: {
-      if (!text) return { error: 'пустое значение' }
-      return { value: text.slice(0, 60) }
+      if (!text && field.type !== 'textarea') return { error: 'пустое значение' }
+      return { value: text.slice(0, field.type === 'textarea' ? 4000 : 200) }
     }
   }
 }
