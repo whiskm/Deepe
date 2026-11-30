@@ -12,7 +12,8 @@
  *     их видит только Дипи в следующих задачах «Погружения» и через read_advice;
  *   — цепочка шагов Дипи (ходы с reasoning_content и ответы инструментов) живёт только в памяти до конца задачи.
  */
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { app } from 'electron'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { get } from './settings'
 import {
@@ -75,6 +76,21 @@ export interface Advice {
   ok: boolean
   /** проверяющий ответил «Замечаний нет» */
   clean?: boolean
+  /* приёмка ответа: в задачах до этой версии полей нет */
+  /** finish_reason последней попытки: stop, length…; '' — поток оборвался без него */
+  finishReason?: string
+  /** длина текста ответа, символов */
+  chars?: number
+  /** токены последней попытки: запрос, ответ, из них размышление */
+  usage?: { prompt: number; completion: number; reasoning: number; cacheHit: number }
+  /** сколько запросов понадобилось (повтор при пустом или обрезанном ответе) */
+  attempts?: number
+  /** ответ обрезан (упёрся в лимит токенов или поток оборвался): в варианты не вошёл */
+  truncated?: boolean
+  /** почему ответ пуст или неполон, словами */
+  emptyReason?: string
+  /** лимит токенов последней попытки */
+  maxTokens?: number
 }
 
 export type TaskStatus = 'running' | 'paused' | 'done' | 'stopped' | 'error' | 'interrupted' | 'closed'
@@ -412,39 +428,58 @@ function remindSpend(task: Task): void {
 
 /* ------------------------------ участники ------------------------------ */
 
-const NO_ISSUES = /^\s*[«"]?замечаний\s+нет[»"]?[.!]?\s*$/i
+/** «Замечаний нет», «замечаний нет.», «Замечаний нет, но…» — в начале ответа; так же no issues. */
+const NO_ISSUES = /^\s*[«"*_]*\s*(?:замечаний\s+нет|no\s+issues)(?![\p{L}\p{N}])/iu
 
 function language(): string {
   return String(get<string>('ui.language') ?? 'ru') === 'en' ? 'Answer in English.' : 'Пиши по-русски.'
 }
 
+/** Лимит ответа участника: без размышления, с размышлением, на максимуме. Повтор после обрыва — вдвое больше, не выше cap. */
+const ADVISOR_TOKENS = { none: 16384, thinking: 32768, max: 65536, cap: 131072 }
+
 function advisorParams(task: Task, p: Participant): { model: string; thinking?: boolean; effort?: string; effortLabel: string; maxTokens: number } {
   const model = p.model || task.snap.chatModel
   const info = modelInfo(model)
   const choice = p.effort === 'inherit' ? (task.snap.chatThinking ? task.snap.chatEffort : 'none') : p.effort
+  // свой лимит участника: «Максимум токенов ответа» обычного чата (часто 4–8К) не вмещает полный файл,
+  // а у размышляющей модели рассуждение тоже входит в max_tokens. Не использованные токены не оплачиваются.
   const configured = Number(get<number>('model.maxTokens') ?? 8192)
   if (choice === 'none') {
     // DeepSeek думает по умолчанию на high: «Без размышления» передаём явно, без reasoning_effort
-    return { model, thinking: false, effortLabel: 'none', maxTokens: configured }
+    return { model, thinking: false, effortLabel: 'none', maxTokens: Math.max(configured, ADVISOR_TOKENS.none) }
   }
   if (info.levels.length === 0) {
     // уровень задаёт модель: неподдерживаемые параметры не отправляем
-    return { model, effortLabel: 'модель', maxTokens: Math.max(configured, 16384) }
+    return { model, effortLabel: 'модель', maxTokens: Math.max(configured, ADVISOR_TOKENS.thinking) }
   }
   const level = apiLevel(choice, info)
-  return { model, thinking: true, effort: level, effortLabel: level, maxTokens: level === maxLevel(info) ? Math.max(configured, 32768) : Math.max(configured, 16384) }
+  return { model, thinking: true, effort: level, effortLabel: level, maxTokens: Math.max(configured, level === maxLevel(info) ? ADVISOR_TOKENS.max : ADVISOR_TOKENS.thinking) }
 }
 
 /** Переписка для советников: только реплики пользователя и итоговые ответы Дипи, без советов прошлых задач. */
+/** Переписка для участников: не больше HISTORY_CHARS символов, длинный ответ — началом и концом. */
+const HISTORY_CHARS = 24000
+const MESSAGE_CHARS = 6000
+
 function advisorHistory(task: Task): ChatMessage[] {
   const all = readSession(task.record.sessionId)
   const before = conversation(all.slice(0, Math.max(0, all.findIndex((m) => m.immersion?.taskId === task.record.id))))
-  const out: ChatMessage[] = []
-  for (const m of before) {
+  const picked: ChatMessage[] = []
+  let left = HISTORY_CHARS
+  // с конца: последние реплики важнее; длинные итоговые ответы прошлых задач не съедают бюджет участника
+  for (let i = before.length - 1; i >= 0 && left > 0; i--) {
+    const m = before[i]
     if (m.role === 'tool' || !m.content.trim()) continue
-    out.push({ role: m.role, content: m.content })
+    let text = m.content
+    if (text.length > MESSAGE_CHARS) text = `${text.slice(0, MESSAGE_CHARS * 0.6)}\n[…сокращено ${text.length - MESSAGE_CHARS} символов…]\n${text.slice(-MESSAGE_CHARS * 0.4)}`
+    if (text.length > left) break
+    left -= text.length
+    picked.unshift({ role: m.role, content: text })
   }
-  return out.slice(-Number(get<number>('model.historyMessages') ?? 30))
+  // первая реплика — пользователя (иначе часть API отвергает историю)
+  while (picked.length > 0 && picked[0].role !== 'user') picked.shift()
+  return picked
 }
 
 /** Описание снимка для моделей без зрения: один вызов штатной модели зрения на задачу. */
@@ -486,11 +521,21 @@ async function questionFor(task: Task, model: string, text: string, signal: Abor
   return { role: 'user', content: `${text}\n\nОписание приложенного снимка экрана (подготовлено моделью зрения):\n${described}` }
 }
 
+/** Требования к артефакту (код, файл, таблица, конфиг): одни для аналитиков и консультаций. */
+const ARTIFACT_RULES = [
+  'Если ответ содержит код, файл, таблицу или конфигурацию:',
+  '- давай артефакт целиком, от первой до последней строки: без сокращений, «...», «дальше аналогично» и заглушек; все теги, скобки, строки и массивы закрыты;',
+  '- если по объёму целиком не помещается, так и напиши в «Допущениях» и дай законченную меньшую версию, а не обрыв;',
+  '- явно задай представление данных: какие значения допустимы и что каждое значит. Одно значение не может означать два разных состояния (например, «пусто» и «объект» не кодируются одним 0: пустая клетка — null, предмет — объект);',
+  '- перед выдачей проверь: файл разбирается (парсится) без ошибок, инварианты из представления данных держатся, все пути кода используют одно представление.'
+].join('\n')
+
 function analystSystem(): string {
   return [
     'Ты нейтральный аналитик. Тебе дают вопрос пользователя и переписку до него.',
-    'Подготовь свой вариант решения. Структура: «Решение» — ответ по существу; «Допущения» — существенные допущения; «Недостающие данные» — что неизвестно и важно.',
-    'Пиши для ведущей, которая сверит несколько вариантов: без обращений к пользователю, без воды.',
+    'Подготовь свой вариант решения. Структура: «Решение» — ответ по существу; «Допущения» — существенные допущения; «Недостающие данные» — что неизвестно и важно; «Проверка» — коротко, что ты проверил в своём решении.',
+    'Пиши для ведущей, которая сверит несколько вариантов: без обращений к пользователю. Коротко в рассуждениях, но артефакт — полностью.',
+    ARTIFACT_RULES,
     `Сейчас: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}. ${language()}`
   ].join('\n')
 }
@@ -499,7 +544,10 @@ function reviewerSystem(): string {
   return [
     'Ты нейтральный проверяющий. Тебе дают вопрос пользователя, переписку, пронумерованные варианты решения и замечания прошлых раундов.',
     'Найди ошибки. Для каждой укажи: в каком варианте (номер, например К0·А1), в чём ошибка, чем это обосновано и как исправить.',
-    'Если ошибок нет, ответь ровно: «Замечаний нет».',
+    'Обязательно проверь целостность артефактов (код, файлы, таблицы): нет ли обрыва на середине, закрыты ли теги, скобки и массивы, нет ли «...» вместо кода.',
+    'Проверь представление данных: не кодирует ли одно значение два разных состояния, одинаково ли его используют все части кода.',
+    'Варианты с пометкой [ВНИМАНИЕ] пришли неполными: не принимай их как готовое решение.',
+    'Если ошибок нет, начни ответ словами «Замечаний нет».',
     `Сейчас: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}. ${language()}`
   ].join('\n')
 }
@@ -510,6 +558,45 @@ function adviceBlock(list: Advice[]): string {
     .filter((a) => a.ok)
     .map((a) => `[${a.ref}] ${a.role === 'analyst' ? 'вариант' : 'проверка'} (${a.model}, ${a.effort})${a.question ? `\nВопрос Дипи: ${a.question}` : ''}\n${a.text}`)
     .join('\n\n')
+}
+
+/** Ответы, которые не вошли в варианты: пустые и обрезанные, с причиной. Их видят проверяющие и Дипи. */
+function adviceIssues(list: Advice[]): string {
+  return list
+    .filter((a) => !a.ok)
+    .map((a) =>
+      a.truncated
+        ? `[ВНИМАНИЕ: ${a.ref} пришёл обрезанным (${a.emptyReason ?? 'ответ неполный'}), ${a.chars ?? a.text.length} символов — в варианты не включён]`
+        : `[ПУСТОЙ ОТВЕТ: ${a.ref} — ${a.emptyReason ?? a.text}]`
+    )
+    .join('\n')
+}
+
+/** Почему ответ не принят, коротко: обрезанный текст целиком не пересказываем. */
+function failText(a: Advice): string {
+  return a.truncated ? `ответ обрезан (${a.emptyReason ?? 'неполный'}), ${a.chars ?? a.text.length} символов — текст через read_advice` : `недоступен: ${a.text}`
+}
+
+/** Журнал приёмки ответов участников: logs/immersion.log (всегда, без флага отладки). */
+function logAdvice(task: Task, line: Record<string, unknown>): void {
+  try {
+    const dir = join(app.getPath('userData'), 'logs')
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'immersion.log'), `${JSON.stringify({ ts: new Date().toISOString(), task: `З${task.record.number}`, taskId: task.record.id, ...line })}\n`, { encoding: 'utf8', flag: 'a' })
+  } catch {
+    /* журнал не мешает задаче */
+  }
+}
+
+/** Ответ неполный: упёрся в лимит токенов или поток оборвался без finish_reason. */
+function incompleteReason(result: CompletionResult, maxTokens: number): string | null {
+  const reasoning = Number(result.usage.completion_tokens_details?.reasoning_tokens ?? 0)
+  if (result.finishReason === 'length') {
+    return reasoning > 0 ? `finish_reason=length: лимит ${maxTokens} токенов, из них на размышление ${reasoning}` : `finish_reason=length: лимит ${maxTokens} токенов`
+  }
+  if (!result.finishReason) return 'поток оборвался без finish_reason'
+  if (result.finishReason !== 'stop') return `finish_reason=${result.finishReason}`
+  return null
 }
 
 /** Модель и уровень участника для оценки резерва. */
@@ -535,24 +622,60 @@ async function askParticipant(task: Task, p: Participant, consult: number, userT
   }
   try {
     const last = await questionFor(task, params.model, userText, signal)
-    const result = await call(
-      task,
-      {
+    const messages: ChatMessage[] = [{ role: 'system', content: system }, ...advisorHistory(task), last]
+    let maxTokens = params.maxTokens
+    // ответ принимается, только если закончен (finish_reason=stop) и не пуст; иначе один повтор
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const result = await call(
+        task,
+        {
+          model: params.model,
+          // советники работают без инструментов: их размышление не нужно хранить и пересылать
+          messages,
+          thinking: params.thinking,
+          effort: params.effort,
+          maxTokens,
+          participant: p.label,
+          kind: 'chat'
+        },
+        signal
+      )
+      const text = result.content.trim()
+      const reason = text ? incompleteReason(result, maxTokens) : incompleteReason(result, maxTokens) ?? 'модель вернула пустой текст (finish_reason=stop)'
+      advice.text = text
+      advice.chars = text.length
+      advice.finishReason = result.finishReason ?? ''
+      advice.attempts = attempt
+      advice.maxTokens = maxTokens
+      advice.usage = {
+        prompt: Number(result.usage.prompt_tokens ?? 0),
+        completion: Number(result.usage.completion_tokens ?? 0),
+        reasoning: Number(result.usage.completion_tokens_details?.reasoning_tokens ?? 0),
+        cacheHit: Number(result.usage.prompt_cache_hit_tokens ?? 0)
+      }
+      advice.ok = text.length > 0 && reason === null
+      advice.truncated = text.length > 0 && reason !== null ? true : undefined
+      advice.emptyReason = reason ?? undefined
+      logAdvice(task, {
+        participant: advice.ref,
         model: params.model,
-        // советники работают без инструментов: их размышление не нужно хранить и пересылать
-        messages: [{ role: 'system', content: system }, ...advisorHistory(task), last],
-        thinking: params.thinking,
-        effort: params.effort,
-        maxTokens: params.maxTokens,
-        participant: p.label,
-        kind: 'chat'
-      },
-      signal
-    )
-    advice.text = result.content.trim()
-    advice.ok = advice.text.length > 0
-    if (!advice.ok) advice.text = '[пустой ответ]'
-    if (p.role === 'reviewer') advice.clean = NO_ISSUES.test(advice.text)
+        effort: params.effortLabel,
+        attempt,
+        max_tokens: maxTokens,
+        finish_reason: result.finishReason ?? null,
+        prompt_tokens: advice.usage.prompt,
+        completion_tokens: advice.usage.completion,
+        reasoning_tokens: advice.usage.reasoning,
+        chars: text.length,
+        status: advice.ok ? 'ok' : text ? 'truncated' : 'empty',
+        reason
+      })
+      if (advice.ok || signal.aborted) break
+      // обрыв по лимиту — повтор с вдвое большим лимитом; пустой или оборванный поток — с тем же
+      if (result.finishReason === 'length') maxTokens = Math.min(ADVISOR_TOKENS.cap, maxTokens * 2)
+    }
+    if (!advice.ok && !advice.text) advice.text = `[пустой ответ: ${advice.emptyReason ?? 'причина неизвестна'}]`
+    if (p.role === 'reviewer' && advice.ok) advice.clean = NO_ISSUES.test(advice.text)
   } catch (err) {
     if (signal.aborted || err instanceof BudgetStop) throw err
     const reason =
@@ -592,7 +715,13 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
   )
   if (signal.aborted) return false
   const failed = analysts.length - ready
-  if (failed > 0 && ready > 0) noticeOnce(turn, `Получено ${ready} из ${analysts.length} вариантов.`)
+  if (failed > 0 && ready > 0) {
+    const why = task.record.advice
+      .filter((a) => a.role === 'analyst' && !a.ok)
+      .map((a) => `${a.label}: ${a.truncated ? 'ответ обрезан' : 'пустой ответ или ошибка'}`)
+      .join(', ')
+    noticeOnce(turn, `Получено ${ready} из ${analysts.length} вариантов (${why}).`)
+  }
   if (ready === 0) return false
 
   const rounds = task.snap.cfg.rounds
@@ -604,11 +733,13 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
     emitStatus(task, { line: `Проверяю · раунд ${r + 1} из ${rounds.length}`, phase: 'review' })
     const variants = task.record.advice.filter((a) => a.role === 'analyst' && a.ok)
     const reviews = task.record.advice.filter((a) => a.role === 'reviewer' && a.ok)
+    const dropped = adviceIssues(task.record.advice.filter((a) => a.role === 'analyst'))
     const text = [
       `Вопрос пользователя:\n${question}`,
       `Варианты решения:\n\n${adviceBlock(variants)}`,
+      dropped ? `Не вошли в варианты:\n${dropped}` : '',
       reviews.length > 0 ? `Замечания прошлых раундов:\n\n${adviceBlock(reviews)}` : '',
-      'Проверь варианты. Для каждой ошибки укажи номер варианта, обоснование и исправление. Ошибок нет — ответь «Замечаний нет».'
+      'Проверь варианты, в том числе целостность кода и файлов (нет обрыва, всё закрыто) и представление данных. Для каждой ошибки укажи номер варианта, обоснование и исправление. Ошибок нет — начни ответ словами «Замечаний нет».'
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -626,6 +757,16 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
     }
     if (got < reviewers.length) noticeOnce(turn, `Получена ${got} из ${reviewers.length} проверок (раунд ${r + 1}).`)
   }
+  const k0 = task.record.advice.filter((a) => a.consult === 0)
+  logAdvice(task, {
+    summary: 'prepare',
+    variants_ok: k0.filter((a) => a.role === 'analyst' && a.ok).length,
+    variants_total: analysts.length,
+    reviews_ok: k0.filter((a) => a.role === 'reviewer' && a.ok).length,
+    reviews_total: participants.filter((p) => p.role === 'reviewer').length,
+    truncated: k0.filter((a) => a.truncated).map((a) => a.ref),
+    empty: k0.filter((a) => !a.ok && !a.truncated).map((a) => a.ref)
+  })
   return true
 }
 
@@ -682,6 +823,7 @@ function pastTasksText(task: Task): string {
 function deepeSystem(task: Task): string {
   const k0 = task.record.advice.filter((a) => a.consult === 0)
   const failed = k0.filter((a) => !a.ok).map((a) => a.label)
+  const issues = adviceIssues(k0)
   const parts = [
     systemPrompt(false),
     [
@@ -697,7 +839,7 @@ function deepeSystem(task: Task): string {
       `Участники (номер · роль · модель · уровень размышления):\n${participantList(task)}`
     ].join('\n'),
     pastTasksText(task),
-    `Стартовый разбор К0 задачи З${task.record.number}:\n\n${adviceBlock(k0) || '(вариантов нет)'}${failed.length > 0 ? `\n\nНедоступны: ${failed.join(', ')}.` : ''}`,
+    `Стартовый разбор К0 задачи З${task.record.number}:\n\n${adviceBlock(k0) || '(вариантов нет)'}${failed.length > 0 ? `\n\nНе вошли (${failed.join(', ')}):\n${issues}\nОбрезанный текст можно посмотреть через read_advice, но как готовое решение его не используй.` : ''}`,
     task.record.summary ? `Рабочая сводка ранних шагов этой задачи (подробности — read_advice):\n${task.record.summary}` : ''
   ]
   return parts.filter(Boolean).join('\n\n')
@@ -860,7 +1002,7 @@ async function consult(task: Task, toolCall: ToolCall, args: Record<string, unkn
   }
   const ok = results.filter((a) => a.ok)
   if (ok.length === 0) {
-    const out = `Все приглашённые недоступны (${results.map((a) => `${a.label}: ${a.text}`).join('; ')}). Выбери других участников или продолжай с тем, что уже известно.`
+    const out = `Все приглашённые недоступны (${results.map((a) => `${a.label}: ${failText(a)}`).join('; ')}). Выбери других участников или продолжай с тем, что уже известно.`
     task.consultCache.set(toolCall.id, out)
     return out
   }
@@ -869,7 +1011,7 @@ async function consult(task: Task, toolCall: ToolCall, args: Record<string, unkn
   saveTask(task.record)
   if (ok.length < results.length) noticeOnce(turn, `К${n}: ответили ${ok.length} из ${results.length} участников.`)
   emitStatus(task, { consults: task.record.consults.length })
-  const parts = results.map((a) => (a.ok ? `[${a.ref}]\n${a.text}` : `[${a.ref}] недоступен: ${a.text}`))
+  const parts = results.map((a) => (a.ok ? `[${a.ref}]\n${a.text}` : `[${a.ref}] ${failText(a)}`))
   if (unknown.length > 0) parts.push(`Нет таких участников: ${unknown.join(', ')}. Доступны: ${valid}.`)
   if (repeat) parts.push(`Напоминание: похожий вопрос этим участникам уже был в К${repeat.n} — ответ можно перечитать через read_advice.`)
   if (cfg.consult.mode === 'limit' && task.record.consults.length >= cfg.consult.limit) {
