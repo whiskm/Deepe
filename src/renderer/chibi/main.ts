@@ -482,8 +482,8 @@ window.deepe.onPresence((presence) => {
 
 window.deepe.onMode((mode) => {
   receivedMode = true
-  // «Погружение»: «думает» задают позы этапов, а не общий режим работы
-  if (immersed && (mode === 'working' || mode === 'thinking')) return
+  // «Погружение»: позы этапов задаёт main; «думает», покой и грусть после ошибки покажет слой китов (immerseEnd)
+  if (immersed && ['working', 'thinking', 'awake', 'idle', 'done', 'error'].includes(mode)) return
   if (mode === 'done') {
     // задача закончена: звук (если включён), хвост бодро поднят, потом покой; эмоцию уже показал тег ответа
     if (flag('ui.sound', false)) chime()

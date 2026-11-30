@@ -28,7 +28,7 @@ import {
   switchSession,
   answerLastPlainly
 } from './chat'
-import { immersionDelegate, immersionStatus, onImmersionToggled, stopIdleImmersion, takePlainAnswer } from './immersion'
+import { immersionDelegate, immersionStatus, onImmersionToggled, recoverInterruptedTasks, stopIdleImmersion, takePlainAnswer } from './immersion'
 import { getImmersionConfig, listModels, loadImmersionConfig, onImmersionConfig, setImmersionConfig, setImmersionEnabled } from './immersionStore'
 import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
 import { withoutAppLimits } from '../shared/immersion'
@@ -192,6 +192,8 @@ function sendChatEvent(channel: string, payload: unknown): void {
     if (mood && mood !== 'none' && get('character.reactToMessages') !== false && !turnReaction) chibiMode(mood)
   } else if (type === 'done') {
     if (data.local) return
+    // задача «Погружения» ждёт ответа: маскот в позе ожидания, тоста «Задача выполнена» нет
+    if (data.paused) return
     if (data.aborted) {
       chibiMode('awake')
       return
@@ -1305,6 +1307,7 @@ function runDevHooks(): void {
         quit?: boolean
         mode?: string
         popup?: boolean
+        shot?: boolean
         panel?: string
         eval?: { target: 'chibi' | 'popup' | 'panel'; code: string }
         capture?: { target: 'chibi' | 'popup' | 'panel'; file: string }
@@ -1333,6 +1336,7 @@ function runDevHooks(): void {
                 console.log('[dev] plain', sessionId)
               }
               if (step.mode) chibiMode(step.mode)
+              if (step.shot) await screenshotHotkey()
               if (step.popup) openPopup()
               if (step.panel) openPanel(step.panel as PanelView)
               if (step.eval) {
@@ -1688,6 +1692,8 @@ if (!gotLock) {
     initChat(sendChatEvent, (busy) => setWorking(busy))
     // «Погружение»: настройки режима, задача вместо обычного цикла чата, слой китов у маскота
     loadImmersionConfig()
+    const interrupted = recoverInterruptedTasks()
+    if (interrupted > 0) console.log(`[immersion] прервано задач при прошлом запуске: ${interrupted}`)
     setTurnDelegate({ prepare: immersionDelegate, stopIdle: stopIdleImmersion })
     initImmerseMascot((op) => broadcast('chibi:immerse', op))
     onImmersionConfig((cfg) => broadcast('immersion:changed', cfg))

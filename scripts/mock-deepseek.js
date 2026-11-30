@@ -311,6 +311,13 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    // 65 шагов в обычном чате: инструмент за инструментом, ответ на 65-м (обычный чат упрётся в agent.maxSteps)
+    if (/65 шагов/i.test(userText)) {
+      const done = messages.filter((m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0).length
+      if (done < 64) toolCalls(res, [['get_time', '{}']], thinking)
+      else answer(res, ['Итог', ' после', ' 65', ' шагов.'])
+      return
+    }
     if (last && last.role === 'tool') {
       if (last.name === 'screen_capture') {
         answer(res, [
@@ -621,7 +628,8 @@ function immersion(payload, res) {
     return true
   }
   if (role === 'advisor') {
-    const asked = (/Вопрос Дипи:\s*([^\n]+)/.exec(lastText) || [])[1] || ''
+    const all = [...lastText.matchAll(/Вопрос Дипи:\s*([^\n]+)/g)]
+    const asked = all.length > 0 ? all[all.length - 1][1] : ''
     later(() => say(res, role, `Совет: по вопросу «${asked.slice(0, 60)}» — проверь исходные данные ещё раз.`, ''))
     return true
   }
@@ -662,7 +670,8 @@ function immersion(payload, res) {
       callTools(res, role, [['ask_user', { question: 'Уточни, пожалуйста: список может быть пустым?' }]], reasoning)
       return true
     }
-    if (hasConsult && consulted < plan.length) {
+    const refused = lastTool && /Лимит консультаций исчерпан/.test(textOf(lastTool))
+    if (hasConsult && consulted < plan.length && !refused) {
       const [to, question] = plan[consulted]
       callTools(res, role, [['consult', { to: [to], question }]], reasoning)
       return true
