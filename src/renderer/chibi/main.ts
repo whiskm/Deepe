@@ -89,6 +89,8 @@ let lastPoke = 0
 let lastInput = Date.now()
 /** Последний клик по Дипи: клики чаще, чем раз в POKE_MS, — «тычки», от них она злится. */
 let lastClick = 0
+/** Последний клик, пока Дипи занята (busyNow): частые клики тогда только не мигают диалогом. */
+let lastBusyClick = 0
 const POKE_MS = 900
 /** Ушки дёргаются, когда курсор приходит к Дипи, но не чаще раза в 15 с. */
 let lastTwitch = 0
@@ -713,6 +715,17 @@ window.deepe.onHover((over) => {
 
 let down: { sx: number; sy: number; dragging: boolean; id: number } | null = null
 
+/** Фоновые позы работы: ответ, инструменты, управление ПК, запрос разрешения. */
+const WORK_POSES = new Set(['thinking', 'read', 'type', 'search', 'look-screen', 'pilot', 'permission'])
+
+/**
+ * Дипи чем-то занята: отвечает, работает с инструментами, ведёт «Погружение» или идёт.
+ * Тогда клик открывает диалог без приветствия, «ой» и злости; перетаскивание работает как всегда.
+ */
+function busyNow(): boolean {
+  return immersed || walking !== null || WORK_POSES.has(base)
+}
+
 function finishPointer(e: PointerEvent | null): void {
   if (!down) return
   if (e && e.pointerId !== down.id) return
@@ -731,6 +744,16 @@ function finishPointer(e: PointerEvent | null): void {
     /* ignore */
   }
   if (e && !dragging && dist <= 6) {
+    if (busyNow()) {
+      // клики во время работы не копятся в «тычки»: после неё первый клик снова просто приветствие
+      lastClick = 0
+      // частые клики не открывают и не закрывают диалог через раз
+      const now = Date.now()
+      const rapid = now - lastBusyClick < POKE_MS
+      lastBusyClick = now
+      if (!rapid) window.deepe.chibiClick()
+      return
+    }
     const now = Date.now()
     const rapid = now - lastClick < POKE_MS
     lastClick = now
