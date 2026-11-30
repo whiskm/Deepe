@@ -1,4 +1,5 @@
 import type { LimitState, SettingsBundle, ShowcaseItem, WalkState } from '../../shared/api'
+import type { ImmerseOp } from '../../shared/immersion'
 import { BASE_H, BASE_W, mascotPadding, roomFractions } from '../../shared/layout'
 import fallbackSvg from './deepe.svg?raw'
 
@@ -23,6 +24,15 @@ interface DeepeMascotInstance {
   dragMove(dx: number): void
   dragEnd(): void
   face(dir: number): void
+  /** «тык»: первые вздрагивает, частые — злится (angry). Возвращает сыгранную реакцию */
+  poke(): string
+  /** «Погружение» (плеер 0.18.0): киты-помощники, пузырьки, позы этапов */
+  immerse(o: { helpers: number; stage?: string }): void
+  immerseStage(stage: string, o?: { helpers?: number[] }): void
+  helperTalk(slot: number, o?: { ms?: number; check?: boolean }): void
+  helperFail(slot: number): void
+  immerseEnd(kind: string): void
+  readonly immersed: boolean
   /** скорость ходьбы в CSS px/с со знаком, 0 — стоит или разворачивается */
   walkVelocity(): number
   /** множитель скорости шага */
@@ -58,6 +68,8 @@ let fallbackTimer: number | undefined
 
 let values: Record<string, string | number | boolean> = {}
 let mascot: DeepeMascotInstance | null = null
+/** Плеер сразу после создания, до ready: вызовы «Погружения» он сам отложит до загрузки ассетов. */
+let playerRef: DeepeMascotInstance | null = null
 /** character.scale из настроек: во сколько раз просили увеличить персонажа. */
 let requestedScale = 1
 /** фоновое состояние (имя позы плеера): idle, sleep, thinking, read, … */
@@ -69,6 +81,25 @@ let hovered = false
 let lowLimit = false
 let lastPoke = 0
 let lastInput = Date.now()
+/** Последний клик по Дипи: клики чаще, чем раз в POKE_MS, — «тычки», от них она злится. */
+let lastClick = 0
+const POKE_MS = 900
+/** Ушки дёргаются, когда курсор приходит к Дипи, но не чаще раза в 15 с. */
+let lastTwitch = 0
+/**
+ * Позы инструментов (чтение, печать, поиск, взгляд на экран) держатся не меньше HOLD_MS:
+ * list_dir или read_file выполняются за миллисекунды, и поза иначе не успевала появиться.
+ */
+const HOLD_MS = 1800
+const HELD = new Set(['read', 'type', 'search', 'look-screen', 'low-limit'])
+let heldUntil = 0
+let holdTimer: number | undefined
+/** После ответа хвост бодро поднят (tail-up), после ошибки опущен (tail-low), потом обычный покой. */
+let afterglow: { pose: string; until: number } | null = null
+let afterglowTimer: number | undefined
+const AFTERGLOW_MS = 12000
+/** Идёт задача «Погружения»: позы этапов задаёт main (src/main/immerseMascot.ts), «думает» из чата их не перебивает. */
+let immersed = false
 
 function flag(key: string, fallback: boolean): boolean {
   const v = values[key]
@@ -237,8 +268,21 @@ function reactionPlaying(): boolean {
 function effectiveBase(): string {
   if (base === 'idle') {
     if (lowLimit) return 'low-limit'
+    if (afterglow && Date.now() < afterglow.until) return afterglow.pose
   }
   return base
+}
+
+/** Хвост вверх после ответа, вниз после ошибки: через AFTERGLOW_MS снова обычный покой. */
+function setAfterglow(pose: 'tail-up' | 'tail-low' | null): void {
+  window.clearTimeout(afterglowTimer)
+  afterglow = pose ? { pose, until: Date.now() + AFTERGLOW_MS } : null
+  if (pose) {
+    afterglowTimer = window.setTimeout(() => {
+      afterglow = null
+      showBase()
+    }, AFTERGLOW_MS + 50)
+  }
 }
 
 function showBase(): void {
@@ -271,6 +315,21 @@ function showBase(): void {
 }
 
 function setBase(state: string): void {
+  window.clearTimeout(holdTimer)
+  holdTimer = undefined
+  const now = Date.now()
+  // быстрый инструмент: «думает» и «покой» подождут, пока поза инструмента покажется
+  if (HELD.has(base) && now < heldUntil && (state === 'thinking' || state === 'idle')) {
+    holdTimer = window.setTimeout(() => {
+      holdTimer = undefined
+      base = state
+      showBase()
+    }, heldUntil - now)
+    return
+  }
+  if (HELD.has(state) && state !== base) heldUntil = now + HOLD_MS
+  // остановка по лимиту расходов: грустный взгляд в кошелёк держится, даже если сразу пришёл «покой»
+  if (state === 'low-limit' && state !== base) heldUntil = now + 6000
   base = state
   showBase()
 }
@@ -292,7 +351,8 @@ function react(name: string): boolean {
     return true
   }
   try {
-    mascot.persist = effectiveBase()
+    // в «Погружении» после реакции плеер вернётся в позу этапа (её запомнил immerseStage)
+    if (!immersed) mascot.persist = effectiveBase()
     mascot.play(name)
   } catch (err) {
     console.warn('[chibi] cannot play', name, err)
@@ -389,9 +449,12 @@ async function init(): Promise<void> {
       lookAtPointer: false,
       autoIdle: true,
       shadow: false,
-      maxTextures: 12
+      // злится с четвёртого частого клика (первый клик — приветствие, дальше «тычки»)
+      angerAfter: 2.5,
+      maxTextures: 14
     })
     // До ready входящие режимы обновляют base, не меняя незагруженные слои плеера.
+    playerRef = player
     await player.ready
     mascot = player
     mascot.zoom = hovered ? HOVER_ZOOM : 1
@@ -421,12 +484,18 @@ window.deepe.onPresence((presence) => {
 
 window.deepe.onMode((mode) => {
   receivedMode = true
+  // «Погружение»: позы этапов задаёт main; «думает», покой и грусть после ошибки покажет слой китов (immerseEnd)
+  if (immersed && ['working', 'thinking', 'awake', 'idle', 'done', 'error'].includes(mode)) return
   if (mode === 'done') {
-    // задача закончена: звук (если включён) и спокойная поза; эмоцию уже показал тег ответа
+    // задача закончена: звук (если включён), хвост бодро поднят, потом покой; эмоцию уже показал тег ответа
     if (flag('ui.sound', false)) chime()
+    setAfterglow('tail-up')
     setBase('idle')
     return
   }
+  if (mode === 'working') setAfterglow(null)
+  if (mode === 'error') setAfterglow('tail-low')
+  if (mode === 'sleep' && yawnIntoSleep()) return
   if (mode === 'wake') {
     base = 'idle'
     if (showcasing) return
@@ -443,6 +512,61 @@ window.deepe.onMode((mode) => {
 })
 
 window.deepe.onShowcase((items) => startShowcase(items))
+
+/** Засыпает из покоя: сначала зевает, потом сон (раньше сон включался сразу и yawn сам не играл). */
+function yawnIntoSleep(): boolean {
+  if (!mascot || walking || showcasing || immersed || base === 'sleep') return false
+  if (num('character.emotionIntensity', 80) <= 0) return false
+  const st = mascot.state
+  if (!['idle', 'tail-up', 'tail-low', 'listening', 'low-limit'].includes(st)) return false
+  base = 'sleep'
+  setAfterglow(null)
+  try {
+    mascot.persist = 'sleep'
+    mascot.play('yawn')
+  } catch {
+    showBase()
+  }
+  return true
+}
+
+/* ------------------------------ «Погружение» ------------------------------ */
+
+function applyImmerse(op: ImmerseOp): void {
+  const player = mascot ?? playerRef
+  if (op.op === 'start') {
+    immersed = true
+    setAfterglow(null)
+    if (showcasing) stopShowcase()
+  }
+  if (op.op === 'end') immersed = false
+  if (!player) return
+  try {
+    switch (op.op) {
+      case 'start':
+        player.immerse({ helpers: op.helpers, stage: op.stage })
+        break
+      case 'stage':
+        player.immerseStage(op.stage, op.helpers ? { helpers: op.helpers } : {})
+        break
+      case 'talk':
+        player.helperTalk(op.slot, op.check ? { check: true } : {})
+        break
+      case 'fail':
+        player.helperFail(op.slot)
+        break
+      case 'end':
+        player.immerseEnd(op.kind)
+        // после выхода плеер сам ставит покой; фон приложения тоже покой
+        base = 'idle'
+        break
+    }
+  } catch (err) {
+    console.warn('[chibi] immerse failed', op, err)
+  }
+}
+
+window.deepe.onImmerse(applyImmerse)
 
 /** Последняя скорость, которую отправили в main: шлём только изменения. */
 let sentVelocity = 0
@@ -517,6 +641,11 @@ window.deepe.onHover((over) => {
   if (hovered === over) return
   hovered = over
   if (mascot) mascot.zoom = over ? HOVER_ZOOM : 1
+  // заметила курсор: дёрнула ушками (раньше ear-twitch не вызывался ничем, кроме показа по просьбе)
+  if (over && mascot && !down && !immersed && Date.now() - lastTwitch > 15000 && ['idle', 'tail-up', 'tail-low'].includes(mascot.state)) {
+    lastTwitch = Date.now()
+    react('ear-twitch')
+  }
 })
 
 let down: { sx: number; sy: number; dragging: boolean; id: number } | null = null
@@ -539,6 +668,20 @@ function finishPointer(e: PointerEvent | null): void {
   }
   if (e && !dragging && dist <= 6) {
     const now = Date.now()
+    const rapid = now - lastClick < POKE_MS
+    lastClick = now
+    if (rapid && mascot && !walking && flag('character.reactToClicks', true) && num('character.emotionIntensity', 80) > 0) {
+      // часто тыкают: «ой!», а с четвёртого клика злится (angry). Диалог на тычки не мигает
+      if (showcasing) stopShowcase()
+      try {
+        if (!immersed && !mascot.stateDef?.walk2) mascot.persist = effectiveBase()
+        mascot.poke()
+      } catch (err) {
+        console.warn('[chibi] poke failed', err)
+      }
+      lastPoke = now
+      return
+    }
     if (now - lastPoke > 400 && flag('character.reactToClicks', true)) {
       lastPoke = now
       react('greet')

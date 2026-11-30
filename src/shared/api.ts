@@ -1,5 +1,6 @@
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
+import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo } from './immersion'
 
 export type { ShowcaseItem }
 
@@ -103,6 +104,8 @@ export interface StoredChatMessage {
   name?: string
   image?: boolean
   mood?: string
+  immersion?: { taskId: string; number: number; kind: 'ask' | 'question' | 'reply' | 'final' }
+  notice?: boolean
   ts: number
 }
 
@@ -163,6 +166,8 @@ export interface StatsSummary {
   byModel: Array<{ model: string; cost: number; requests: number }>
   recent: SpendEntry[]
   limits: LimitState
+  /** по режимам и бюджетам: all — всё, immersion — «Погружение», shared/own/none — профили расходов */
+  modes?: Record<'all' | 'immersion' | 'shared' | 'own' | 'none', { today: number; week: number; total: number; requests: number }>
 }
 
 export type UpdateStatus =
@@ -203,6 +208,8 @@ export interface DeepeApi {
   onShowcase(cb: (items: ShowcaseItem[]) => void): void
   /** окно персонажа идёт или бежит по экрану: играть walk/run лицом в сторону dir */
   onWalk(cb: (state: WalkState) => void): void
+  /** слой «Погружения» у маскота: киты, пузырьки, позы этапов (src/main/immerseMascot.ts) */
+  onImmerse(cb: (op: ImmerseOp) => void): void
   /** скорость шага плеера в px/с (со знаком): main двигает окно ровно с ней. supported=false — плеер не умеет ходить */
   walkSpeed(velocity: number, supported: boolean): void
   /** открыть настройки на нужном разделе (id раздела из схемы) */
@@ -261,4 +268,13 @@ export interface DeepeApi {
   onUpdate(cb: (state: UpdateState) => void): void
   onLimits(cb: (state: LimitState) => void): void
   onChatEvent(cb: (event: ChatEvent) => void): void
+  /** «Погружение»: настройки режима, тумблер, модели, строка статуса задачи */
+  immersionGet(): Promise<ImmersionConfig>
+  immersionSet(config: ImmersionConfig): Promise<ImmersionConfig>
+  immersionToggle(enabled: boolean): Promise<ImmersionConfig>
+  immersionNoLimits(): Promise<ImmersionConfig>
+  immersionModels(force?: boolean): Promise<ModelInfo[]>
+  immersionStatus(): Promise<ImmersionStatus | null>
+  immersionPlain(): Promise<{ ok: boolean; error?: string }>
+  onImmersion(cb: (config: ImmersionConfig) => void): void
 }

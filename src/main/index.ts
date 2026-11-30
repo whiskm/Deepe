@@ -23,9 +23,15 @@ import {
   sendMessage,
   setAttachment,
   setLimitsListener,
+  setTurnDelegate,
   stopGeneration,
-  switchSession
+  switchSession,
+  answerLastPlainly
 } from './chat'
+import { immersionDelegate, immersionStatus, onImmersionToggled, recoverInterruptedTasks, stopIdleImmersion, takePlainAnswer } from './immersion'
+import { getImmersionConfig, listModels, loadImmersionConfig, onImmersionConfig, setImmersionConfig, setImmersionEnabled } from './immersionStore'
+import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
+import { withoutAppLimits } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, runAbility, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA } from '../shared/schema'
@@ -34,7 +40,7 @@ import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, histo
 import { checkApiKey, fetchBalance } from './balance'
 import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
-import { byModel, dailyTotals, exportCsv, hourlyHeatmap, monthStart, recent, summary } from './ledger'
+import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
@@ -179,11 +185,15 @@ function sendChatEvent(channel: string, payload: unknown): void {
   } else if (type === 'confirm') {
     chibiMode('permission')
   } else if (type === 'mood') {
+    // в «Погружении» реакцию на итог показывает слой китов (immerseEnd)
+    if (immerseActive()) return
     // эмоция, которую модель выбрала для ответа; none — без реакции
     const mood = String(data.mood ?? '')
     if (mood && mood !== 'none' && get('character.reactToMessages') !== false && !turnReaction) chibiMode(mood)
   } else if (type === 'done') {
     if (data.local) return
+    // задача «Погружения» ждёт ответа: маскот в позе ожидания, тоста «Задача выполнена» нет
+    if (data.paused) return
     if (data.aborted) {
       chibiMode('awake')
       return
@@ -192,6 +202,13 @@ function sendChatEvent(channel: string, payload: unknown): void {
     chibiMode('done')
     notifyDone()
   } else if (type === 'error') {
+    // «Погружение» без вариантов ждёт выбора: слой китов остаётся, грусть покажет immerseEnd
+    if (data.immersionPlain) return
+    // жёсткий порог «Погружения»: киты уже уплыли (immerseEnd('stop')), дальше — реакция на лимит
+    if (data.immersionLimit) {
+      chibiMode('low-limit')
+      return
+    }
     chibiMode('error')
   }
 }
@@ -1281,6 +1298,75 @@ function runDevHooks(): void {
     }, Number(process.env['DEEPE_TEST_DELAY'] ?? 1500))
   }
 
+  // DEEPE_TEST_SCRIPT='[{"at":1500,"send":"текст"},{"at":9000,"stop":true},{"at":12000,"immersion":false},{"at":15000,"plain":true}]'
+  // сценарий проверки на заглушке: отправка, остановка, тумблер «Погружения», «Ответить в обычном режиме»
+  const script = process.env['DEEPE_TEST_SCRIPT']
+  if (script) {
+    try {
+      const steps = JSON.parse(script) as Array<{
+        at: number
+        send?: string
+        stop?: boolean
+        immersion?: boolean
+        plain?: boolean
+        quit?: boolean
+        mode?: string
+        popup?: boolean
+        shot?: boolean
+        panel?: string
+        eval?: { target: 'chibi' | 'popup' | 'panel'; code: string }
+        capture?: { target: 'chibi' | 'popup' | 'panel'; file: string }
+      }>
+      const windowOf = (name: string): BrowserWindow | null => (name === 'chibi' ? chibi : name === 'popup' ? popup : panel)
+      for (const step of steps) {
+        setTimeout(() => {
+          void (async () => {
+            try {
+              if (typeof step.immersion === 'boolean') {
+                const cfg = await setImmersionEnabled(step.immersion)
+                onImmersionToggled(cfg.enabled)
+                console.log('[dev] immersion', cfg.enabled)
+              }
+              if (step.send !== undefined) {
+                const r = sendMessage(step.send)
+                console.log('[dev] sent', JSON.stringify(step.send).slice(0, 60), r.sessionId)
+              }
+              if (step.stop) {
+                stopGeneration()
+                console.log('[dev] stop')
+              }
+              if (step.plain) {
+                const sessionId = takePlainAnswer()
+                if (sessionId) answerLastPlainly(sessionId)
+                console.log('[dev] plain', sessionId)
+              }
+              if (step.mode) chibiMode(step.mode)
+              if (step.shot) await screenshotHotkey()
+              if (step.popup) openPopup()
+              if (step.panel) openPanel(step.panel as PanelView)
+              if (step.eval) {
+                const win = windowOf(step.eval.target)
+                if (win && !win.isDestroyed()) console.log(`[dev] eval ${step.eval.target}:`, String(await win.webContents.executeJavaScript(step.eval.code)).slice(0, 3000))
+              }
+              if (step.capture) {
+                const win = windowOf(step.capture.target)
+                if (win && !win.isDestroyed()) writeFileSync(step.capture.file, (await win.webContents.capturePage()).toPNG())
+              }
+              if (step.quit) {
+                console.log('[dev] immerse journal:', JSON.stringify(immerseJournal()))
+                app.quit()
+              }
+            } catch (err) {
+              console.error('[dev] script step failed', err instanceof Error ? err.message : err)
+            }
+          })()
+        }, step.at)
+      }
+    } catch (err) {
+      console.error('[dev] bad DEEPE_TEST_SCRIPT', err)
+    }
+  }
+
   const target = process.env['DEEPE_CAPTURE']
   if (!target) return
   setTimeout(() => {
@@ -1434,6 +1520,26 @@ function registerIpc(): void {
     }
   })
   ipcMain.handle('chat:current', () => currentView())
+  ipcMain.handle('immersion:get', () => getImmersionConfig())
+  ipcMain.handle('immersion:set', (_e, raw: unknown) => setImmersionConfig(raw))
+  ipcMain.handle('immersion:toggle', async (_e, enabled: boolean) => {
+    const cfg = await setImmersionEnabled(Boolean(enabled))
+    onImmersionToggled(cfg.enabled)
+    return cfg
+  })
+  ipcMain.handle('immersion:noLimits', () => setImmersionConfig(withoutAppLimits(getImmersionConfig())))
+  ipcMain.handle('immersion:models', (_e, force: boolean) => listModels(Boolean(force)))
+  ipcMain.handle('immersion:status', () => immersionStatus())
+  ipcMain.handle('immersion:plain', () => {
+    const sessionId = takePlainAnswer()
+    if (!sessionId) return { ok: false, error: 'Нет задачи, которой нужен обычный ответ' }
+    try {
+      answerLastPlainly(sessionId)
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
   ipcMain.on('chat:stop', () => stopGeneration())
   ipcMain.on('chat:confirm', (_e, id: string, approved: boolean, choice?: ConfirmChoice) => {
     const durations = ['permanent', 'task', 'minutes', 'restart']
@@ -1469,7 +1575,8 @@ function registerIpc(): void {
     ...summary(),
     byModel: byModel(monthStart()),
     recent: recent(5),
-    limits: computeState()
+    limits: computeState(),
+    modes: modeBreakdown()
   }))
   ipcMain.handle('stats:daily', (_e, days: number) => dailyTotals(Math.min(60, Math.max(7, Number(days) || 14))))
   ipcMain.handle('stats:heatmap', (_e, days: number) => ({
@@ -1589,6 +1696,13 @@ if (!gotLock) {
     loadSettings()
     loadState()
     initChat(sendChatEvent, (busy) => setWorking(busy))
+    // «Погружение»: настройки режима, задача вместо обычного цикла чата, слой китов у маскота
+    loadImmersionConfig()
+    const interrupted = recoverInterruptedTasks()
+    if (interrupted > 0) console.log(`[immersion] прервано задач при прошлом запуске: ${interrupted}`)
+    setTurnDelegate({ prepare: immersionDelegate, stopIdle: stopIdleImmersion })
+    initImmerseMascot((op) => broadcast('chibi:immerse', op))
+    onImmersionConfig((cfg) => broadcast('immersion:changed', cfg))
     // журнал изменений настроек: откатить временные, что истекли, пока приложение было закрыто
     // старый GitHub-токен для приватного репозитория больше не нужен
     dropUpdateToken()

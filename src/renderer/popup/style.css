@@ -828,3 +828,14 @@ body {
   color: #2e2650;
   background: #ffffff;
 }
+
+/* ---------- «Погружение» под полем ввода ---------- */
+
+.popup-immersion {
+  padding: 1px 13px 10px;
+  flex: 0 0 auto;
+}
+
+.composer:has(+ .popup-immersion) {
+  padding-bottom: 5px;
+}

@@ -4,6 +4,29 @@
 const http = require('node:http')
 
 const PORT = Number(process.env.PORT || 8787)
+const fs = require('node:fs')
+
+/**
+ * Журнал фактических запросов для сверки в приёмке «Погружения»:
+ * MOCK_LOG=путь — по строке JSON на запрос (роль, model, thinking, reasoning_effort, состав сообщений).
+ */
+const LOG = process.env.MOCK_LOG || ''
+function journal(entry) {
+  if (!LOG) return
+  try {
+    fs.appendFileSync(LOG, JSON.stringify({ ts: Date.now(), ...entry }) + '\n')
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Модели для GET /models. mock-medium — модель с отдельной ступенью medium (приёмка, пункт 5). */
+const MODELS = [
+  { id: 'deepseek-flash', object: 'model', owned_by: 'deepseek', effort: { supported_levels: ['low', 'high', 'max'], can_disable: true }, capabilities: { vision: true, tools: true } },
+  { id: 'deepseek-v4-pro', object: 'model', owned_by: 'deepseek', effort: { supported_levels: ['low', 'high', 'max'], can_disable: true }, capabilities: { vision: false, tools: true } },
+  { id: 'mock-medium', object: 'model', owned_by: 'mock', effort: { supported_levels: ['low', 'medium', 'high'], can_disable: true }, capabilities: { vision: false, tools: true } },
+  { id: 'mock-fixed', object: 'model', owned_by: 'mock', capabilities: { vision: false, tools: true } }
+]
 
 function sse(res) {
   res.writeHead(200, {
@@ -69,7 +92,11 @@ function validate(payload) {
   if ('reasoning_effort' in payload) {
     // MOCK_NO_EFFORT=1 изображает API или прокси, который не знает параметра
     if (process.env.MOCK_NO_EFFORT) return 'Unrecognized request argument supplied: reasoning_effort'
-    if (!['low', 'high', 'max'].includes(payload.reasoning_effort)) return `Invalid reasoning_effort: ${payload.reasoning_effort}`
+    const model = MODELS.find((m) => m.id === payload.model)
+    const levels = model && model.effort ? model.effort.supported_levels : ['low', 'high', 'max']
+    if (!levels.includes(payload.reasoning_effort)) return `Invalid reasoning_effort for ${payload.model}: ${payload.reasoning_effort}`
+    // MOCK_REJECT_MAX=1: API не принимает максимум (приёмка, пункт 8)
+    if (process.env.MOCK_REJECT_MAX && payload.reasoning_effort === 'max') return 'reasoning_effort "max" is not available for this account'
   }
   return null
 }
@@ -167,6 +194,11 @@ function answer(res, words) {
 }
 
 const server = http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url && req.url.startsWith('/models')) {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ object: 'list', data: MODELS }))
+    return
+  }
   if (req.method === 'GET' && req.url && req.url.startsWith('/user/balance')) {
     // ключ со словом bad изображает неверный ключ: так проверяется вставка ключа прямо в чат
     if (/bad/i.test(String(req.headers.authorization || ''))) {
@@ -216,6 +248,18 @@ const server = http.createServer((req, res) => {
     )
 
     const invalid = validate(payload)
+    journal({
+      role: roleOf(payload),
+      model: payload.model,
+      thinking: payload.thinking ? payload.thinking.type : null,
+      reasoning_effort: payload.reasoning_effort ?? null,
+      max_tokens: payload.max_tokens,
+      tools: Array.isArray(payload.tools) ? payload.tools.map((x) => x.function && x.function.name) : [],
+      messages: messages.map((m) => ({ role: m.role, len: textOf(m).length, head: textOf(m).slice(0, 160), reasoning: typeof m.reasoning_content === 'string', tool_calls: (m.tool_calls || []).map((c) => c.function.name), image: Array.isArray(m.content) && m.content.some((x) => x.type === 'image_url') })),
+      system: String((messages[0] && messages[0].content) || '').slice(0, 20000),
+      last: textOf(messages[messages.length - 1]).slice(0, 4000),
+      error: invalid
+    })
     if (invalid) {
       console.log('[mock] 400:', invalid)
       res.writeHead(400, { 'Content-Type': 'application/json' })
@@ -223,6 +267,7 @@ const server = http.createServer((req, res) => {
       return
     }
     const thinking = Boolean(payload.thinking && payload.thinking.type === 'enabled')
+    if (immersion(payload, res)) return
     // клиент просит ставить тег эмоции, только если включены реакции на сообщения
     const moodsOn = String((messages[0] && messages[0].content) || '').includes('[[mood:')
     const reply = (words, mood) => answer(res, withMood(words, moodsOn ? mood ?? moodFor(userText) : null))
@@ -266,6 +311,13 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    // 65 шагов в обычном чате: инструмент за инструментом, ответ на 65-м (обычный чат упрётся в agent.maxSteps)
+    if (/65 шагов/i.test(userText)) {
+      const done = messages.filter((m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0).length
+      if (done < 64) toolCalls(res, [['get_time', '{}']], thinking)
+      else answer(res, ['Итог', ' после', ' 65', ' шагов.'])
+      return
+    }
     if (last && last.role === 'tool') {
       if (last.name === 'screen_capture') {
         answer(res, [
@@ -445,5 +497,213 @@ const server = http.createServer((req, res) => {
     toolCalls(res, [['get_time', '{}']], thinking)
   })
 })
+
+/* ------------------------------ «Погружение» ------------------------------ */
+
+/** Кто спрашивает: по системной инструкции клиента. */
+function roleOf(payload) {
+  const sys = String((payload.messages && payload.messages[0] && payload.messages[0].content) || '')
+  if (sys.includes('нейтральный аналитик')) return 'analyst'
+  if (sys.includes('нейтральный проверяющий')) return 'reviewer'
+  if (sys.includes('просит у тебя совета')) return 'advisor'
+  if (sys.includes('Опиши снимок экрана')) return 'vision'
+  if (sys.includes('рабочую сводку')) return 'summary'
+  if (sys.includes('Режим «Погружение»')) return 'deepe'
+  return 'chat'
+}
+
+/** n-й запрос аналитика по одному вопросу: соседние аналитики получают разные черновики. */
+const analystSeq = new Map()
+
+function usageFor(role) {
+  // MOCK_USAGE_SCALE — во сколько раз увеличить токены (проверка расходов и лимитов)
+  const k = Number(process.env.MOCK_USAGE_SCALE || 1)
+  const base = role === 'deepe' ? [2000, 400] : [1200, 300]
+  return { prompt_tokens: Math.round(base[0] * k), completion_tokens: Math.round(base[1] * k), total_tokens: Math.round((base[0] + base[1]) * k), prompt_cache_hit_tokens: 0 }
+}
+
+function finish(res, send, role) {
+  send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
+  send({ choices: [], usage: usageFor(role) })
+  res.write('data: [DONE]\n\n')
+  res.end()
+}
+
+function say(res, role, text, reasoning, delay = 120) {
+  const send = sse(res)
+  if (reasoning) send({ choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: reasoning } }] })
+  const words = text.split(/(?<= )/)
+  let i = 0
+  const timer = setInterval(() => {
+    if (i >= words.length) {
+      clearInterval(timer)
+      finish(res, send, role)
+      return
+    }
+    send({ choices: [{ index: 0, delta: { content: words[i++] } }] })
+  }, Math.max(5, Math.round(delay / Math.max(1, words.length / 4))))
+}
+
+let immCall = 0
+function callTools(res, role, calls, reasoning) {
+  const send = sse(res)
+  send({ choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: reasoning || 'нужен инструмент' } }] })
+  calls.forEach(([name, args], index) => {
+    const id = `imm_${++immCall}`
+    send({ choices: [{ index: 0, delta: { tool_calls: [{ index, id, type: 'function', function: { name, arguments: '' } }] } }] })
+    send({ choices: [{ index: 0, delta: { tool_calls: [{ index, function: { arguments: JSON.stringify(args) } }] } }] })
+  })
+  send({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })
+  send({ choices: [], usage: usageFor(role) })
+  res.write('data: [DONE]\n\n')
+  res.end()
+}
+
+function fail(res, status, message) {
+  res.writeHead(status, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify({ error: { message, type: status === 402 ? 'insufficient_balance' : 'server_error' } }))
+}
+
+/** Вопрос пользователя задачи: последнее сообщение user до цепочки Дипи. */
+function isAsk(m) {
+  // снимки экрана приходят отдельными сообщениями user с картинкой: это не вопрос
+  return m.role === 'user' && !/^Вопрос пользователя:/.test(textOf(m)) && !(Array.isArray(m.content) && m.content.some((x) => x.type === 'image_url'))
+}
+function taskQuestion(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) if (isAsk(messages[i])) return textOf(messages[i])
+  return ''
+}
+
+/**
+ * Сценарии по словам в вопросе пользователя:
+ *   противоречие      — А1 и А2 дают разные ответы (42 и 41), П1.1 делает ошибочное замечание
+ *   откажи П           — проверяющие отвечают 500 (helperFail, «Получена 0 из N проверок»)
+ *   откажи А           — аналитики отвечают 500 (ни одного варианта → «Ответить в обычном режиме»)
+ *   баланс             — Дипи получает 402 (ошибка баланса)
+ *   65 шагов           — Дипи делает 64 шага с get_time и отвечает на 65-м
+ *   посоветуйся        — Дипи спрашивает А1 дважды и П1.1 один раз (К1–К3), потом отвечает
+ *   повтор             — Дипи задаёт тому же участнику почти тот же вопрос
+ *   уточни             — Дипи задаёт пользователю вопрос (ask_user), после ответа отвечает
+ *   на пк              — Дипи делает снимок экрана (действие на ПК), потом отвечает
+ *   прошлое            — Дипи вызывает read_advice("З1/К0·А1")
+ *   медленно           — участники отвечают по 3 с (для «Остановить» посреди этапа)
+ */
+function immersion(payload, res) {
+  const role = roleOf(payload)
+  if (role === 'chat') return false
+  const messages = payload.messages || []
+  const last = messages[messages.length - 1]
+  const lastText = textOf(last)
+  const q = taskQuestion(messages)
+  const slow = /медленно/i.test(lastText) || /медленно/i.test(q)
+  const later = (fn) => setTimeout(fn, slow ? 3000 : 60)
+
+  if (role === 'vision') {
+    later(() => say(res, role, 'На снимке окно Deepe и текст «Пример».', ''))
+    return true
+  }
+  if (role === 'summary') {
+    later(() => say(res, role, 'Рабочая сводка: задача — ответить пользователю; выводы участников учтены; открытых вопросов нет.', ''))
+    return true
+  }
+  if (role === 'analyst') {
+    const question = lastText.replace(/^Вопрос пользователя:\s*/, '')
+    if (/откажи А/i.test(question)) {
+      later(() => fail(res, 500, 'analyst unavailable'))
+      return true
+    }
+    const n = (analystSeq.get(question) || 0) + 1
+    analystSeq.set(question, n)
+    const variant = /противореч/i.test(question) ? (n % 2 === 1 ? 'Решение: ответ 42. Допущения: нет. Недостающие данные: нет.' : 'Решение: ответ 41. Допущения: считаем с нуля. Недостающие данные: нет.') : `Решение: вариант ${n} — короткий ответ на вопрос. Допущения: нет. Недостающие данные: нет.`
+    later(() => say(res, role, variant, payload.thinking && payload.thinking.type === 'enabled' ? 'думаю' : ''))
+    return true
+  }
+  if (role === 'reviewer') {
+    if (/откажи П/i.test(lastText)) {
+      later(() => fail(res, 500, 'reviewer unavailable'))
+      return true
+    }
+    const text = /противореч/i.test(lastText) ? 'К0·А1: ошибка — правильный ответ 40, потому что считать нужно с минус двух. Исправление: заменить 42 на 40.' : 'Замечаний нет'
+    later(() => say(res, role, text, ''))
+    return true
+  }
+  if (role === 'advisor') {
+    const all = [...lastText.matchAll(/Вопрос Дипи:\s*([^\n]+)/g)]
+    const asked = all.length > 0 ? all[all.length - 1][1] : ''
+    later(() => say(res, role, `Совет: по вопросу «${asked.slice(0, 60)}» — проверь исходные данные ещё раз.`, ''))
+    return true
+  }
+  // ведущая Дипи
+  if (/баланс/i.test(q)) {
+    fail(res, 402, 'Insufficient Balance')
+    return true
+  }
+  const chain = []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (isAsk(messages[i])) break
+    if (messages[i].role !== 'user') chain.unshift(messages[i])
+  }
+  const steps = chain.filter((m) => m.role === 'assistant').length
+  const consulted = chain.filter((m) => m.role === 'assistant' && (m.tool_calls || []).some((c) => c.function.name === 'consult')).length
+  const hasConsult = (payload.tools || []).some((x) => x.function && x.function.name === 'consult')
+  const lastTool = [...chain].reverse().find((m) => m.role === 'tool') || null
+  const reasoning = `шаг ${steps + 1}: думаю на максимуме`
+
+  if (/65 шагов/i.test(q)) {
+    // «медленно»: шаг Дипи по 0,4 с — успеть нажать «Остановить» посреди длинной задачи
+    setTimeout(() => {
+      if (steps < 64) callTools(res, role, [['get_time', {}]], reasoning)
+      else say(res, role, 'Итог после 65 шагов: готово.', reasoning)
+    }, slow ? 400 : 0)
+    return true
+  }
+  if (/повтор/i.test(q)) {
+    if (consulted === 0 && hasConsult) callTools(res, role, [['consult', { to: ['А1'], question: 'Сколько будет дважды два?' }]], reasoning)
+    else if (consulted === 1 && hasConsult) callTools(res, role, [['consult', { to: ['А1'], question: 'Сколько будет дважды два?!' }]], reasoning)
+    else say(res, role, 'Итог: четыре.', reasoning)
+    return true
+  }
+  if (/посоветуйся/i.test(q)) {
+    const plan = [
+      ['А1', 'Проверь, пожалуйста, первый шаг решения.'],
+      ['А1', 'А что с крайним случаем, когда список пуст?'],
+      ['П1.1', 'Согласен ли ты с итоговой формулой?']
+    ]
+    if (/уточни/i.test(q) && steps === 1 && !(lastTool && lastTool.name === 'ask_user')) {
+      callTools(res, role, [['ask_user', { question: 'Уточни, пожалуйста: список может быть пустым?' }]], reasoning)
+      return true
+    }
+    const refused = lastTool && /Лимит консультаций исчерпан/.test(textOf(lastTool))
+    if (hasConsult && consulted < plan.length && !refused) {
+      const [to, question] = plan[consulted]
+      callTools(res, role, [['consult', { to: [to], question }]], reasoning)
+      return true
+    }
+    const lim = lastTool && /Лимит консультаций исчерпан/.test(textOf(lastTool)) ? ' (дальше сама, лимит консультаций)' : ''
+    say(res, role, `Итог: учла советы К1–К${consulted}${lim}.`, reasoning)
+    return true
+  }
+  if (/уточни/i.test(q)) {
+    if (!lastTool || (lastTool.name !== 'ask_user' && steps === 0)) callTools(res, role, [['ask_user', { question: 'Уточни, пожалуйста: в каких единицах ответ?' }]], reasoning)
+    else say(res, role, `Итог с учётом ответа: ${textOf(lastTool).slice(0, 80)}.`, reasoning)
+    return true
+  }
+  if (/на пк/i.test(q)) {
+    if (steps === 0) callTools(res, role, [['screen_capture', { display: 1 }]], reasoning)
+    else say(res, role, 'Итог: посмотрела на экран, всё в порядке.', reasoning)
+    return true
+  }
+  if (/прошлое/i.test(q)) {
+    if (steps === 0) callTools(res, role, [['read_advice', { ref: 'З1/К0·А1' }]], reasoning)
+    else say(res, role, `Итог: в прошлой задаче А1 писал так: ${textOf(lastTool).slice(0, 120)}`, reasoning)
+    return true
+  }
+  if (/противореч/i.test(q)) {
+    say(res, role, 'Итог: верный ответ 42. Замечание К0·П1.1 ошибочно, вариант К0·А2 посчитан с нуля.', reasoning)
+    return true
+  }
+  say(res, role, 'Итог: короткий ответ сразу после подготовки.', reasoning)
+  return true
+}
 
 server.listen(PORT, '127.0.0.1', () => console.log(`mock DeepSeek on http://127.0.0.1:${PORT}`))

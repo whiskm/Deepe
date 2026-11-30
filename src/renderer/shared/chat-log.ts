@@ -412,6 +412,10 @@ export class ChatLog {
       this.el.append(this.opts.emptyState())
     }
     for (const m of visible) {
+      if (m.notice) {
+        this.systemBubble('bubble-notice', m.content)
+        continue
+      }
       if (m.role === 'user') this.addUser(m.content, Boolean(m.image))
       else if (m.role === 'assistant') {
         this.addAssistant(m.content)
@@ -511,6 +515,13 @@ export class ChatLog {
         break
       case 'notice':
         this.addNotice(String(payload.message ?? ''))
+        break
+      case 'discard':
+        // «Погружение»: текст оказался промежуточным ходом с инструментами, в ленту он не попадает
+        this.streamingBubble?.parentElement?.remove()
+        this.streamingBubble = null
+        this.streamingText = ''
+        if (this.busy) this.showThinking()
         break
       default:
         break

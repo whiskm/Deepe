@@ -17,6 +17,7 @@ import type {
   StatsSummary,
   UpdateState
 } from '../shared/api'
+import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo } from '../shared/immersion'
 
 const api: DeepeApi = {
   getSettings: () => ipcRenderer.invoke('settings:get') as Promise<SettingsBundle>,
@@ -53,6 +54,11 @@ const api: DeepeApi = {
   },
   onWalk: (cb) => {
     ipcRenderer.on('chibi:walk', (_e, state: WalkState) => cb(state))
+  },
+  onImmerse: (cb) => {
+    ipcRenderer.on('chibi:immerse', (_e, op: ImmerseOp) => {
+      if (op && typeof op === 'object') cb(op)
+    })
   },
   walkSpeed: (velocity, supported) => ipcRenderer.send('chibi:walk-speed', Number(velocity) || 0, !!supported),
   onPanelSection: (cb) => {
@@ -131,6 +137,16 @@ const api: DeepeApi = {
   },
   onChatEvent: (cb) => {
     ipcRenderer.on('chat:event', (_e, event: ChatEvent) => cb(event))
+  },
+  immersionGet: () => ipcRenderer.invoke('immersion:get') as Promise<ImmersionConfig>,
+  immersionSet: (config) => ipcRenderer.invoke('immersion:set', config) as Promise<ImmersionConfig>,
+  immersionToggle: (enabled) => ipcRenderer.invoke('immersion:toggle', Boolean(enabled)) as Promise<ImmersionConfig>,
+  immersionNoLimits: () => ipcRenderer.invoke('immersion:noLimits') as Promise<ImmersionConfig>,
+  immersionModels: (force) => ipcRenderer.invoke('immersion:models', Boolean(force)) as Promise<ModelInfo[]>,
+  immersionStatus: () => ipcRenderer.invoke('immersion:status') as Promise<ImmersionStatus | null>,
+  immersionPlain: () => ipcRenderer.invoke('immersion:plain') as Promise<{ ok: boolean; error?: string }>,
+  onImmersion: (cb) => {
+    ipcRenderer.on('immersion:changed', (_e, config: ImmersionConfig) => cb(config))
   }
 }
 
