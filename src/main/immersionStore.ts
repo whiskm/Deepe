@@ -1,8 +1,9 @@
 /**
- * Настройки «Погружения» и сведения о моделях.
+ * Настройки «Погружения»: тумблер и профили погружения.
  *
- * Настройки режима — структура (карточки участников, раунды), поэтому они хранятся отдельно от плоских
- * settings.json: userData/immersion/config.json. Тумблер и всё остальное переживают перезапуск.
+ * Настройки режима — структура (профили с карточками участников и раундами), поэтому они хранятся отдельно
+ * от плоских settings.json: userData/immersion/config.json. Профиль — именованный набор параметров режима,
+ * «Стандартный» есть всегда и не удаляется. Какой профиль выбран в чате, хранит запись чата (chat/index.json).
  * Модели берутся из GET /models настроенного Base URL (effort.supported_levels, если API их сообщает),
  * иначе — из документации DeepSeek (src/shared/immersion.ts, KNOWN_MODELS).
  */
@@ -14,16 +15,31 @@ import { getApiKey } from './secrets'
 import {
   DEEPSEEK_LEVELS,
   KNOWN_MODELS,
+  PROFILES_MAX,
+  STANDARD_PROFILE_ID,
+  cleanProfileName,
+  copyName,
   deepeCompatible,
   defaultImmersionConfig,
+  defaultParams,
   maxLevel,
   normalizeConfig,
+  normalizeParams,
+  profileById,
+  profileId,
+  validateProfileName,
+  withoutAppLimits,
   type ImmersionConfig,
-  type ModelInfo
+  type ImmersionParams,
+  type ImmersionProfile,
+  type ModelInfo,
+  type ProfileOp,
+  type ProfileResult
 } from '../shared/immersion'
 
 let config: ImmersionConfig | null = null
 const listeners: Array<(cfg: ImmersionConfig) => void> = []
+const deletedListeners: Array<(id: string) => number> = []
 
 export function immersionDir(): string {
   const dir = join(app.getPath('userData'), 'immersion')
@@ -38,7 +54,7 @@ function configPath(): string {
 export function loadImmersionConfig(): ImmersionConfig {
   try {
     if (existsSync(configPath())) {
-      config = normalizeConfig(JSON.parse(readFileSync(configPath(), 'utf8').replace(/^﻿/, '')))
+      config = normalizeConfig(JSON.parse(readFileSync(configPath(), 'utf8').replace(/^\uFEFF/, '')))
       return config
     }
   } catch (err) {
@@ -72,20 +88,120 @@ export function onImmersionConfig(cb: (cfg: ImmersionConfig) => void): void {
   listeners.push(cb)
 }
 
-/** Сохранить присланную окном настройку целиком (после проверки). Возвращает итог. */
-export function setImmersionConfig(raw: unknown): ImmersionConfig {
-  const next = normalizeConfig(raw)
-  save(next)
-  return next
+/** Профиль удалили: подписчик (чаты) переводит его выбор на «Стандартный» и возвращает число затронутых. */
+export function onProfileDeleted(cb: (id: string) => number): void {
+  deletedListeners.push(cb)
 }
 
-/** Тумблер в чате. При первом включении выбирается модель Дипи (deepseek-v4-pro, если доступна). */
+/* ------------------------------ профили ------------------------------ */
+
+/** Профиль по id; неизвестный, удалённый или пустой id — «Стандартный». */
+export function getProfile(id: string | null | undefined): ImmersionProfile {
+  return profileById(getImmersionConfig(), id)
+}
+
+export function hasProfile(id: string): boolean {
+  return getImmersionConfig().profiles.some((p) => p.id === id)
+}
+
+/** Профиль, который получает новый чат: выбранный последним в любом чате. */
+export function lastProfileId(): string {
+  return getImmersionConfig().lastProfileId
+}
+
+/** Выбор профиля в чате запоминается для следующих новых чатов. */
+export function rememberLastProfile(id: string): void {
+  const cfg = getImmersionConfig()
+  if (cfg.lastProfileId === id || !hasProfile(id)) return
+  save({ ...cfg, lastProfileId: id })
+}
+
+function withProfile(cfg: ImmersionConfig, id: string, patch: (p: ImmersionProfile) => ImmersionProfile): ImmersionConfig {
+  return { ...cfg, profiles: cfg.profiles.map((p) => (p.id === id ? patch(p) : p)) }
+}
+
+/** Действие с профилями из настроек. Имя и параметры проверяются здесь, окно только показывает ошибку. */
+export async function applyProfileOp(op: ProfileOp): Promise<ProfileResult> {
+  const cfg = getImmersionConfig()
+  const target = 'id' in op ? cfg.profiles.find((p) => p.id === op.id) : undefined
+  if ('id' in op && !target) return { ok: false, error: 'Профиль не найден' }
+  switch (op.op) {
+    case 'create':
+    case 'duplicate': {
+      if (cfg.profiles.length >= PROFILES_MAX) return { ok: false, error: `Не больше ${PROFILES_MAX} профилей` }
+      const name = op.op === 'duplicate' && op.name === undefined ? copyName(target!.name, cfg.profiles) : cleanProfileName(op.name ?? '')
+      const error = validateProfileName(name, cfg.profiles)
+      if (error) return { ok: false, error }
+      let params: ImmersionParams
+      if (op.op === 'duplicate') params = normalizeParams(JSON.parse(JSON.stringify(target)))
+      else {
+        // новый профиль: значения по умолчанию и модель Дипи по правилу первого включения
+        const models = await listModels().catch(() => KNOWN_MODELS)
+        params = { ...defaultParams(), deepe: { model: pickDeepeModel(models), maxTokens: null } }
+      }
+      const created: ImmersionProfile = { id: profileId(), name, ...renewCardIds(params) }
+      save({ ...cfg, profiles: [...cfg.profiles, created] })
+      return { ok: true, config: getImmersionConfig(), id: created.id }
+    }
+    case 'rename': {
+      if (op.id === STANDARD_PROFILE_ID) return { ok: false, error: '«Стандартный» не переименовывается' }
+      const name = cleanProfileName(op.name)
+      const error = validateProfileName(name, cfg.profiles, op.id)
+      if (error) return { ok: false, error }
+      save(withProfile(cfg, op.id, (p) => ({ ...p, name })))
+      return { ok: true, config: getImmersionConfig(), id: op.id }
+    }
+    case 'update': {
+      const params = normalizeParams(op.params)
+      save(withProfile(cfg, op.id, (p) => ({ id: p.id, name: p.name, ...params })))
+      return { ok: true, config: getImmersionConfig(), id: op.id }
+    }
+    case 'noLimits': {
+      save(withProfile(cfg, op.id, (p) => withoutAppLimits(p)))
+      return { ok: true, config: getImmersionConfig(), id: op.id }
+    }
+    case 'delete': {
+      if (op.id === STANDARD_PROFILE_ID) return { ok: false, error: '«Стандартный» нельзя удалить' }
+      const next: ImmersionConfig = {
+        ...cfg,
+        profiles: cfg.profiles.filter((p) => p.id !== op.id),
+        lastProfileId: cfg.lastProfileId === op.id ? STANDARD_PROFILE_ID : cfg.lastProfileId
+      }
+      // сначала чаты переходят на «Стандартный», потом окна получают новый список
+      let moved = 0
+      for (const cb of deletedListeners) {
+        try {
+          moved += cb(op.id)
+        } catch (err) {
+          console.error('[immersion] profile delete listener failed', err)
+        }
+      }
+      save(next)
+      return { ok: true, config: getImmersionConfig(), id: STANDARD_PROFILE_ID, moved }
+    }
+  }
+}
+
+/** У копии свои id карточек и раундов: правка копии не задевает оригинал даже по ссылке. */
+function renewCardIds(params: ImmersionParams): ImmersionParams {
+  const fresh = defaultParams()
+  let n = 0
+  const id = (prefix: string): string => `${prefix}${Date.now().toString(36)}${(n++).toString(36)}${Math.random().toString(36).slice(2, 5)}`
+  return {
+    ...params,
+    analysts: params.analysts.length > 0 ? params.analysts.map((c) => ({ ...c, id: id('a') })) : fresh.analysts,
+    rounds: params.rounds.map((r) => ({ id: id('r'), reviewers: r.reviewers.map((c) => ({ ...c, id: id('p') })) }))
+  }
+}
+
+/** Тумблер в чате. При первом включении выбирается модель Дипи «Стандартного» (deepseek-v4-pro, если доступна). */
 export async function setImmersionEnabled(enabled: boolean): Promise<ImmersionConfig> {
   const current = getImmersionConfig()
   let next: ImmersionConfig = { ...current, enabled }
   if (enabled && !current.initialized) {
     const models = await listModels().catch(() => KNOWN_MODELS)
-    next = { ...next, deepe: { ...next.deepe, model: pickDeepeModel(models) }, initialized: true }
+    const model = pickDeepeModel(models)
+    next = { ...withProfile(next, STANDARD_PROFILE_ID, (p) => ({ ...p, deepe: { ...p.deepe, model } })), initialized: true }
   }
   save(next)
   return next
@@ -155,13 +271,13 @@ export async function listModels(force = false): Promise<ModelInfo[]> {
   }
   if (models.length === 0) models = [...KNOWN_MODELS]
   // модель обычного чата и выбранные в карточках показываем, даже если /models её не назвал
-  const extra = [String(get<string>('model.chatModel') ?? ''), ...cardModels(getImmersionConfig())].filter(Boolean)
+  const extra = [String(get<string>('model.chatModel') ?? ''), ...getImmersionConfig().profiles.flatMap(cardModels)].filter(Boolean)
   for (const id of extra) if (!models.some((m) => m.id === id)) models.push(guessInfo(id))
   cache = { at: Date.now(), key, models }
   return models
 }
 
-function cardModels(cfg: ImmersionConfig): string[] {
+function cardModels(cfg: ImmersionParams): string[] {
   return [cfg.deepe.model, ...cfg.analysts.map((c) => c.model), ...cfg.rounds.flatMap((r) => r.reviewers.map((c) => c.model))]
 }
 
@@ -171,7 +287,7 @@ export function modelInfo(id: string): ModelInfo {
 }
 
 /** Модель ведущей Дипи и её максимум для задачи (с учётом «Как в обычном чате»). */
-export function deepeModelFor(cfg: ImmersionConfig): { model: string; effort: string | null; compatible: boolean } {
+export function deepeModelFor(cfg: ImmersionParams): { model: string; effort: string | null; compatible: boolean } {
   const model = cfg.deepe.model || String(get<string>('model.chatModel') ?? 'deepseek-flash')
   const info = modelInfo(model)
   return { model, effort: maxLevel(info), compatible: deepeCompatible(info) }

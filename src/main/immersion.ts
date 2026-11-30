@@ -23,6 +23,7 @@ import {
   requestConfirmation,
   executeToolCalls,
   externalSourcesOf,
+  sessionProfileId,
   imageMessage,
   isRetriable,
   noticeOnce,
@@ -40,7 +41,7 @@ import { estimateCost } from './pricing'
 import { recordSpend, type SpendKind } from './ledger'
 import { auditOverride } from './limits'
 import { budgetView, estimateCall, reserve } from './immersionBudget'
-import { deepeModelFor, getImmersionConfig, immersionDir, listModels, modelInfo } from './immersionStore'
+import { deepeModelFor, getImmersionConfig, getProfile, immersionDir, listModels, modelInfo } from './immersionStore'
 import { immerseMascot } from './immerseMascot'
 import {
   PROFILE_LABELS,
@@ -48,8 +49,10 @@ import {
   maxLevel,
   normalizeLabel,
   parseAdviceRef,
+  paramsOf,
   participantsOf,
-  type ImmersionConfig,
+  type ImmersionParams,
+  type ImmersionProfile,
   type ImmersionStatus,
   type Participant,
   type Role
@@ -91,6 +94,9 @@ export interface TaskRecord {
   /** рабочая сводка после сжатия контекста */
   summary?: string
   participants: Array<{ label: string; role: Role; model: string; effort: string }>
+  /** профиль погружения, с которым запущена задача (id и имя на момент запуска) */
+  profileId?: string
+  profileName?: string
   steps: number
   calls: number
   spentUsd: number
@@ -125,7 +131,10 @@ function saveTask(record: TaskRecord): void {
 /* ------------------------------ задача в памяти ------------------------------ */
 
 interface Snapshot {
-  cfg: ImmersionConfig
+  /** параметры профиля чата на момент отправки: правки профиля идущую задачу не меняют */
+  cfg: ImmersionParams
+  profileId: string
+  profileName: string
   participants: Participant[]
   deepeModel: string
   deepeEffort: string
@@ -133,7 +142,7 @@ interface Snapshot {
   chatModel: string
   chatThinking: boolean
   chatEffort: string
-  profile: ImmersionConfig['spend']['profile']
+  profile: ImmersionParams['spend']['profile']
 }
 
 interface Task {
@@ -238,12 +247,15 @@ function newTaskId(): string {
   return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 }
 
-function snapshot(cfg: ImmersionConfig): Snapshot {
+function snapshot(profile: ImmersionProfile): Snapshot {
+  const cfg = paramsOf(profile)
   const deepe = deepeModelFor(cfg)
   const chatThinking = Boolean(get<boolean>('model.thinking'))
   const configured = Number(get<number>('model.maxTokens') ?? 8192)
   return {
-    cfg: JSON.parse(JSON.stringify(cfg)) as ImmersionConfig,
+    cfg: JSON.parse(JSON.stringify(cfg)) as ImmersionParams,
+    profileId: profile.id,
+    profileName: profile.name,
     participants: participantsOf(cfg),
     deepeModel: deepe.model,
     deepeEffort: deepe.effort ?? 'max',
@@ -1083,10 +1095,11 @@ function pause(task: Task, turn: TurnState, ask: ToolCall): void {
 /* ------------------------------ запуск ------------------------------ */
 
 function startTask(sessionId: string, text: string, attachment: Screenshot | null): Task {
-  const cfg = getImmersionConfig()
-  const snap = snapshot(cfg)
+  // профиль погружения этого чата (удалённый или неизвестный — «Стандартный»)
+  const snap = snapshot(getProfile(sessionProfileId(sessionId)))
   const number = readTasks(sessionId).reduce((n, t) => Math.max(n, t.number), 0) + 1
   const id = `${sessionId.slice(0, 8)}-${newTaskId()}`
+  if (process.env['DEEPE_DEBUG_IMMERSE']) console.log(`[immersion] З${number}: профиль «${snap.profileName}» (${snap.profileId}), чат ${sessionId}`)
   const record: TaskRecord = {
     id,
     sessionId,
@@ -1097,6 +1110,8 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
     advice: [],
     consults: [],
     participants: snap.participants.map((p) => ({ label: p.label, role: p.role, model: p.model || snap.chatModel, effort: p.effort })),
+    profileId: snap.profileId,
+    profileName: snap.profileName,
     steps: 0,
     calls: 0,
     spentUsd: 0
@@ -1124,6 +1139,7 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
       calls: 0,
       spentUsd: 0,
       profileLabel: PROFILE_LABELS[snap.profile],
+      profileName: snap.profileName,
       threshold: profileThreshold(snap)
     }
   }

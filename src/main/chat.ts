@@ -10,6 +10,7 @@ import { auditOverride, checkBudget, computeState } from './limits'
 import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
 import { chatEffortTag } from './immersionBudget'
+import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore'
 import { enterPilot, exitPilot, isPilotActive, reclaimedSince, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
 import { MOODS } from '../shared/animations'
@@ -53,6 +54,8 @@ export interface SessionMeta {
 interface SessionRecord extends SessionMeta {
   summary?: string
   summaryUpTo?: number
+  /** id профиля погружения этого чата; нет поля (чаты до профилей) — «Стандартный» */
+  immersionProfileId?: string
 }
 
 export type Emitter = (channel: string, payload: unknown) => void
@@ -349,7 +352,9 @@ function newId(): string {
 
 export function createSession(title = 'Новый диалог'): SessionMeta {
   const meta: SessionMeta = { id: newId(), title, createdAt: Date.now(), updatedAt: Date.now(), count: 0 }
-  writeIndex([meta, ...readIndex()])
+  // новый чат получает профиль погружения, выбранный последним в любом чате
+  const record: SessionRecord = { ...meta, immersionProfileId: lastProfileId() }
+  writeIndex([record, ...readIndex()])
   writeFileSync(sessionPath(meta.id), '', 'utf8')
   activeSessionId = meta.id
   emit('chat:session', { sessionId: meta.id })
@@ -432,6 +437,45 @@ export function switchSession(id: string): SessionMeta | null {
     emit('chat:session', { sessionId: found.id })
   }
   return found ? toMeta(found) : null
+}
+
+/* ------------------------------ профиль погружения чата ------------------------------ */
+
+/** id профиля погружения чата: сохранённый, если такой профиль ещё есть; иначе «Стандартный». */
+export function sessionProfileId(id: string): string {
+  return getProfile(readIndex().find((s) => s.id === id)?.immersionProfileId).id
+}
+
+/** Выбор профиля в чате. Он же становится профилем для следующих новых чатов. */
+export function setSessionProfileId(id: string, profileId: string): boolean {
+  const records = readIndex()
+  const record = records.find((s) => s.id === id)
+  if (!record) return false
+  const resolved = getProfile(profileId).id
+  if (record.immersionProfileId !== resolved) {
+    record.immersionProfileId = resolved
+    writeIndex(records)
+  }
+  rememberLastProfile(resolved)
+  return true
+}
+
+/** Профиль удалён: чаты, где он был выбран, переходят на «Стандартный». Возвращает число таких чатов. */
+export function reassignSessionProfile(fromId: string, toId: string): number {
+  const records = readIndex()
+  let moved = 0
+  for (const record of records) {
+    if (record.immersionProfileId !== fromId) continue
+    record.immersionProfileId = toId
+    moved += 1
+  }
+  if (moved > 0) writeIndex(records)
+  return moved
+}
+
+/** Сколько чатов выбрали этот профиль (для подтверждения удаления). */
+export function sessionsWithProfile(profileId: string): number {
+  return readIndex().filter((s) => s.immersionProfileId === profileId).length
 }
 
 export function thinkingEnabled(): boolean {

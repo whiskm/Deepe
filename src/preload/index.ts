@@ -17,7 +17,7 @@ import type {
   StatsSummary,
   UpdateState
 } from '../shared/api'
-import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo } from '../shared/immersion'
+import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult } from '../shared/immersion'
 
 const api: DeepeApi = {
   getSettings: () => ipcRenderer.invoke('settings:get') as Promise<SettingsBundle>,
@@ -68,6 +68,7 @@ const api: DeepeApi = {
   wake: () => ipcRenderer.send('presence:wake'),
   sleep: () => ipcRenderer.send('presence:sleep'),
   openPanel: (view?: PanelView) => ipcRenderer.send('panel:open', view ?? 'chat'),
+  openSettings: (section) => ipcRenderer.send('panel:settings', String(section)),
   closePanel: () => ipcRenderer.send('panel:close'),
   dragStart: (offsetX, offsetY) => ipcRenderer.send('window:dragStart', offsetX, offsetY),
   dragMove: () => ipcRenderer.send('window:dragMove'),
@@ -139,9 +140,15 @@ const api: DeepeApi = {
     ipcRenderer.on('chat:event', (_e, event: ChatEvent) => cb(event))
   },
   immersionGet: () => ipcRenderer.invoke('immersion:get') as Promise<ImmersionConfig>,
-  immersionSet: (config) => ipcRenderer.invoke('immersion:set', config) as Promise<ImmersionConfig>,
   immersionToggle: (enabled) => ipcRenderer.invoke('immersion:toggle', Boolean(enabled)) as Promise<ImmersionConfig>,
-  immersionNoLimits: () => ipcRenderer.invoke('immersion:noLimits') as Promise<ImmersionConfig>,
+  immersionProfile: (op) => ipcRenderer.invoke('immersion:profile', op) as Promise<ProfileResult>,
+  immersionProfileUsage: (id) => ipcRenderer.invoke('immersion:profileUsage', String(id)) as Promise<number>,
+  immersionChatProfile: (sessionId) => ipcRenderer.invoke('immersion:chatProfile', sessionId ?? '') as Promise<string>,
+  immersionSetChatProfile: (sessionId, profileId) =>
+    ipcRenderer.invoke('immersion:setChatProfile', String(sessionId), String(profileId)) as Promise<{ ok: boolean; profileId: string }>,
+  onImmersionChatProfile: (cb) => {
+    ipcRenderer.on('immersion:chatProfile', (_e, change: { sessionId: string; profileId: string }) => cb(change))
+  },
   immersionModels: (force) => ipcRenderer.invoke('immersion:models', Boolean(force)) as Promise<ModelInfo[]>,
   immersionStatus: () => ipcRenderer.invoke('immersion:status') as Promise<ImmersionStatus | null>,
   immersionPlain: () => ipcRenderer.invoke('immersion:plain') as Promise<{ ok: boolean; error?: string }>,

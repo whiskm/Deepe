@@ -35,10 +35,8 @@ export interface OwnBudget {
   mode: LimitReaction
 }
 
-export interface ImmersionConfig {
-  version: 1
-  /** тумблер «Погружение» в чате */
-  enabled: boolean
+/** Параметры режима, которые хранит профиль погружения. */
+export interface ImmersionParams {
   analysts: AdvisorCard[]
   rounds: ReviewRound[]
   /** ведущая Дипи: модель ('' — как в обычном чате) и лимит выходных токенов на вызов (null — авто) */
@@ -50,12 +48,33 @@ export interface ImmersionConfig {
   spend: { profile: SpendProfile; own: OwnBudget }
   /** напоминать о расходе задачи каждые $X; null — выключено */
   remindEveryUsd: number | null
-  /** при первом включении выбрана модель Дипи (deepseek-v4-pro, если доступна) */
+}
+
+/** Профиль погружения: именованный набор параметров. Чат хранит id выбранного профиля. */
+export interface ImmersionProfile extends ImmersionParams {
+  id: string
+  name: string
+}
+
+/** Настройки режима в userData/immersion/config.json. */
+export interface ImmersionConfig {
+  version: 2
+  /** тумблер «Погружение» в чате (общий для всех чатов) */
+  enabled: boolean
+  /** при первом включении выбрана модель Дипи «Стандартного» профиля (deepseek-v4-pro, если доступна) */
   initialized: boolean
+  /** первый всегда «Стандартный» */
+  profiles: ImmersionProfile[]
+  /** профиль, выбранный последним в любом чате: его получает новый чат */
+  lastProfileId: string
 }
 
 export const DEFAULT_STEP_LIMIT = 40
 export const DEFAULT_CONSULT_LIMIT = 5
+export const STANDARD_PROFILE_ID = 'standard'
+export const STANDARD_PROFILE_NAME = 'Стандартный'
+export const PROFILE_NAME_MAX = 40
+export const PROFILES_MAX = 20
 
 let seq = 0
 export function cardId(prefix = 'c'): string {
@@ -63,19 +82,24 @@ export function cardId(prefix = 'c'): string {
   return `${prefix}${Date.now().toString(36)}${seq.toString(36)}${Math.random().toString(36).slice(2, 5)}`
 }
 
-export function defaultImmersionConfig(): ImmersionConfig {
+export function defaultParams(): ImmersionParams {
   return {
-    version: 1,
-    enabled: false,
     analysts: [{ id: cardId('a'), model: '', effort: 'inherit' }],
     rounds: [{ id: cardId('r'), reviewers: [{ id: cardId('p'), model: '', effort: 'inherit' }] }],
     deepe: { model: '', maxTokens: null },
     steps: { unlimited: true, limit: DEFAULT_STEP_LIMIT },
     consult: { mode: 'auto', limit: DEFAULT_CONSULT_LIMIT },
     spend: { profile: 'shared', own: { taskUsd: null, dayUsd: null, weekUsd: null, windowKind: 'calendar', mode: 'hard' } },
-    remindEveryUsd: 1,
-    initialized: false
+    remindEveryUsd: 1
   }
+}
+
+export function standardProfile(params: ImmersionParams = defaultParams()): ImmersionProfile {
+  return { id: STANDARD_PROFILE_ID, name: STANDARD_PROFILE_NAME, ...params }
+}
+
+export function defaultImmersionConfig(): ImmersionConfig {
+  return { version: 2, enabled: false, initialized: false, profiles: [standardProfile()], lastProfileId: STANDARD_PROFILE_ID }
 }
 
 const EFFORTS: EffortChoice[] = ['inherit', 'none', 'low', 'medium', 'high', 'max']
@@ -95,9 +119,9 @@ function money(v: unknown): number | null {
   return v === null || v === undefined || v === '' || !Number.isFinite(n) || n <= 0 ? null : Math.min(100000, Math.round(n * 10000) / 10000)
 }
 
-/** Привести сохранённую или присланную окном конфигурацию к допустимому виду. */
-export function normalizeConfig(raw: unknown): ImmersionConfig {
-  const d = defaultImmersionConfig()
+/** Привести параметры профиля (сохранённые или присланные окном) к допустимому виду. */
+export function normalizeParams(raw: unknown): ImmersionParams {
+  const d = defaultParams()
   if (!raw || typeof raw !== 'object') return d
   const r = raw as Record<string, unknown>
   const analysts = (Array.isArray(r.analysts) ? r.analysts : [])
@@ -125,8 +149,6 @@ export function normalizeConfig(raw: unknown): ImmersionConfig {
   const stepLimit = Math.round(Number(steps.limit))
   const consultLimit = Math.round(Number(consult.limit))
   return {
-    version: 1,
-    enabled: r.enabled === true,
     analysts: analysts.length > 0 ? analysts : d.analysts,
     rounds,
     deepe: {
@@ -151,13 +173,134 @@ export function normalizeConfig(raw: unknown): ImmersionConfig {
         mode: own.mode === 'soft' || own.mode === 'warn' ? own.mode : 'hard'
       }
     },
-    remindEveryUsd: r.remindEveryUsd === null ? null : money(r.remindEveryUsd) ?? (r.remindEveryUsd === undefined ? 1 : null),
-    initialized: r.initialized === true
+    remindEveryUsd: r.remindEveryUsd === null ? null : money(r.remindEveryUsd) ?? (r.remindEveryUsd === undefined ? 1 : null)
   }
 }
 
+/** Только параметры, без id и имени: для снимка задачи и сравнения. */
+export function paramsOf(p: ImmersionParams): ImmersionParams {
+  return {
+    analysts: p.analysts,
+    rounds: p.rounds,
+    deepe: p.deepe,
+    steps: p.steps,
+    consult: p.consult,
+    spend: p.spend,
+    remindEveryUsd: p.remindEveryUsd
+  }
+}
+
+/** Имя профиля без лишних пробелов. */
+export function cleanProfileName(raw: string): string {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function sameName(a: string, b: string): boolean {
+  return cleanProfileName(a).toLocaleLowerCase('ru-RU') === cleanProfileName(b).toLocaleLowerCase('ru-RU')
+}
+
+/** Ошибка имени профиля словами или null. exceptId — профиль, который переименовывают. */
+export function validateProfileName(raw: string, profiles: Pick<ImmersionProfile, 'id' | 'name'>[], exceptId?: string): string | null {
+  const name = cleanProfileName(raw)
+  if (!name) return 'Введите имя профиля'
+  if (name.length > PROFILE_NAME_MAX) return `Не длиннее ${PROFILE_NAME_MAX} символов`
+  if (profiles.some((p) => p.id !== exceptId && sameName(p.name, name))) return 'Профиль с таким именем уже есть'
+  return null
+}
+
+/** Свободное имя: «Профиль 1», «Быстрый (копия)», «Быстрый (копия 2)». */
+export function uniqueProfileName(base: string, profiles: Pick<ImmersionProfile, 'name'>[], numberFirst = false): string {
+  const clean = cleanProfileName(base).slice(0, PROFILE_NAME_MAX - 4) || 'Профиль'
+  const taken = (name: string): boolean => profiles.some((p) => sameName(p.name, name))
+  if (!numberFirst && !taken(clean)) return clean
+  for (let n = numberFirst ? 1 : 2; n < 1000; n++) {
+    const name = numberFirst ? `${clean} ${n}` : clean.endsWith(')') ? `${clean.slice(0, -1)} ${n})` : `${clean} ${n}`
+    if (!taken(name)) return name
+  }
+  return `${clean} ${Date.now().toString(36)}`
+}
+
+/** Имя копии: «Быстрый (копия)», дальше «Быстрый (копия 2)». */
+export function copyName(name: string, profiles: Pick<ImmersionProfile, 'name'>[]): string {
+  const base = `${cleanProfileName(name).slice(0, PROFILE_NAME_MAX - 12)} (копия)`
+  return uniqueProfileName(base, profiles)
+}
+
+export function profileId(): string {
+  return cardId('pf')
+}
+
+function normalizeProfile(raw: unknown): ImmersionProfile | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const id = typeof r.id === 'string' ? r.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) : ''
+  const name = cleanProfileName(typeof r.name === 'string' ? r.name : '').slice(0, PROFILE_NAME_MAX)
+  if (!id || !name) return null
+  return { id, name, ...normalizeParams(r) }
+}
+
+/** Привести сохранённые настройки режима (версия 2) к допустимому виду. «Стандартный» всегда первый. */
+export function normalizeConfig(raw: unknown): ImmersionConfig {
+  const d = defaultImmersionConfig()
+  if (!raw || typeof raw !== 'object') return d
+  const r = raw as Record<string, unknown>
+  const profiles: ImmersionProfile[] = []
+  for (const item of Array.isArray(r.profiles) ? r.profiles : []) {
+    const p = normalizeProfile(item)
+    if (!p || profiles.some((x) => x.id === p.id)) continue
+    if (p.id === STANDARD_PROFILE_ID) p.name = STANDARD_PROFILE_NAME
+    else if (validateProfileName(p.name, profiles) !== null) p.name = uniqueProfileName(p.name, profiles)
+    profiles.push(p)
+  }
+  const standard = profiles.find((p) => p.id === STANDARD_PROFILE_ID) ?? standardProfile()
+  const rest = profiles.filter((p) => p.id !== STANDARD_PROFILE_ID).slice(0, PROFILES_MAX - 1)
+  const all = [standard, ...rest]
+  const last = typeof r.lastProfileId === 'string' && all.some((p) => p.id === r.lastProfileId) ? r.lastProfileId : STANDARD_PROFILE_ID
+  return { version: 2, enabled: r.enabled === true, initialized: r.initialized === true, profiles: all, lastProfileId: last }
+}
+
+/** Профиль по id; неизвестный или пустой id — «Стандартный». */
+export function profileById(cfg: ImmersionConfig, id: string | null | undefined): ImmersionProfile {
+  return cfg.profiles.find((p) => p.id === id) ?? cfg.profiles.find((p) => p.id === STANDARD_PROFILE_ID) ?? standardProfile()
+}
+
+/** Действия с профилями из настроек (IPC immersion:profile). */
+export type ProfileOp =
+  | { op: 'create'; name: string }
+  | { op: 'duplicate'; id: string; name?: string }
+  | { op: 'rename'; id: string; name: string }
+  | { op: 'update'; id: string; params: ImmersionParams }
+  | { op: 'noLimits'; id: string }
+  | { op: 'delete'; id: string }
+
+/** Действие из окна приходит через IPC: проверить форму, прежде чем передать хранилищу. */
+export function parseProfileOp(raw: unknown): ProfileOp | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const id = typeof r.id === 'string' ? r.id : ''
+  const name = typeof r.name === 'string' ? r.name : undefined
+  switch (r.op) {
+    case 'create':
+      return { op: 'create', name: name ?? '' }
+    case 'duplicate':
+      return id ? { op: 'duplicate', id, name } : null
+    case 'rename':
+      return id && name !== undefined ? { op: 'rename', id, name } : null
+    case 'update':
+      return id ? { op: 'update', id, params: normalizeParams(r.params) } : null
+    case 'noLimits':
+      return id ? { op: 'noLimits', id } : null
+    case 'delete':
+      return id ? { op: 'delete', id } : null
+    default:
+      return null
+  }
+}
+
+export type ProfileResult = { ok: true; config: ImmersionConfig; id: string; moved?: number } | { ok: false; error: string }
+
 /** «Без лимитов приложения»: снять предел шагов, консультации по решению Дипи, без денежного лимита. Числа остаются. */
-export function withoutAppLimits(cfg: ImmersionConfig): ImmersionConfig {
+export function withoutAppLimits<T extends ImmersionParams>(cfg: T): T {
   return {
     ...cfg,
     steps: { ...cfg.steps, unlimited: true },
@@ -166,7 +309,7 @@ export function withoutAppLimits(cfg: ImmersionConfig): ImmersionConfig {
   }
 }
 
-export function noAppLimits(cfg: ImmersionConfig): boolean {
+export function noAppLimits(cfg: ImmersionParams): boolean {
   return cfg.steps.unlimited && cfg.consult.mode === 'auto' && cfg.spend.profile === 'none'
 }
 
@@ -187,7 +330,7 @@ export interface Participant {
 }
 
 /** Номера по текущему порядку: аналитики А1, А2, …, затем проверяющие П<раунд>.<номер>. */
-export function participantsOf(cfg: Pick<ImmersionConfig, 'analysts' | 'rounds'>): Participant[] {
+export function participantsOf(cfg: Pick<ImmersionParams, 'analysts' | 'rounds'>): Participant[] {
   const out: Participant[] = []
   cfg.analysts.forEach((card, i) => {
     out.push({ slot: out.length, label: `А${i + 1}`, role: 'analyst', cardId: card.id, model: card.model, effort: card.effort })
@@ -201,7 +344,7 @@ export function participantsOf(cfg: Pick<ImmersionConfig, 'analysts' | 'rounds'>
 }
 
 /** Вызовов API на начальный ответ: все аналитики, все проверяющие и первый вызов Дипи. */
-export function initialCalls(cfg: Pick<ImmersionConfig, 'analysts' | 'rounds'>): number {
+export function initialCalls(cfg: Pick<ImmersionParams, 'analysts' | 'rounds'>): number {
   return cfg.analysts.length + cfg.rounds.reduce((n, r) => n + r.reviewers.length, 0) + 1
 }
 
@@ -334,6 +477,8 @@ export interface ImmersionStatus {
   spentUsd: number
   /** «Как в обычном чате», «Свой бюджет», «Без денежного лимита» */
   profileLabel: string
+  /** имя профиля погружения, с которым запущена задача */
+  profileName?: string
   /** применимый порог, например «$0.50 на задачу»; нет — без строки */
   threshold?: string
   /** кнопка «Ответить в обычном режиме» (ни одного варианта на подготовке) */

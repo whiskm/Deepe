@@ -10,10 +10,14 @@ import {
   levelLabel,
   maxLevel,
   noAppLimits,
+  paramsOf,
   participantsOf,
+  profileById,
   type AdvisorCard,
   type EffortChoice,
   type ImmersionConfig,
+  type ImmersionParams,
+  type ImmersionProfile,
   type ModelInfo
 } from '../../shared/immersion'
 
@@ -38,7 +42,8 @@ const ONE_CALL_NOTE = 'Может быть превышен не больше ч
 export function buildImmersionSettings(getValues: () => Values): HTMLElement {
   const card = el('div', 'section imm-settings')
   card.dataset.section = 'immersion'
-  let cfg: ImmersionConfig | null = null
+  /** редактируемый профиль погружения */
+  let cfg: ImmersionProfile | null = null
   let models: ModelInfo[] = []
 
   const chatModel = (): string => String(getValues()['model.chatModel'] ?? 'deepseek-flash')
@@ -46,10 +51,11 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     getValues()['model.thinking'] === false ? 'без размышления' : String(getValues()['model.reasoningEffort'] ?? 'high')
   const info = (id: string): ModelInfo | undefined => models.find((m) => m.id === id)
 
-  const save = (next: ImmersionConfig, rerender = false): void => {
+  const save = (next: ImmersionProfile, rerender = false): void => {
     cfg = next
-    void window.deepe.immersionSet(next).then((saved) => {
-      cfg = saved
+    void window.deepe.immersionProfile({ op: 'update', id: next.id, params: paramsOf(next) }).then((res) => {
+      if (!res.ok) return
+      cfg = profileById(res.config, next.id)
       if (rerender) render()
       else refreshCounts()
     })
@@ -286,7 +292,7 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     consultSel.value = c.consult.mode
     const consultNum = num(c.consult.limit, 1, (v) => save({ ...c, consult: { ...c.consult, limit: v ?? c.consult.limit } }))
     consultNum.hidden = c.consult.mode !== 'limit'
-    consultSel.addEventListener('change', () => save({ ...c, consult: { ...c.consult, mode: consultSel.value as ImmersionConfig['consult']['mode'] } }, true))
+    consultSel.addEventListener('change', () => save({ ...c, consult: { ...c.consult, mode: consultSel.value as ImmersionParams['consult']['mode'] } }, true))
     const consultRow = line('Повторные консультации', consultSel, consultNum)
     consultRow.append(el('div', 'help', 'Одна консультация — один вопрос Дипи одному или нескольким участникам. Начальная подготовка не считается.'))
     limits.append(consultRow)
@@ -294,7 +300,7 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     const profSel = el('select')
     for (const p of ['shared', 'own', 'none'] as const) option(profSel, p, PROFILE_LABELS[p])
     profSel.value = c.spend.profile
-    profSel.addEventListener('change', () => save({ ...c, spend: { ...c.spend, profile: profSel.value as ImmersionConfig['spend']['profile'] } }, true))
+    profSel.addEventListener('change', () => save({ ...c, spend: { ...c.spend, profile: profSel.value as ImmersionParams['spend']['profile'] } }, true))
     const profRow = line('Расходы API', profSel)
     const vals = getValues()
     if (c.spend.profile === 'shared') {
@@ -352,8 +358,9 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     const free = el('div', 'imm-free')
     const freeBtn = el('button', noAppLimits(c) ? 'tool-btn active' : 'tool-btn', noAppLimits(c) ? '✓ Без лимитов приложения' : 'Без лимитов приложения')
     freeBtn.addEventListener('click', () => {
-      void window.deepe.immersionNoLimits().then((saved) => {
-        cfg = saved
+      void window.deepe.immersionProfile({ op: 'noLimits', id: c.id }).then((res) => {
+        if (!res.ok) return
+        cfg = profileById(res.config, c.id)
         render()
       })
     })
@@ -370,14 +377,15 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
   }
 
   void Promise.all([window.deepe.immersionGet(), window.deepe.immersionModels().catch(() => [] as ModelInfo[])]).then(([c, m]) => {
-    cfg = c
+    cfg = profileById(c, null)
     models = m
     render()
   })
-  window.deepe.onImmersion((c) => {
-    // тумблер в чате не перерисовывает настройки; структуру — да
-    const structural = !cfg || JSON.stringify({ ...c, enabled: false }) !== JSON.stringify({ ...cfg, enabled: false })
-    cfg = c
+  window.deepe.onImmersion((all: ImmersionConfig) => {
+    // тумблер в чате не перерисовывает настройки; параметры профиля — да
+    const next = profileById(all, cfg?.id)
+    const structural = !cfg || JSON.stringify(next) !== JSON.stringify(cfg)
+    cfg = next
     if (structural && !card.contains(document.activeElement)) render()
   })
   card.append(el('div', 'section-desc', 'Загружаю…'))

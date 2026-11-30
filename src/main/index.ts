@@ -26,12 +26,18 @@ import {
   setTurnDelegate,
   stopGeneration,
   switchSession,
-  answerLastPlainly
+  answerLastPlainly,
+  activeSession,
+  ensureSession,
+  reassignSessionProfile,
+  sessionProfileId,
+  sessionsWithProfile,
+  setSessionProfileId
 } from './chat'
 import { immersionDelegate, immersionStatus, onImmersionToggled, recoverInterruptedTasks, stopIdleImmersion, takePlainAnswer } from './immersion'
-import { getImmersionConfig, listModels, loadImmersionConfig, onImmersionConfig, setImmersionConfig, setImmersionEnabled } from './immersionStore'
+import { applyProfileOp, getImmersionConfig, listModels, loadImmersionConfig, onImmersionConfig, onProfileDeleted, setImmersionEnabled } from './immersionStore'
 import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
-import { withoutAppLimits } from '../shared/immersion'
+import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, runAbility, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA } from '../shared/schema'
@@ -508,6 +514,20 @@ function goSleep(): void {
   }, VISIBLE_SLEEP_MS)
 }
 
+/** Настройки на нужном блоке: «Управлять профилями…» у поля ввода, инструмент open_settings. */
+function openSettingsSection(section: string): void {
+  openPanel('settings')
+  panel?.webContents.send('panel:section', section)
+}
+
+/** Профиль погружения чата: запись в index.json и рассылка окнам, где этот чат открыт. */
+function setChatProfile(sessionId: string, profileId: string): { ok: boolean; profileId: string } {
+  if (!setSessionProfileId(sessionId, profileId)) return { ok: false, profileId: sessionProfileId(sessionId) }
+  const resolved = sessionProfileId(sessionId)
+  broadcast('immersion:chatProfile', { sessionId, profileId: resolved })
+  return { ok: true, profileId: resolved }
+}
+
 function openPanel(view: PanelView = 'chat'): void {
   pendingPanelView = view
   if (!panel || panel.isDestroyed()) createPanel()
@@ -853,8 +873,8 @@ function registerAbilityHandlers(): void {
     },
     open_settings: (args) => {
       hidePopup()
-      openPanel('settings')
-      if (typeof args.section === 'string') panel?.webContents.send('panel:section', args.section)
+      if (typeof args.section === 'string') openSettingsSection(args.section)
+      else openPanel('settings')
       const section = SCHEMA.find((s) => s.id === args.section)
       return section ? `Открыла настройки, раздел «${section.title}».` : 'Открыла настройки.'
     },
@@ -1316,6 +1336,12 @@ function runDevHooks(): void {
         panel?: string
         eval?: { target: 'chibi' | 'popup' | 'panel'; code: string }
         capture?: { target: 'chibi' | 'popup' | 'panel'; file: string }
+        /** профили погружения: действие из настроек, новый чат, переход в чат, выбор профиля по имени, сводка */
+        profile?: ProfileOp
+        newChat?: boolean
+        switchChat?: string
+        chatProfile?: string
+        dump?: boolean
       }>
       const windowOf = (name: string): BrowserWindow | null => (name === 'chibi' ? chibi : name === 'popup' ? popup : panel)
       for (const step of steps) {
@@ -1326,6 +1352,31 @@ function runDevHooks(): void {
                 const cfg = await setImmersionEnabled(step.immersion)
                 onImmersionToggled(cfg.enabled)
                 console.log('[dev] immersion', cfg.enabled)
+              }
+              if (step.profile) {
+                // в сценарии профиль можно назвать по имени: id заранее не известен
+                const named = getImmersionConfig().profiles.find((p) => 'id' in step.profile! && p.name === step.profile.id)
+                const op = parseProfileOp(named ? { ...step.profile, id: named.id } : step.profile)
+                const r = op ? await applyProfileOp(op) : { ok: false as const, error: 'неверное действие' }
+                console.log('[dev] profile', step.profile.op, r.ok ? r.id : r.error)
+              }
+              if (step.newChat) console.log('[dev] new chat', createSession().id)
+              if (step.switchChat) {
+                const all = listSessions()
+                const target = all.find((s) => s.id === step.switchChat || s.title.startsWith(String(step.switchChat)))
+                console.log('[dev] switch chat', target ? switchSession(target.id)?.id : 'не найден')
+              }
+              if (step.chatProfile) {
+                const cfg = getImmersionConfig()
+                const target = cfg.profiles.find((p) => p.name === step.chatProfile || p.id === step.chatProfile)
+                const sessionId = activeSession() ?? ensureSession().id
+                console.log('[dev] chat profile', sessionId, target ? setChatProfile(sessionId, target.id).profileId : 'нет профиля')
+              }
+              if (step.dump) {
+                const cfg = getImmersionConfig()
+                const names = new Map(cfg.profiles.map((p) => [p.id, p.name]))
+                console.log('[dev] profiles', JSON.stringify(cfg.profiles.map((p) => ({ id: p.id, name: p.name, analysts: p.analysts.map((a) => a.model || '-'), rounds: p.rounds.length, deepe: p.deepe.model }))), 'last', cfg.lastProfileId)
+                console.log('[dev] chats', JSON.stringify(listSessions().map((s) => ({ id: s.id, title: s.title, profile: names.get(sessionProfileId(s.id)) }))), 'active', activeSession())
               }
               if (step.send !== undefined) {
                 const r = sendMessage(step.send)
@@ -1521,13 +1572,18 @@ function registerIpc(): void {
   })
   ipcMain.handle('chat:current', () => currentView())
   ipcMain.handle('immersion:get', () => getImmersionConfig())
-  ipcMain.handle('immersion:set', (_e, raw: unknown) => setImmersionConfig(raw))
+  ipcMain.handle('immersion:profile', (_e, raw: unknown) => {
+    const op = parseProfileOp(raw)
+    return op ? applyProfileOp(op) : { ok: false, error: 'Неизвестное действие с профилем' }
+  })
+  ipcMain.handle('immersion:profileUsage', (_e, id: string) => sessionsWithProfile(String(id)))
+  ipcMain.handle('immersion:chatProfile', (_e, sessionId?: string) => sessionProfileId(String(sessionId || activeSession() || ensureSession().id)))
+  ipcMain.handle('immersion:setChatProfile', (_e, sessionId: string, profileId: string) => setChatProfile(String(sessionId), String(profileId)))
   ipcMain.handle('immersion:toggle', async (_e, enabled: boolean) => {
     const cfg = await setImmersionEnabled(Boolean(enabled))
     onImmersionToggled(cfg.enabled)
     return cfg
   })
-  ipcMain.handle('immersion:noLimits', () => setImmersionConfig(withoutAppLimits(getImmersionConfig())))
   ipcMain.handle('immersion:models', (_e, force: boolean) => listModels(Boolean(force)))
   ipcMain.handle('immersion:status', () => immersionStatus())
   ipcMain.handle('immersion:plain', () => {
@@ -1644,6 +1700,7 @@ function registerIpc(): void {
   ipcMain.on('presence:sleep', () => goSleep())
   ipcMain.on('app:quit', () => app.quit())
   ipcMain.on('panel:open', (_e, view: PanelView) => openPanel(view))
+  ipcMain.on('panel:settings', (_e, section: string) => openSettingsSection(String(section)))
   ipcMain.on('panel:close', () => panel?.hide())
   ipcMain.on('chibi:walk-speed', (e, velocity: unknown, supported: unknown) => {
     if (!chibi || chibi.isDestroyed() || e.sender !== chibi.webContents) return
@@ -1703,6 +1760,8 @@ if (!gotLock) {
     setTurnDelegate({ prepare: immersionDelegate, stopIdle: stopIdleImmersion })
     initImmerseMascot((op) => broadcast('chibi:immerse', op))
     onImmersionConfig((cfg) => broadcast('immersion:changed', cfg))
+    // удалённый профиль: его чаты переходят на «Стандартный»
+    onProfileDeleted((id) => reassignSessionProfile(id, STANDARD_PROFILE_ID))
     // журнал изменений настроек: откатить временные, что истекли, пока приложение было закрыто
     // старый GitHub-токен для приватного репозитория больше не нужен
     dropUpdateToken()
