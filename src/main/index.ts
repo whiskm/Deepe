@@ -35,7 +35,7 @@ import {
   setSessionProfileId
 } from './chat'
 import { immersionDelegate, immersionStatus, onImmersionToggled, recoverInterruptedTasks, stopIdleImmersion, takePlainAnswer } from './immersion'
-import { applyProfileOp, getImmersionConfig, listModels, loadImmersionConfig, onImmersionConfig, onProfileDeleted, setImmersionEnabled, setImmersionLimits } from './immersionStore'
+import { applyProfileOp, deepeModelFor, getImmersionConfig, getProfile, listModels, loadImmersionConfig, onImmersionConfig, onProfileDeleted, setImmersionEnabled, setImmersionLimits } from './immersionStore'
 import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
 import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
@@ -45,7 +45,7 @@ import { brakeWalk, isWalking, setWalkSpeed, stopWalk, targetPoint, walkTo, WAND
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
 import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
-import { computeState, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
+import { computeState, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
@@ -765,6 +765,7 @@ async function statusText(): Promise<string> {
         : `Баланс: не удалось узнать (${balance.error ?? 'ошибка'}).`,
     `Траты: сегодня $${spend.today.cost.toFixed(4)} (${spend.today.requests} запросов), за месяц $${spend.month.cost.toFixed(4)}.`,
     limitsLine(limits),
+    `«Погружение»: ${getImmersionConfig().enabled ? 'включено' : 'выключено'}${activeSession() ? `, профиль этого чата «${getProfile(sessionProfileId(activeSession() ?? '')).name}»` : ''} (подробно: get_settings section=immersion).`,
     `Обновления: ${updateText()}.`,
     `Память: ${memoryFacts().length} фактов.`,
     `Мои изменения настроек: ${activeChanges().length > 0 ? activeChanges().map((c) => `${c.label} ${c.before} → ${c.after}`).join('; ') : 'нет'}.`
@@ -784,21 +785,63 @@ function limitsLine(state: LimitState): string {
   return `Лимиты${state.hasPassword ? ' (защищены паролем)' : ''}: ${parts.join('; ')}.`
 }
 
-/** get_settings: текущие значения словами и что можно поставить. Ключ и токены не показываем. */
+/** Уровень участника словами: «как в чате (high)», «без размышления», «max». */
+function effortWords(effort: string): string {
+  if (effort === 'inherit') return `как в чате (${get('model.thinking') === false ? 'без размышления' : String(get('model.reasoningEffort') ?? 'high')})`
+  return effort === 'none' ? 'без размышления' : effort
+}
+
+/** «Погружение» для get_settings: только чтение, меняет пользователь в Настройки → Погружение. */
+function immersionSettingsText(): string {
+  const cfg = getImmersionConfig()
+  const chatModel = String(get('model.chatModel') ?? '')
+  const sessionId = activeSession()
+  const chatProfile = sessionId ? getProfile(sessionProfileId(sessionId)) : null
+  const names = new Map(cfg.profiles.map((p) => [p.id, p.name]))
+  const lim = cfg.limits
+  const lines = [
+    'Погружение (immersion): видишь всё, меняет пользователь (Настройки → Погружение; тумблер и выбор профиля — у поля ввода в чате).',
+    `- Тумблер «Погружение» в чате: ${cfg.enabled ? 'включён' : 'выключен'}. Режим: аналитики готовят варианты, проверяющие ищут ошибки, ты сверяешь и отвечаешь сама.`,
+    `- Профиль этого чата: ${chatProfile ? `«${chatProfile.name}»` : 'нет активного чата'}; новый чат получит «${names.get(cfg.lastProfileId) ?? 'Стандартный'}».`,
+    `- Для всех профилей: шаги Дипи ${lim.steps.unlimited ? 'без ограничения' : `не больше ${lim.steps.limit}`}; повторные консультации ${lim.consult.mode === 'off' ? 'выключены' : lim.consult.mode === 'limit' ? `не больше ${lim.consult.limit} на задачу` : 'по твоему решению без ограничения'}; напоминание о расходе ${lim.remindEveryUsd === null ? 'выключено' : `каждые $${lim.remindEveryUsd}`}. Деньги — в разделе limits (недельный и «Погружение»).`,
+    `- Профили (${cfg.profiles.length}):`
+  ]
+  for (const p of cfg.profiles) {
+    const analysts = p.analysts.map((a, i) => `А${i + 1} ${a.model || `как в чате (${chatModel})`}, ${effortWords(a.effort)}`).join('; ')
+    const rounds = p.rounds.map((r, ri) => r.reviewers.map((c, i) => `П${ri + 1}.${i + 1} ${c.model || `как в чате (${chatModel})`}, ${effortWords(c.effort)}`).join('; ')).join(' | ')
+    const lead = deepeModelFor(p)
+    lines.push(
+      `  «${p.name}»: аналитики — ${analysts}; проверка — ${rounds || 'нет'}; ты (ведущая) — ${lead.model}, уровень ${p.deepe.effort}${lead.effort && lead.effort !== p.deepe.effort ? ` (в запросе ${lead.effort})` : ''}, лимит токенов ${p.deepe.maxTokens ?? 'авто'}.`
+    )
+  }
+  return lines.join('\n')
+}
+
+/** get_settings: текущие значения словами и что можно поставить. Ключ и адрес API не показываем. */
 function settingsText(section?: string): string {
+  const ids = [...SCHEMA.map((s) => s.id), 'immersion']
+  if (section && !ids.includes(section)) return `Нет раздела ${section}. Разделы: ${ids.join(', ')}.`
   const sections = section ? SCHEMA.filter((s) => s.id === section) : SCHEMA
-  if (sections.length === 0) return `Нет раздела ${section}. Разделы: ${SCHEMA.map((s) => s.id).join(', ')}.`
   const lines: string[] = []
+  const locked = hasLimitsPassword()
   for (const sec of sections) {
-    lines.push(`${sec.title} (${sec.id}):`)
+    lines.push(`${sec.title} (${sec.id}):${sec.id === 'limits' && locked ? ' защищены паролем — меняет и сбрасывает только пользователь.' : ''}`)
+    if (sec.id === 'limits') lines.push(`- Сейчас: ${limitsLine(computeState())}`)
     for (const f of sec.fields) {
-      if (!f.agent) {
-        lines.push(`- ${f.label}: только пользователь${f.type === 'password' || f.key === 'model.baseUrl' ? ' (скрыто)' : ''}`)
+      if (f.type === 'password' || f.key === 'model.baseUrl') {
+        lines.push(`- ${f.label}: скрыто, меняет только пользователь`)
+        continue
+      }
+      if (!f.agent || (sec.id === 'limits' && locked)) {
+        lines.push(`- ${f.label} = ${formatValue(f, get(f.key))} (меняет только пользователь)`)
         continue
       }
       lines.push(`- ${settingLine(f)} = ${formatValue(f, get(f.key))}`)
     }
+    // «Погружение» живёт в своём файле, а в настройках — сразу после модели
+    if (sec.id === 'model' && !section) lines.push(immersionSettingsText())
   }
+  if (section === 'immersion') lines.push(immersionSettingsText())
   return lines.join('\n')
 }
 

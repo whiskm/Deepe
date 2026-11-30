@@ -396,6 +396,7 @@ const server = http.createServer((req, res) => {
       [/подойди поближе|прогуляйся к/i, { action: 'walk', to: 'cursor', pace: 'run' }],
       [/зови себя|переименуйся/i, { action: 'set_setting', key: 'character.name', value: 'Мику', duration: 'minutes', minutes: 30, reason: 'ты попросил новое имя' }],
       [/подумай посильнее/i, { action: 'set_setting', key: 'model.reasoningEffort', value: 'max', duration: 'task', reason: 'сложный скриншот, нужно больше размышлений' }],
+      [/какие у тебя настройки|знаешь.*погружени/i, { action: 'get_settings' }],
       [/верни настройки/i, { action: 'undo_settings' }],
       [/что ты меняла/i, { action: 'settings_history' }],
       [/командн.*строк.*полн/i, { action: 'set_setting', key: 'agent.shellMode', value: 'full' }],
