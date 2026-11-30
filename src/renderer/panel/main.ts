@@ -562,6 +562,7 @@ async function loadSession(id?: string): Promise<void> {
   if (token !== renderToken || !log) return
   busy = Boolean(view.busy)
   log.render(view.messages ?? [], busy, view.meta?.id ?? null)
+  immersionBar?.setSession(view.meta?.id ?? null)
   if (sessionTitle) sessionTitle.textContent = view.meta?.title ?? ''
   applyBusyUi()
 }

@@ -1,13 +1,16 @@
 /**
- * Тумблер «Погружение» и строка статуса задачи под полем ввода — один компонент для мини-чата и панели.
- * Состояние тумблера общее для двух окон (main хранит его в настройках режима и рассылает изменения).
+ * Тумблер «Погружение», выбор профиля погружения и строка статуса задачи под полем ввода — один компонент
+ * для мини-чата и панели. Тумблер общий для двух окон (main хранит его в настройках режима и рассылает
+ * изменения). Профиль свой у каждого чата: окно сообщает, какой чат открыт (setSession), main хранит выбор
+ * в записи чата и рассылает его, чтобы мини-чат и панель с одним чатом показывали одно и то же.
  */
 import type { ImmersionConfig, ImmersionStatus } from '../../shared/immersion'
 import { TOGGLE_HINT } from '../../shared/immersion'
+import { ProfilePicker } from './profile-picker'
 
 const CSS = `
 .imm-bar { display: flex; flex-direction: column; gap: 4px; padding: 4px 2px 0; font-size: 11px; color: #a9a2cc; }
-.imm-row { display: flex; align-items: center; gap: 8px; min-height: 20px; }
+.imm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 20px; }
 .imm-toggle { position: relative; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; flex: 0 0 auto; }
 .imm-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
 .imm-track { width: 26px; height: 15px; border-radius: 8px; background: rgba(139, 92, 246, 0.22); border: 1px solid rgba(139, 92, 246, 0.35); position: relative; transition: background 0.15s; }
@@ -19,7 +22,7 @@ const CSS = `
 .imm-toggle input:checked ~ .imm-label { color: #e4defc; }
 .imm-tip { position: absolute; left: 0; bottom: calc(100% + 6px); white-space: nowrap; padding: 5px 8px; border-radius: 7px; background: #120d24; border: 1px solid rgba(139, 92, 246, 0.45); color: #e4defc; font-size: 11px; opacity: 0; pointer-events: none; transform: translateY(3px); transition: opacity 0.12s, transform 0.12s; z-index: 20; box-shadow: 0 6px 18px rgba(0,0,0,0.35); }
 .imm-toggle:hover .imm-tip, .imm-toggle:focus-within .imm-tip { opacity: 1; transform: none; }
-.imm-status { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.imm-status { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 170px; }
 .imm-status[hidden] { display: none; }
 .imm-dot { width: 6px; height: 6px; border-radius: 50%; background: #7dd3fc; flex: 0 0 auto; animation: immPulse 1.4s ease-in-out infinite; }
 .imm-status.idle .imm-dot { animation: none; background: #8f89ad; }
@@ -37,6 +40,7 @@ const CSS = `
 @keyframes immPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 :root[data-theme='light'] .imm-bar { color: #5b5677; }
 :root[data-theme='light'] .imm-label, :root[data-theme='light'] .imm-line { color: #2e2a45; }
+:root[data-theme='light'] .imm-toggle input:checked ~ .imm-label { color: #2e2a45; }
 :root[data-theme='light'] .imm-meta { color: #6f6a8c; }
 :root[data-theme='light'] .imm-tip { background: #fff; color: #2e2a45; border-color: rgba(109, 74, 255, 0.35); }
 :root[data-theme='light'] .imm-note { color: #b45309; }
@@ -44,6 +48,30 @@ const CSS = `
 `
 
 let styled = false
+
+/**
+ * Панель пересоздаёт строку при каждом показе чата: подписки на события main — одна на модуль,
+ * событие получают живые строки. Строка, которую уже показывали и убрали из документа, выбывает.
+ */
+const bars = new Set<ImmersionBar>()
+let wired = false
+
+function eachBar(fn: (bar: ImmersionBar) => void): void {
+  for (const bar of bars) {
+    if (bar.detached()) {
+      bars.delete(bar)
+      continue
+    }
+    fn(bar)
+  }
+}
+
+function wire(): void {
+  if (wired) return
+  wired = true
+  window.deepe.onImmersion((cfg) => eachBar((bar) => bar.applyConfig(cfg)))
+  window.deepe.onImmersionChatProfile((change) => eachBar((bar) => bar.chatProfileChanged(change.sessionId, change.profileId)))
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
@@ -70,6 +98,11 @@ export class ImmersionBar {
   private hideTimer = 0
   private last: ImmersionStatus | null = null
   private busy = false
+  private readonly picker: ProfilePicker
+  /** чат, открытый в этом окне */
+  private sessionId: string | null = null
+  private profileReq = 0
+  private mounted = false
   enabled = false
 
   constructor(private readonly onChange?: (enabled: boolean) => void) {
@@ -112,14 +145,19 @@ export class ImmersionBar {
     this.stopBtn.hidden = true
     this.stopBtn.addEventListener('click', () => window.deepe.chatStop())
     this.status.append(el('span', 'imm-dot'), this.line, this.note, this.plainBtn, this.stopBtn)
-    row.append(toggle, this.status)
+    this.picker = new ProfilePicker({
+      onPick: (id) => this.pickProfile(id),
+      onManage: () => window.deepe.openSettings('immersion-profiles')
+    })
+    row.append(toggle, this.picker.root, this.status)
 
     this.meta = el('div', 'imm-meta')
     this.meta.hidden = true
     this.root.append(row, this.meta)
 
     void window.deepe.immersionGet().then((cfg) => this.applyConfig(cfg))
-    window.deepe.onImmersion((cfg) => this.applyConfig(cfg))
+    bars.add(this)
+    wire()
     void window.deepe.immersionStatus().then((s) => {
       if (s && !['done', 'stopped', 'closed'].includes(s.phase)) this.applyStatus(s)
     })
@@ -128,7 +166,44 @@ export class ImmersionBar {
   applyConfig(cfg: ImmersionConfig): void {
     this.enabled = cfg.enabled
     this.input.checked = cfg.enabled
+    this.picker.setProfiles(cfg.profiles)
+    this.picker.setShown(cfg.enabled)
+    // профиль чата удалили или переименовали: спросить main, какой профиль у чата теперь
+    this.refreshProfile()
     this.onChange?.(cfg.enabled)
+  }
+
+  /** Строку показывали, а теперь её нет в документе (панель перерисовала чат). */
+  detached(): boolean {
+    if (this.root.isConnected) this.mounted = true
+    return this.mounted && !this.root.isConnected
+  }
+
+  /** Профиль чата сменили в другом окне (или здесь же): показать, если это наш чат. */
+  chatProfileChanged(sessionId: string, profileId: string): void {
+    if (sessionId === this.sessionId) this.picker.setSelected(profileId)
+  }
+
+  /** Окно открыло другой чат (или создало новый): список показывает профиль этого чата. */
+  setSession(sessionId: string | null): void {
+    if (sessionId === this.sessionId) return
+    this.sessionId = sessionId
+    this.refreshProfile()
+  }
+
+  private refreshProfile(): void {
+    const req = ++this.profileReq
+    void window.deepe.immersionChatProfile(this.sessionId ?? undefined).then((id) => {
+      // ответ на устаревший запрос (чат успели сменить) не применяем
+      if (req === this.profileReq) this.picker.setSelected(id)
+    })
+  }
+
+  private pickProfile(id: string): void {
+    const req = ++this.profileReq
+    void window.deepe.immersionSetChatProfile(this.sessionId ?? '', id).then((res) => {
+      if (req === this.profileReq) this.picker.setSelected(res.profileId)
+    })
   }
 
   /** Окно знает, идёт ли ход: кнопка «Остановить» в строке нужна только для задачи на паузе. */
@@ -156,7 +231,8 @@ export class ImmersionBar {
     this.plainBtn.hidden = !s.offerPlain
     this.stopBtn.hidden = !(waiting && !this.busy)
     const spend = `≈ ${usd(s.spentUsd)} (оценка по тарифу) · ${s.profileLabel}${s.threshold ? ` · порог ${s.threshold}` : ''}`
-    const counters = el('span', undefined, `З${s.number} · шагов ${s.steps} · консультаций ${s.consults} · обращений к API ${s.calls}`)
+    const profile = s.profileName ? ` · «${s.profileName}»` : ''
+    const counters = el('span', undefined, `З${s.number}${profile} · шагов ${s.steps} · консультаций ${s.consults} · обращений к API ${s.calls}`)
     const money = el('span', undefined, spend)
     money.title = 'Стоимость рассчитана по тарифу DeepSeek, фактическое списание может отличаться'
     this.meta.replaceChildren(counters, money)

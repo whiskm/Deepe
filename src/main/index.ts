@@ -1578,7 +1578,9 @@ function registerIpc(): void {
   })
   ipcMain.handle('immersion:profileUsage', (_e, id: string) => sessionsWithProfile(String(id)))
   ipcMain.handle('immersion:chatProfile', (_e, sessionId?: string) => sessionProfileId(String(sessionId || activeSession() || ensureSession().id)))
-  ipcMain.handle('immersion:setChatProfile', (_e, sessionId: string, profileId: string) => setChatProfile(String(sessionId), String(profileId)))
+  ipcMain.handle('immersion:setChatProfile', (_e, sessionId: string, profileId: string) =>
+    setChatProfile(String(sessionId || activeSession() || ensureSession().id), String(profileId))
+  )
   ipcMain.handle('immersion:toggle', async (_e, enabled: boolean) => {
     const cfg = await setImmersionEnabled(Boolean(enabled))
     onImmersionToggled(cfg.enabled)

@@ -90,6 +90,7 @@ async function loadCurrent(): Promise<void> {
   try {
     const current = await window.deepe.chatCurrent()
     log.render(current.messages ?? [], Boolean(current.busy), current.meta?.id ?? null)
+    immersion.setSession(current.meta?.id ?? null)
   } catch {
     log.render([], false, null)
   }
