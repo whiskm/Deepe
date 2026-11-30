@@ -613,7 +613,8 @@
     dragStart() { this._wk = null; return this._dragStart(); }
     _dragStart() { this._drag = { vx: 0, last: null }; this.play('dragged'); return this; }
     dragMove(dx) { if (!this._drag) return this; this._drag.vx = lerp(this._drag.vx, dx, 0.5); this.sp.rot.kick(-dx * 0.9); return this; }
-    dragEnd() { if (!this._drag) return this; this._drag = null; this.persist = 'idle'; this.play('surprised'); this._land(1.0); return this; }
+    // в «Погружении» после приземления — снова поза этапа (пишет, слушает китов…), а не покой
+    dragEnd() { if (!this._drag) return this; this._drag = null; this.persist = this._immStagePose() || 'idle'; this.play('surprised'); this._land(1.0); return this; }
     pause() { cancelAnimationFrame(this._raf); this._raf = 0; return this; }
     resume() { if (!this._raf && !this.manual) { this._last = performance.now(); this._raf = requestAnimationFrame(this._frame); } return this; }
     destroy() {
@@ -690,9 +691,9 @@
         const first = I.helpers.find(h => h.invited) || null;
         const side = first ? first.side : (I.lastSide || this._immPickSide());
         this._immTurn(side, true);
-      } else if (stage === 'review' || stage === 'answer') this.play('notes');
-      else if (stage === 'think') this.play('thinking');
-      else if (stage === 'wait') { I.qT = null; this.play('attentive'); }
+      } else if (stage === 'review' || stage === 'answer') this._immShow('notes');
+      else if (stage === 'think') this._immShow('thinking');
+      else if (stage === 'wait') { I.qT = null; this._immShow('attentive'); }
       return this;
     }
     /**
@@ -731,11 +732,13 @@
         else if (kind === 'fail') { h.mode = 'sink'; h.mt = -i * 0.1; }
         else { h.mode = 'out'; h.mt = -i * 0.05; h.outDur = 0.55; }
       });
-      if (kind === 'done') { this.play('happy'); this.effect('bubbles', { count: 16, burst: true }); }
-      else if (kind === 'fail') { this.play('sad'); }
+      // пока держат мышкой, поза «висит» остаётся: реакцию на финал не играем, после приземления — покой
+      const held = !!this._drag;
+      if (kind === 'done') { if (!held) this.play('happy'); this.effect('bubbles', { count: 16, burst: true }); }
+      else if (kind === 'fail') { if (!held) this.play('sad'); }
       else {
         this.fx.forEach(f => { if (f.kind === 'bub') { const age = this.time - f.t0 - (f.delay || 0); f.life = Math.max(0.05, Math.min(f.life, age + rnd(0.1, 0.45))); } });
-        if (STATES[this.state] && STATES[this.state].loop) this.play('idle');
+        if (!held && STATES[this.state] && STATES[this.state].loop) this.play('idle');
       }
       return this;
     }
@@ -983,6 +986,17 @@
         this.loading.set('fx:' + k, p);
       }
     }
+    /** Поза текущего этапа «Погружения»; null — режим не идёт. */
+    _immStagePose() {
+      const I = this._imm; if (!I || I.ending || !I.stage) return null;
+      if (I.stage === 'prepare' || I.stage === 'consult') return (I.lastSide || -1) < 0 ? 'consult-left' : 'consult-right';
+      if (I.stage === 'review' || I.stage === 'answer') return 'notes';
+      if (I.stage === 'think') return 'thinking';
+      if (I.stage === 'wait') return 'attentive';
+      return null;
+    }
+    /** Поза режима. Пока Дипи держат мышкой, только запоминается: включится после приземления. */
+    _immShow(name) { if (this._drag) { this.persist = name; return; } this.play(name); }
     _immSlot(i) { const I = this._imm; return Math.max(0, Math.min(i | 0, (I ? I.vis : 1) - 1)); }
     _immPickSide() {
       const I = this._imm, L = I.helpers.some(h => h.side < 0), R = I.helpers.some(h => h.side > 0);
@@ -991,7 +1005,7 @@
     _immTurn(side, force) {
       const I = this._imm; if (!I) return;
       const st = side < 0 ? 'consult-left' : 'consult-right';
-      if (this.state !== st || force) { if (this.state !== st) this.play(st); }
+      if (this.state !== st || force) { if (this.state !== st) this._immShow(st); }
       I.lastSide = side; I.turnT = this.time; I.sideT = 0; I.sideHold = rnd(3.2, 4.8);
     }
     _immSetCount(n) {

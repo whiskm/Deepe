@@ -661,8 +661,9 @@ function finishPointer(e: PointerEvent | null): void {
   window.deepe.dragEnd()
   try {
     mascot?.dragEnd()
-    // после приземления — обратно в текущее фоновое состояние, а не всегда в покой
-    if (mascot) mascot.persist = effectiveBase()
+    // после приземления — обратно в текущее фоновое состояние, а не всегда в покой.
+    // В «Погружении» позу этапа уже выбрал плеер (dragEnd): фон чата там «думает» и перебил бы её
+    if (mascot && !immersed) mascot.persist = effectiveBase()
   } catch {
     /* ignore */
   }
