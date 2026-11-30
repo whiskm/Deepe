@@ -831,7 +831,7 @@ body {
 
 /* ---------- «Погружение» под полем ввода ---------- */
 
-.popup-immersion {
+.imm-bar.popup-immersion {
   padding: 1px 13px 10px;
   flex: 0 0 auto;
 }

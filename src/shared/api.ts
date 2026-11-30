@@ -1,6 +1,6 @@
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
-import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo } from './immersion'
+import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult } from './immersion'
 
 export type { ShowcaseItem }
 
@@ -218,6 +218,8 @@ export interface DeepeApi {
   wake(): void
   sleep(): void
   openPanel(view?: PanelView): void
+  /** открыть настройки и прокрутить к блоку (data-section), например «immersion-profiles» */
+  openSettings(section: string): void
   closePanel(): void
   dragStart(offsetX: number, offsetY: number): void
   dragMove(): void
@@ -270,9 +272,15 @@ export interface DeepeApi {
   onChatEvent(cb: (event: ChatEvent) => void): void
   /** «Погружение»: настройки режима, тумблер, модели, строка статуса задачи */
   immersionGet(): Promise<ImmersionConfig>
-  immersionSet(config: ImmersionConfig): Promise<ImmersionConfig>
   immersionToggle(enabled: boolean): Promise<ImmersionConfig>
-  immersionNoLimits(): Promise<ImmersionConfig>
+  /** профили погружения: создать, дублировать, переименовать, изменить параметры, удалить */
+  immersionProfile(op: ProfileOp): Promise<ProfileResult>
+  /** сколько чатов выбрали профиль */
+  immersionProfileUsage(id: string): Promise<number>
+  /** профиль погружения чата (без sessionId — текущего); удалённый или неизвестный — «Стандартный» */
+  immersionChatProfile(sessionId?: string): Promise<string>
+  immersionSetChatProfile(sessionId: string, profileId: string): Promise<{ ok: boolean; profileId: string }>
+  onImmersionChatProfile(cb: (change: { sessionId: string; profileId: string }) => void): void
   immersionModels(force?: boolean): Promise<ModelInfo[]>
   immersionStatus(): Promise<ImmersionStatus | null>
   immersionPlain(): Promise<{ ok: boolean; error?: string }>

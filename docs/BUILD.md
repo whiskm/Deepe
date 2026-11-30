@@ -279,17 +279,24 @@ gh release create v0.8.1 `
 | `DEEPE_WALK_DELAY=мс` | задержка перед `DEEPE_WALK` |
 | `DEEPE_DEBUG_WALK=1` | логировать конец каждой прогулки и позицию окна |
 | `DEEPE_WANDER_SEC=с` | гулять самой каждые N секунд (вместо минут из настроек) |
-| `DEEPE_TEST_SCRIPT=json` | сценарий проверки: `[{"at":2500,"send":"текст"},{"at":9000,"stop":true},{"at":9500,"immersion":false},{"at":10000,"plain":true},{"at":11000,"shot":true},{"at":12000,"eval":{"target":"panel","code":"..."}},{"at":13000,"capture":{"target":"chibi","file":"..."}},{"at":15000,"quit":true}]` |
+| `DEEPE_TEST_SCRIPT=json` | сценарий проверки: `[{"at":2500,"send":"текст"},{"at":9000,"stop":true},{"at":9500,"immersion":false},{"at":10000,"plain":true},{"at":11000,"shot":true},{"at":12000,"eval":{"target":"panel","code":"..."}},{"at":13000,"capture":{"target":"chibi","file":"..."}},{"at":15000,"quit":true}]`. Профили погружения: `{"profile":{"op":"create","name":"Быстрый"}}`, `{"profile":{"op":"update","id":"Быстрый","params":{…}}}` (id можно заменить именем), `{"newChat":true}`, `{"switchChat":"начало названия"}`, `{"chatProfile":"Быстрый"}`, `{"dump":true}` (профили и профиль каждого чата) |
 | `DEEPE_DEBUG_IMMERSE=1` | «Погружение»: печатать каждый запрос (участник, model, thinking, reasoning_effort), строку статуса и вызовы маскота |
 | `DEEPE_IMMERSION_COMPACT_CHARS=n` | порог сжатия цепочки Дипи в символах (по умолчанию 160 000) |
 
 ## «Погружение» на заглушке
 
 ТЗ и пакет анимаций: `docs/pogruzhenie/`. Код: `src/main/immersion.ts` (конвейер и цикл Дипи),
-`src/main/immersionStore.ts` (настройки режима в `userData/immersion/config.json`, модели из `GET /models`),
+`src/main/immersionStore.ts` (тумблер и профили погружения в `userData/immersion/config.json`, модели из `GET /models`),
 `src/main/immersionBudget.ts` (профили расходов и резерв), `src/main/immerseMascot.ts` (вызовы маскота),
 окна — `src/renderer/shared/immersion-bar.ts` (тумблер и строка статуса) и `src/renderer/panel/immersion-settings.ts`.
 Материалы задач хранятся в `userData/immersion/tasks-<чат>.json`.
+
+Профили погружения: `config.json` версии 2 хранит тумблер, профили («Стандартный» всегда первый, id `standard`)
+и `lastProfileId`. Профиль чата — поле `immersionProfileId` в записи чата `chat/index.json`; нет поля или профиль
+удалён — «Стандартный». Задача снимает параметры с профиля своего чата при отправке. Файл версии 1 при первом
+запуске копируется в `config.v1.backup.json`, его параметры становятся «Стандартным». Откат на версию без профилей:
+вернуть `config.v1.backup.json` на место `config.json`. Список у поля ввода — `src/renderer/shared/profile-picker.ts`,
+блок в настройках — `src/renderer/panel/immersion-settings.ts`.
 
 ```bash
 MOCK_LOG=/tmp/requests.jsonl node scripts/mock-deepseek.js     # журнал: роль, model, thinking, reasoning_effort, сообщения

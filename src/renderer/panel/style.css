@@ -1709,7 +1709,7 @@ input[type='checkbox']:checked::after {
 
 /* ---------- «Погружение» под полем ввода ---------- */
 
-.panel-immersion {
+.imm-bar.panel-immersion {
   flex: 0 0 auto;
   padding: 2px 4px 0;
 }
