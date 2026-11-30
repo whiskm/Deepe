@@ -431,6 +431,20 @@ function openPopup(): void {
   if (pendingConfirm) popup!.webContents.send('chat:event', pendingConfirm)
 }
 
+/**
+ * Одна кнопка между окнами диалога: из маленького в большое и обратно. Окно, из которого перешли,
+ * закрывается, поэтому два открытых окна этой кнопкой сводятся в одно. Чат тот же: оба показывают текущий.
+ */
+function switchChatWindow(to: 'popup' | 'panel'): void {
+  if (to === 'panel') {
+    hidePopup()
+    openPanel('chat')
+    return
+  }
+  if (panel && !panel.isDestroyed()) panel.hide()
+  openPopup()
+}
+
 function hidePopup(): void {
   if (popup && !popup.isDestroyed()) popup.hide()
 }
@@ -1801,6 +1815,7 @@ function registerIpc(): void {
     togglePopup()
   })
   ipcMain.on('popup:close', () => hidePopup())
+  ipcMain.on('chat:window', (_e, to: unknown) => switchChatWindow(to === 'popup' ? 'popup' : 'panel'))
   ipcMain.on('window:dragStart', (_e, offsetX: number, offsetY: number) => {
     touchActivity()
     // взяли мышкой посреди прогулки: останавливаемся

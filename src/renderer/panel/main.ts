@@ -20,6 +20,7 @@ const brandLogo = document.getElementById('brandLogo') as HTMLDivElement
 const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab'))
 const wakeBtn = document.getElementById('wakeBtn') as HTMLButtonElement
 const closeBtn = document.getElementById('closeBtn') as HTMLButtonElement
+const compactBtn = document.getElementById('compactBtn') as HTMLButtonElement
 
 let sections: SectionDef[] = []
 let values: Record<string, string | number | boolean> = {}
@@ -591,7 +592,10 @@ function renderChat(): void {
   const newBtn = el('button', 'tool-btn', '＋ Новый')
   newBtn.addEventListener('click', () => {
     if (busy) return
-    void window.deepe.chatNew().then((meta) => loadSession(meta.id))
+    // текущий чат и так пустой: main оставляет его, курсор сразу в поле ввода
+    void window.deepe.chatNew()
+      .then((meta) => loadSession(meta.id))
+      .then(() => composerInput?.focus())
   })
   const historyBtn = el('button', 'tool-btn', 'История')
   historyBtn.addEventListener('click', () => void toggleHistory(historyBtn))
@@ -1010,6 +1014,12 @@ wakeBtn.addEventListener('click', () => {
 closeBtn.addEventListener('click', () => {
   flushCommits()
   window.deepe.closePanel()
+})
+
+// в маленькое окно с тем же чатом; большое закрывается
+compactBtn.addEventListener('click', () => {
+  flushCommits()
+  window.deepe.switchChatWindow('popup')
 })
 
 window.addEventListener('keydown', (e) => {
