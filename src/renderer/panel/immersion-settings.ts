@@ -1,29 +1,32 @@
 /**
  * Настройки → Погружение: профили погружения (создать, переименовать, дублировать, удалить) и параметры
- * выбранного профиля: состав участников (карточки с моделью и уровнем), раунды проверки, ведущая Дипи,
- * лимиты режима (шаги, консультации, расходы) и действие «Без лимитов приложения».
+ * выбранного профиля: состав участников (карточки с моделью и уровнем), раунды проверки, ведущая Дипи
+ * (модель, уровень размышления, лимит токенов). Ниже — пределы режима, общие для всех профилей: шаги,
+ * консультации, напоминание о расходе. Деньги — в разделе «Лимиты».
  */
 import {
+  DEEPE_EFFORTS,
   PROFILES_MAX,
-  PROFILE_LABELS,
   PROFILE_NAME_MAX,
   STANDARD_PROFILE_ID,
+  apiLevel,
   cleanProfileName,
   cardId,
   deepeCompatible,
   initialCalls,
   levelLabel,
-  maxLevel,
   noAppLimits,
   paramsOf,
   participantsOf,
   profileById,
   uniqueProfileName,
   validateProfileName,
+  withoutAppLimits,
   type AdvisorCard,
+  type DeepeEffort,
   type EffortChoice,
   type ImmersionConfig,
-  type ImmersionParams,
+  type ImmersionLimits,
   type ImmersionProfile,
   type ModelInfo,
   type ProfileResult
@@ -45,7 +48,7 @@ function option(select: HTMLSelectElement, value: string, label: string, disable
   select.append(o)
 }
 
-const ONE_CALL_NOTE = 'Может быть превышен не больше чем на один вызов'
+const ONE_CALL_NOTE = 'Жёсткий порог может быть превышен не больше чем на один вызов'
 
 /** «1 аналитик», «2 аналитика», «5 аналитиков». */
 function plural(n: number, one: string, few: string, many: string): string {
@@ -61,7 +64,7 @@ function profileSummary(p: ImmersionProfile): string {
   return [
     plural(p.analysts.length, 'аналитик', 'аналитика', 'аналитиков'),
     rounds > 0 ? plural(rounds, 'раунд проверки', 'раунда проверки', 'раундов проверки') : 'без проверки',
-    `Дипи: ${p.deepe.model || 'как в чате'}`
+    `Дипи: ${p.deepe.model || 'как в чате'}, ${p.deepe.effort}`
   ].join(' · ')
 }
 
@@ -144,7 +147,17 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
   const refreshCounts = (): void => {
     if (!cfg || !countsEl) return
     const n = initialCalls(cfg)
-    countsEl.textContent = cfg.consult.mode === 'off' ? `Вызовов на начальный ответ: ${n}` : `Вызовов: на старте — ${n}, дальше по задаче`
+    countsEl.textContent = all?.limits.consult.mode === 'off' ? `Вызовов на начальный ответ: ${n}` : `Вызовов: на старте — ${n}, дальше по задаче`
+  }
+
+  /** Общие пределы режима: сохраняются сразу, main рассылает новый config всем окнам. */
+  const saveLimits = (next: ImmersionLimits, rerender = false): void => {
+    if (all) all = { ...all, limits: next }
+    void window.deepe.immersionLimits(next).then((res) => {
+      all = res
+      if (rerender) render()
+      else refreshCounts()
+    })
   }
 
   /** Поле «Модель» карточки советника. */
@@ -552,13 +565,22 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     ms.addEventListener('change', () => save({ ...c, deepe: { ...c.deepe, model: ms.value } }, true))
     const mw = el('label', 'imm-field')
     mw.append(el('span', 'imm-field-label', 'Модель'), ms)
-    const actual = maxLevel(info(c.deepe.model || chatModel()))
+    const deepeInfo = info(c.deepe.model || chatModel())
     const ew = el('label', 'imm-field')
-    const effort = el('input', 'imm-readonly')
-    effort.type = 'text'
-    effort.readOnly = true
-    effort.value = `Всегда максимум · ${actual ?? 'нет данных'}`
-    effort.title = 'У ведущей Дипи размышление всегда включено на максимуме выбранной модели'
+    const effort = el('select', 'imm-effort')
+    if (deepeInfo && deepeInfo.levels.length === 0) {
+      option(effort, c.deepe.effort, 'Уровень задаёт модель')
+      effort.disabled = true
+    } else {
+      for (const level of DEEPE_EFFORTS) {
+        // у модели со своими ступенями показываем, во что уровень превратится в запросе
+        const sent = deepeInfo ? apiLevel(level, deepeInfo) : level
+        option(effort, level, sent === level ? levelLabel(level) : `${levelLabel(level)} → ${sent}`)
+      }
+    }
+    effort.value = c.deepe.effort
+    effort.title = 'У ведущей Дипи размышление всегда включено. Выше уровень — дольше и дороже, но внимательнее к вариантам участников'
+    effort.addEventListener('change', () => save({ ...c, deepe: { ...c.deepe, effort: effort.value as DeepeEffort } }, true))
     ew.append(el('span', 'imm-field-label', 'Уровень размышления'), effort)
     const tw = el('label', 'imm-field')
     const tokens = el('select')
@@ -573,9 +595,14 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     lead.append(dc)
     card.append(lead)
 
-    // лимиты
-    const limits = el('div', 'imm-group')
-    limits.append(el('div', 'imm-group-title', 'Лимиты «Погружения»'))
+    // пределы режима: одни на все профили
+    const lim = all?.limits
+    if (!lim) return
+    const shared = el('div', 'imm-params-title')
+    shared.append('Для всех профилей')
+    card.append(shared)
+    const limits = el('div', 'imm-group imm-shared')
+    limits.append(el('div', 'imm-group-title', 'Пределы «Погружения»'))
     const line = (label: string, ...controls: HTMLElement[]): HTMLElement => {
       const row = el('div', 'field')
       const ctl = el('div', 'field-control')
@@ -597,10 +624,10 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     const stepsSel = el('select')
     option(stepsSel, 'unlimited', 'Без ограничения')
     option(stepsSel, 'limit', 'Свой предел')
-    stepsSel.value = c.steps.unlimited ? 'unlimited' : 'limit'
-    const stepsNum = num(c.steps.limit, 1, (v) => save({ ...c, steps: { ...c.steps, limit: v ?? c.steps.limit } }))
-    stepsNum.hidden = c.steps.unlimited
-    stepsSel.addEventListener('change', () => save({ ...c, steps: { ...c.steps, unlimited: stepsSel.value === 'unlimited' } }, true))
+    stepsSel.value = lim.steps.unlimited ? 'unlimited' : 'limit'
+    const stepsNum = num(lim.steps.limit, 1, (v) => saveLimits({ ...lim, steps: { ...lim.steps, limit: v ?? lim.steps.limit } }))
+    stepsNum.hidden = lim.steps.unlimited
+    stepsSel.addEventListener('change', () => saveLimits({ ...lim, steps: { ...lim.steps, unlimited: stepsSel.value === 'unlimited' } }, true))
     const stepsRow = line('Шаги Дипи', stepsSel, stepsNum)
     stepsRow.append(el('div', 'help', 'Шаг — одно решение Дипи о следующем действии или итоговом ответе. Запросы советникам и сетевые повторы считаются отдельно.'))
     limits.append(stepsRow)
@@ -609,86 +636,58 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     option(consultSel, 'auto', 'По решению Дипи, без ограничения')
     option(consultSel, 'limit', 'Не больше N на задачу')
     option(consultSel, 'off', 'Выключены')
-    consultSel.value = c.consult.mode
-    const consultNum = num(c.consult.limit, 1, (v) => save({ ...c, consult: { ...c.consult, limit: v ?? c.consult.limit } }))
-    consultNum.hidden = c.consult.mode !== 'limit'
-    consultSel.addEventListener('change', () => save({ ...c, consult: { ...c.consult, mode: consultSel.value as ImmersionParams['consult']['mode'] } }, true))
+    consultSel.value = lim.consult.mode
+    const consultNum = num(lim.consult.limit, 1, (v) => saveLimits({ ...lim, consult: { ...lim.consult, limit: v ?? lim.consult.limit } }))
+    consultNum.hidden = lim.consult.mode !== 'limit'
+    consultSel.addEventListener('change', () => saveLimits({ ...lim, consult: { ...lim.consult, mode: consultSel.value as ImmersionLimits['consult']['mode'] } }, true))
     const consultRow = line('Повторные консультации', consultSel, consultNum)
     consultRow.append(el('div', 'help', 'Одна консультация — один вопрос Дипи одному или нескольким участникам. Начальная подготовка не считается.'))
     limits.append(consultRow)
 
-    const profSel = el('select')
-    for (const p of ['shared', 'own', 'none'] as const) option(profSel, p, PROFILE_LABELS[p])
-    profSel.value = c.spend.profile
-    profSel.addEventListener('change', () => save({ ...c, spend: { ...c.spend, profile: profSel.value as ImmersionParams['spend']['profile'] } }, true))
-    const profRow = line('Расходы API', profSel)
+    // деньги — в разделе «Лимиты»: здесь только что действует и переход туда
     const vals = getValues()
-    if (c.spend.profile === 'shared') {
-      const hard = vals['limits.enabled'] === true && vals['limits.mode'] === 'hard'
-      profRow.append(
-        el(
-          'div',
-          'help',
-          vals['limits.enabled'] === true
-            ? `Общие пределы из раздела «Лимиты трат»: $${Number(vals['limits.dailyUsd'] ?? 0).toFixed(2)} в сутки, $${Number(vals['limits.weeklyUsd'] ?? 0).toFixed(2)} в неделю.${hard ? ` ${ONE_CALL_NOTE}.` : ''}`
-            : 'Общие лимиты выключены: только учёт расходов.'
-        )
+    const moneyOn = vals['limits.enabled'] === true
+    const parts: string[] = []
+    if (moneyOn && vals['limits.week.enabled'] === true) parts.push(`недельный $${Number(vals['limits.week.usd'] ?? 0).toFixed(2)} за ${Number(vals['limits.week.days'] ?? 7)} дн. (вместе с чатом)`)
+    if (moneyOn && vals['limits.immersion.enabled'] === true) {
+      const unit = vals['limits.immersion.unit'] === 'days' ? 'дн.' : 'ч'
+      parts.push(`«Погружение» $${Number(vals['limits.immersion.usd'] ?? 0).toFixed(2)} за ${Number(vals['limits.immersion.period'] ?? 24)} ${unit}`)
+      const task = Number(vals['limits.immersion.taskUsd'] ?? 0)
+      if (task > 0) parts.push(`$${task.toFixed(2)} на задачу`)
+    }
+    const goLimits = el('button', 'tool-btn', 'Открыть «Лимиты»')
+    goLimits.addEventListener('click', () => window.deepe.openSettings('limits'))
+    const moneyRow = line('Расходы API', goLimits)
+    moneyRow.append(
+      el(
+        'div',
+        'help',
+        parts.length > 0
+          ? `Действуют: ${parts.join(', ')}. ${ONE_CALL_NOTE}. Лимит обычного чата на «Погружение» не влияет.`
+          : 'Денежные лимиты для «Погружения» выключены: расход только учитывается в статистике.'
       )
-    } else if (c.spend.profile === 'none') {
-      profRow.append(el('div', 'help', 'Запуск продолжается при любом остатке бюджетов приложения. Токены и стоимость учитываются в статистике.'))
-    }
-    limits.append(profRow)
-
-    if (c.spend.profile === 'own') {
-      const own = c.spend.own
-      const setOwn = (patch: Partial<typeof own>, rerender = false): void => save({ ...c, spend: { ...c.spend, own: { ...own, ...patch } } }, rerender)
-      const money = (label: string, value: number | null, key: 'taskUsd' | 'dayUsd' | 'weekUsd'): void => {
-        const row = line(label, num(value, 0.01, (v) => setOwn({ [key]: v } as Partial<typeof own>, true), 'не задан'))
-        if (value !== null && own.mode === 'hard') row.append(el('div', 'help', ONE_CALL_NOTE))
-        limits.append(row)
-      }
-      money('На одну задачу, $', own.taskUsd, 'taskUsd')
-      money('В сутки, $', own.dayUsd, 'dayUsd')
-      money('В неделю, $', own.weekUsd, 'weekUsd')
-      const wk = el('select')
-      option(wk, 'calendar', 'Календарное (с 00:00 / с понедельника)')
-      option(wk, 'rolling', 'Скользящее (24 ч / 7 дней)')
-      wk.value = own.windowKind
-      wk.addEventListener('change', () => setOwn({ windowKind: wk.value as typeof own.windowKind }))
-      limits.append(line('Периоды', wk))
-      const mode = el('select')
-      option(mode, 'hard', 'Останавливаться')
-      option(mode, 'soft', 'Спрашивать разрешение')
-      option(mode, 'warn', 'Только предупреждать')
-      mode.value = own.mode
-      mode.addEventListener('change', () => setOwn({ mode: mode.value as typeof own.mode }, true))
-      limits.append(line('При достижении порога', mode))
-    }
+    )
+    limits.append(moneyRow)
 
     const remindOn = el('input')
     remindOn.type = 'checkbox'
-    remindOn.checked = c.remindEveryUsd !== null
-    const remindNum = num(c.remindEveryUsd ?? 1, 0.01, (v) => save({ ...c, remindEveryUsd: v ?? 1 }))
-    remindNum.hidden = c.remindEveryUsd === null
-    remindOn.addEventListener('change', () => save({ ...c, remindEveryUsd: remindOn.checked ? 1 : null }, true))
+    remindOn.checked = lim.remindEveryUsd !== null
+    const remindNum = num(lim.remindEveryUsd ?? 1, 0.01, (v) => saveLimits({ ...lim, remindEveryUsd: v ?? 1 }))
+    remindNum.hidden = lim.remindEveryUsd === null
+    remindOn.addEventListener('change', () => saveLimits({ ...lim, remindEveryUsd: remindOn.checked ? 1 : null }, true))
     const remindRow = line('Напоминать о расходе каждые $X', remindOn, remindNum)
     remindRow.append(el('div', 'help', 'Мягкое напоминание в строке статуса, задачу не останавливает.'))
     limits.append(remindRow)
 
     const free = el('div', 'imm-free')
-    const freeBtn = el('button', noAppLimits(c) ? 'tool-btn active' : 'tool-btn', noAppLimits(c) ? '✓ Без лимитов приложения' : 'Без лимитов приложения')
-    freeBtn.addEventListener('click', () => {
-      void window.deepe.immersionProfile({ op: 'noLimits', id: c.id }).then((res) => {
-        applyResult(res, c.id)
-        render()
-      })
-    })
+    const freeBtn = el('button', noAppLimits(lim) ? 'tool-btn active' : 'tool-btn', noAppLimits(lim) ? '✓ Без лимитов шагов и консультаций' : 'Без лимитов шагов и консультаций')
+    freeBtn.addEventListener('click', () => saveLimits(withoutAppLimits(lim), true))
     free.append(
       freeBtn,
       el(
         'div',
         'help',
-        'Снимает предел шагов, включает консультации по решению Дипи без ограничения и выбирает «Без денежного лимита». Введённые числа сохраняются, к ним можно вернуться. «Остановить» работает всегда. Ошибки баланса и квоты провайдера показываются как ошибки API.'
+        'Снимает предел шагов и включает консультации по решению Дипи без ограничения. Введённые числа сохраняются, к ним можно вернуться. Денежные лимиты меняются в разделе «Лимиты» (под паролем, если он задан). «Остановить» работает всегда.'
       )
     )
     limits.append(free)
@@ -698,7 +697,7 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
   const hooks: CardHooks = {
     onConfig: (next) => {
       // тумблер и выбор профиля в чате не перерисовывают настройки; список и параметры профилей — да
-      const structural = !all || JSON.stringify(next.profiles) !== JSON.stringify(all.profiles)
+      const structural = !all || JSON.stringify(next.profiles) !== JSON.stringify(all.profiles) || JSON.stringify(next.limits) !== JSON.stringify(all.limits)
       all = next
       cfg = profileById(next, cfg?.id ?? rememberedId)
       if (structural && !card.contains(document.activeElement)) render()

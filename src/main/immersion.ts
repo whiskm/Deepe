@@ -12,7 +12,8 @@
  *     их видит только Дипи в следующих задачах «Погружения» и через read_advice;
  *   — цепочка шагов Дипи (ходы с reasoning_content и ответы инструментов) живёт только в памяти до конца задачи.
  */
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { app } from 'electron'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { get } from './settings'
 import {
@@ -44,13 +45,13 @@ import { budgetView, estimateCall, reserve } from './immersionBudget'
 import { deepeModelFor, getImmersionConfig, getProfile, immersionDir, listModels, modelInfo } from './immersionStore'
 import { immerseMascot } from './immerseMascot'
 import {
-  PROFILE_LABELS,
   apiLevel,
   maxLevel,
   normalizeLabel,
   parseAdviceRef,
   paramsOf,
   participantsOf,
+  type ImmersionLimits,
   type ImmersionParams,
   type ImmersionProfile,
   type ImmersionStatus,
@@ -75,6 +76,21 @@ export interface Advice {
   ok: boolean
   /** проверяющий ответил «Замечаний нет» */
   clean?: boolean
+  /* приёмка ответа: в задачах до этой версии полей нет */
+  /** finish_reason последней попытки: stop, length…; '' — поток оборвался без него */
+  finishReason?: string
+  /** длина текста ответа, символов */
+  chars?: number
+  /** токены последней попытки: запрос, ответ, из них размышление */
+  usage?: { prompt: number; completion: number; reasoning: number; cacheHit: number }
+  /** сколько запросов понадобилось (повтор при пустом или обрезанном ответе) */
+  attempts?: number
+  /** ответ обрезан (упёрся в лимит токенов или поток оборвался): в варианты не вошёл */
+  truncated?: boolean
+  /** почему ответ пуст или неполон, словами */
+  emptyReason?: string
+  /** лимит токенов последней попытки */
+  maxTokens?: number
 }
 
 export type TaskStatus = 'running' | 'paused' | 'done' | 'stopped' | 'error' | 'interrupted' | 'closed'
@@ -133,6 +149,8 @@ function saveTask(record: TaskRecord): void {
 interface Snapshot {
   /** параметры профиля чата на момент отправки: правки профиля идущую задачу не меняют */
   cfg: ImmersionParams
+  /** общие пределы режима (шаги, консультации, напоминание) на момент отправки */
+  limits: ImmersionLimits
   profileId: string
   profileName: string
   participants: Participant[]
@@ -142,7 +160,6 @@ interface Snapshot {
   chatModel: string
   chatThinking: boolean
   chatEffort: string
-  profile: ImmersionParams['spend']['profile']
 }
 
 interface Task {
@@ -193,7 +210,7 @@ function effortTag(spec: { thinking?: boolean; effort?: string }): string {
  * Возвращает функцию, которая освобождает резерв после ответа или отмены.
  */
 async function gate(task: Task, spec: CallSpec, signal: AbortSignal): Promise<() => void> {
-  const view = budgetView(task.snap.profile, task.snap.cfg.spend.own, task.record.spentUsd)
+  const view = budgetView(task.record.spentUsd)
   if (view.mode !== 'none' && view.exceeded) {
     if (view.mode === 'hard') throw new BudgetStop(view.exceeded)
     if (view.mode === 'soft' && !task.budgetApproved) {
@@ -204,7 +221,7 @@ async function gate(task: Task, spec: CallSpec, signal: AbortSignal): Promise<()
           name: 'limit_override',
           args: '',
           kind: 'budget',
-          message: `Исчерпан ${view.exceeded} («${PROFILE_LABELS[task.snap.profile]}»). Продолжить задачу «Погружения»?`
+          message: `Исчерпан ${view.exceeded}. Продолжить задачу «Погружения»?`
         },
         signal
       )
@@ -216,7 +233,7 @@ async function gate(task: Task, spec: CallSpec, signal: AbortSignal): Promise<()
     }
     if (view.mode === 'warn' && task.turn) noticeOnce(task.turn, `Исчерпан ${view.exceeded}, но выбрано «Только предупреждать»: продолжаю.`)
   }
-  return reserve(task.snap.profile, estimateCall(spec.model, effortTag(spec)) ?? 0)
+  return reserve(view.mode === 'none' ? 0 : estimateCall(spec.model, effortTag(spec)) ?? 0)
 }
 
 /**
@@ -224,7 +241,7 @@ async function gate(task: Task, spec: CallSpec, signal: AbortSignal): Promise<()
  * иначе (и когда истории стоимости ещё нет) — по одному, с проверкой остатка перед каждым.
  */
 async function batch<T>(task: Task, items: Array<{ model: string; effort: string; run: () => Promise<T> }>): Promise<T[]> {
-  const view = budgetView(task.snap.profile, task.snap.cfg.spend.own, task.record.spentUsd)
+  const view = budgetView(task.record.spentUsd)
   let parallel = true
   if (view.mode !== 'none' && view.mode !== 'warn' && Number.isFinite(view.remaining)) {
     const estimates = items.map((i) => estimateCall(i.model, i.effort))
@@ -247,13 +264,14 @@ function newTaskId(): string {
   return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 }
 
-function snapshot(profile: ImmersionProfile): Snapshot {
+function snapshot(profile: ImmersionProfile, limits: ImmersionLimits): Snapshot {
   const cfg = paramsOf(profile)
   const deepe = deepeModelFor(cfg)
   const chatThinking = Boolean(get<boolean>('model.thinking'))
   const configured = Number(get<number>('model.maxTokens') ?? 8192)
   return {
     cfg: JSON.parse(JSON.stringify(cfg)) as ImmersionParams,
+    limits: JSON.parse(JSON.stringify(limits)) as ImmersionLimits,
     profileId: profile.id,
     profileName: profile.name,
     participants: participantsOf(cfg),
@@ -263,8 +281,7 @@ function snapshot(profile: ImmersionProfile): Snapshot {
     deepeMaxTokens: cfg.deepe.maxTokens ?? Math.max(configured, 32768),
     chatModel: String(get<string>('model.chatModel') ?? 'deepseek-flash'),
     chatThinking,
-    chatEffort: String(get<string>('model.reasoningEffort') ?? 'high'),
-    profile: cfg.spend.profile
+    chatEffort: String(get<string>('model.reasoningEffort') ?? 'high')
   }
 }
 
@@ -293,8 +310,9 @@ export function immersionStatus(): ImmersionStatus | null {
   return lastStatus
 }
 
-function profileThreshold(snap: Snapshot): string | undefined {
-  return budgetView(snap.profile, snap.cfg.spend.own, 0).threshold
+/** Денежные лимиты задачи для строки статуса: «неделя $1.00 за 7 дней, «Погружение» $1.00 за 24 ч». */
+function limitsThreshold(): string | undefined {
+  return budgetView(0).threshold
 }
 
 /* ------------------------------ запросы к моделям ------------------------------ */
@@ -334,7 +352,6 @@ function recordUsage(task: Task, spec: CallSpec, usage: Usage): void {
     sessionId: task.record.sessionId,
     label: spec.label ?? 'immersion',
     mode: 'immersion',
-    profile: task.snap.profile,
     taskId: task.record.id,
     participant: spec.participant,
     effort: spec.thinking === false ? 'none' : spec.effort ?? '-'
@@ -401,7 +418,7 @@ let currentKey = ''
 
 /** Мягкое напоминание: расход задачи пересёк очередную отметку «каждые $X» — сумма ненадолго в строке статуса. */
 function remindSpend(task: Task): void {
-  const every = task.snap.cfg.remindEveryUsd
+  const every = task.snap.limits.remindEveryUsd
   if (!every || every <= 0) return
   const marks = Math.floor(task.record.spentUsd / every + 1e-9)
   if (marks <= task.reminded) return
@@ -411,39 +428,58 @@ function remindSpend(task: Task): void {
 
 /* ------------------------------ участники ------------------------------ */
 
-const NO_ISSUES = /^\s*[«"]?замечаний\s+нет[»"]?[.!]?\s*$/i
+/** «Замечаний нет», «замечаний нет.», «Замечаний нет, но…» — в начале ответа; так же no issues. */
+const NO_ISSUES = /^\s*[«"*_]*\s*(?:замечаний\s+нет|no\s+issues)(?![\p{L}\p{N}])/iu
 
 function language(): string {
   return String(get<string>('ui.language') ?? 'ru') === 'en' ? 'Answer in English.' : 'Пиши по-русски.'
 }
 
+/** Лимит ответа участника: без размышления, с размышлением, на максимуме. Повтор после обрыва — вдвое больше, не выше cap. */
+const ADVISOR_TOKENS = { none: 16384, thinking: 32768, max: 65536, cap: 131072 }
+
 function advisorParams(task: Task, p: Participant): { model: string; thinking?: boolean; effort?: string; effortLabel: string; maxTokens: number } {
   const model = p.model || task.snap.chatModel
   const info = modelInfo(model)
   const choice = p.effort === 'inherit' ? (task.snap.chatThinking ? task.snap.chatEffort : 'none') : p.effort
+  // свой лимит участника: «Максимум токенов ответа» обычного чата (часто 4–8К) не вмещает полный файл,
+  // а у размышляющей модели рассуждение тоже входит в max_tokens. Не использованные токены не оплачиваются.
   const configured = Number(get<number>('model.maxTokens') ?? 8192)
   if (choice === 'none') {
     // DeepSeek думает по умолчанию на high: «Без размышления» передаём явно, без reasoning_effort
-    return { model, thinking: false, effortLabel: 'none', maxTokens: configured }
+    return { model, thinking: false, effortLabel: 'none', maxTokens: Math.max(configured, ADVISOR_TOKENS.none) }
   }
   if (info.levels.length === 0) {
     // уровень задаёт модель: неподдерживаемые параметры не отправляем
-    return { model, effortLabel: 'модель', maxTokens: Math.max(configured, 16384) }
+    return { model, effortLabel: 'модель', maxTokens: Math.max(configured, ADVISOR_TOKENS.thinking) }
   }
   const level = apiLevel(choice, info)
-  return { model, thinking: true, effort: level, effortLabel: level, maxTokens: level === maxLevel(info) ? Math.max(configured, 32768) : Math.max(configured, 16384) }
+  return { model, thinking: true, effort: level, effortLabel: level, maxTokens: Math.max(configured, level === maxLevel(info) ? ADVISOR_TOKENS.max : ADVISOR_TOKENS.thinking) }
 }
 
 /** Переписка для советников: только реплики пользователя и итоговые ответы Дипи, без советов прошлых задач. */
+/** Переписка для участников: не больше HISTORY_CHARS символов, длинный ответ — началом и концом. */
+const HISTORY_CHARS = 24000
+const MESSAGE_CHARS = 6000
+
 function advisorHistory(task: Task): ChatMessage[] {
   const all = readSession(task.record.sessionId)
   const before = conversation(all.slice(0, Math.max(0, all.findIndex((m) => m.immersion?.taskId === task.record.id))))
-  const out: ChatMessage[] = []
-  for (const m of before) {
+  const picked: ChatMessage[] = []
+  let left = HISTORY_CHARS
+  // с конца: последние реплики важнее; длинные итоговые ответы прошлых задач не съедают бюджет участника
+  for (let i = before.length - 1; i >= 0 && left > 0; i--) {
+    const m = before[i]
     if (m.role === 'tool' || !m.content.trim()) continue
-    out.push({ role: m.role, content: m.content })
+    let text = m.content
+    if (text.length > MESSAGE_CHARS) text = `${text.slice(0, MESSAGE_CHARS * 0.6)}\n[…сокращено ${text.length - MESSAGE_CHARS} символов…]\n${text.slice(-MESSAGE_CHARS * 0.4)}`
+    if (text.length > left) break
+    left -= text.length
+    picked.unshift({ role: m.role, content: text })
   }
-  return out.slice(-Number(get<number>('model.historyMessages') ?? 30))
+  // первая реплика — пользователя (иначе часть API отвергает историю)
+  while (picked.length > 0 && picked[0].role !== 'user') picked.shift()
+  return picked
 }
 
 /** Описание снимка для моделей без зрения: один вызов штатной модели зрения на задачу. */
@@ -485,11 +521,21 @@ async function questionFor(task: Task, model: string, text: string, signal: Abor
   return { role: 'user', content: `${text}\n\nОписание приложенного снимка экрана (подготовлено моделью зрения):\n${described}` }
 }
 
+/** Требования к артефакту (код, файл, таблица, конфиг): одни для аналитиков и консультаций. */
+const ARTIFACT_RULES = [
+  'Если ответ содержит код, файл, таблицу или конфигурацию:',
+  '- давай артефакт целиком, от первой до последней строки: без сокращений, «...», «дальше аналогично» и заглушек; все теги, скобки, строки и массивы закрыты;',
+  '- если по объёму целиком не помещается, так и напиши в «Допущениях» и дай законченную меньшую версию, а не обрыв;',
+  '- явно задай представление данных: какие значения допустимы и что каждое значит. Одно значение не может означать два разных состояния (например, «пусто» и «объект» не кодируются одним 0: пустая клетка — null, предмет — объект);',
+  '- перед выдачей проверь: файл разбирается (парсится) без ошибок, инварианты из представления данных держатся, все пути кода используют одно представление.'
+].join('\n')
+
 function analystSystem(): string {
   return [
     'Ты нейтральный аналитик. Тебе дают вопрос пользователя и переписку до него.',
-    'Подготовь свой вариант решения. Структура: «Решение» — ответ по существу; «Допущения» — существенные допущения; «Недостающие данные» — что неизвестно и важно.',
-    'Пиши для ведущей, которая сверит несколько вариантов: без обращений к пользователю, без воды.',
+    'Подготовь свой вариант решения. Структура: «Решение» — ответ по существу; «Допущения» — существенные допущения; «Недостающие данные» — что неизвестно и важно; «Проверка» — коротко, что ты проверил в своём решении.',
+    'Пиши для ведущей, которая сверит несколько вариантов: без обращений к пользователю. Коротко в рассуждениях, но артефакт — полностью.',
+    ARTIFACT_RULES,
     `Сейчас: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}. ${language()}`
   ].join('\n')
 }
@@ -498,7 +544,10 @@ function reviewerSystem(): string {
   return [
     'Ты нейтральный проверяющий. Тебе дают вопрос пользователя, переписку, пронумерованные варианты решения и замечания прошлых раундов.',
     'Найди ошибки. Для каждой укажи: в каком варианте (номер, например К0·А1), в чём ошибка, чем это обосновано и как исправить.',
-    'Если ошибок нет, ответь ровно: «Замечаний нет».',
+    'Обязательно проверь целостность артефактов (код, файлы, таблицы): нет ли обрыва на середине, закрыты ли теги, скобки и массивы, нет ли «...» вместо кода.',
+    'Проверь представление данных: не кодирует ли одно значение два разных состояния, одинаково ли его используют все части кода.',
+    'Варианты с пометкой [ВНИМАНИЕ] пришли неполными: не принимай их как готовое решение.',
+    'Если ошибок нет, начни ответ словами «Замечаний нет».',
     `Сейчас: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}. ${language()}`
   ].join('\n')
 }
@@ -509,6 +558,45 @@ function adviceBlock(list: Advice[]): string {
     .filter((a) => a.ok)
     .map((a) => `[${a.ref}] ${a.role === 'analyst' ? 'вариант' : 'проверка'} (${a.model}, ${a.effort})${a.question ? `\nВопрос Дипи: ${a.question}` : ''}\n${a.text}`)
     .join('\n\n')
+}
+
+/** Ответы, которые не вошли в варианты: пустые и обрезанные, с причиной. Их видят проверяющие и Дипи. */
+function adviceIssues(list: Advice[]): string {
+  return list
+    .filter((a) => !a.ok)
+    .map((a) =>
+      a.truncated
+        ? `[ВНИМАНИЕ: ${a.ref} пришёл обрезанным (${a.emptyReason ?? 'ответ неполный'}), ${a.chars ?? a.text.length} символов — в варианты не включён]`
+        : `[ПУСТОЙ ОТВЕТ: ${a.ref} — ${a.emptyReason ?? a.text}]`
+    )
+    .join('\n')
+}
+
+/** Почему ответ не принят, коротко: обрезанный текст целиком не пересказываем. */
+function failText(a: Advice): string {
+  return a.truncated ? `ответ обрезан (${a.emptyReason ?? 'неполный'}), ${a.chars ?? a.text.length} символов — текст через read_advice` : `недоступен: ${a.text}`
+}
+
+/** Журнал приёмки ответов участников: logs/immersion.log (всегда, без флага отладки). */
+function logAdvice(task: Task, line: Record<string, unknown>): void {
+  try {
+    const dir = join(app.getPath('userData'), 'logs')
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'immersion.log'), `${JSON.stringify({ ts: new Date().toISOString(), task: `З${task.record.number}`, taskId: task.record.id, ...line })}\n`, { encoding: 'utf8', flag: 'a' })
+  } catch {
+    /* журнал не мешает задаче */
+  }
+}
+
+/** Ответ неполный: упёрся в лимит токенов или поток оборвался без finish_reason. */
+function incompleteReason(result: CompletionResult, maxTokens: number): string | null {
+  const reasoning = Number(result.usage.completion_tokens_details?.reasoning_tokens ?? 0)
+  if (result.finishReason === 'length') {
+    return reasoning > 0 ? `finish_reason=length: лимит ${maxTokens} токенов, из них на размышление ${reasoning}` : `finish_reason=length: лимит ${maxTokens} токенов`
+  }
+  if (!result.finishReason) return 'поток оборвался без finish_reason'
+  if (result.finishReason !== 'stop') return `finish_reason=${result.finishReason}`
+  return null
 }
 
 /** Модель и уровень участника для оценки резерва. */
@@ -534,24 +622,60 @@ async function askParticipant(task: Task, p: Participant, consult: number, userT
   }
   try {
     const last = await questionFor(task, params.model, userText, signal)
-    const result = await call(
-      task,
-      {
+    const messages: ChatMessage[] = [{ role: 'system', content: system }, ...advisorHistory(task), last]
+    let maxTokens = params.maxTokens
+    // ответ принимается, только если закончен (finish_reason=stop) и не пуст; иначе один повтор
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const result = await call(
+        task,
+        {
+          model: params.model,
+          // советники работают без инструментов: их размышление не нужно хранить и пересылать
+          messages,
+          thinking: params.thinking,
+          effort: params.effort,
+          maxTokens,
+          participant: p.label,
+          kind: 'chat'
+        },
+        signal
+      )
+      const text = result.content.trim()
+      const reason = text ? incompleteReason(result, maxTokens) : incompleteReason(result, maxTokens) ?? 'модель вернула пустой текст (finish_reason=stop)'
+      advice.text = text
+      advice.chars = text.length
+      advice.finishReason = result.finishReason ?? ''
+      advice.attempts = attempt
+      advice.maxTokens = maxTokens
+      advice.usage = {
+        prompt: Number(result.usage.prompt_tokens ?? 0),
+        completion: Number(result.usage.completion_tokens ?? 0),
+        reasoning: Number(result.usage.completion_tokens_details?.reasoning_tokens ?? 0),
+        cacheHit: Number(result.usage.prompt_cache_hit_tokens ?? 0)
+      }
+      advice.ok = text.length > 0 && reason === null
+      advice.truncated = text.length > 0 && reason !== null ? true : undefined
+      advice.emptyReason = reason ?? undefined
+      logAdvice(task, {
+        participant: advice.ref,
         model: params.model,
-        // советники работают без инструментов: их размышление не нужно хранить и пересылать
-        messages: [{ role: 'system', content: system }, ...advisorHistory(task), last],
-        thinking: params.thinking,
-        effort: params.effort,
-        maxTokens: params.maxTokens,
-        participant: p.label,
-        kind: 'chat'
-      },
-      signal
-    )
-    advice.text = result.content.trim()
-    advice.ok = advice.text.length > 0
-    if (!advice.ok) advice.text = '[пустой ответ]'
-    if (p.role === 'reviewer') advice.clean = NO_ISSUES.test(advice.text)
+        effort: params.effortLabel,
+        attempt,
+        max_tokens: maxTokens,
+        finish_reason: result.finishReason ?? null,
+        prompt_tokens: advice.usage.prompt,
+        completion_tokens: advice.usage.completion,
+        reasoning_tokens: advice.usage.reasoning,
+        chars: text.length,
+        status: advice.ok ? 'ok' : text ? 'truncated' : 'empty',
+        reason
+      })
+      if (advice.ok || signal.aborted) break
+      // обрыв по лимиту — повтор с вдвое большим лимитом; пустой или оборванный поток — с тем же
+      if (result.finishReason === 'length') maxTokens = Math.min(ADVISOR_TOKENS.cap, maxTokens * 2)
+    }
+    if (!advice.ok && !advice.text) advice.text = `[пустой ответ: ${advice.emptyReason ?? 'причина неизвестна'}]`
+    if (p.role === 'reviewer' && advice.ok) advice.clean = NO_ISSUES.test(advice.text)
   } catch (err) {
     if (signal.aborted || err instanceof BudgetStop) throw err
     const reason =
@@ -591,7 +715,13 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
   )
   if (signal.aborted) return false
   const failed = analysts.length - ready
-  if (failed > 0 && ready > 0) noticeOnce(turn, `Получено ${ready} из ${analysts.length} вариантов.`)
+  if (failed > 0 && ready > 0) {
+    const why = task.record.advice
+      .filter((a) => a.role === 'analyst' && !a.ok)
+      .map((a) => `${a.label}: ${a.truncated ? 'ответ обрезан' : 'пустой ответ или ошибка'}`)
+      .join(', ')
+    noticeOnce(turn, `Получено ${ready} из ${analysts.length} вариантов (${why}).`)
+  }
   if (ready === 0) return false
 
   const rounds = task.snap.cfg.rounds
@@ -603,11 +733,13 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
     emitStatus(task, { line: `Проверяю · раунд ${r + 1} из ${rounds.length}`, phase: 'review' })
     const variants = task.record.advice.filter((a) => a.role === 'analyst' && a.ok)
     const reviews = task.record.advice.filter((a) => a.role === 'reviewer' && a.ok)
+    const dropped = adviceIssues(task.record.advice.filter((a) => a.role === 'analyst'))
     const text = [
       `Вопрос пользователя:\n${question}`,
       `Варианты решения:\n\n${adviceBlock(variants)}`,
+      dropped ? `Не вошли в варианты:\n${dropped}` : '',
       reviews.length > 0 ? `Замечания прошлых раундов:\n\n${adviceBlock(reviews)}` : '',
-      'Проверь варианты. Для каждой ошибки укажи номер варианта, обоснование и исправление. Ошибок нет — ответь «Замечаний нет».'
+      'Проверь варианты, в том числе целостность кода и файлов (нет обрыва, всё закрыто) и представление данных. Для каждой ошибки укажи номер варианта, обоснование и исправление. Ошибок нет — начни ответ словами «Замечаний нет».'
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -625,6 +757,16 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
     }
     if (got < reviewers.length) noticeOnce(turn, `Получена ${got} из ${reviewers.length} проверок (раунд ${r + 1}).`)
   }
+  const k0 = task.record.advice.filter((a) => a.consult === 0)
+  logAdvice(task, {
+    summary: 'prepare',
+    variants_ok: k0.filter((a) => a.role === 'analyst' && a.ok).length,
+    variants_total: analysts.length,
+    reviews_ok: k0.filter((a) => a.role === 'reviewer' && a.ok).length,
+    reviews_total: participants.filter((p) => p.role === 'reviewer').length,
+    truncated: k0.filter((a) => a.truncated).map((a) => a.ref),
+    empty: k0.filter((a) => !a.ok && !a.truncated).map((a) => a.ref)
+  })
   return true
 }
 
@@ -681,6 +823,7 @@ function pastTasksText(task: Task): string {
 function deepeSystem(task: Task): string {
   const k0 = task.record.advice.filter((a) => a.consult === 0)
   const failed = k0.filter((a) => !a.ok).map((a) => a.label)
+  const issues = adviceIssues(k0)
   const parts = [
     systemPrompt(false),
     [
@@ -688,7 +831,7 @@ function deepeSystem(task: Task): string {
       'Сверь аргументы вариантов и замечаний. Ты можешь отклонить ошибочную правку, объединить верные части или предложить своё решение.',
       'Для действий используй обычные инструменты. read_advice возвращает полный текст ответа участника по номеру.',
       consultAllowed(task)
-        ? `Если нужен ещё один взгляд (неожиданный результат, решение не сработало, проверяющие разошлись), спроси участников инструментом consult — на любом шаге.${task.snap.cfg.consult.mode === 'limit' ? ` Пользователь разрешил не больше ${task.snap.cfg.consult.limit} консультаций на задачу.` : ''}`
+        ? `Если нужен ещё один взгляд (неожиданный результат, решение не сработало, проверяющие разошлись), спроси участников инструментом consult — на любом шаге.${task.snap.limits.consult.mode === 'limit' ? ` Пользователь разрешил не больше ${task.snap.limits.consult.limit} консультаций на задачу.` : ''}`
         : 'Повторные консультации выключены: продолжай сама с тем, что уже известно.',
       'Если критичное условие известно только пользователю, задай ему один точный вопрос инструментом ask_user.',
       'Когда задача решена, дай итоговый ответ обычным сообщением без вызова инструментов: его увидит пользователь. Не пересказывай номера участников, если пользователь не спрашивал.',
@@ -696,7 +839,7 @@ function deepeSystem(task: Task): string {
       `Участники (номер · роль · модель · уровень размышления):\n${participantList(task)}`
     ].join('\n'),
     pastTasksText(task),
-    `Стартовый разбор К0 задачи З${task.record.number}:\n\n${adviceBlock(k0) || '(вариантов нет)'}${failed.length > 0 ? `\n\nНедоступны: ${failed.join(', ')}.` : ''}`,
+    `Стартовый разбор К0 задачи З${task.record.number}:\n\n${adviceBlock(k0) || '(вариантов нет)'}${failed.length > 0 ? `\n\nНе вошли (${failed.join(', ')}):\n${issues}\nОбрезанный текст можно посмотреть через read_advice, но как готовое решение его не используй.` : ''}`,
     task.record.summary ? `Рабочая сводка ранних шагов этой задачи (подробности — read_advice):\n${task.record.summary}` : ''
   ]
   return parts.filter(Boolean).join('\n\n')
@@ -730,7 +873,7 @@ const ASK_USER_TOOL = {
 }
 
 function consultAllowed(task: Task): boolean {
-  return task.snap.cfg.consult.mode !== 'off' && !task.consultsExhausted
+  return task.snap.limits.consult.mode !== 'off' && !task.consultsExhausted
 }
 
 function deepeTools(task: Task): unknown[] {
@@ -818,7 +961,7 @@ async function consult(task: Task, toolCall: ToolCall, args: Record<string, unkn
   const signal = leadSignal
   const turn = leadTurn
   if (!signal || !turn) return 'Консультация сейчас недоступна.'
-  const cfg = task.snap.cfg
+  const cfg = task.snap.limits
   if (cfg.consult.mode === 'off') return 'Повторные консультации выключены пользователем, продолжай сама.'
   if (cfg.consult.mode === 'limit' && task.record.consults.length >= cfg.consult.limit) {
     task.consultsExhausted = true
@@ -859,7 +1002,7 @@ async function consult(task: Task, toolCall: ToolCall, args: Record<string, unkn
   }
   const ok = results.filter((a) => a.ok)
   if (ok.length === 0) {
-    const out = `Все приглашённые недоступны (${results.map((a) => `${a.label}: ${a.text}`).join('; ')}). Выбери других участников или продолжай с тем, что уже известно.`
+    const out = `Все приглашённые недоступны (${results.map((a) => `${a.label}: ${failText(a)}`).join('; ')}). Выбери других участников или продолжай с тем, что уже известно.`
     task.consultCache.set(toolCall.id, out)
     return out
   }
@@ -868,7 +1011,7 @@ async function consult(task: Task, toolCall: ToolCall, args: Record<string, unkn
   saveTask(task.record)
   if (ok.length < results.length) noticeOnce(turn, `К${n}: ответили ${ok.length} из ${results.length} участников.`)
   emitStatus(task, { consults: task.record.consults.length })
-  const parts = results.map((a) => (a.ok ? `[${a.ref}]\n${a.text}` : `[${a.ref}] недоступен: ${a.text}`))
+  const parts = results.map((a) => (a.ok ? `[${a.ref}]\n${a.text}` : `[${a.ref}] ${failText(a)}`))
   if (unknown.length > 0) parts.push(`Нет таких участников: ${unknown.join(', ')}. Доступны: ${valid}.`)
   if (repeat) parts.push(`Напоминание: похожий вопрос этим участникам уже был в К${repeat.n} — ответ можно перечитать через read_advice.`)
   if (cfg.consult.mode === 'limit' && task.record.consults.length >= cfg.consult.limit) {
@@ -956,7 +1099,7 @@ function maxRejected(err: unknown, task: Task): Error | null {
 /** Шаги ведущей Дипи до итогового ответа. */
 async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<void> {
   const { sessionId } = task.record
-  const cfg = task.snap.cfg
+  const cfg = task.snap.limits
   leadSignal = signal
   leadTurn = turn
   if (task.shot && !task.askText && !modelInfo(task.snap.deepeModel).vision) {
@@ -970,7 +1113,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
       saveTask(task.record)
       emitStatus(task, { line: `Достигнут предел шагов «Погружения» (${cfg.steps.limit})`, phase: 'stopped' })
       immerseMascot.end('stop')
-      noticeOnce(turn, `Достигнут предел шагов «Погружения» (${cfg.steps.limit}). Его можно изменить в Настройки → Погружение → Лимиты.`)
+      noticeOnce(turn, `Достигнут предел шагов «Погружения» (${cfg.steps.limit}). Его можно изменить в Настройки → Погружение → Пределы «Погружения».`)
       closeTurn(turn, 'chat:done', { note: 'Достигнут предел шагов' })
       return
     }
@@ -1096,7 +1239,7 @@ function pause(task: Task, turn: TurnState, ask: ToolCall): void {
 
 function startTask(sessionId: string, text: string, attachment: Screenshot | null): Task {
   // профиль погружения этого чата (удалённый или неизвестный — «Стандартный»)
-  const snap = snapshot(getProfile(sessionProfileId(sessionId)))
+  const snap = snapshot(getProfile(sessionProfileId(sessionId)), getImmersionConfig().limits)
   const number = readTasks(sessionId).reduce((n, t) => Math.max(n, t.number), 0) + 1
   const id = `${sessionId.slice(0, 8)}-${newTaskId()}`
   if (process.env['DEEPE_DEBUG_IMMERSE']) console.log(`[immersion] З${number}: профиль «${snap.profileName}» (${snap.profileId}), чат ${sessionId}`)
@@ -1138,9 +1281,9 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
       consults: 0,
       calls: 0,
       spentUsd: 0,
-      profileLabel: PROFILE_LABELS[snap.profile],
+      limitsLabel: limitsThreshold() ? 'Лимиты приложения' : 'Без денежных лимитов',
       profileName: snap.profileName,
-      threshold: profileThreshold(snap)
+      threshold: limitsThreshold()
     }
   }
   saveTask(record)
@@ -1155,7 +1298,7 @@ function stopByBudget(task: Task, turn: TurnState, err: BudgetStop): void {
   emitStatus(task, { line: `Остановлено: исчерпан ${err.threshold}`, phase: 'stopped' })
   immerseMascot.end('stop')
   closeTurn(turn, 'chat:error', {
-    message: `Исчерпан ${err.threshold} (профиль «${PROFILE_LABELS[task.snap.profile]}»). Новые платные вызовы «Погружения» остановлены. Пороги — в Настройки → Погружение → Лимиты.`,
+    message: `Исчерпан ${err.threshold}. Новые платные вызовы «Погружения» остановлены. Лимиты — в Настройки → Лимиты.`,
     limit: true,
     immersionLimit: true
   })

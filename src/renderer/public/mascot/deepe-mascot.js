@@ -563,13 +563,14 @@
       const wk = this._wk;
       if (wk && !opts._wk) {
         if (def.walk2 === wk.name) {
-          wk.next = null;
+          wk.next = null; wk.stopFt = null;
           // ходьба ↔ бег в ту же сторону: шаг продолжается, меняется только темп
           if (this.state !== name) { this.state = name; this.stateDef = def; this.persist = name; }
           return this;
         }
         wk.next = { name, opts };
         if (wk.mode === 'in') { wk.mode = 'out'; wk.t = 0; }
+        else if (wk.mode === 'walk' && wk.stopFt == null) wk.stopFt = this._wkStopFt();
         return this;
       }
       if (def.loop) this.persist = name;
@@ -613,7 +614,8 @@
     dragStart() { this._wk = null; return this._dragStart(); }
     _dragStart() { this._drag = { vx: 0, last: null }; this.play('dragged'); return this; }
     dragMove(dx) { if (!this._drag) return this; this._drag.vx = lerp(this._drag.vx, dx, 0.5); this.sp.rot.kick(-dx * 0.9); return this; }
-    dragEnd() { if (!this._drag) return this; this._drag = null; this.persist = 'idle'; this.play('surprised'); this._land(1.0); return this; }
+    // в «Погружении» после приземления — снова поза этапа (пишет, слушает китов…), а не покой
+    dragEnd() { if (!this._drag) return this; this._drag = null; this.persist = this._immStagePose() || 'idle'; this.play('surprised'); this._land(1.0); return this; }
     pause() { cancelAnimationFrame(this._raf); this._raf = 0; return this; }
     resume() { if (!this._raf && !this.manual) { this._last = performance.now(); this._raf = requestAnimationFrame(this._frame); } return this; }
     destroy() {
@@ -640,8 +642,49 @@
       const wk = this._wk;
       if (!wk || wk.mode !== 'walk' || !this.viewport) return 0;
       const C = wk.C, v = C.stride / (C.ms.reduce((a, b) => a + b, 0) / 1000) * (wk.rate ?? 1);
-      const cssPerRig = this.viewport.s / (this.canvas.width / Math.max(1, this.canvas.getBoundingClientRect().width || this.canvas.width));
-      return C.dir * v * cssPerRig * (this.speed || 1) * this._walkRate();
+      return C.dir * v * this._cssPerRig() * (this.speed || 1) * this._walkRate();
+    }
+    /** CSS-пикселей на единицу рига. */
+    _cssPerRig() { return this.viewport.s / (this.canvas.width / Math.max(1, this.canvas.getBoundingClientRect().width || this.canvas.width)); }
+    /** Сейчас Дипи тормозит перед остановкой (ей уже велели закончить шаг). */
+    get walkBraking() { return !!(this._wk && this._wk.next); }
+    /**
+     * Сколько CSS-пикселей она ещё пройдёт, если начать тормозить сейчас: темп шагов падает за rampOut,
+     * потом шаг доигрывается до кадра «проход» (ноги рядом). Считается тем же шагом, что и _wkUpdate,
+     * поэтому приложение может начать торможение заранее и остановить окно ровно там, где встали ноги.
+     * 0 — не идёт (ещё трогается с места или уже остановилась).
+     */
+    brakeDistance() {
+      const wk = this._wk;
+      if (!wk || wk.mode !== 'walk' || !this.viewport) return 0;
+      const C = wk.C, per = C.ms.reduce((a, b) => a + b, 0) / 1000;
+      const stop = wk.stopFt ?? this._wkStopFt();
+      return C.stride / per * this._cssPerRig() * Math.max(0, stop - wk.ft);
+    }
+    /** Длина одного шага в CSS px (полцикла): остановки возможны только через шаг, в кадре «проход». 0 — не идёт. */
+    stepLength() {
+      const wk = this._wk;
+      if (!wk || !this.viewport) return 0;
+      return wk.C.stride / 2 * this._cssPerRig();
+    }
+    /**
+     * Где в цикле шага (ft) она встанет, если начать тормозить сейчас: начало кадра «проход» (2 или 6)
+     * после того, как темп упал до минимума. Точка запоминается при торможении (wk.stopFt), и шаг
+     * обрывается ровно в ней: иначе дрожание кадров решало бы, встать сейчас или через полшага.
+     */
+    _wkStopFt() {
+      const wk = this._wk, C = wk.C, r0 = C.minRate ?? 0.42, per = C.ms.reduce((a, b) => a + b, 0) / 1000, wr = this._walkRate();
+      const starts = []; for (let i = 0, acc = 0; i < C.ms.length; i++) { starts.push(acc); acc += C.ms[i] / 1000; }
+      const frameAt = (ft) => { const tt = ft % per; for (let i = C.ms.length - 1; i >= 0; i--) if (tt >= starts[i]) return i; return 0; };
+      const h = 1 / 240;
+      let a = wk.a, ft = wk.ft, idx = wk.idx;
+      for (let n = 0; n < 4800; n++) {
+        a = clamp(a - h / (C.rampOut || 0.45), 0, 1);
+        ft += h * (r0 + (1 - r0) * (a * a * (3 - 2 * a))) * wr;
+        const i = frameAt(ft);
+        if (i !== idx) { if (a <= 0.08 && idx >= 0 && (i === 2 || i === 6)) return ft - (ft % per) + starts[i]; idx = i; }
+      }
+      return ft;
     }
 
 
@@ -690,9 +733,9 @@
         const first = I.helpers.find(h => h.invited) || null;
         const side = first ? first.side : (I.lastSide || this._immPickSide());
         this._immTurn(side, true);
-      } else if (stage === 'review' || stage === 'answer') this.play('notes');
-      else if (stage === 'think') this.play('thinking');
-      else if (stage === 'wait') { I.qT = null; this.play('attentive'); }
+      } else if (stage === 'review' || stage === 'answer') this._immShow('notes');
+      else if (stage === 'think') this._immShow('thinking');
+      else if (stage === 'wait') { I.qT = null; this._immShow('attentive'); }
       return this;
     }
     /**
@@ -731,11 +774,13 @@
         else if (kind === 'fail') { h.mode = 'sink'; h.mt = -i * 0.1; }
         else { h.mode = 'out'; h.mt = -i * 0.05; h.outDur = 0.55; }
       });
-      if (kind === 'done') { this.play('happy'); this.effect('bubbles', { count: 16, burst: true }); }
-      else if (kind === 'fail') { this.play('sad'); }
+      // пока держат мышкой, поза «висит» остаётся: реакцию на финал не играем, после приземления — покой
+      const held = !!this._drag;
+      if (kind === 'done') { if (!held) this.play('happy'); this.effect('bubbles', { count: 16, burst: true }); }
+      else if (kind === 'fail') { if (!held) this.play('sad'); }
       else {
         this.fx.forEach(f => { if (f.kind === 'bub') { const age = this.time - f.t0 - (f.delay || 0); f.life = Math.max(0.05, Math.min(f.life, age + rnd(0.1, 0.45))); } });
-        if (STATES[this.state] && STATES[this.state].loop) this.play('idle');
+        if (!held && STATES[this.state] && STATES[this.state].loop) this.play('idle');
       }
       return this;
     }
@@ -983,6 +1028,17 @@
         this.loading.set('fx:' + k, p);
       }
     }
+    /** Поза текущего этапа «Погружения»; null — режим не идёт. */
+    _immStagePose() {
+      const I = this._imm; if (!I || I.ending || !I.stage) return null;
+      if (I.stage === 'prepare' || I.stage === 'consult') return (I.lastSide || -1) < 0 ? 'consult-left' : 'consult-right';
+      if (I.stage === 'review' || I.stage === 'answer') return 'notes';
+      if (I.stage === 'think') return 'thinking';
+      if (I.stage === 'wait') return 'attentive';
+      return null;
+    }
+    /** Поза режима. Пока Дипи держат мышкой, только запоминается: включится после приземления. */
+    _immShow(name) { if (this._drag) { this.persist = name; return; } this.play(name); }
     _immSlot(i) { const I = this._imm; return Math.max(0, Math.min(i | 0, (I ? I.vis : 1) - 1)); }
     _immPickSide() {
       const I = this._imm, L = I.helpers.some(h => h.side < 0), R = I.helpers.some(h => h.side > 0);
@@ -991,7 +1047,7 @@
     _immTurn(side, force) {
       const I = this._imm; if (!I) return;
       const st = side < 0 ? 'consult-left' : 'consult-right';
-      if (this.state !== st || force) { if (this.state !== st) this.play(st); }
+      if (this.state !== st || force) { if (this.state !== st) this._immShow(st); }
       I.lastSide = side; I.turnT = this.time; I.sideT = 0; I.sideHold = rnd(3.2, 4.8);
     }
     _immSetCount(n) {
@@ -1452,7 +1508,7 @@
     // до кадра, где ноги рядом.
     _wkStart(name) {
       const C = this.rig.walk[name];
-      this._wk = { name, C, mode: 'in', t: 0, ft: 0, idx: -1, next: null, a: 0, rate: C.minRate ?? 0.42 };
+      this._wk = { name, C, mode: 'in', t: 0, ft: 0, idx: -1, next: null, stopFt: null, a: 0, rate: C.minRate ?? 0.42 };
       [...C.frames, C.turn].forEach(p => this._ensure(p).catch(() => {}));
       this._wkShow(C.turn, 0.6);
     }
@@ -1496,7 +1552,7 @@
       for (let i = 0, acc = 0; i < C.ms.length; i++) { const d = C.ms[i] / 1000; if (tt < acc + d) { idx = i; t0 = acc; break; } acc += d; }
       if (idx !== wk.idx) {
         // остановка: уже притормозила и дошла до кадра «проход» (ноги рядом)
-        if (wk.next && wk.a <= 0.08 && wk.idx >= 0 && (idx === 2 || idx === 6)) { this.layers = [{ pose: C.frames[idx], a: 1 }]; wk.mode = 'out'; wk.t = 0; return { headY: 0, headRot: 0 }; }
+        if (wk.next && wk.idx >= 0 && (idx === 2 || idx === 6) && (wk.stopFt != null ? wk.ft >= wk.stopFt - 1e-6 : wk.a <= 0.08)) { this.layers = [{ pose: C.frames[idx], a: 1 }]; wk.mode = 'out'; wk.t = 0; return { headY: 0, headRot: 0 }; }
         wk.idx = idx;
         this._cancelTrans();
         this.layers = [{ pose: C.frames[idx], a: 1 }];

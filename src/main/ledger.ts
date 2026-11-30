@@ -6,7 +6,7 @@ export type SpendKind = 'chat' | 'vision' | 'tool'
 
 /** Режим, в котором потрачено: обычный чат или «Погружение». Старые записи без метки — обычный чат. */
 export type SpendMode = 'chat' | 'immersion'
-/** Профиль расходов «Погружения»: shared — общий бюджет, own — свой, none — без денежного лимита. */
+/** Профиль расходов «Погружения» в записях до общих лимитов (версия 0.16): shared, own, none. Новые записи его не пишут. */
 export type SpendProfileTag = 'shared' | 'own' | 'none'
 
 export interface SpendEntry {
@@ -27,11 +27,6 @@ export interface SpendEntry {
   participant?: string
   /** уровень размышления запроса (для оценки резерва по средней) */
   effort?: string
-}
-
-/** Запись входит в общий бюджет: обычный чат и «Погружение» с общим профилем (и старые записи без метки). */
-export function inSharedBudget(entry: SpendEntry): boolean {
-  return !entry.profile || entry.profile === 'shared'
 }
 
 export function isImmersion(entry: SpendEntry): boolean {
@@ -216,24 +211,14 @@ export function summary(now = new Date()): SpendSummary {
   return { today: totals(todayStart), week: totals(week), month: totals(month), all: totals(0) }
 }
 
-/**
- * Расходы по режимам и бюджетам: каждая запись входит в общую сумму ровно один раз,
- * в «Погружение» — записи с mode=immersion, в общий бюджет — обычный чат и профиль shared
- * (старые записи без метки тоже), в свой бюджет — профиль own, в «без лимита» — none.
- */
-export function modeBreakdown(now = new Date()): Record<'all' | 'immersion' | 'shared' | 'own' | 'none', { today: number; week: number; total: number; requests: number }> {
+/** Расходы по режимам: каждая запись входит в «всё» и ровно в один режим (старые записи без метки — обычный чат). */
+export function modeBreakdown(now = new Date()): Record<'all' | 'chat' | 'immersion', { today: number; week: number; total: number; requests: number }> {
   const today = dayStart(now)
   const week = weekStart(now)
-  const rows = { all: 0, immersion: 0, shared: 0, own: 0, none: 0 } as const
-  const out = Object.fromEntries(Object.keys(rows).map((k) => [k, { today: 0, week: 0, total: 0, requests: 0 }])) as Record<keyof typeof rows, { today: number; week: number; total: number; requests: number }>
+  const empty = (): { today: number; week: number; total: number; requests: number } => ({ today: 0, week: 0, total: 0, requests: 0 })
+  const out = { all: empty(), chat: empty(), immersion: empty() }
   for (const entry of entriesSince(0)) {
-    const keys: Array<keyof typeof rows> = ['all']
-    if (isImmersion(entry)) keys.push('immersion')
-    if (inSharedBudget(entry)) keys.push('shared')
-    else if (entry.profile === 'own') keys.push('own')
-    else if (entry.profile === 'none') keys.push('none')
-    for (const k of keys) {
-      const row = out[k]
+    for (const row of [out.all, isImmersion(entry) ? out.immersion : out.chat]) {
       row.total += entry.costUsd
       row.requests += 1
       if (entry.ts >= today) row.today += entry.costUsd

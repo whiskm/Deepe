@@ -23,31 +23,45 @@ export interface ReviewRound {
 }
 
 export type ConsultMode = 'auto' | 'off' | 'limit'
-export type SpendProfile = 'shared' | 'own' | 'none'
-export type LimitReaction = 'hard' | 'soft' | 'warn'
+/** Уровень размышления ведущей Дипи: у неё размышление всегда включено. */
+export type DeepeEffort = 'low' | 'high' | 'max'
+export const DEEPE_EFFORTS: DeepeEffort[] = ['low', 'high', 'max']
 
-export interface OwnBudget {
-  /** пределы в долларах; null — порог не задан */
-  taskUsd: number | null
-  dayUsd: number | null
-  weekUsd: number | null
-  windowKind: 'calendar' | 'rolling'
-  mode: LimitReaction
-}
-
-/** Параметры режима, которые хранит профиль погружения. */
+/** Параметры режима, которые хранит профиль погружения: состав участников и ведущая Дипи. */
 export interface ImmersionParams {
   analysts: AdvisorCard[]
   rounds: ReviewRound[]
-  /** ведущая Дипи: модель ('' — как в обычном чате) и лимит выходных токенов на вызов (null — авто) */
-  deepe: { model: string; maxTokens: number | null }
+  /**
+   * ведущая Дипи: модель ('' — как в обычном чате), уровень размышления (сводится к уровням модели)
+   * и лимит выходных токенов на вызов (null — авто)
+   */
+  deepe: { model: string; effort: DeepeEffort; maxTokens: number | null }
+}
+
+/**
+ * Пределы режима, общие для всех профилей. Деньги — в лимитах приложения (src/shared/limits.ts):
+ * общий недельный и лимит «Погружения».
+ */
+export interface ImmersionLimits {
   /** предел шагов Дипи: unlimited — «Без ограничения»; число хранится, даже когда предел снят */
   steps: { unlimited: boolean; limit: number }
   /** повторные консультации: auto — по решению Дипи без ограничения, off — выключены, limit — не больше limit */
   consult: { mode: ConsultMode; limit: number }
-  spend: { profile: SpendProfile; own: OwnBudget }
   /** напоминать о расходе задачи каждые $X; null — выключено */
   remindEveryUsd: number | null
+}
+
+/**
+ * Свой бюджет профиля из версии 2 (до общих лимитов): при переносе становится лимитом «Погружения»
+ * в настройках приложения.
+ */
+export interface LegacySpend {
+  profile: 'shared' | 'own' | 'none'
+  taskUsd: number | null
+  dayUsd: number | null
+  weekUsd: number | null
+  windowKind: 'calendar' | 'rolling'
+  mode: 'hard' | 'soft' | 'warn'
 }
 
 /** Профиль погружения: именованный набор параметров. Чат хранит id выбранного профиля. */
@@ -58,7 +72,7 @@ export interface ImmersionProfile extends ImmersionParams {
 
 /** Настройки режима в userData/immersion/config.json. */
 export interface ImmersionConfig {
-  version: 2
+  version: 3
   /** тумблер «Погружение» в чате (общий для всех чатов) */
   enabled: boolean
   /** при первом включении выбрана модель Дипи «Стандартного» профиля (deepseek-v4-pro, если доступна) */
@@ -67,6 +81,8 @@ export interface ImmersionConfig {
   profiles: ImmersionProfile[]
   /** профиль, выбранный последним в любом чате: его получает новый чат */
   lastProfileId: string
+  /** шаги, консультации и напоминание о расходе: одни на все профили */
+  limits: ImmersionLimits
 }
 
 export const DEFAULT_STEP_LIMIT = 40
@@ -86,10 +102,14 @@ export function defaultParams(): ImmersionParams {
   return {
     analysts: [{ id: cardId('a'), model: '', effort: 'inherit' }],
     rounds: [{ id: cardId('r'), reviewers: [{ id: cardId('p'), model: '', effort: 'inherit' }] }],
-    deepe: { model: '', maxTokens: null },
+    deepe: { model: '', effort: 'max', maxTokens: null }
+  }
+}
+
+export function defaultLimits(): ImmersionLimits {
+  return {
     steps: { unlimited: true, limit: DEFAULT_STEP_LIMIT },
     consult: { mode: 'auto', limit: DEFAULT_CONSULT_LIMIT },
-    spend: { profile: 'shared', own: { taskUsd: null, dayUsd: null, weekUsd: null, windowKind: 'calendar', mode: 'hard' } },
     remindEveryUsd: 1
   }
 }
@@ -99,7 +119,7 @@ export function standardProfile(params: ImmersionParams = defaultParams()): Imme
 }
 
 export function defaultImmersionConfig(): ImmersionConfig {
-  return { version: 2, enabled: false, initialized: false, profiles: [standardProfile()], lastProfileId: STANDARD_PROFILE_ID }
+  return { version: 3, enabled: false, initialized: false, profiles: [standardProfile()], lastProfileId: STANDARD_PROFILE_ID, limits: defaultLimits() }
 }
 
 const EFFORTS: EffortChoice[] = ['inherit', 'none', 'low', 'medium', 'high', 'max']
@@ -141,20 +161,29 @@ export function normalizeParams(raw: unknown): ImmersionParams {
     .filter((x): x is ReviewRound => x !== null && x.reviewers.length > 0)
     .slice(0, 8)
   const deepe = (r.deepe ?? {}) as Record<string, unknown>
-  const steps = (r.steps ?? {}) as Record<string, unknown>
-  const consult = (r.consult ?? {}) as Record<string, unknown>
-  const spend = (r.spend ?? {}) as Record<string, unknown>
-  const own = (spend.own ?? {}) as Record<string, unknown>
   const maxTokens = Number(deepe.maxTokens)
-  const stepLimit = Math.round(Number(steps.limit))
-  const consultLimit = Math.round(Number(consult.limit))
   return {
     analysts: analysts.length > 0 ? analysts : d.analysts,
     rounds,
     deepe: {
       model: typeof deepe.model === 'string' ? deepe.model.trim().slice(0, 120) : '',
+      // профили до версии 3 уровня не хранили: у Дипи всегда был максимум
+      effort: DEEPE_EFFORTS.includes(deepe.effort as DeepeEffort) ? (deepe.effort as DeepeEffort) : 'max',
       maxTokens: Number.isFinite(maxTokens) && maxTokens >= 256 ? Math.min(393216, Math.round(maxTokens)) : null
-    },
+    }
+  }
+}
+
+/** Привести общие пределы режима к допустимому виду (из config.json или из окна настроек). */
+export function normalizeLimits(raw: unknown): ImmersionLimits {
+  const d = defaultLimits()
+  if (!raw || typeof raw !== 'object') return d
+  const r = raw as Record<string, unknown>
+  const steps = (r.steps ?? {}) as Record<string, unknown>
+  const consult = (r.consult ?? {}) as Record<string, unknown>
+  const stepLimit = Math.round(Number(steps.limit))
+  const consultLimit = Math.round(Number(consult.limit))
+  return {
     steps: {
       unlimited: steps.unlimited !== false,
       limit: Number.isFinite(stepLimit) && stepLimit >= 1 ? Math.min(10000, stepLimit) : DEFAULT_STEP_LIMIT
@@ -163,31 +192,30 @@ export function normalizeParams(raw: unknown): ImmersionParams {
       mode: consult.mode === 'off' || consult.mode === 'limit' ? consult.mode : 'auto',
       limit: Number.isFinite(consultLimit) && consultLimit >= 1 ? Math.min(1000, consultLimit) : DEFAULT_CONSULT_LIMIT
     },
-    spend: {
-      profile: spend.profile === 'own' || spend.profile === 'none' ? spend.profile : 'shared',
-      own: {
-        taskUsd: money(own.taskUsd),
-        dayUsd: money(own.dayUsd),
-        weekUsd: money(own.weekUsd),
-        windowKind: own.windowKind === 'rolling' ? 'rolling' : 'calendar',
-        mode: own.mode === 'soft' || own.mode === 'warn' ? own.mode : 'hard'
-      }
-    },
     remindEveryUsd: r.remindEveryUsd === null ? null : money(r.remindEveryUsd) ?? (r.remindEveryUsd === undefined ? 1 : null)
+  }
+}
+
+/** Свой бюджет профиля версии 1–2: что перенести в лимит «Погружения». */
+export function legacySpendOf(raw: unknown): LegacySpend | null {
+  if (!raw || typeof raw !== 'object') return null
+  const spend = (raw as Record<string, unknown>).spend
+  if (!spend || typeof spend !== 'object') return null
+  const sp = spend as Record<string, unknown>
+  const own = (sp.own ?? {}) as Record<string, unknown>
+  return {
+    profile: sp.profile === 'own' || sp.profile === 'none' ? sp.profile : 'shared',
+    taskUsd: money(own.taskUsd),
+    dayUsd: money(own.dayUsd),
+    weekUsd: money(own.weekUsd),
+    windowKind: own.windowKind === 'rolling' ? 'rolling' : 'calendar',
+    mode: own.mode === 'soft' || own.mode === 'warn' ? own.mode : 'hard'
   }
 }
 
 /** Только параметры, без id и имени: для снимка задачи и сравнения. */
 export function paramsOf(p: ImmersionParams): ImmersionParams {
-  return {
-    analysts: p.analysts,
-    rounds: p.rounds,
-    deepe: p.deepe,
-    steps: p.steps,
-    consult: p.consult,
-    spend: p.spend,
-    remindEveryUsd: p.remindEveryUsd
-  }
+  return { analysts: p.analysts, rounds: p.rounds, deepe: p.deepe }
 }
 
 /** Имя профиля без лишних пробелов. */
@@ -239,7 +267,7 @@ function normalizeProfile(raw: unknown): ImmersionProfile | null {
   return { id, name, ...normalizeParams(r) }
 }
 
-/** Привести сохранённые настройки режима (версия 2) к допустимому виду. «Стандартный» всегда первый. */
+/** Привести сохранённые настройки режима (версия 3) к допустимому виду. «Стандартный» всегда первый. */
 export function normalizeConfig(raw: unknown): ImmersionConfig {
   const d = defaultImmersionConfig()
   if (!raw || typeof raw !== 'object') return d
@@ -256,27 +284,44 @@ export function normalizeConfig(raw: unknown): ImmersionConfig {
   const rest = profiles.filter((p) => p.id !== STANDARD_PROFILE_ID).slice(0, PROFILES_MAX - 1)
   const all = [standard, ...rest]
   const last = typeof r.lastProfileId === 'string' && all.some((p) => p.id === r.lastProfileId) ? r.lastProfileId : STANDARD_PROFILE_ID
-  return { version: 2, enabled: r.enabled === true, initialized: r.initialized === true, profiles: all, lastProfileId: last }
+  return { version: 3, enabled: r.enabled === true, initialized: r.initialized === true, profiles: all, lastProfileId: last, limits: normalizeLimits(r.limits) }
 }
 
 /**
- * Настройки из config.json любой версии. Версия 1 (до профилей) хранила параметры режима прямо в корне:
- * они 1:1 становятся профилем «Стандартный», тумблер и флаг первого включения сохраняются.
- * migrated — файл нужно переписать версией 2 (старый копируется рядом до записи).
+ * Настройки из config.json любой версии.
+ * Версия 1 (до профилей) хранила параметры режима прямо в корне: они становятся профилем «Стандартный».
+ * Версия 2 хранила шаги, консультации, напоминание и расходы в каждом профиле: общими становятся
+ * значения «Стандартного». Свой бюджет «Стандартного» (legacySpend) main переносит в лимит «Погружения»,
+ * у остальных профилей расходы больше не настраиваются (деньги — в лимитах приложения).
+ * migrated — файл нужно переписать версией 3 (старый копируется рядом до записи).
  */
-export function migrateConfig(raw: unknown): { config: ImmersionConfig; migrated: boolean } {
-  if (!raw || typeof raw !== 'object') return { config: defaultImmersionConfig(), migrated: false }
+export function migrateConfig(raw: unknown): { config: ImmersionConfig; migrated: boolean; from: number; legacySpend: LegacySpend | null } {
+  if (!raw || typeof raw !== 'object') return { config: defaultImmersionConfig(), migrated: false, from: 3, legacySpend: null }
   const r = raw as Record<string, unknown>
-  if (r.version === 2 && Array.isArray(r.profiles)) return { config: normalizeConfig(r), migrated: false }
+  if (r.version === 3 && Array.isArray(r.profiles)) return { config: normalizeConfig(r), migrated: false, from: 3, legacySpend: null }
+  if (r.version === 2 && Array.isArray(r.profiles)) {
+    const standard = r.profiles.find((p) => p && typeof p === 'object' && (p as Record<string, unknown>).id === STANDARD_PROFILE_ID) ?? r.profiles[0]
+    // свой бюджет «Стандартного»; если там общий — первый профиль со своим бюджетом, чтобы порог не пропал
+    const own = [standard, ...r.profiles].map(legacySpendOf).find((sp) => sp?.profile === 'own') ?? null
+    return {
+      config: normalizeConfig({ ...r, version: 3, limits: standard ?? {} }),
+      migrated: true,
+      from: 2,
+      legacySpend: own ?? legacySpendOf(standard)
+    }
+  }
   return {
     config: {
-      version: 2,
+      version: 3,
       enabled: r.enabled === true,
       initialized: r.initialized === true,
       profiles: [standardProfile(normalizeParams(r))],
-      lastProfileId: STANDARD_PROFILE_ID
+      lastProfileId: STANDARD_PROFILE_ID,
+      limits: normalizeLimits(r)
     },
-    migrated: true
+    migrated: true,
+    from: 1,
+    legacySpend: legacySpendOf(r)
   }
 }
 
@@ -291,7 +336,6 @@ export type ProfileOp =
   | { op: 'duplicate'; id: string; name?: string }
   | { op: 'rename'; id: string; name: string }
   | { op: 'update'; id: string; params: ImmersionParams }
-  | { op: 'noLimits'; id: string }
   | { op: 'delete'; id: string }
 
 /** Действие из окна приходит через IPC: проверить форму, прежде чем передать хранилищу. */
@@ -309,8 +353,6 @@ export function parseProfileOp(raw: unknown): ProfileOp | null {
       return id && name !== undefined ? { op: 'rename', id, name } : null
     case 'update':
       return id ? { op: 'update', id, params: normalizeParams(r.params) } : null
-    case 'noLimits':
-      return id ? { op: 'noLimits', id } : null
     case 'delete':
       return id ? { op: 'delete', id } : null
     default:
@@ -320,18 +362,13 @@ export function parseProfileOp(raw: unknown): ProfileOp | null {
 
 export type ProfileResult = { ok: true; config: ImmersionConfig; id: string; moved?: number } | { ok: false; error: string }
 
-/** «Без лимитов приложения»: снять предел шагов, консультации по решению Дипи, без денежного лимита. Числа остаются. */
-export function withoutAppLimits<T extends ImmersionParams>(cfg: T): T {
-  return {
-    ...cfg,
-    steps: { ...cfg.steps, unlimited: true },
-    consult: { ...cfg.consult, mode: 'auto' },
-    spend: { ...cfg.spend, profile: 'none' }
-  }
+/** «Без лимитов шагов и консультаций»: снять предел шагов, консультации по решению Дипи. Числа остаются. */
+export function withoutAppLimits(limits: ImmersionLimits): ImmersionLimits {
+  return { ...limits, steps: { ...limits.steps, unlimited: true }, consult: { ...limits.consult, mode: 'auto' } }
 }
 
-export function noAppLimits(cfg: ImmersionParams): boolean {
-  return cfg.steps.unlimited && cfg.consult.mode === 'auto' && cfg.spend.profile === 'none'
+export function noAppLimits(limits: ImmersionLimits): boolean {
+  return limits.steps.unlimited && limits.consult.mode === 'auto'
 }
 
 /* ------------------------------ участники и номера ------------------------------ */
@@ -432,7 +469,7 @@ export const LEVEL_LABELS: Record<string, string> = {
   minimal: 'Минимальный (minimal)',
   low: 'Низкий (low)',
   medium: 'Средний (medium)',
-  high: 'Стандартный (high)',
+  high: 'Обычный (high)',
   xhigh: 'Повышенный (xhigh)',
   max: 'Максимальный (max)',
   ultra: 'Предельный (ultra)'
@@ -496,20 +533,14 @@ export interface ImmersionStatus {
   consults: number
   calls: number
   spentUsd: number
-  /** «Как в обычном чате», «Свой бюджет», «Без денежного лимита» */
-  profileLabel: string
+  /** какие денежные лимиты действуют: «Лимиты: неделя $1.00 за 7 дней, «Погружение» $1.00 за 24 ч» */
+  limitsLabel: string
   /** имя профиля погружения, с которым запущена задача */
   profileName?: string
   /** применимый порог, например «$0.50 на задачу»; нет — без строки */
   threshold?: string
   /** кнопка «Ответить в обычном режиме» (ни одного варианта на подготовке) */
   offerPlain?: boolean
-}
-
-export const PROFILE_LABELS: Record<SpendProfile, string> = {
-  shared: 'Как в обычном чате',
-  own: 'Свой бюджет «Погружения»',
-  none: 'Без денежного лимита'
 }
 
 /** Подсказка тумблера (ТЗ, раздел 1). */

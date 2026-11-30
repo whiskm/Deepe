@@ -35,6 +35,12 @@ interface DeepeMascotInstance {
   readonly immersed: boolean
   /** скорость ходьбы в CSS px/с со знаком, 0 — стоит или разворачивается */
   walkVelocity(): number
+  /** сколько CSS px она ещё пройдёт, если начать тормозить сейчас (0 — не идёт) */
+  brakeDistance(): number
+  /** длина шага в CSS px: встать можно только через шаг */
+  stepLength(): number
+  /** остановить ходьбу сразу, без доигрывания шага */
+  stopWalk(): void
   /** множитель скорости шага */
   walkRate: number
   rig?: { walk?: Record<string, unknown> }
@@ -570,20 +576,65 @@ window.deepe.onImmerse(applyImmerse)
 
 /** Последняя скорость, которую отправили в main: шлём только изменения. */
 let sentVelocity = 0
+/** Сколько px прогулки уже пройдено (по скорости шага плеера): по остатку пути решаем, когда тормозить. */
+let walked = 0
+/** Дипи уже тормозит перед остановкой; stopSent — main знает, что она встала. */
+let braking = false
+let stopSent = false
 
-/** Каждый кадр плеера: если скорость шага изменилась (тронулась, развернулась, сменился размер), сообщаем main. */
-function reportWalkVelocity(): void {
+/** Начать торможение: плеер сбрасывает темп и доигрывает шаг до «ноги рядом», окно едет вместе с ней. */
+function startBraking(): void {
+  if (!mascot || braking) return
+  braking = true
+  try {
+    mascot.play(effectiveBase())
+  } catch {
+    mascot.stopWalk()
+    showBase()
+  }
+}
+
+/**
+ * Каждый кадр плеера (dt — время плеера, с учётом скорости анимаций). Считаем пройденный путь и заранее
+ * начинаем тормозить, чтобы ноги остановились там же, где окно. Скорость шлём в main, только когда она изменилась.
+ */
+function reportWalkVelocity(dt: number): void {
   if (!walking || !mascot) return
   const v = mascot.walkVelocity()
+  const dir = walking.dir ?? 1
+  const along = Math.sign(v) === dir ? Math.abs(v) : 0
+  walked += along * (dt / (mascot.speed > 0 ? mascot.speed : 1))
+  const left = (walking.distance ?? 0) - walked
+  // встать можно только в конце шага. Тормозим, как только точка остановки оказалась не дальше конца пути
+  // и меньше чем в шаге от него: ноги встают чуть раньше точки, а не шагают на месте после неё.
+  // Торможение короче 2 с, поэтому расчёт — только у конца пути
+  if (!braking && walking.distance && along > 0 && left < along * 3 && left - mascot.brakeDistance() < mascot.stepLength()) startBraking()
+  if (braking && v === 0) {
+    // встала: прогулка закончена здесь
+    if (!stopSent) {
+      stopSent = true
+      sentVelocity = 0
+      window.deepe.walkSpeed(0, true, true)
+    }
+    return
+  }
   if (Math.abs(v - sentVelocity) < 0.5) return
   sentVelocity = v
   window.deepe.walkSpeed(v, true)
 }
 
 window.deepe.onWalk((state) => {
+  if (state.active && state.brake) {
+    // «стой»: тормозит на ходу, остаток пути не нужен
+    if (walking) startBraking()
+    return
+  }
   if (state.active) {
     walking = state
     sentVelocity = 0
+    walked = 0
+    braking = false
+    stopSent = false
     if (showcasing) stopShowcase()
     const dir = state.dir ?? 1
     if (!mascot || !mascot.rig?.walk) {
@@ -595,7 +646,8 @@ window.deepe.onWalk((state) => {
     try {
       mascot.walkRate = state.rate && state.rate > 0 ? state.rate : 1
       const name = `${state.pace === 'run' ? 'run' : 'walk'}-${dir < 0 ? 'left' : 'right'}`
-      if (mascot.state !== name) mascot.play(name)
+      // и при той же позе: новая прогулка отменяет торможение прошлой
+      mascot.play(name)
       mascot.o.onTick = reportWalkVelocity
     } catch (err) {
       console.warn('[chibi] cannot walk', err)
@@ -605,7 +657,18 @@ window.deepe.onWalk((state) => {
   }
   if (!walking) return
   walking = null
-  // дошла: обратно в текущую фоновую позу
+  braking = false
+  // сон, перетаскивание, прыжок: окно уже стоит, шагать на месте незачем
+  if (state.halt && mascot && mascot.stateDef?.walk2) {
+    try {
+      mascot.stopWalk()
+      mascot.play(effectiveBase())
+    } catch {
+      showBase()
+    }
+    return
+  }
+  // дошла: обратно в текущую фоновую позу (если тормозила заранее, шаг уже почти доигран)
   if (mascot && mascot.stateDef?.walk2) {
     try {
       mascot.play(effectiveBase())
@@ -661,8 +724,9 @@ function finishPointer(e: PointerEvent | null): void {
   window.deepe.dragEnd()
   try {
     mascot?.dragEnd()
-    // после приземления — обратно в текущее фоновое состояние, а не всегда в покой
-    if (mascot) mascot.persist = effectiveBase()
+    // после приземления — обратно в текущее фоновое состояние, а не всегда в покой.
+    // В «Погружении» позу этапа уже выбрал плеер (dragEnd): фон чата там «думает» и перебил бы её
+    if (mascot && !immersed) mascot.persist = effectiveBase()
   } catch {
     /* ignore */
   }
@@ -777,10 +841,11 @@ function applyLimits(state: LimitState): void {
   root.style.setProperty('--gauge-color', color)
   gaugeFill.style.width = `${Math.max(0, Math.min(100, percent))}%`
   gaugeLabel.textContent = `${percent}%`
-  const spent = state.window === 'day' ? state.spentToday : state.spentWeek
-  const limit = state.window === 'day' ? state.dayLimit : state.weekLimit
-  const label = state.window === 'day' ? 'дневного' : 'недельного'
-  gauge.title = `Осталось ${percent}% ${label} лимита ($${spent.toFixed(4)} из $${(limit ?? 0).toFixed(2)})`
+  // индикатор показывает лимит с наименьшим остатком среди лимитов текущего режима (чат или «Погружение»)
+  const shown = state.limits.find((l) => l.id === state.gauge)
+  gauge.title = shown
+    ? `Осталось ${percent}% лимита «${shown.title}» ($${shown.spent.toFixed(4)} из $${shown.usd.toFixed(2)} за ${shown.windowText})`
+    : `Осталось ${percent}% лимита`
 
   const low = percent < 10
   if (low !== lowLimit) {

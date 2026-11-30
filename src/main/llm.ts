@@ -9,6 +9,8 @@ export interface Usage {
   completion_tokens?: number
   total_tokens?: number
   prompt_cache_hit_tokens?: number
+  /** DeepSeek: сколько из completion_tokens ушло на размышление (входит в max_tokens) */
+  completion_tokens_details?: { reasoning_tokens?: number }
 }
 
 export interface CompletionResult {
@@ -16,6 +18,7 @@ export interface CompletionResult {
   reasoning: string
   toolCalls: ToolCall[]
   usage: Usage
+  /** stop — ответ закончен; length — упёрся в max_tokens; нет — поток оборвался без конца */
   finishReason?: string
 }
 

@@ -110,11 +110,13 @@ export const SCHEMA: SectionDef[] = [
       ], agent: 'ask' },
       { key: 'model.thinking', label: 'Режим размышления', type: 'boolean', default: true, agent: 'ask' },
       { key: 'model.reasoningEffort', label: 'Усилие размышления', type: 'select', default: 'high', options: [
+        { value: 'low', label: 'Низкое: быстро и дёшево' },
         { value: 'high', label: 'Обычное' },
         { value: 'max', label: 'Максимум' }
-      ], help: 'Сколько модель думает перед ответом (reasoning_effort: high или max). «Максимум» умнее, но дольше и дороже: рассуждение оплачивается как ответ, а лимит ответа поднимается до 32 768 токенов', agent: 'ask' },
+      ], help: 'Сколько модель думает перед ответом (reasoning_effort: low, high или max — три ступени DeepSeek). «Низкое» для простых вопросов, «Обычное» на каждый день, «Максимум» для сложных задач: дольше и дороже, рассуждение оплачивается как ответ, а лимит ответа поднимается до 32 768 токенов. Без размышления — выключите «Режим размышления»', agent: 'ask' },
       { key: 'model.visionEffort', label: 'Усилие на скриншотах', type: 'select', default: 'max', options: [
         { value: 'same', label: 'Как текст' },
+        { value: 'low', label: 'Низкое' },
         { value: 'high', label: 'Обычное' },
         { value: 'max', label: 'Максимум' }
       ], help: 'Шаги, где модель смотрит на снимок экрана (вопрос по скрину, управление ПК). Там ошибки дороже всего, поэтому по умолчанию «Максимум»', agent: 'ask' },
@@ -164,20 +166,54 @@ export const SCHEMA: SectionDef[] = [
   },
   {
     id: 'limits',
-    title: 'Лимиты трат',
-    description: 'Выключены по умолчанию. Пароль сброса задаётся во вкладке «Статистика».',
+    title: 'Лимиты',
+    description:
+      'Три лимита трат: обычный чат за несколько часов, общий за неделю (чат и «Погружение» вместе) и отдельный для «Погружения». Если задан пароль сброса, лимиты меняются и сбрасываются только с ним.',
     fields: [
       { key: 'limits.enabled', label: 'Включить лимиты', type: 'boolean', default: false, agent: 'guarded' },
-      { key: 'limits.dailyUsd', label: 'Лимит в сутки, $', type: 'number', min: 0.01, max: 100, step: 0.01, default: 0.1, agent: 'guarded' },
-      { key: 'limits.weeklyUsd', label: 'Лимит в неделю, $', type: 'number', min: 0.01, max: 1000, step: 0.01, default: 1, agent: 'guarded' },
-      { key: 'limits.mode', label: 'При исчерпании', type: 'select', default: 'hard', options: [
+      { key: 'limits.chat.enabled', label: 'Обычный чат: лимит включён', type: 'boolean', default: true, help: 'Запросы «Погружения» в этот лимит не входят', agent: 'guarded' },
+      { key: 'limits.chat.usd', label: 'Обычный чат: сумма, $', type: 'number', min: 0.01, max: 1000, step: 0.01, default: 0.1, agent: 'guarded' },
+      { key: 'limits.chat.hours', label: 'Обычный чат: окно, ч', type: 'number', min: 1, max: 24, step: 1, default: 2, agent: 'guarded' },
+      { key: 'limits.chat.window', label: 'Обычный чат: отсчёт окна', type: 'select', default: 'session', options: [
+        { value: 'session', label: 'С первого запроса' },
+        { value: 'rolling', label: 'Скользящее (последние N ч)' },
+        { value: 'calendar', label: 'Календарное (от 00:00)' }
+      ], agent: 'guarded' },
+      { key: 'limits.chat.mode', label: 'Обычный чат: при исчерпании', type: 'select', default: 'hard', options: [
         { value: 'hard', label: 'Останавливаться' },
         { value: 'soft', label: 'Спрашивать разрешение' },
         { value: 'warn', label: 'Только предупреждать' }
       ], agent: 'guarded' },
-      { key: 'limits.windowKind', label: 'Тип окна', type: 'select', default: 'calendar', options: [
-        { value: 'calendar', label: 'Календарное (с 00:00 / с понедельника)' },
-        { value: 'rolling', label: 'Скользящее (24 ч / 7 дней)' }
+      { key: 'limits.week.enabled', label: 'Недельный: лимит включён', type: 'boolean', default: true, help: 'Общий: обычный чат и «Погружение» вместе', agent: 'guarded' },
+      { key: 'limits.week.usd', label: 'Недельный: сумма, $', type: 'number', min: 0.01, max: 10000, step: 0.01, default: 1, agent: 'guarded' },
+      { key: 'limits.week.days', label: 'Недельный: окно, дней', type: 'number', min: 1, max: 31, step: 1, default: 7, agent: 'guarded' },
+      { key: 'limits.week.window', label: 'Недельный: отсчёт окна', type: 'select', default: 'calendar', options: [
+        { value: 'calendar', label: 'Календарное (с понедельника)' },
+        { value: 'session', label: 'С первого запроса' },
+        { value: 'rolling', label: 'Скользящее (последние N дней)' }
+      ], agent: 'guarded' },
+      { key: 'limits.week.mode', label: 'Недельный: при исчерпании', type: 'select', default: 'hard', options: [
+        { value: 'hard', label: 'Останавливаться' },
+        { value: 'soft', label: 'Спрашивать разрешение' },
+        { value: 'warn', label: 'Только предупреждать' }
+      ], agent: 'guarded' },
+      { key: 'limits.immersion.enabled', label: '«Погружение»: лимит включён', type: 'boolean', default: false, help: 'Только запросы «Погружения»', agent: 'guarded' },
+      { key: 'limits.immersion.usd', label: '«Погружение»: сумма, $', type: 'number', min: 0.01, max: 10000, step: 0.01, default: 1, agent: 'guarded' },
+      { key: 'limits.immersion.period', label: '«Погружение»: окно', type: 'number', min: 1, max: 168, step: 1, default: 24, agent: 'guarded' },
+      { key: 'limits.immersion.unit', label: '«Погружение»: окно в', type: 'select', default: 'hours', options: [
+        { value: 'hours', label: 'часах' },
+        { value: 'days', label: 'днях' }
+      ], agent: 'guarded' },
+      { key: 'limits.immersion.window', label: '«Погружение»: отсчёт окна', type: 'select', default: 'session', options: [
+        { value: 'session', label: 'С первого запроса' },
+        { value: 'rolling', label: 'Скользящее' },
+        { value: 'calendar', label: 'Календарное (от 00:00 / понедельника)' }
+      ], agent: 'guarded' },
+      { key: 'limits.immersion.taskUsd', label: '«Погружение»: на одну задачу, $', type: 'number', min: 0, max: 10000, step: 0.01, default: 0, help: '0 — без предела на задачу', agent: 'guarded' },
+      { key: 'limits.immersion.mode', label: '«Погружение»: при исчерпании', type: 'select', default: 'hard', options: [
+        { value: 'hard', label: 'Останавливаться' },
+        { value: 'soft', label: 'Спрашивать разрешение' },
+        { value: 'warn', label: 'Только предупреждать' }
       ], agent: 'guarded' }
     ]
   },

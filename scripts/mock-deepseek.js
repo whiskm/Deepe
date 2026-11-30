@@ -396,6 +396,7 @@ const server = http.createServer((req, res) => {
       [/подойди поближе|прогуляйся к/i, { action: 'walk', to: 'cursor', pace: 'run' }],
       [/зови себя|переименуйся/i, { action: 'set_setting', key: 'character.name', value: 'Мику', duration: 'minutes', minutes: 30, reason: 'ты попросил новое имя' }],
       [/подумай посильнее/i, { action: 'set_setting', key: 'model.reasoningEffort', value: 'max', duration: 'task', reason: 'сложный скриншот, нужно больше размышлений' }],
+      [/какие у тебя настройки|знаешь.*погружени/i, { action: 'get_settings' }],
       [/верни настройки/i, { action: 'undo_settings' }],
       [/что ты меняла/i, { action: 'settings_history' }],
       [/командн.*строк.*полн/i, { action: 'set_setting', key: 'agent.shellMode', value: 'full' }],
@@ -522,27 +523,33 @@ function usageFor(role) {
   return { prompt_tokens: Math.round(base[0] * k), completion_tokens: Math.round(base[1] * k), total_tokens: Math.round((base[0] + base[1]) * k), prompt_cache_hit_tokens: 0 }
 }
 
-function finish(res, send, role) {
-  send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
-  send({ choices: [], usage: usageFor(role) })
-  res.write('data: [DONE]\n\n')
+/** reason: stop; length — упёрся в max_tokens (usage с reasoning_tokens); null — поток оборвался без finish_reason. */
+function finish(res, send, role, reason = 'stop') {
+  if (reason) send({ choices: [{ index: 0, delta: {}, finish_reason: reason }] })
+  const usage = usageFor(role)
+  if (reason === 'length') usage.completion_tokens_details = { reasoning_tokens: Math.round(usage.completion_tokens * 0.9) }
+  send({ choices: [], usage })
+  if (reason) res.write('data: [DONE]\n\n')
   res.end()
 }
 
-function say(res, role, text, reasoning, delay = 120) {
+function say(res, role, text, reasoning, delay = 120, reason = 'stop') {
   const send = sse(res)
   if (reasoning) send({ choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: reasoning } }] })
-  const words = text.split(/(?<= )/)
+  const words = text ? text.split(/(?<= )/) : []
   let i = 0
   const timer = setInterval(() => {
     if (i >= words.length) {
       clearInterval(timer)
-      finish(res, send, role)
+      finish(res, send, role, reason)
       return
     }
     send({ choices: [{ index: 0, delta: { content: words[i++] } }] })
   }, Math.max(5, Math.round(delay / Math.max(1, words.length / 4))))
 }
+
+/** Сколько раз участник с этой меткой уже ответил по вопросу: «обрежь»/«пусто» срабатывают на первой попытке. */
+const brokenSeq = new Map()
 
 let immCall = 0
 function callTools(res, role, calls, reasoning) {
@@ -610,6 +617,18 @@ function immersion(payload, res) {
     const question = lastText.replace(/^Вопрос пользователя:\s*/, '')
     if (/откажи А/i.test(question)) {
       later(() => fail(res, 500, 'analyst unavailable'))
+      return true
+    }
+    // обрежь А1 — первый ответ А1 обрывается на середине массива (finish_reason=length), повтор целый;
+    // обрежь всегда — обрыв и на повторе; пусто — пустой текст (размышление съело лимит), повтор целый
+    const broken = /обрежь|пусто/i.test(question)
+    const key = `${question}`
+    const k = (brokenSeq.get(key) || 0) + 1
+    brokenSeq.set(key, k)
+    // «всегда»: обрываются нечётные запросы — первый аналитик и его повтор, второй отвечает целиком
+    if (broken && (k === 1 || (/всегда/i.test(question) && k % 2 === 1))) {
+      if (/пусто/i.test(question)) later(() => say(res, role, '', 'долго думаю…', 120, 'length'))
+      else later(() => say(res, role, 'Решение: <html><script>const board = [0, 0, {id', 'думаю', 120, /оборви/i.test(question) ? null : 'length'))
       return true
     }
     const n = (analystSeq.get(question) || 0) + 1

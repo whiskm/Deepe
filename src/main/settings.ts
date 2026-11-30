@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { SettingsBundle } from '../shared/api'
 import { SCHEMA, defaultsFromSchema, fieldByKey } from '../shared/schema'
@@ -10,18 +10,43 @@ export const API_KEY_MASK = '••••••••'
 type Value = string | number | boolean
 type Values = Record<string, Value>
 
-const SETTINGS_VERSION = 2
+const SETTINGS_VERSION = 3
 
 /**
  * Миграции сохранённых значений.
  * v2: старые умолчания, которые на деле не работали (тень не рисовалась, снимок «активного окна»
  * ломал координаты мыши), приводим к новым.
+ * v3: лимиты «в сутки / в неделю» стали тремя лимитами. Дневной — лимит обычного чата за 24 ч
+ * с той же суммой и тем же отсчётом (календарный или скользящий), недельный — общий за 7 дней.
+ * Реакция на исчерпание у обоих прежняя. Прежний файл копируется рядом (settings.v2.backup.json).
  */
 function migrate(stored: Values, fromVersion: number): Values {
   const out = { ...stored }
   if (fromVersion < 2) {
     if (out['vision.captureMode'] === 'active-window' || out['vision.captureMode'] === 'region') out['vision.captureMode'] = 'full-screen'
     if (out['character.shadow'] === true) out['character.shadow'] = false
+  }
+  if (fromVersion < 3) {
+    const kind = out['limits.windowKind'] === 'rolling' ? 'rolling' : 'calendar'
+    if ('limits.dailyUsd' in out || 'limits.windowKind' in out || 'limits.mode' in out) {
+      out['limits.chat.enabled'] = true
+      out['limits.chat.hours'] = 24
+      out['limits.chat.window'] = kind
+    }
+    if ('limits.dailyUsd' in out) out['limits.chat.usd'] = out['limits.dailyUsd']
+    if ('limits.weeklyUsd' in out || 'limits.windowKind' in out || 'limits.mode' in out) {
+      out['limits.week.enabled'] = true
+      out['limits.week.days'] = 7
+      out['limits.week.window'] = kind
+    }
+    if ('limits.weeklyUsd' in out) out['limits.week.usd'] = out['limits.weeklyUsd']
+    if (typeof out['limits.mode'] === 'string') {
+      out['limits.chat.mode'] = out['limits.mode']
+      out['limits.week.mode'] = out['limits.mode']
+      out['limits.immersion.mode'] = out['limits.mode']
+    }
+    // старые «Обычное / Максимум» остаются как есть: high и max — те же значения
+    for (const key of ['limits.dailyUsd', 'limits.weeklyUsd', 'limits.windowKind', 'limits.mode']) delete out[key]
   }
   return out
 }
@@ -81,7 +106,11 @@ export function loadSettings(): Values {
   } catch (err) {
     console.error('[settings] cannot read settings, using defaults', err)
   }
-  if (storedVersion < SETTINGS_VERSION) stored = migrate(stored, storedVersion)
+  if (storedVersion < SETTINGS_VERSION) {
+    // прежний файл — рядом, до перезаписи: так значения можно вернуть вручную
+    if (existed) keepBackup(storedVersion)
+    stored = migrate(stored, storedVersion)
+  }
   values = {}
   for (const key of Object.keys(defaults)) {
     values[key] = key in stored ? coerce(key, stored[key]) : defaults[key]
@@ -94,7 +123,7 @@ export function loadSettings(): Values {
  * \u0418\u043C\u043F\u043E\u0440\u0442 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A \u0438\u0437 \u0444\u0430\u0439\u043B\u0430 \u044D\u043A\u0441\u043F\u043E\u0440\u0442\u0430. \u0421\u0435\u043A\u0440\u0435\u0442\u044B (\u043A\u043B\u044E\u0447 API, \u0442\u043E\u043A\u0435\u043D) \u043D\u0435 \u0438\u043C\u043F\u043E\u0440\u0442\u0438\u0440\u0443\u044E\u0442\u0441\u044F.
  * \u0412\u043E\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0447\u0438\u0441\u043B\u043E \u043F\u0440\u0438\u043C\u0435\u043D\u0451\u043D\u043D\u044B\u0445 \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0439.
  */
-export function importValues(raw: unknown): number {
+export function importValues(raw: unknown, skip?: (key: string) => boolean): number {
   const source =
     raw && typeof raw === 'object' && 'values' in (raw as Record<string, unknown>)
       ? (raw as { values: unknown }).values
@@ -107,13 +136,23 @@ export function importValues(raw: unknown): number {
   let applied = 0
   for (const [key, value] of Object.entries(incoming)) {
     const def = fieldByKey(key)
-    if (!def || def.type === 'password') continue
+    if (!def || def.type === 'password' || skip?.(key)) continue
     values[key] = coerce(key, value)
     applied += 1
   }
   if (applied === 0) throw new Error('\u0412 \u0444\u0430\u0439\u043B\u0435 \u043D\u0435\u0442 \u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u0445 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A Deepe')
   saveSettings()
   return applied
+}
+
+function keepBackup(version: number): void {
+  const target = join(dirname(settingsPath()), `settings.v${version}.backup.json`)
+  if (existsSync(target)) return
+  try {
+    copyFileSync(settingsPath(), target)
+  } catch (err) {
+    console.error('[settings] cannot keep a backup', err)
+  }
 }
 
 export function saveSettings(): void {

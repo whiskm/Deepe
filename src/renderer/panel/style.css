@@ -1741,3 +1741,15 @@ input[type='checkbox']:checked::after {
   color: #8f89ad;
   font-size: 10.5px;
 }
+
+/* Статистика → Лимиты: когда обнулится, кнопка «Настроить» */
+.limit-when {
+  font-size: 10.5px;
+  color: #8f89ad;
+}
+
+.limits-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

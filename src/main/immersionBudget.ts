@@ -1,9 +1,9 @@
 /**
  * Расходы «Погружения» (ТЗ, раздел 2 «Лимиты» и раздел 4 «Резерв бюджета»).
  *
- * Профили: shared — общий бюджет приложения (limits.*), own — свой бюджет режима (на задачу, сутки, неделю),
- * none — без денежного лимита (расход только учитывается). Записи ledger помечены профилем, поэтому
- * остатки считаются раздельно: общий — обычный чат и shared, свой — только own.
+ * Запрос режима проверяет два лимита приложения (src/main/limits.ts): общий недельный и лимит
+ * «Погружения» (окно в часах или днях и, если задан, предел на одну задачу). Лимит обычного чата
+ * режим не трогает.
  *
  * Резерв: перед каждым платным вызовом резервируется средняя фактическая стоимость прошлых вызовов
  * той же модели с тем же уровнем размышления. Пачка участников идёт параллельно, только если остатка
@@ -11,65 +11,47 @@
  * Поэтому жёсткий порог может быть превышен не больше чем на один вызов.
  */
 import { get } from './settings'
-import { computeState } from './limits'
-import { dayStart, entriesSince, weekStart, type SpendEntry } from './ledger'
-import type { OwnBudget, SpendProfile } from '../shared/immersion'
+import { computeState, exceededText } from './limits'
+import { entriesSince, type SpendEntry } from './ledger'
+import { limitText, strictest, usd, type LimitMode } from '../shared/limits'
 
-export type BudgetMode = 'hard' | 'soft' | 'warn' | 'none'
+export type BudgetMode = LimitMode | 'none'
 
 export interface BudgetView {
   /** остаток до ближайшего порога с учётом резервов; Infinity — порогов нет */
   remaining: number
-  /** сработавший порог словами («$0.50 на задачу»); null — не исчерпан */
+  /** сработавший порог словами («лимит «Погружение» ($1.00 за 24 ч)»); null — не исчерпан */
   exceeded: string | null
   /** применимые пороги для строки статуса */
   threshold?: string
+  /** реакция сработавшего порога; без исчерпания — самая строгая из действующих */
   mode: BudgetMode
 }
 
-/** $0.50, $1.00; мелкие пороги — с четырьмя знаками ($0.0040). */
-function usd(v: number): string {
-  return `$${v >= 0.01 ? v.toFixed(2) : v.toFixed(4)}`
-}
+/** Резервы вызовов «Погружения», которые сейчас идут. */
+let reserved = 0
 
-/** Резервы вызовов, которые сейчас идут: отдельно для общего и своего бюджета. */
-const reserved: Record<'shared' | 'own', number> = { shared: 0, own: 0 }
-
-function ownSpentSince(since: number): number {
-  let sum = 0
-  for (const e of entriesSince(since)) if (e.profile === 'own') sum += e.costUsd
-  return sum
-}
-
-export function budgetView(profile: SpendProfile, own: OwnBudget, taskSpent: number): BudgetView {
-  if (profile === 'none') return { remaining: Infinity, exceeded: null, mode: 'none' }
-  if (profile === 'shared') {
-    const state = computeState()
-    if (!state.enabled) return { remaining: Infinity, exceeded: null, mode: 'none' }
-    const left: Array<[number, string]> = []
-    if (state.dayLimit) left.push([state.dayLimit - state.spentToday, `дневной лимит ${usd(state.dayLimit)}`])
-    if (state.weekLimit) left.push([state.weekLimit - state.spentWeek, `недельный лимит ${usd(state.weekLimit)}`])
-    return view(left, reserved.shared, state.mode as BudgetMode, [state.dayLimit ? `${usd(state.dayLimit)} в сутки` : '', state.weekLimit ? `${usd(state.weekLimit)} в неделю` : ''])
+export function budgetView(taskSpent: number): BudgetView {
+  const state = computeState('immersion')
+  if (!state.enabled) return { remaining: Infinity, exceeded: null, mode: 'none' }
+  const rows: Array<{ rest: number; text: string; label: string; mode: LimitMode }> = []
+  for (const info of state.limits) {
+    if (!info.enabled || info.id === 'chat') continue
+    rows.push({ rest: info.usd - info.spent, text: exceededText(info), label: `${info.id === 'week' ? 'неделя' : '«Погружение»'} ${limitText(info)}`, mode: info.mode })
+    if (info.id === 'immersion' && info.taskUsd) {
+      rows.push({ rest: info.taskUsd - taskSpent, text: `предел ${usd(info.taskUsd)} на задачу «Погружения»`, label: `${usd(info.taskUsd)} на задачу`, mode: info.mode })
+    }
   }
-  const rolling = own.windowKind === 'rolling'
-  const now = Date.now()
-  const left: Array<[number, string]> = []
-  if (own.taskUsd) left.push([own.taskUsd - taskSpent, `порог ${usd(own.taskUsd)} на задачу`])
-  if (own.dayUsd) left.push([own.dayUsd - ownSpentSince(rolling ? now - 86_400_000 : dayStart()), `порог ${usd(own.dayUsd)} в сутки`])
-  if (own.weekUsd) left.push([own.weekUsd - ownSpentSince(rolling ? now - 7 * 86_400_000 : weekStart()), `порог ${usd(own.weekUsd)} в неделю`])
-  return view(left, reserved.own, own.mode, [
-    own.taskUsd ? `${usd(own.taskUsd)} на задачу` : '',
-    own.dayUsd ? `${usd(own.dayUsd)} в сутки` : '',
-    own.weekUsd ? `${usd(own.weekUsd)} в неделю` : ''
-  ])
-}
-
-function view(left: Array<[number, string]>, inFlight: number, mode: BudgetMode, labels: string[]): BudgetView {
-  const threshold = labels.filter(Boolean).join(', ') || undefined
-  if (left.length === 0) return { remaining: Infinity, exceeded: null, threshold, mode }
-  const hit = left.find(([rest]) => rest <= 1e-9)
-  const remaining = Math.min(...left.map(([rest]) => rest)) - inFlight
-  return { remaining, exceeded: hit ? hit[1] : null, threshold, mode }
+  if (rows.length === 0) return { remaining: Infinity, exceeded: null, mode: 'none' }
+  const threshold = rows.map((r) => r.label).join(', ')
+  const hits = rows.filter((r) => r.rest <= 1e-9)
+  const remaining = Math.min(...rows.map((r) => r.rest)) - reserved
+  if (hits.length > 0) {
+    const mode = strictest(hits.map((r) => r.mode)) as LimitMode
+    const hit = hits.find((r) => r.mode === mode) ?? hits[0]
+    return { remaining, exceeded: hit.text, threshold, mode }
+  }
+  return { remaining, exceeded: null, threshold, mode: strictest(rows.map((r) => r.mode)) ?? 'none' }
 }
 
 /**
@@ -85,15 +67,14 @@ export function estimateCall(model: string, effort: string): number | null {
   return last.reduce((s, e) => s + e.costUsd, 0) / last.length
 }
 
-export function reserve(profile: SpendProfile, amount: number): () => void {
-  if (profile === 'none' || amount <= 0) return () => {}
-  const key = profile === 'own' ? 'own' : 'shared'
-  reserved[key] += amount
+export function reserve(amount: number): () => void {
+  if (amount <= 0) return () => {}
+  reserved += amount
   let released = false
   return () => {
     if (released) return
     released = true
-    reserved[key] = Math.max(0, reserved[key] - amount)
+    reserved = Math.max(0, reserved - amount)
   }
 }
 

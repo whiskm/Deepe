@@ -1,6 +1,7 @@
+import type { LimitId, LimitInfo } from './limits'
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
-import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult } from './immersion'
+import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult } from './immersion'
 
 export type { ShowcaseItem }
 
@@ -55,6 +56,12 @@ export interface WalkState {
   dir?: -1 | 1
   /** множитель скорости шага (1 — обычный) */
   rate?: number
+  /** длина пути окна в px: по ней Дипи заранее начинает тормозить и встаёт ровно в точке */
+  distance?: number
+  /** active=true посреди прогулки: начать торможение сейчас (окно едет, пока Дипи не встанет) */
+  brake?: boolean
+  /** active=false: остановиться сразу, без торможения на месте (окно дальше не едет) */
+  halt?: boolean
 }
 
 export type Presence = 'awake' | 'asleep' | 'hidden'
@@ -124,19 +131,19 @@ export interface BalanceInfo {
 }
 
 export interface LimitState {
+  /** главный выключатель лимитов */
   enabled: boolean
-  dayLimit: number | null
-  weekLimit: number | null
-  spentToday: number
-  spentWeek: number
-  percentDay: number | null
-  percentWeek: number | null
+  /** обычный чат, недельный, «Погружение» */
+  limits: LimitInfo[]
+  /** индикатор у Дипи: наименьший остаток из лимитов текущего режима (чат или «Погружение»); null — лимитов нет */
   percent: number | null
-  window: 'day' | 'week' | null
-  mode: string
+  /** какой лимит показывает индикатор */
+  gauge: LimitId | null
+  /** исчерпан хотя бы один лимит текущего режима */
   exceeded: boolean
-  resetAt: number
   hasPassword: boolean
+  /** до этого времени лимиты можно менять (пароль введён); 0 — заблокированы или пароля нет */
+  unlockedUntil: number
 }
 
 export interface PeriodTotals {
@@ -166,8 +173,8 @@ export interface StatsSummary {
   byModel: Array<{ model: string; cost: number; requests: number }>
   recent: SpendEntry[]
   limits: LimitState
-  /** по режимам и бюджетам: all — всё, immersion — «Погружение», shared/own/none — профили расходов */
-  modes?: Record<'all' | 'immersion' | 'shared' | 'own' | 'none', { today: number; week: number; total: number; requests: number }>
+  /** по режимам: all — всё, chat — обычный чат, immersion — «Погружение» */
+  modes?: Record<'all' | 'chat' | 'immersion', { today: number; week: number; total: number; requests: number }>
 }
 
 export type UpdateStatus =
@@ -210,8 +217,9 @@ export interface DeepeApi {
   onWalk(cb: (state: WalkState) => void): void
   /** слой «Погружения» у маскота: киты, пузырьки, позы этапов (src/main/immerseMascot.ts) */
   onImmerse(cb: (op: ImmerseOp) => void): void
-  /** скорость шага плеера в px/с (со знаком): main двигает окно ровно с ней. supported=false — плеер не умеет ходить */
-  walkSpeed(velocity: number, supported: boolean): void
+  /** скорость шага плеера в px/с (со знаком): main двигает окно ровно с ней. supported=false — плеер не умеет ходить;
+   *  stopped=true — Дипи дотормозила и встала: прогулка закончена */
+  walkSpeed(velocity: number, supported: boolean, stopped?: boolean): void
   /** открыть настройки на нужном разделе (id раздела из схемы) */
   onPanelSection(cb: (id: string) => void): void
   activity(): void
@@ -249,7 +257,10 @@ export interface DeepeApi {
   getBalance(force?: boolean): Promise<BalanceInfo>
   limitsState(): Promise<LimitState>
   limitsSetPassword(password: string, current?: string): Promise<{ ok: boolean; error?: string }>
-  limitsReset(password: string): Promise<{ ok: boolean; error?: string; state: LimitState }>
+  /** сбросить один лимит или все (what='all'); пароль обязателен */
+  limitsReset(password: string, what?: LimitId | 'all'): Promise<{ ok: boolean; error?: string; state: LimitState }>
+  /** разблокировать изменение лимитов паролем на 10 минут; password=null — заблокировать сразу */
+  limitsUnlock(password: string | null): Promise<{ ok: boolean; error?: string; state: LimitState }>
   statsSummary(): Promise<StatsSummary>
   statsDaily(days: number): Promise<Array<{ date: string; cost: number; requests: number }>>
   statsHeatmap(days: number): Promise<HeatmapData>
@@ -275,6 +286,8 @@ export interface DeepeApi {
   immersionToggle(enabled: boolean): Promise<ImmersionConfig>
   /** профили погружения: создать, дублировать, переименовать, изменить параметры, удалить */
   immersionProfile(op: ProfileOp): Promise<ProfileResult>
+  /** шаги, консультации и напоминание о расходе: одни на все профили */
+  immersionLimits(limits: ImmersionLimits): Promise<ImmersionConfig>
   /** сколько чатов выбрали профиль */
   immersionProfileUsage(id: string): Promise<number>
   /** профиль погружения чата (без sessionId — текущего); удалённый или неизвестный — «Стандартный» */
