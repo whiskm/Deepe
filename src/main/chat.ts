@@ -9,6 +9,7 @@ import { toolRisk } from '../shared/risk'
 import { auditOverride, checkBudget, computeState } from './limits'
 import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
+import { chatEffortTag } from './immersionBudget'
 import { enterPilot, exitPilot, isPilotActive, reclaimedSince, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
 import { MOODS } from '../shared/animations'
@@ -663,7 +664,10 @@ async function compactIfNeeded(
       cacheHit: Number(result.usage.prompt_cache_hit_tokens ?? 0),
       costUsd: cost,
       sessionId,
-      label: 'compact'
+      label: 'compact',
+      mode: 'chat',
+      profile: 'shared',
+      effort: 'none'
     })
     onLimitsChange(computeState())
   }
@@ -987,7 +991,11 @@ async function runLoop(
         tokensOut: Number(result.usage.completion_tokens ?? 0),
         cacheHit: Number(result.usage.prompt_cache_hit_tokens ?? 0),
         costUsd: cost,
-        sessionId
+        sessionId,
+        mode: 'chat',
+        profile: 'shared',
+        // уровень размышления: по средней стоимости таких вызовов «Погружение» резервирует бюджет
+        effort: effortFor(hasImages) ?? chatEffortTag(hasImages)
       })
       onLimitsChange(computeState())
     }

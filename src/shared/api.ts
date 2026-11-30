@@ -166,6 +166,8 @@ export interface StatsSummary {
   byModel: Array<{ model: string; cost: number; requests: number }>
   recent: SpendEntry[]
   limits: LimitState
+  /** по режимам и бюджетам: all — всё, immersion — «Погружение», shared/own/none — профили расходов */
+  modes?: Record<'all' | 'immersion' | 'shared' | 'own' | 'none', { today: number; week: number; total: number; requests: number }>
 }
 
 export type UpdateStatus =

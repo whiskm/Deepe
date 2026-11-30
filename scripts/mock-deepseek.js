@@ -650,8 +650,11 @@ function immersion(payload, res) {
   const reasoning = `шаг ${steps + 1}: думаю на максимуме`
 
   if (/65 шагов/i.test(q)) {
-    if (steps < 64) callTools(res, role, [['get_time', {}]], reasoning)
-    else say(res, role, 'Итог после 65 шагов: готово.', reasoning)
+    // «медленно»: шаг Дипи по 0,4 с — успеть нажать «Остановить» посреди длинной задачи
+    setTimeout(() => {
+      if (steps < 64) callTools(res, role, [['get_time', {}]], reasoning)
+      else say(res, role, 'Итог после 65 шагов: готово.', reasoning)
+    }, slow ? 400 : 0)
     return true
   }
   if (/повтор/i.test(q)) {

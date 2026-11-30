@@ -91,7 +91,7 @@ let lastTwitch = 0
  * list_dir или read_file выполняются за миллисекунды, и поза иначе не успевала появиться.
  */
 const HOLD_MS = 1800
-const HELD = new Set(['read', 'type', 'search', 'look-screen'])
+const HELD = new Set(['read', 'type', 'search', 'look-screen', 'low-limit'])
 let heldUntil = 0
 let holdTimer: number | undefined
 /** После ответа хвост бодро поднят (tail-up), после ошибки опущен (tail-low), потом обычный покой. */
@@ -328,6 +328,8 @@ function setBase(state: string): void {
     return
   }
   if (HELD.has(state) && state !== base) heldUntil = now + HOLD_MS
+  // остановка по лимиту расходов: грустный взгляд в кошелёк держится, даже если сразу пришёл «покой»
+  if (state === 'low-limit' && state !== base) heldUntil = now + 6000
   base = state
   showBase()
 }

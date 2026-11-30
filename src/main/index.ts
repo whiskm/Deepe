@@ -40,7 +40,7 @@ import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, histo
 import { checkApiKey, fetchBalance } from './balance'
 import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
 import { computeState, resetCounters, setPassword, type LimitState } from './limits'
-import { byModel, dailyTotals, exportCsv, hourlyHeatmap, monthStart, recent, summary } from './ledger'
+import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
@@ -204,6 +204,11 @@ function sendChatEvent(channel: string, payload: unknown): void {
   } else if (type === 'error') {
     // «Погружение» без вариантов ждёт выбора: слой китов остаётся, грусть покажет immerseEnd
     if (data.immersionPlain) return
+    // жёсткий порог «Погружения»: киты уже уплыли (immerseEnd('stop')), дальше — реакция на лимит
+    if (data.immersionLimit) {
+      chibiMode('low-limit')
+      return
+    }
     chibiMode('error')
   }
 }
@@ -1570,7 +1575,8 @@ function registerIpc(): void {
     ...summary(),
     byModel: byModel(monthStart()),
     recent: recent(5),
-    limits: computeState()
+    limits: computeState(),
+    modes: modeBreakdown()
   }))
   ipcMain.handle('stats:daily', (_e, days: number) => dailyTotals(Math.min(60, Math.max(7, Number(days) || 14))))
   ipcMain.handle('stats:heatmap', (_e, days: number) => ({

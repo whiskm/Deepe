@@ -928,6 +928,30 @@ async function renderStats(): Promise<void> {
   chartCard.append(chart, labels, exportStatus)
   content.append(chartCard)
 
+  if (data.modes && data.modes.immersion.requests > 0) {
+    // «Погружение» и бюджеты: каждая запись входит в общую сумму один раз, профили считаются раздельно
+    const { card: immCard } = sectionCard('Погружение и бюджеты')
+    const table = el('div', 'mode-table')
+    const head = el('div', 'mode-row mode-head')
+    head.append(el('span', undefined, ''), el('span', undefined, 'Сегодня'), el('span', undefined, 'Неделя'), el('span', undefined, 'Всего'))
+    table.append(head)
+    const rows: Array<[keyof NonNullable<typeof data.modes>, string]> = [
+      ['all', 'Вся статистика'],
+      ['immersion', '«Погружение»'],
+      ['shared', 'Общий бюджет (чат + общий профиль)'],
+      ['own', 'Свой бюджет «Погружения»'],
+      ['none', 'Без денежного лимита']
+    ]
+    for (const [key, label] of rows) {
+      const r = data.modes[key]
+      const row = el('div', 'mode-row')
+      row.append(el('span', 'mode-label', label), el('span', undefined, formatUsd(r.today)), el('span', undefined, formatUsd(r.week)), el('span', undefined, formatUsd(r.total)))
+      table.append(row)
+    }
+    immCard.append(table, el('div', 'section-desc', 'Стоимость оценочная: рассчитана по тарифу DeepSeek.'))
+    content.append(immCard)
+  }
+
   const badge = data.limits.enabled ? el('div', 'badge', data.limits.exceeded ? 'исчерпан' : 'включены') : undefined
   const { card: limitsCard } = sectionCard('Лимиты', badge)
   if (!data.limits.enabled) {

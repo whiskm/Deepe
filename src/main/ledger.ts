@@ -216,6 +216,38 @@ export function summary(now = new Date()): SpendSummary {
   return { today: totals(todayStart), week: totals(week), month: totals(month), all: totals(0) }
 }
 
+/**
+ * Расходы по режимам и бюджетам: каждая запись входит в общую сумму ровно один раз,
+ * в «Погружение» — записи с mode=immersion, в общий бюджет — обычный чат и профиль shared
+ * (старые записи без метки тоже), в свой бюджет — профиль own, в «без лимита» — none.
+ */
+export function modeBreakdown(now = new Date()): Record<'all' | 'immersion' | 'shared' | 'own' | 'none', { today: number; week: number; total: number; requests: number }> {
+  const today = dayStart(now)
+  const week = weekStart(now)
+  const rows = { all: 0, immersion: 0, shared: 0, own: 0, none: 0 } as const
+  const out = Object.fromEntries(Object.keys(rows).map((k) => [k, { today: 0, week: 0, total: 0, requests: 0 }])) as Record<keyof typeof rows, { today: number; week: number; total: number; requests: number }>
+  for (const entry of entriesSince(0)) {
+    const keys: Array<keyof typeof rows> = ['all']
+    if (isImmersion(entry)) keys.push('immersion')
+    if (inSharedBudget(entry)) keys.push('shared')
+    else if (entry.profile === 'own') keys.push('own')
+    else if (entry.profile === 'none') keys.push('none')
+    for (const k of keys) {
+      const row = out[k]
+      row.total += entry.costUsd
+      row.requests += 1
+      if (entry.ts >= today) row.today += entry.costUsd
+      if (entry.ts >= week) row.week += entry.costUsd
+    }
+  }
+  for (const row of Object.values(out)) {
+    row.today = Number(row.today.toFixed(6))
+    row.week = Number(row.week.toFixed(6))
+    row.total = Number(row.total.toFixed(6))
+  }
+  return out
+}
+
 export function byModel(since: number): Array<{ model: string; cost: number; requests: number }> {
   const map = new Map<string, { model: string; cost: number; requests: number }>()
   for (const entry of entriesSince(since)) {

@@ -20,6 +20,7 @@ import {
   closeTurn,
   conversation,
   emitChat,
+  requestConfirmation,
   executeToolCalls,
   externalSourcesOf,
   imageMessage,
@@ -37,7 +38,8 @@ import { streamCompletion, LlmError, type ChatMessage, type CompletionResult, ty
 import { toolsSchema, type Screenshot } from './tools'
 import { estimateCost } from './pricing'
 import { recordSpend, type SpendKind } from './ledger'
-import { computeState } from './limits'
+import { auditOverride } from './limits'
+import { budgetView, estimateCall, reserve } from './immersionBudget'
 import { deepeModelFor, getImmersionConfig, immersionDir, listModels, modelInfo } from './immersionStore'
 import { immerseMascot } from './immerseMascot'
 import {
@@ -159,6 +161,72 @@ interface Task {
   consultsExhausted: boolean
   /** сколько полных отметок «Напоминать о расходе каждые $X» уже показано */
   reminded: number
+  /** профиль «спрашивать разрешение»: пользователь разрешил продолжить до конца задачи */
+  budgetApproved: boolean
+  /** текущий ход (для предупреждений и карточек) */
+  turn?: TurnState
+}
+
+/** Жёсткий порог активного профиля исчерпан (или превышение отклонено): новые платные вызовы не идут. */
+class BudgetStop extends Error {
+  constructor(readonly threshold: string) {
+    super(`Исчерпан ${threshold}`)
+    this.name = 'BudgetStop'
+  }
+}
+
+function effortTag(spec: { thinking?: boolean; effort?: string }): string {
+  return spec.thinking === false ? 'none' : spec.effort ?? '-'
+}
+
+/**
+ * Перед каждым платным обращением: правило профиля и резерв средней стоимости.
+ * Возвращает функцию, которая освобождает резерв после ответа или отмены.
+ */
+async function gate(task: Task, spec: CallSpec, signal: AbortSignal): Promise<() => void> {
+  const view = budgetView(task.snap.profile, task.snap.cfg.spend.own, task.record.spentUsd)
+  if (view.mode !== 'none' && view.exceeded) {
+    if (view.mode === 'hard') throw new BudgetStop(view.exceeded)
+    if (view.mode === 'soft' && !task.budgetApproved) {
+      const approved = await requestConfirmation(
+        task.record.sessionId,
+        {
+          id: `budget-${task.record.id}-${Date.now().toString(36)}`,
+          name: 'limit_override',
+          args: '',
+          kind: 'budget',
+          message: `Исчерпан ${view.exceeded} («${PROFILE_LABELS[task.snap.profile]}»). Продолжить задачу «Погружения»?`
+        },
+        signal
+      )
+      if (signal.aborted) throw new DOMException('Остановлено', 'AbortError')
+      if (!approved) throw new BudgetStop(view.exceeded)
+      task.budgetApproved = true
+      auditOverride()
+      immerseMascot.resume()
+    }
+    if (view.mode === 'warn' && task.turn) noticeOnce(task.turn, `Исчерпан ${view.exceeded}, но выбрано «Только предупреждать»: продолжаю.`)
+  }
+  return reserve(task.snap.profile, estimateCall(spec.model, effortTag(spec)) ?? 0)
+}
+
+/**
+ * Пачка вызовов участников: параллельно, если остатка хватает на сумму резервов;
+ * иначе (и когда истории стоимости ещё нет) — по одному, с проверкой остатка перед каждым.
+ */
+async function batch<T>(task: Task, items: Array<{ model: string; effort: string; run: () => Promise<T> }>): Promise<T[]> {
+  const view = budgetView(task.snap.profile, task.snap.cfg.spend.own, task.record.spentUsd)
+  let parallel = true
+  if (view.mode !== 'none' && view.mode !== 'warn' && Number.isFinite(view.remaining)) {
+    const estimates = items.map((i) => estimateCall(i.model, i.effort))
+    if (estimates.some((e) => e === null)) parallel = false
+    else if (view.remaining < estimates.reduce((s: number, e) => s + (e ?? 0), 0)) parallel = false
+  }
+  if (process.env['DEEPE_DEBUG_IMMERSE'] && items.length > 1) console.log(`[immersion] пачка из ${items.length}: ${parallel ? 'параллельно' : 'по одному'} (остаток ${Number.isFinite(view.remaining) ? `$${view.remaining.toFixed(5)}` : '∞'})`)
+  if (parallel) return Promise.all(items.map((i) => i.run()))
+  const out: T[] = []
+  for (const item of items) out.push(await item.run())
+  return out
 }
 
 /** Задача, которая сейчас выполняется. */
@@ -214,21 +282,7 @@ export function immersionStatus(): ImmersionStatus | null {
 }
 
 function profileThreshold(snap: Snapshot): string | undefined {
-  if (snap.profile === 'none') return undefined
-  if (snap.profile === 'shared') {
-    const state = computeState()
-    if (!state.enabled) return undefined
-    const parts: string[] = []
-    if (state.dayLimit) parts.push(`$${state.dayLimit.toFixed(2)} в сутки`)
-    if (state.weekLimit) parts.push(`$${state.weekLimit.toFixed(2)} в неделю`)
-    return parts.join(', ') || undefined
-  }
-  const own = snap.cfg.spend.own
-  const parts: string[] = []
-  if (own.taskUsd) parts.push(`$${own.taskUsd.toFixed(2)} на задачу`)
-  if (own.dayUsd) parts.push(`$${own.dayUsd.toFixed(2)} в сутки`)
-  if (own.weekUsd) parts.push(`$${own.weekUsd.toFixed(2)} в неделю`)
-  return parts.join(', ') || undefined
+  return budgetView(snap.profile, snap.cfg.spend.own, 0).threshold
 }
 
 /* ------------------------------ запросы к моделям ------------------------------ */
@@ -290,6 +344,7 @@ async function call(
   let emitted = false
   for (let attempt = 0; ; attempt++) {
     if (signal.aborted) throw new DOMException('Остановлено', 'AbortError')
+    const release = await gate(task, spec, signal)
     task.record.calls += 1
     emitStatus(task, {})
     logRequest(task, spec)
@@ -318,8 +373,10 @@ async function call(
       saveTask(task.record)
       emitStatus(task, {})
       remindSpend(task)
+      release()
       return result
     } catch (err) {
+      release()
       if (signal.aborted) throw err
       if (emitted || attempt >= 2 || !isRetriable(err)) throw err
       emitChat('chat:notice', { sessionId: task.record.sessionId, message: 'Связь с API прервалась — пробую ещё раз.' })
@@ -401,7 +458,7 @@ function screenshotText(task: Task, signal: AbortSignal): Promise<string> {
     )
       .then((r) => r.content.trim() || '[Снимок прочитать не удалось: модель зрения вернула пустой ответ]')
       .catch((err) => {
-        if (signal.aborted) throw err
+        if (signal.aborted || err instanceof BudgetStop) throw err
         return `[Снимок прочитать не удалось: ${err instanceof Error ? err.message.slice(0, 160) : String(err)}]`
       })
   }
@@ -442,6 +499,12 @@ function adviceBlock(list: Advice[]): string {
     .join('\n\n')
 }
 
+/** Модель и уровень участника для оценки резерва. */
+function budgetKey(task: Task, p: Participant): { model: string; effort: string } {
+  const params = advisorParams(task, p)
+  return { model: params.model, effort: effortTag(params) }
+}
+
 /** Запрос одного участника. Ошибку возвращает текстом: участник отмечается недоступным, задача продолжается. */
 async function askParticipant(task: Task, p: Participant, consult: number, userText: string, system: string, signal: AbortSignal, question?: string): Promise<Advice> {
   const params = advisorParams(task, p)
@@ -478,7 +541,7 @@ async function askParticipant(task: Task, p: Participant, consult: number, userT
     if (!advice.ok) advice.text = '[пустой ответ]'
     if (p.role === 'reviewer') advice.clean = NO_ISSUES.test(advice.text)
   } catch (err) {
-    if (signal.aborted) throw err
+    if (signal.aborted || err instanceof BudgetStop) throw err
     const reason =
       err instanceof LlmError && err.status === 400 && /reasoning_effort|effort|thinking/i.test(err.message)
         ? `API отверг уровень размышления ${params.effortLabel}: ${err.message.replace(/^HTTP 400:\s*/, '').slice(0, 200)}`
@@ -498,17 +561,21 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
   const question = task.ask.content
   let ready = 0
   emitStatus(task, { line: `Готовлю варианты · 0 из ${analysts.length}`, phase: 'prepare' })
-  await Promise.all(
-    analysts.map(async (p) => {
-      const advice = await askParticipant(task, p, 0, `Вопрос пользователя:\n${question}`, analystSystem(), signal)
-      if (signal.aborted) return
-      task.record.advice.push(advice)
-      if (advice.ok) {
-        ready += 1
-        immerseMascot.talk(p.slot)
-      } else immerseMascot.fail(p.slot)
-      emitStatus(task, { line: `Готовлю варианты · ${ready} из ${analysts.length}` })
-    })
+  await batch(
+    task,
+    analysts.map((p) => ({
+      ...budgetKey(task, p),
+      run: async () => {
+        const advice = await askParticipant(task, p, 0, `Вопрос пользователя:\n${question}`, analystSystem(), signal)
+        if (signal.aborted) return
+        task.record.advice.push(advice)
+        if (advice.ok) {
+          ready += 1
+          immerseMascot.talk(p.slot)
+        } else immerseMascot.fail(p.slot)
+        emitStatus(task, { line: `Готовлю варианты · ${ready} из ${analysts.length}` })
+      }
+    }))
   )
   if (signal.aborted) return false
   const failed = analysts.length - ready
@@ -532,7 +599,10 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
     ]
       .filter(Boolean)
       .join('\n\n')
-    const results = await Promise.all(reviewers.map((p) => askParticipant(task, p, 0, text, reviewerSystem(), signal)))
+    const results = await batch(
+      task,
+      reviewers.map((p) => ({ ...budgetKey(task, p), run: () => askParticipant(task, p, 0, text, reviewerSystem(), signal) }))
+    )
     if (signal.aborted) return false
     for (const advice of results) {
       task.record.advice.push(advice)
@@ -767,7 +837,10 @@ async function consult(task: Task, toolCall: ToolCall, args: Record<string, unkn
     `Последние наблюдения Дипи:\n${observations(task)}`,
     `Вопрос Дипи: ${question}`
   ].join('\n\n')
-  const results = await Promise.all(invited.map((p) => askParticipant(task, p, n, text, advisorSystem(p), signal, question)))
+  const results = await batch(
+    task,
+    invited.map((p) => ({ ...budgetKey(task, p), run: () => askParticipant(task, p, n, text, advisorSystem(p), signal, question) }))
+  )
   for (const advice of results) {
     if (advice.ok) immerseMascot.talk(advice.slot)
     else immerseMascot.fail(advice.slot)
@@ -1039,6 +1112,7 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
     consultCache: new Map(),
     consultsExhausted: false,
     reminded: 0,
+    budgetApproved: false,
     status: {
       sessionId,
       taskId: id,
@@ -1057,7 +1131,38 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
   return task
 }
 
+/** Жёсткий порог: маскот останавливается, потом реакция на лимит; в чате — сработавший порог. */
+function stopByBudget(task: Task, turn: TurnState, err: BudgetStop): void {
+  task.record.status = 'stopped'
+  task.record.finishedAt = Date.now()
+  saveTask(task.record)
+  emitStatus(task, { line: `Остановлено: исчерпан ${err.threshold}`, phase: 'stopped' })
+  immerseMascot.end('stop')
+  closeTurn(turn, 'chat:error', {
+    message: `Исчерпан ${err.threshold} (профиль «${PROFILE_LABELS[task.snap.profile]}»). Новые платные вызовы «Погружения» остановлены. Пороги — в Настройки → Погружение → Лимиты.`,
+    limit: true,
+    immersionLimit: true
+  })
+}
+
+async function guarded(task: Task, turn: TurnState, work: () => Promise<void>): Promise<void> {
+  task.turn = turn
+  try {
+    await work()
+  } catch (err) {
+    if (err instanceof BudgetStop) {
+      stopByBudget(task, turn, err)
+      return
+    }
+    throw err
+  }
+}
+
 async function runTask(task: Task, turn: TurnState, signal: AbortSignal): Promise<void> {
+  await guarded(task, turn, () => runTaskInner(task, turn, signal))
+}
+
+async function runTaskInner(task: Task, turn: TurnState, signal: AbortSignal): Promise<void> {
   immerseMascot.start(task.snap.participants.length)
   emitStatus(task, {})
   const ok = await prepare(task, turn, signal)
@@ -1136,7 +1241,7 @@ function resumeParked(task: Task, text: string, attachment: Screenshot | null): 
       saveTask(task.record)
       immerseMascot.stage('think')
       emitStatus(task, { line: `Шаг ${task.record.steps + 1} · думаю`, phase: 'work' })
-      await lead(task, turn, signal)
+      await guarded(task, turn, () => lead(task, turn, signal))
     },
     finish: ({ aborted, error }) => finishTurn(task, aborted, error)
   }
