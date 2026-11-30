@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Дипи — демо анимаций</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; font: 14px/1.4 system-ui, "Segoe UI", sans-serif; background: #eef0f8; color: #222; }
+  @media (prefers-color-scheme: dark) { body { background: #1c1d27; color: #ddd; } button { background: #2b2d3b; color: #ddd; border-color: #444; } }
+  #stage { position: relative; height: 420px; overflow: hidden; border-bottom: 1px solid #ccd; background: linear-gradient(#f7f8ff, #e4e7f5); }
+  @media (prefers-color-scheme: dark) { #stage { background: linear-gradient(#262838, #1c1d27); border-color: #333; } }
+  #pet { position: absolute; bottom: 0; width: 300px; height: 330px; left: calc(50% - 150px); cursor: pointer; }
+  #ui { padding: 12px 16px 24px; }
+  h3 { margin: 14px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; }
+  button { margin: 2px; padding: 5px 10px; border: 1px solid #c9cde0; border-radius: 8px; background: #fff; cursor: pointer; font: inherit; }
+  button:hover { border-color: #6b74c9; }
+  #state { font-weight: 600; }
+  label { margin-right: 14px; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="pet" title="Тыкни — она вздрогнет, тыкни много раз — разозлится"></div></div>
+<div id="ui">
+  <div>Состояние: <span id="state">—</span> &nbsp; <label><input type="checkbox" id="shadow" checked> тень</label>
+  <label><input type="checkbox" id="calm"> спокойный режим</label> <label>скорость <input type="range" id="speed" min="0.25" max="1.5" step="0.05" value="1"></label></div>
+  <h3>Ходьба</h3>
+  <button data-walk="walk-left">← идти влево</button><button data-play="idle">стоп</button><button data-walk="walk-right">идти вправо →</button>
+  <h3>Эмоции и реакции</h3><div id="reactions"></div>
+  <h3>Фоновые позы</h3><div id="loops"></div>
+  <h3>Эффекты</h3><div id="effects"></div>
+  <h3>Погружение (0.18.0)</h3>
+  <div>
+    <label>участников <select id="imm-n"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>6</option></select></label>
+    <button id="imm-on">включить</button>
+    <button id="imm-run">▶ весь сценарий</button>
+    <span id="imm-status" style="margin-left:8px;opacity:.75"></span>
+  </div>
+  <div>Этап: <span id="imm-stages"></span></div>
+  <div>Киты: <span id="imm-talk"></span> <button id="imm-check">ответ с галочкой (2)</button> <button id="imm-fail">недоступен (1)</button></div>
+  <div>Выход: <button data-end="done">готово</button><button data-end="fail">ошибка</button><button data-end="stop">остановить</button></div>
+  <div>Позы режима: <span id="imm-poses"></span></div>
+</div>
+<script src="deepe-mascot.js"></script>
+<script>
+  const pet = document.getElementById('pet'), stage = document.getElementById('stage');
+  let x = null;
+  const m = new DeepeMascot(pet, {
+    base: './', shadow: true,
+    onState: (n) => { document.getElementById('state').textContent = n; },
+    // окно (здесь — блок) двигается ровно со скоростью шага, тогда ступни не скользят
+    onTick: (dt, me) => {
+      const v = me.walkVelocity(); if (!v) return;
+      const W = stage.clientWidth, w = pet.clientWidth;
+      x = (x ?? pet.offsetLeft) + v / (me.speed || 1) * dt;
+      if (x < -w * 0.15) { x = -w * 0.15; me.play('walk-right'); }
+      if (x > W - w * 0.85) { x = W - w * 0.85; me.play('walk-left'); }
+      pet.style.left = x + 'px';
+    },
+  });
+  window.mascot = m;
+  pet.addEventListener('click', () => m.poke());
+  const reactions = ['happy', 'laugh', 'celebrate', 'love', 'surprised', 'scared', 'angry', 'sad', 'cry', 'confused', 'relieved', 'yawn', 'greet', 'wave', 'waking', 'tab-pressed', 'look-left', 'look-right', 'ear-twitch', 'blink', 'error'];
+  const loops = ['idle', 'attentive', 'listening', 'thinking', 'read', 'type', 'search', 'look-screen', 'pilot', 'permission', 'sleep', 'low-limit', 'tail-up', 'tail-low', 'dragged'];
+  const fx = ['sparkles', 'hearts', 'tears', 'sweat', 'exclamation', 'question', 'anger', 'steam', 'thought', 'zzz', 'bubbles', 'check'];
+  const mk = (id, list, fn) => { const el = document.getElementById(id); list.forEach(n => { const b = document.createElement('button'); b.textContent = n; b.onclick = () => fn(n); el.appendChild(b); }); };
+  mk('reactions', reactions, n => m.play(n));
+  mk('loops', loops, n => m.play(n));
+  mk('effects', fx, n => m.effect(n));
+  document.querySelectorAll('[data-play]').forEach(b => b.onclick = () => m.play(b.dataset.play));
+  document.querySelectorAll('[data-walk]').forEach(b => b.onclick = () => m.play(b.dataset.walk));
+  document.getElementById('shadow').onchange = (e) => { m.o.shadow = e.target.checked; };
+  document.getElementById('calm').onchange = (e) => { m.o.calm = e.target.checked; };
+  document.getElementById('speed').oninput = (e) => { m.speed = +e.target.value; };
+
+  // ───── «Погружение»
+  const st = document.getElementById('imm-status'); const say = (t) => { st.textContent = t; };
+  const N = () => +document.getElementById('imm-n').value;
+  document.getElementById('imm-on').onclick = () => { m.immerse({ helpers: N(), stage: 'prepare' }); say('Готовлю варианты'); };
+  const stages = { prepare: 'готовлю варианты', review: 'проверяю', consult: 'советуюсь (1 и 3)', think: 'думаю', wait: 'жду ответ', answer: 'собираю ответ' };
+  mk('imm-stages', Object.keys(stages), n => { if (!m.immersed) m.immerse({ helpers: N() }); m.immerseStage(n, { helpers: [0, 2] }); say(stages[n]); });
+  document.getElementById('imm-stages').querySelectorAll('button').forEach(b => b.textContent = stages[b.textContent]);
+  mk('imm-talk', ['1', '2', '3', '4'], n => m.helperTalk(+n - 1));
+  document.getElementById('imm-check').onclick = () => m.helperTalk(1, { check: true });
+  document.getElementById('imm-fail').onclick = () => m.helperFail(0);
+  document.querySelectorAll('[data-end]').forEach(b => b.onclick = () => { m.immerseEnd(b.dataset.end); say(''); });
+  mk('imm-poses', ['consult-left', 'consult-right', 'notes'], n => m.play(n));
+  // сценарий одной задачи: 2 аналитика (киты 1 и 3) + 1 проверяющий (кит 2)
+  let timers = [];
+  document.getElementById('imm-run').onclick = () => {
+    timers.forEach(clearTimeout); timers = [];
+    const at = (s, f) => timers.push(setTimeout(f, s * 1000));
+    m.immerse({ helpers: 3, stage: 'prepare' }); say('Готовлю варианты · 0 из 2');
+    at(2.6, () => { m.helperTalk(0); say('Готовлю варианты · 1 из 2'); });
+    at(4.8, () => { m.helperTalk(2); say('Готовлю варианты · 2 из 2'); });
+    at(6.8, () => { m.immerseStage('review'); say('Проверяю · раунд 1 из 1'); });
+    at(8.2, () => { m.helperTalk(1, { check: true }); say('Проверка: замечаний нет'); });
+    at(10.2, () => { m.immerseStage('think'); say('Шаг 3 · думаю сама'); });
+    at(12.8, () => { m.immerseStage('consult', { helpers: [0] }); say('Шаг 4 · советуюсь с А1'); });
+    at(13.8, () => m.helperTalk(0, { ms: 1900 }));
+    at(16.2, () => { m.immerseStage('wait'); say('Жду ваш ответ'); });
+    at(19.6, () => { m.immerseStage('answer'); say('Собираю ответ'); });
+    at(23.0, () => { m.immerseEnd('done'); say('Готово'); });
+  };
+</script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
+import type { ImmerseOp } from './immersion'
 
 export type { ShowcaseItem }
 
@@ -203,6 +204,8 @@ export interface DeepeApi {
   onShowcase(cb: (items: ShowcaseItem[]) => void): void
   /** окно персонажа идёт или бежит по экрану: играть walk/run лицом в сторону dir */
   onWalk(cb: (state: WalkState) => void): void
+  /** слой «Погружения» у маскота: киты, пузырьки, позы этапов (src/main/immerseMascot.ts) */
+  onImmerse(cb: (op: ImmerseOp) => void): void
   /** скорость шага плеера в px/с (со знаком): main двигает окно ровно с ней. supported=false — плеер не умеет ходить */
   walkSpeed(velocity: number, supported: boolean): void
   /** открыть настройки на нужном разделе (id раздела из схемы) */

@@ -5,6 +5,8 @@
  * кроссфейд с «пружинкой», эффекты — отдельные спрайты.
  * Без зависимостей. Координаты рига — в пикселях исходного холста 1200×1312
  * (это 2× от логического 600×656 из ТЗ).
+ * 0.18.0: режим «Погружение» — киты-помощники отдельными слоями, пузырьки,
+ * позы consult-left / consult-right / notes (см. immerse*, helperTalk).
  */
 (function (root, factory) {
   const api = factory();
@@ -340,6 +342,19 @@
     g.fillStyle = '#3a3f8f'; g.fillText('?', 56, 80);
     return c;
   }
+  function steamTex() {
+    // «пар из ушей»: пухлое облачко из трёх кругов с мягкой тенью
+    const c = makeCanvas(160, 128), g = c.getContext('2d');
+    const blobs = [[58, 74, 34], [96, 62, 38], [118, 86, 26], [80, 92, 30]];
+    g.lineJoin = 'round';
+    g.fillStyle = '#7d86c4';
+    for (const [x, y, r] of blobs) { g.beginPath(); g.arc(x, y, r + 5, 0, Math.PI * 2); g.fill(); }
+    const grd = g.createLinearGradient(0, 24, 0, 124); grd.addColorStop(0, '#ffffff'); grd.addColorStop(1, '#e3e7f7');
+    g.fillStyle = grd;
+    for (const [x, y, r] of blobs) { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); }
+    g.fillStyle = 'rgba(255,255,255,0.9)'; g.beginPath(); g.ellipse(84, 46, 13, 7, -0.4, 0, Math.PI * 2); g.fill();
+    return c;
+  }
   function arcTex() {
     const c = makeCanvas(128, 128), g = c.getContext('2d');
     g.lineCap = 'round'; g.strokeStyle = '#2b2f7a'; g.lineWidth = 9;
@@ -347,6 +362,41 @@
     g.lineWidth = 7; g.beginPath(); g.arc(4, 64, 100, -0.36, 0.36); g.stroke();
     return c;
   }
+
+  function bubbleTex() {
+    // пузырёк: почти прозрачная сфера с голубым ободком и бликом
+    const c = makeCanvas(128, 128), g = c.getContext('2d');
+    const body = g.createRadialGradient(54, 50, 6, 64, 64, 60);
+    body.addColorStop(0, 'rgba(235,248,255,0.10)'); body.addColorStop(0.72, 'rgba(170,215,255,0.16)'); body.addColorStop(1, 'rgba(120,180,255,0.42)');
+    g.fillStyle = body; g.beginPath(); g.arc(64, 64, 58, 0, Math.PI * 2); g.fill();
+    g.lineWidth = 5.5; g.strokeStyle = 'rgba(95,150,240,0.95)'; g.beginPath(); g.arc(64, 64, 56, 0, Math.PI * 2); g.stroke();
+    g.lineWidth = 2; g.strokeStyle = 'rgba(255,255,255,0.55)'; g.beginPath(); g.arc(64, 64, 52, 0.15 * Math.PI, 0.55 * Math.PI); g.stroke();
+    g.lineCap = 'round'; g.lineWidth = 8; g.strokeStyle = 'rgba(255,255,255,0.92)'; g.beginPath(); g.arc(64, 64, 42, 1.08 * Math.PI, 1.42 * Math.PI); g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.95)'; g.beginPath(); g.arc(83, 37, 5.5, 0, Math.PI * 2); g.fill();
+    return c;
+  }
+  function checkTex() {
+    // «галочка»: мятный кружок с белой галкой и тёмной обводкой
+    const c = makeCanvas(128, 128), g = c.getContext('2d');
+    g.fillStyle = '#2b2f7a'; g.beginPath(); g.arc(64, 64, 56, 0, Math.PI * 2); g.fill();
+    const grd = g.createLinearGradient(0, 14, 0, 114); grd.addColorStop(0, '#7ff0c8'); grd.addColorStop(1, '#2fbf93');
+    g.fillStyle = grd; g.beginPath(); g.arc(64, 64, 49, 0, Math.PI * 2); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.55)'; g.beginPath(); g.ellipse(44, 40, 14, 8, -0.6, 0, Math.PI * 2); g.fill();
+    g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#ffffff'; g.lineWidth = 13;
+    g.beginPath(); g.moveTo(37, 66); g.lineTo(56, 84); g.lineTo(91, 45); g.stroke();
+    return c;
+  }
+  function badgeTex(text) {
+    // «+N» — сколько ещё помощников не поместилось
+    const c = makeCanvas(140, 112), g = c.getContext('2d');
+    g.fillStyle = '#2b2f7a'; g.beginPath(); g.ellipse(70, 56, 64, 50, 0, 0, Math.PI * 2); g.fill();
+    const grd = g.createLinearGradient(0, 10, 0, 100); grd.addColorStop(0, '#f2f6ff'); grd.addColorStop(1, '#cfdcff');
+    g.fillStyle = grd; g.beginPath(); g.ellipse(70, 56, 57, 43, 0, 0, Math.PI * 2); g.fill();
+    g.font = 'bold 54px "Segoe UI", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#2b2f7a'; g.fillText(text, 70, 60);
+    return c;
+  }
+  const easeOutBack = (t) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
 
   // ───────────────────────── описание состояний
   // loop: зацикленное «фоновое» состояние; иначе реакция на duration мс и возврат.
@@ -383,12 +433,17 @@
     'tab-pressed': { pose: 'tab-pressed', dur: 1700 },
     relieved:    { pose: 'relieved', dur: 2400 },
     'low-limit': { pose: 'low-limit', loop: true },
+    // злость: своя поза (руки в боки), топает, пыхтит, пар из ушей, значок злости
+    angry:       { pose: 'angry', dur: 3600 },
     // эмоции без отдельного арта: готовая поза + движение + процедурные эффекты
     cry:         { pose: 'sad', dur: 3800 },
     scared:      { pose: 'tab-pressed', dur: 2400 },
-    angry:       { pose: 'sad', dur: 2800 },
     confused:    { pose: 'thinking', dur: 2600 },
     love:        { pose: 'happy', dur: 2600 },
+    // «Погружение»: слушает кита слева/справа (рука у уха), пишет в блокноте
+    'consult-left':  { pose: 'consult-left', loop: true },
+    'consult-right': { pose: 'consult-right', loop: true },
+    notes:           { pose: 'notes', loop: true },
     // ходьба: цикл из 8 кадров (rig.walk), фоновая — идёт, пока не сменишь состояние
     'walk-right': { pose: 'walk-r1', loop: true, walk2: 'right' },
     'walk-left':  { pose: 'walk-l1', loop: true, walk2: 'left' },
@@ -435,9 +490,12 @@
     waking:     { br: 0.01, brT: 4, sway: 0.1, head: 0.3, tail: 4, tailT: 2.6, blink: false },
     cry:        { br: 0.02, brT: 1.3, sway: 0.15, head: 0.4, tail: 2, tailT: 4.6, tailBias: -6, fin: -9 },
     scared:     { br: 0.016, brT: 1.1, sway: 0.1, head: 0.4, tail: 3, tailT: 0.7, tailBias: -4, fin: -8, blink: false },
-    angry:      { br: 0.02, brT: 1.6, sway: 0.2, head: 0.5, tail: 10, tailT: 0.55, fin: -3 },
+    angry:      { br: 0.024, brT: 1.25, sway: 0.12, head: 0.35, tail: 9, tailT: 0.62, tailBias: 2, fin: 1.5, blink: true },
     confused:   { br: 0.014, brT: 4, sway: 0.3, head: 0.5, tail: 4, tailT: 3 },
     love:       { br: 0.02, brT: 2.8, sway: 0.45, head: 1.1, tail: 9, tailT: 1.1, fin: 4 },
+    'consult-left':  { br: 0.014, brT: 3.8, sway: 0.25, head: 0.55, tail: 5, tailT: 2.5, fin: 1 },
+    'consult-right': { br: 0.014, brT: 3.8, sway: 0.25, head: 0.55, tail: 5, tailT: 2.5, fin: 1 },
+    notes:      { br: 0.013, brT: 3.6, sway: 0.15, head: 0.3, tail: 4, tailT: 2.9 },
     blink:      {},
   };
 
@@ -452,6 +510,8 @@
      *   autoIdle: сама моргает, оглядывается, шевелит ушами (true)
      *   initialState: фоновая поза первого кадра (по умолчанию idle)
      *   onState: (name) => {} — колбэк смены состояния
+     *   angerAfter: сколько «тыков» подряд (poke) нужно, чтобы она разозлилась (4)
+     *   immerseBubbles: фоновые пузырьки в «Погружении» (true); в спокойном режиме (calm) их вдвое меньше
      */
     constructor(el, o = {}) {
       this.el = el; this.o = Object.assign({ base: './deepe/', rig: 'rig.json', padding: [48, 70, 8, 70], lookAtPointer: true, autoIdle: true, maxTextures: 30, dpr: 0 }, o);
@@ -481,6 +541,7 @@
       this.blinkAt = 1.2; this.blinkT = -1; this.doubleBlink = false;
       this.nextIdleAct = 3.5; this.lookTarget = null; this.pointer = null;
       this.P = { extras: {} }; this._events = {};
+      this._imm = null;
       this._raf = 0; this._last = 0; this.manual = !!o.manual; this.speed = 1;
       this._resize = this._resize.bind(this); this._frame = this._frame.bind(this);
       if (typeof ResizeObserver !== 'undefined') { this._ro = new ResizeObserver(this._resize); this._ro.observe(el); }
@@ -521,11 +582,28 @@
       if (this.o.onState) this.o.onState(name);
       return this;
     }
+    /**
+     * «Тык» по Дипи (клик/тап по ней). Первые тычки — вздрагивает «ой!», если тыкать часто —
+     * злится (angry). Пока злится, новый тык продлевает злость и заставляет топнуть ещё раз.
+     * Раздражение само остывает за несколько секунд. Возвращает имя сыгранной реакции.
+     */
+    poke() {
+      const t = this.time, th = this.o.angerAfter ?? 4;
+      this._annoy = (this._annoy || 0) * Math.exp(-(t - (this._pokeT ?? t)) / 3.5) + 1; this._pokeT = t;
+      if (this.state === 'angry') {
+        this.stateDur = Math.max(this.stateDur, (this.stateT + 2.2) * 1000);
+        this._hop(12, 0.18, 0, true); this.sp.ahoge.kick(200); this._angerBeat = t; this.effect('steam', { count: 1, scale: 0.85 });
+        this.fx.forEach(f => { if (f.tag === 'anger' && !f.dying) f.life = Math.max(f.life, (t - f.t0) + (this.stateDur / 1000 - this.stateT) - 0.2); });
+        return 'angry';
+      }
+      if (this._annoy >= th) { this._annoy = th * 0.5; this.play('angry'); return 'angry'; }
+      this.play('tab-pressed'); return 'tab-pressed';
+    }
     /** Синоним play() для фоновых состояний */
     set(name) { return this.play(name); }
     /** Моргнуть сейчас */
     blink(double = false) { this.blinkT = 0; this.doubleBlink = double; return this; }
-    /** Эффект поверх: 'zzz' | 'exclamation' | 'sweat' | 'thought' | 'sparkles' | 'motion' | 'hearts' | 'tears' | 'anger' | 'question' */
+    /** Эффект поверх: 'zzz' | 'exclamation' | 'sweat' | 'thought' | 'sparkles' | 'motion' | 'hearts' | 'tears' | 'anger' | 'question' | 'steam' | 'bubbles' | 'check' */
     effect(name, opt = {}) { if (this.o.calm && CALM_SKIP[name]) return this; this._spawnFx(name, opt); return this; }
     /** Смотреть в точку экрана (clientX/Y). null — вернуть взгляд. */
     lookAt(x, y) { this.lookTarget = x == null ? null : { x, y }; return this; }
@@ -542,6 +620,7 @@
       this.pause(); this._ro && this._ro.disconnect();
       this._onMove && window.removeEventListener('pointermove', this._onMove);
       { const seen = new Set(); for (const t of this.tex.values()) if (!seen.has(t.t)) { seen.add(t.t); this.gl.deleteTexture(t.t); } }
+      if (this.procTex) for (const t of Object.values(this.procTex)) this.gl.deleteTexture(t.t);
       this.canvas.remove();
     }
     /** Ручной шаг (для тестов/рендера видео) */
@@ -560,9 +639,105 @@
     walkVelocity() {
       const wk = this._wk;
       if (!wk || wk.mode !== 'walk' || !this.viewport) return 0;
-      const C = wk.C, v = C.stride / (C.ms.reduce((a, b) => a + b, 0) / 1000);
+      const C = wk.C, v = C.stride / (C.ms.reduce((a, b) => a + b, 0) / 1000) * (wk.rate ?? 1);
       const cssPerRig = this.viewport.s / (this.canvas.width / Math.max(1, this.canvas.getBoundingClientRect().width || this.canvas.width));
       return C.dir * v * cssPerRig * (this.speed || 1) * this._walkRate();
+    }
+
+
+    // ───────── «Погружение»: киты-помощники и пузырьки
+    // Слой поверх любых состояний: киты плавают по бокам (до 4, остальные — значком «+N»),
+    // поднимаются пузырьки. Позы режима: consult-left / consult-right (слушает кита) и notes (пишет).
+    /**
+     * Включить «Погружение»: киты подплывают, пузырьки. Повторный вызов меняет число китов.
+     * @param {object|boolean} [o] — false: то же, что immerseEnd('stop')
+     *   helpers: число участников (аналитики + проверяющие), по умолчанию 2
+     *   stage:   сразу перейти в этап (см. immerseStage)
+     */
+    immerse(o = {}) {
+      if (!this._live()) { this.ready.then(() => this.immerse(o)); return this; }
+      if (o === false) return this.immerseEnd('stop');
+      const n = Math.max(1, o.helpers | 0 || 2);
+      const fresh = !this._imm || this._imm.ending;
+      if (fresh) {
+        this._imm = { t: 0, helpers: [], stage: null, stageT: 0, sideT: 0, nb: 0.2, ending: null, lastTalk: null, extra: 0, badge: null };
+        this._immLoad();
+        this.effect('bubbles', { count: 14, burst: true });
+        this.sp.ahoge.kick(-120); this.sp.finL.kick(90); this.sp.finR.kick(90);
+      }
+      this._immSetCount(n);
+      if (o.stage) this.immerseStage(o.stage, o);
+      return this;
+    }
+    /** Сейчас включено «Погружение» (и ещё не уплывает) */
+    get immersed() { return !!(this._imm && !this._imm.ending); }
+    /**
+     * Этап работы — выбирает позу и поведение китов:
+     *   'prepare' — аналитики готовят варианты: слушает китов, поворачиваясь то к одному, то к другому
+     *   'review'  — проверка: пишет в блокноте
+     *   'consult' — повторная консультация: o.helpers = [номера слотов] — эти киты подплывают ближе
+     *   'think'   — свой шаг Дипи: думает (облачко)
+     *   'wait'    — ждёт ответа пользователя: смотрит на него, иногда «?»
+     *   'answer'  — собирает итоговый ответ: пишет быстрее
+     */
+    immerseStage(stage, o = {}) {
+      if (!this._live()) { this.ready.then(() => this.immerseStage(stage, o)); return this; }
+      const I = this._imm; if (!I || I.ending) return this;
+      I.stage = stage; I.stageT = 0; I.sideT = 0;
+      const inv = new Set(stage === 'consult' ? (o.helpers || []).map(i => this._immSlot(i)) : []);
+      I.helpers.forEach(h => { h.invited = inv.has(h.slot); });
+      if (stage === 'prepare' || stage === 'consult') {
+        const first = I.helpers.find(h => h.invited) || null;
+        const side = first ? first.side : (I.lastSide || this._immPickSide());
+        this._immTurn(side, true);
+      } else if (stage === 'review' || stage === 'answer') this.play('notes');
+      else if (stage === 'think') this.play('thinking');
+      else if (stage === 'wait') { I.qT = null; this.play('attentive'); }
+      return this;
+    }
+    /**
+     * Кит «говорит»: открывает рот, рядом чёрточки, Дипи поворачивается к нему (в позах слушания).
+     * slot — номер участника по порядку (0 — первый). o.ms — длительность (1600), o.check — галочка в блокноте.
+     */
+    helperTalk(slot, o = {}) {
+      if (!this._live()) { this.ready.then(() => this.helperTalk(slot, o)); return this; }
+      const I = this._imm; if (!I || I.ending) return this;
+      const h = I.helpers.find(x => x.slot === this._immSlot(slot)); if (!h || h.mode === 'out') return this;
+      h.talkT0 = this.time; h.talkDur = (o.ms ?? 1600) / 1000; h.sy.kick(-1.2); h.sx.kick(0.8); h.hopT0 = this.time;
+      I.lastTalk = { side: h.side, t: this.time };
+      const listening = this.state === 'consult-left' || this.state === 'consult-right' || I.stage === 'prepare' || I.stage === 'consult';
+      if (listening && this.time - (I.turnT ?? -9) > 0.7) this._immTurn(h.side);
+      else (h.side < 0 ? this.sp.finL : this.sp.finR).kick(120);
+      if (o.check) setTimeout(() => { if (this._imm === I) this.effect('check'); }, 380);
+      return this;
+    }
+    /** Участник недоступен: кит растерянно покачивается и роняет каплю пота */
+    helperFail(slot) {
+      if (!this._live()) { this.ready.then(() => this.helperFail(slot)); return this; }
+      const I = this._imm; if (!I || I.ending) return this;
+      const h = I.helpers.find(x => x.slot === this._immSlot(slot)); if (!h) return this;
+      h.failT0 = this.time; h.talkT0 = null;
+      this._spawnFx('sweat-at', { x: h.x - h.side * h.w * 0.18, y: h.y - h.w * 0.32 });
+      return this;
+    }
+    /** Выход из «Погружения»: 'done' — ответ готов, 'fail' — ошибка, 'stop' — остановлено */
+    immerseEnd(kind = 'done') {
+      if (!this._live()) { this.ready.then(() => this.immerseEnd(kind)); return this; }
+      const I = this._imm; if (!I || I.ending) return this;
+      I.ending = { kind, t: this.time };
+      this.persist = 'idle';
+      I.helpers.forEach((h, i) => {
+        if (kind === 'done') { h.mode = 'cheer'; h.mt = -i * 0.12; }
+        else if (kind === 'fail') { h.mode = 'sink'; h.mt = -i * 0.1; }
+        else { h.mode = 'out'; h.mt = -i * 0.05; h.outDur = 0.55; }
+      });
+      if (kind === 'done') { this.play('happy'); this.effect('bubbles', { count: 16, burst: true }); }
+      else if (kind === 'fail') { this.play('sad'); }
+      else {
+        this.fx.forEach(f => { if (f.kind === 'bub') { const age = this.time - f.t0 - (f.delay || 0); f.life = Math.max(0.05, Math.min(f.life, age + rnd(0.1, 0.45))); } });
+        if (STATES[this.state] && STATES[this.state].loop) this.play('idle');
+      }
+      return this;
     }
 
     // ───────── загрузка
@@ -570,7 +745,8 @@
       const o = this.o;
       this.rig = typeof o.rig === 'string' ? await (await fetch(o.base + o.rig)).json() : o.rig;
       this.procTex = { sparkle: this._texFrom(sparkleTex()), dot: this._texFrom(dotTex()), arc: this._texFrom(arcTex()), shadow: this._texFrom(shadowTex()),
-        heart: this._texFrom(heartTex()), tear: this._texFrom(tearTex()), anger: this._texFrom(angerTex()), question: this._texFrom(questionTex()) };
+        heart: this._texFrom(heartTex()), tear: this._texFrom(tearTex()), anger: this._texFrom(angerTex()), question: this._texFrom(questionTex()), steam: this._texFrom(steamTex()),
+        bubble: this._texFrom(bubbleTex()), check: this._texFrom(checkTex()) };
       const initialPose = this.stateDef.pose;
       const pre = new Set([initialPose, 'idle', '@blink-eyes', 'look-left', 'look-right', 'ear-twitch', 'happy']);
       await Promise.all(Array.from(pre, p => this._ensure(p)));
@@ -607,13 +783,16 @@
         let tx;
         if (shared && shared.refs > 0) { tx = shared.tex; shared.refs++; }
         else { tx = this._texFrom(img || shared.img); (this._srcTex || (this._srcTex = new Map())).set(meta.src, { tex: tx, refs: 1, img }); }
-        this.tex.set(name, Object.assign({}, tx, { src: meta.src, used: this.time })); this.loading.delete(name);
+        this.tex.set(name, Object.assign({}, tx, { src: meta.src, used: this.time }));
+        let extra = null;
         if (!name.startsWith('@')) {
           const mm = this._mesh(name); this.meshes.set(name, mm);
-          if (mm.patchName) this._ensure(mm.patchName).catch(() => {});
+          // заплатки глаз грузим вместе с позой: первое моргание в новой позе не должно «пропасть»
+          extra = Promise.all([mm.patchName, mm.halfName].filter(Boolean).map(n => this._ensure(n).catch(() => {})));
         }
         this._evict();
-      });
+        return extra;
+      }).then(() => { this.loading.delete(name); });
       this.loading.set(name, p); return p;
     }
     _ensureFx(name) {
@@ -622,17 +801,24 @@
     }
     _evict() {
       const keep = new Set(['idle', '@blink-eyes', this.stateDef && this.stateDef.pose, this._pending, this._lastGood].filter(Boolean));
-      if (this._wk) { const C = this._wk.C; [...C.frames, C.turn, 'idle'].forEach(f => { keep.add(f); const bm = this.meshes.get(f); if (bm && bm.patchName) keep.add(bm.patchName); }); }
-      for (const l of this.layers) { keep.add(l.pose); const mm = this.meshes.get(l.pose); if (mm && mm.patchName) keep.add(mm.patchName); }
-      const poses = [...this.tex.entries()].filter(([k]) => !k.startsWith('fx:') && !keep.has(k));
-      if (poses.length + keep.size <= this.o.maxTextures) return;
-      poses.sort((a, b) => a[1].used - b[1].used);
-      while (poses.length + keep.size > this.o.maxTextures) {
-        const [k, v] = poses.shift(); this.tex.delete(k);
+      const keepP = (f) => { keep.add(f); const bm = this.meshes.get(f); if (bm) { if (bm.patchName) keep.add(bm.patchName); if (bm.halfName) keep.add(bm.halfName); } };
+      // во время ходьбы держим кадры обоих направлений — разворот без подгрузки
+      if (this._wk && this.rig.walk) for (const C of Object.values(this.rig.walk)) [...C.frames, C.turn].forEach(keepP);
+      for (const l of this.layers) keepP(l.pose);
+      const drop = (k, v) => {
+        this.tex.delete(k);
         const sh = v.src && this._srcTex && this._srcTex.get(v.src);
         if (sh) { if (--sh.refs <= 0) { this.gl.deleteTexture(v.t); this._srcTex.delete(v.src); } } else this.gl.deleteTexture(v.t);
-        const m = this.meshes.get(k); if (m) { this.gl.deleteBuffer(m.vbo); this.gl.deleteBuffer(m.ibo); this.gl.deleteVertexArray(m.vao); this.meshes.delete(k); }
-      }
+        const m = this.meshes.get(k);
+        if (m) { for (const x of [m, m.patch, m.half]) if (x) { this.gl.deleteBuffer(x.vbo); this.gl.deleteBuffer(x.ibo); this.gl.deleteVertexArray(x.vao); } this.meshes.delete(k); }
+      };
+      // лимит считаем только по большим текстурам поз; маленькие заплатки глаз уходят вместе со своей позой
+      const big = [...this.tex.entries()].filter(([k]) => !k.startsWith('fx:') && !k.startsWith('@'));
+      const cand = big.filter(([k]) => !keep.has(k)).sort((a, b) => a[1].used - b[1].used);
+      let n = big.length;
+      while (n > this.o.maxTextures && cand.length) { const [k, v] = cand.shift(); drop(k, v); n--; }
+      const used = new Set(); for (const m of this.meshes.values()) { if (m.patchName) used.add(m.patchName); if (m.halfName) used.add(m.halfName); }
+      for (const [k, v] of [...this.tex.entries()]) if (k.startsWith('@') && !used.has(k) && !keep.has(k) && !this.loading.has(k)) drop(k, v);
     }
     _mesh(name) {
       const meta = this.rig.poses[name], rig = this.rig.rigs[meta.rig || name] || this.rig.rigs.idle;
@@ -644,10 +830,9 @@
       gl.enableVertexAttribArray(this.loc.aUV); gl.vertexAttribPointer(this.loc.aUV, 2, gl.FLOAT, false, 16, 8);
       m.ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.idx, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
-      // патч закрытых глаз — отдельная маленькая сетка, которая едет вместе с лицом
-      const pn = typeof rig.blinkPatch === 'string' ? rig.blinkPatch : (rig.blinkPatch ? '@blink-eyes' : null);
-      if (pn && this.rig.poses[pn]) {
-        const pm = this.rig.poses[pn];
+      // заплатки глаз (закрытые и полузакрытые) — отдельные маленькие сетки, которые едут вместе с лицом
+      const mk = (pn) => {
+        const pm = this.rig.poses[pn]; if (!pm) return null;
         const pmesh = compileRig(pm, rig); pmesh.defs = pmesh.defs.filter(d => d.kind !== 'blink');
         pmesh.vao = gl.createVertexArray(); gl.bindVertexArray(pmesh.vao);
         pmesh.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, pmesh.vbo); gl.bufferData(gl.ARRAY_BUFFER, pmesh.buf.byteLength, gl.DYNAMIC_DRAW);
@@ -655,8 +840,12 @@
         gl.enableVertexAttribArray(this.loc.aUV); gl.vertexAttribPointer(this.loc.aUV, 2, gl.FLOAT, false, 16, 8);
         pmesh.ibo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, pmesh.ibo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, pmesh.idx, gl.STATIC_DRAW);
         gl.bindVertexArray(null);
-        m.patch = pmesh; m.patchName = pn;
-      }
+        return pmesh;
+      };
+      const pn = typeof rig.blinkPatch === 'string' ? rig.blinkPatch : (rig.blinkPatch ? '@blink-eyes' : null);
+      if (pn && this.rig.poses[pn]) { m.patch = mk(pn); m.patchName = pn; }
+      const hn = typeof rig.halfPatch === 'string' ? rig.halfPatch : null;
+      if (hn && this.rig.poses[hn]) { m.half = mk(hn); m.halfName = hn; }
       return m;
     }
 
@@ -751,8 +940,8 @@
       const hasP = (n) => !!R(n).blinkPatch && this.meshes.has(n);
       // какую позу показывать в момент u: закрытые глаза берём у той, где они нарисованы
       let seg;
-      if (hasP(pose)) seg = [[0, pose, 0.42]];                       // сразу закрыть (в новой позе), открыть на 0.42
-      else if (hasP(from)) seg = [[0, from, -1], [0.34, pose, 0]];   // моргнуть в старой, открыть уже в новой
+      if (hasP(pose)) seg = [[0, pose, 0.32]];                       // сразу закрыть (в новой позе), открыть на 0.32 (~0.18 с)
+      else if (hasP(from)) seg = [[0, from, -1], [0.3, pose, 0]];    // моргнуть в старой, открыть уже в новой
       else seg = [[0, 'idle', -1], [0.4, pose, 0]];                  // «вправо → влево»: через закрытые глаза idle
       if (!this.meshes.has('idle')) seg = seg.filter(x => x[1] !== 'idle');
       const L = { pose: seg[0][1], a: 1, hx: 0, hy: 0, fx: 0, fy: 0 };
@@ -784,6 +973,135 @@
     }
     _tween(dur, fn, done, tag) { this.tw.push({ t: 0, dur, fn, done, tag }); }
 
+    // ───────── «Погружение»: внутреннее
+    _live() { return !!(this.rig && this.procTex); }
+    _immLoad() {
+      const cfg = this.rig && this.rig.immerse; if (!cfg) return;
+      for (const [k, src] of Object.entries(cfg.tex)) {
+        if (this.tex.has('fx:' + k) || this.loading.has('fx:' + k)) continue;
+        const p = this._img(this.o.base + src).then(img => { this.tex.set('fx:' + k, this._texFrom(img)); this.loading.delete('fx:' + k); }).catch(() => this.loading.delete('fx:' + k));
+        this.loading.set('fx:' + k, p);
+      }
+    }
+    _immSlot(i) { const I = this._imm; return Math.max(0, Math.min(i | 0, (I ? I.vis : 1) - 1)); }
+    _immPickSide() {
+      const I = this._imm, L = I.helpers.some(h => h.side < 0), R = I.helpers.some(h => h.side > 0);
+      return L && R ? (Math.random() < 0.5 ? -1 : 1) : R ? 1 : -1;
+    }
+    _immTurn(side, force) {
+      const I = this._imm; if (!I) return;
+      const st = side < 0 ? 'consult-left' : 'consult-right';
+      if (this.state !== st || force) { if (this.state !== st) this.play(st); }
+      I.lastSide = side; I.turnT = this.time; I.sideT = 0; I.sideHold = rnd(3.2, 4.8);
+    }
+    _immSetCount(n) {
+      const I = this._imm, slots = (this.rig.immerse && this.rig.immerse.slots) || [];
+      const vis = Math.min(n, slots.length || 4); I.vis = vis;
+      I.helpers.forEach(h => { if (h.slot >= vis && h.mode !== 'out') { h.mode = 'out'; h.mt = 0; h.outDur = 0.8; } });
+      for (let k = 0; k < vis; k++) {
+        if (I.helpers.some(h => h.slot === k && h.mode !== 'out')) continue;
+        const sl = slots[k];
+        I.helpers.push({ slot: k, side: sl.side, bx: sl.x, by: sl.y, w: sl.w, ph: rnd(0, 6.28), mode: 'in', mt: -k * 0.16 - 0.05,
+          sx: new Spring(1, 220, 12), sy: new Spring(1, 220, 12), SX: 1, SY: 1, near: 0, invited: false, talkT0: null, talkDur: 0, failT0: null, nextPuff: rnd(1.2, 3.2), x: sl.x, y: sl.y });
+      }
+      const extra = Math.max(0, n - vis);
+      if (extra !== I.extra) {
+        I.extra = extra;
+        if (this.procTex.badge) { this.gl.deleteTexture(this.procTex.badge.t); delete this.procTex.badge; }
+        if (extra > 0) this.procTex.badge = this._texFrom(badgeTex('+' + extra));
+      }
+    }
+    _immTalkEnv(side) {
+      const I = this._imm; if (!I) return 0; let k = 0;
+      for (const h of I.helpers) if (h.side === side && h.talkT0 != null) {
+        const u = this.time - h.talkT0; if (u >= 0 && u < h.talkDur) k = Math.max(k, sstep(0, 0.12, u) * (1 - sstep(h.talkDur - 0.25, h.talkDur, u)));
+      }
+      return k;
+    }
+    _immStep(dt) {
+      const I = this._imm; if (!I) return;
+      const t = this.time; I.t += dt; I.stageT += dt; I.sideT += dt;
+      for (const h of I.helpers) {
+        h.mt += dt;
+        if (h.mode === 'in' && h.mt >= 0.95) { h.mode = 'idle'; h.mt = 0; }
+        else if (h.mode === 'cheer' && h.mt >= 1.25) { h.mode = 'out'; h.mt = 0; h.outDur = 0.8; }
+        else if (h.mode === 'out' && h.mt >= (h.outDur || 0.8)) h.mode = 'gone';
+        else if (h.mode === 'sink' && h.mt >= 1.6) h.mode = 'gone';
+        h.sx.target = 1; h.sy.target = 1; h.SX = h.sx.step(dt); h.SY = h.sy.step(dt);
+        h.near += ((h.invited ? 1 : 0) - h.near) * Math.min(1, dt * 3);
+        if (h.talkT0 != null && t - h.talkT0 > h.talkDur) h.talkT0 = null;
+        if (h.failT0 != null && t - h.failT0 > 1.4) h.failT0 = null;
+        if (h.mode === 'idle' && !I.ending && (h.nextPuff -= dt) <= 0) {
+          h.nextPuff = rnd(2.6, 5.5);
+          const q = this._immPose(h);
+          this._spawnFx('bubbles', { puff: true, x: q.x - h.side * h.w * 0.12, y: q.y - h.w * 0.3 });
+        }
+      }
+      I.helpers = I.helpers.filter(h => h.mode !== 'gone');
+      if (!I.ending) {
+        // «Готовлю варианты»: слушает то одного кита, то другого
+        if (I.stage === 'prepare' && (this.state === 'consult-left' || this.state === 'consult-right') && I.sideT > (I.sideHold || 4) && (!I.lastTalk || t - I.lastTalk.t > 2.2)) {
+          const other = -(I.lastSide || (this.state === 'consult-left' ? -1 : 1));
+          if (I.helpers.some(h => h.side === other && h.mode !== 'out')) this._immTurn(other); else { I.sideT = 0; }
+        }
+        // «Жду ваш ответ»: время от времени — вопросительный знак
+        if (I.stage === 'wait' && this.state === 'attentive' && t - (I.qT ?? -99) > 6.5) { I.qT = t; this.effect('question', { life: 1.9 }); }
+        // фоновые пузырьки
+        if (this.o.immerseBubbles !== false && (I.nb -= dt) <= 0) { I.nb = rnd(0.28, 0.6) * (this.o.calm ? 2 : 1); this._spawnFx('bubbles', { stream: true }); }
+      } else {
+        const lim = { done: 2.6, fail: 2.3, stop: 1.0 }[I.ending.kind] || 1.5;
+        if (t - I.ending.t > lim && !I.helpers.length) this._imm = null;
+      }
+    }
+    // положение кита в момент this.time (координаты рига)
+    _immPose(h) {
+      const t = this.time; let x = h.bx + Math.sin(t * 0.63 + h.ph * 1.3) * 6 - h.side * 30 * h.near;
+      let y = h.by + Math.sin(t * 1.7 + h.ph) * 9 * (1 + 0.4 * h.near), rot = Math.sin(t * 1.15 + h.ph) * 3.5, a = 1, s = 1, env = 0, open = false;
+      const u = (d) => clamp(h.mt / d, 0, 1);
+      if (h.mode === 'in') { const k = u(0.95), e = easeOutBack(k); x += h.side * 340 * (1 - e); a = sstep(0, 0.35, k); rot += h.side * 12 * (1 - k); }
+      else if (h.mode === 'out') { const k = u(h.outDur || 0.8), e = k * k; x += h.side * 380 * e; a = 1 - sstep(0.55, 1, k); rot -= h.side * 10 * e; }
+      else if (h.mode === 'sink') { const k = u(1.6); y += 170 * k * k; rot += h.side * 14 * k; a = 1 - sstep(0.35, 1, k); }
+      else if (h.mode === 'cheer' && h.mt > 0) { const k = Math.min(h.mt, 1.05); y -= 46 * Math.abs(Math.sin(k / 1.05 * 2 * Math.PI)); rot += Math.sin(k * 2 * Math.PI * 1.9) * 8 * (1 - k / 1.05); }
+      if (h.talkT0 != null) {
+        const tau = t - h.talkT0, D = h.talkDur;
+        env = sstep(0, 0.08, tau) * (1 - sstep(D - 0.15, D, tau));
+        open = env > 0.3 && (Math.sin(tau * 2 * Math.PI * 5.2) + 0.45 * Math.sin(tau * 2 * Math.PI * 8.3 + 1)) > -0.15;
+        y -= 18 * Math.max(0, Math.sin(Math.min(tau, 0.36) / 0.36 * Math.PI));
+        rot += -h.side * 5 * env + Math.sin(tau * 2 * Math.PI * 2.6) * 1.5 * env;
+      }
+      if (h.failT0 != null) { const tf = t - h.failT0, k = clamp(tf / 1.3, 0, 1); rot += Math.sin(tf * 2 * Math.PI * 3.2) * 9 * (1 - k); y += 14 * Math.sin(Math.PI * k); }
+      h.x = x; h.y = y;
+      return { x, y, rot, a, s, env, open };
+    }
+    _immDraw() {
+      const I = this._imm, cfg = this.rig.immerse; if (!I || !cfg) return;
+      const gl = this.gl; gl.bindVertexArray(this.quad.vao); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.activeTexture(gl.TEXTURE0);
+      const quad = (tx, x, y, w, h, rot, a, flip = 1) => {
+        gl.bindTexture(gl.TEXTURE_2D, tx.t);
+        gl.uniformMatrix3fv(this.loc.uModel, false, mat3mul(T(x, y), mat3mul(Rz(rot * DEG), S(w * flip, h))));
+        gl.uniform1f(this.loc.uAlpha, a); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      };
+      let last = null;
+      for (const h of [...I.helpers].sort((a, b) => a.slot - b.slot)) {
+        const q = this._immPose(h); if (q.a <= 0.003) continue;
+        const nm = (h.side < 0 ? 'whale-l' : 'whale-r') + (q.open ? '-talk' : '');
+        const tx = this.tex.get('fx:' + nm) || this.tex.get('fx:' + (h.side < 0 ? 'whale-l' : 'whale-r')); if (!tx) continue;
+        const w = h.w * q.s, hh = w * tx.h / tx.w;
+        quad(tx, q.x, q.y, w * h.SX, hh * h.SY, q.rot, q.a);
+        const sp = this.tex.get('fx:speech');
+        if (sp && q.env > 0.04) {
+          const k = h.w / 287, pw = cfg.speech.w * k * (0.85 + 0.15 * sstep(0, 0.15, q.env)) * (q.open ? 1.12 : 1);
+          quad(sp, q.x + h.side * cfg.speech.dx * k, q.y + cfg.speech.dy * k, pw, pw * sp.h / sp.w, -h.side * 4, q.env * q.a, h.side < 0 ? -1 : 1);
+        }
+        if (h.mode !== 'out' && h.mode !== 'sink') last = { h, q };
+      }
+      if (I.extra > 0 && this.procTex.badge && last) {
+        const { h, q } = last, b = this.procTex.badge;
+        quad(b, q.x + h.side * h.w * 0.38, q.y - h.w * 0.36 + Math.sin(this.time * 2.1) * 4, 74, 74 * b.h / b.w, Math.sin(this.time * 1.3) * 4, q.a);
+      }
+      gl.bindVertexArray(null);
+    }
+
     // ───────── эффекты
     _anchor(kind) {
       const top = this.layers[this.layers.length - 1]; const rig = top && this.rig.rigs[this.rig.poses[top.pose]?.rig || top.pose] || this.rig.rigs.idle;
@@ -803,7 +1121,8 @@
         const [x, y] = this._anchor('sweat');
         push({ tex: 'fx:sweat', x, y, w: 62, life: 1.7, kind: 'sweat' });
       } else if (name === 'thought') {
-        const [x, y] = this._anchor('thought');
+        let [x, y] = this._anchor('thought');
+        if (this._imm) x -= 110; // в «Погружении» справа вверху плавает кит — облачко чуть левее
         const life = o.life || (this.state === 'thinking' ? 1e9 : 2.8);
         push({ tex: 'fx:thought-dot2', x: x - 120, y: y + 150, w: 36, life, kind: 'bubble', delay: 0, tag: 'thought' });
         push({ tex: 'fx:thought-dot1', x: x - 80, y: y + 95, w: 54, life, kind: 'bubble', delay: 0.14, tag: 'thought' });
@@ -823,11 +1142,42 @@
         for (const [x, y, side] of this._eyeCorners()) push({ tex: 'tear', x: x + side * rnd(0, 6), y, w: 62, life: 1.05, delay: rnd(0, 0.12), kind: 'tear', drift: side * rnd(4, 14) });
       } else if (name === 'anger') {
         const [x, y] = this._anchor('mark');
-        push({ tex: 'anger', x: x - 40, y: y + 40, w: 150, life: o.life || 2.0, kind: 'throb', tag: 'anger' });
+        push({ tex: 'anger', x: x - 40, y: y + 40, w: o.w || 150, life: o.life || 2.0, kind: 'throb', tag: 'anger', seed: Math.random() * 6 });
+      } else if (name === 'steam') {
+        // пар из-под ушек: по 2 облачка с каждой стороны, вылетают вбок-вверх и тают
+        const L = this._anchor('steamL'), R = this._anchor('steamR'), n = o.count || 2;
+        for (let i = 0; i < n; i++) {
+          for (const [p, dir] of [[L, -1], [R, 1]]) {
+            push({ tex: 'steam', x: p[0] + dir * rnd(0, 14), y: p[1] + rnd(-10, 10), w: rnd(110, 140) * (o.scale || 1), life: rnd(0.75, 0.95), delay: (o.delay || 0) + i * 0.13 + rnd(0, 0.04), kind: 'steam', dir, seed: rnd(0, 6), tag: 'steam' });
+          }
+        }
       } else if (name === 'question') {
         const [x, y] = this._anchor('mark');
         push({ tex: 'question', x: x - 20, y, w: 130, life: o.life || 2.2, kind: 'pop', seed: Math.random() * 10 });
         push({ tex: 'question', x: x - 150, y: y + 80, w: 84, life: (o.life || 2.2) - 0.3, delay: 0.25, kind: 'pop', seed: Math.random() * 10 });
+      } else if (name === 'bubbles') {
+        // пузырьки «Погружения»: всплывают, покачиваются и лопаются (координаты мира, не следуют за позой)
+        const bub = (p) => push(Object.assign({ tex: 'bubble', kind: 'bub', follow: 0, seed: rnd(0, 6), fr: rnd(1.3, 2.6), amp: rnd(5, 16), al: 1, z: -1 }, p));
+        if (o.puff) {
+          const n = Math.random() < 0.5 ? 1 : 2;
+          for (let i = 0; i < n; i++) bub({ x: o.x + rnd(-8, 8), y: o.y, w: rnd(13, 24), v: rnd(70, 120), life: rnd(1.3, 2.1), delay: i * rnd(0.12, 0.3), amp: rnd(3, 7) });
+        } else if (o.stream) {
+          const left = Math.random() < 0.5, front = Math.random() < 0.3;
+          const x = left ? rnd(-120, 300) : rnd(830, 1320), y = rnd(1120, 1320), v = rnd(105, 185);
+          bub({ x, y, w: front ? rnd(18, 36) : rnd(24, 64), v, life: clamp((y + 120) / v, 3, 9), z: front ? 1 : -1, al: front ? 0.85 : 1 });
+        } else {
+          const n = o.count || 12;
+          for (let i = 0; i < n; i++) {
+            const front = Math.random() < 0.3;
+            bub({ x: rnd(80, 1060), y: rnd(900, 1260), w: rnd(22, 62), v: rnd(230, 400), life: rnd(1.3, 2.3), delay: rnd(0, 0.55), z: front ? 1 : -1, al: front ? 0.85 : 1 });
+          }
+        }
+      } else if (name === 'check') {
+        const fx = (() => { const top = this.layers[this.layers.length - 1]; const rig = top && this.rig.rigs[this.rig.poses[top.pose]?.rig || top.pose]; return rig && rig.fx || {}; })();
+        const [x, y] = fx.check || this._anchor('mark');
+        push({ tex: 'check', x, y, w: o.w || 118, life: o.life || 1.3, kind: 'pop', seed: Math.random() * 10 });
+      } else if (name === 'sweat-at') {
+        push({ tex: 'fx:sweat', x: o.x, y: o.y, w: o.w || 50, life: 1.5, kind: 'sweat', follow: 0 });
       } else if (name === 'motion') {
         const [x, y] = o.at || this._anchor('hand');
         push({ tex: 'arc', x, y, w: 90, life: 0.55, kind: 'arc', flip: o.flip ? -1 : 1, delay: o.delay || 0 });
@@ -867,9 +1217,20 @@
         case 'low-limit': this.effect('sweat'); break;
         case 'cry': this.effect('tears'); sp.ahoge.kick(-90); sp.finL.kick(-80); sp.finR.kick(-80); break;
         case 'scared': this._hop(20, 0.26, 0.0, true); this.effect('exclamation', { life: 1.0 }); setTimeout(() => this.state === 'scared' && this.effect('sweat'), 380); sp.ahoge.kick(-280); sp.finL.kick(-140); sp.finR.kick(-140); break;
-        case 'angry': this.effect('anger'); this._hop(8, 0.18, 0.05, true); this._hop(8, 0.18, 0.42, true); sp.ahoge.kick(220); sp.finL.kick(-90); sp.finR.kick(-90); break;
+        case 'angry': {
+          // «топ!» — короткий сердитый подскок, ушки прижаты, хохолок дыбом, значок злости до конца реакции
+          const D = (this.stateDur || 3600) / 1000;
+          this._hop(16, 0.2, 0.09, true);
+          setTimeout(() => { if (this.state === 'angry') this.effect('anger', { life: Math.max(1.2, D - 0.25), w: 165 }); }, 110);
+          sp.ahoge.kick(260); sp.finL.kick(110); sp.finR.kick(110);
+          this._angerBeat = null; this._squeeze = 0;
+          break;
+        }
         case 'confused': this.effect('question'); sp.ahoge.kick(-120); sp.finL.kick(70); break;
         case 'love': this._hop(16, 0.38, 0.05); this.effect('hearts', { count: 5 }); sp.ahoge.kick(150); break;
+        case 'consult-left': sp.finL.kick(110); sp.ahoge.kick(-70); break;
+        case 'consult-right': sp.finR.kick(110); sp.ahoge.kick(70); break;
+        case 'notes': sp.ahoge.kick(50); break;
         case 'idle': case 'attentive': this.nextIdleAct = this.stateT + rnd(2.5, 5); break;
       }
     }
@@ -927,14 +1288,14 @@
         const f = this._anchor('center');
         lx = clamp((bx - f[0]) / 700, -1, 1); ly = clamp((by - (f[1] - 280)) / 700, -1, 1);
       } else if (this._idleLook) { lx = this._idleLook[0]; ly = this._idleLook[1]; }
-      const lookOK = !['sleep', 'dragged', 'waking', 'yawn', 'look-left', 'look-right', 'walk-right', 'walk-left', 'run-right', 'run-left'].includes(st);
+      const lookOK = !['sleep', 'dragged', 'waking', 'yawn', 'look-left', 'look-right', 'walk-right', 'walk-left', 'run-right', 'run-left', 'consult-left', 'consult-right', 'notes'].includes(st);
       sp.look.target = lookOK ? lx : 0; sp.lookY.target = lookOK ? ly : 0;
       const LX = sp.look.step(dt), LY = sp.lookY.step(dt);
       headRot += LX * 1.6; headX += LX * 5;
 
       // поведение по состояниям
       const s = this.stateT, ex = P.extras;
-      P.walkY = 0; P.legShear = 0; P.walkLean = 0; this._walking = false;
+      P.walkY = 0; P.legShear = 0; this._walking = false; this._trem = 0; this._squeeze = 0;
       switch (st) {
         case 'idle': case 'attentive': case 'tail-up': case 'tail-low': this._idleBrain(dt); break;
         case 'walk-right': case 'walk-left': case 'run-right': case 'run-left': { const w = this._wkUpdate(dt); headY += w.headY; headRot += w.headRot; break; }
@@ -994,15 +1355,57 @@
         }
         case 'scared': { const k = 1 - sstep(1.4, 2.2, s); headX += Math.sin(s * 2 * Math.PI * 14) * 2.6 * k; headY += 3; P.extras.shiver = Math.sin(s * 2 * Math.PI * 14) * 2.2 * k; break; }
         case 'angry': {
-          // мотает головой «хмф», потом демонстративно отворачивается
-          const shake = 1 - sstep(0.7, 1.0, s);
-          headRot += Math.sin(s * 2 * Math.PI * 3.2) * 2.6 * shake + 2.8 * sstep(0.85, 1.25, s) * (1 - sstep(2.3, 2.7, s));
-          headX += 7 * sstep(0.85, 1.25, s) * (1 - sstep(2.3, 2.7, s));
-          if (s > 1.4 && !this._events.anger2) { this._events.anger2 = 1; this.effect('anger', { life: 1.2 }); }
+          // Злится: «хмф!» ×2–3 — резкий выдох с паром из ушей, голова дёргается и отворачивается
+          // (то в одну, то в другую сторону), тело дрожит, хвост хлещет. На втором «хмф» зажмуривается.
+          // В конце — длинный выдох, остывает.
+          const D = this.stateDur / 1000;
+          const huffs = [0.5, 1.45, 2.45].filter(h => h < D - 0.9);
+          let side = 1, tremble = 0;
+          huffs.forEach((h, i) => {
+            const sd = i % 2 ? -1 : 1;
+            if (s >= h && !this._events['huff' + i]) {
+              this._events['huff' + i] = 1; this._angerBeat = t;
+              this.effect('steam', { count: i === 0 ? 3 : 2 });
+              sp.headRot.kick(sd * 55); sp.ahoge.kick(-sd * 160 - 80); sp.finL.kick(90); sp.finR.kick(90);
+              this._tailFlick = this.time; sp.sy.kick(-0.55); sp.sx.kick(0.35);
+            }
+            const u = s - h;
+            if (u >= 0) { side = sd; tremble = Math.max(tremble, Math.exp(-u * 7)); }
+          });
+          // голова: после первого «хмф» чуть отвёрнута и задрана — «не смотрю на тебя»
+          const away = sstep(0.45, 0.75, s) * (1 - sstep(D - 0.7, D - 0.15, s));
+          headRot += away * side * 2.2 + Math.sin(s * 2 * Math.PI * 0.8) * 0.5;
+          headX += away * side * 5; headY += -away * 3;
+          // дыхание: короткий вдох — резкий выдох; в конце длинный выдох «фух»
+          huffs.forEach(h => { const u = s - h; if (u > -0.25 && u < 0) P.breath += 0.016 * sstep(-0.25, -0.02, u); else if (u >= 0 && u < 0.7) P.breath -= 0.02 * Math.exp(-u * 4) * sstep(0, 0.05, u); });
+          const cool = sstep(D - 0.75, D - 0.1, s);
+          P.breath -= cool * 0.012 * (1 - sstep(D - 0.3, D, s)); headY += cool * 3;
+          // дрожь от злости сразу после «хмф»
+          this._trem = Math.sin(t * 2 * Math.PI * 15) * 0.55 * tremble;
+          headX += Math.sin(t * 2 * Math.PI * 15 + 1) * 1.6 * tremble;
+          // зажмуривается на втором «хмф»
+          this._squeeze = huffs.length > 1 && s > huffs[1] - 0.03 && s < huffs[1] + 0.38 ? 1 : 0;
           break;
         }
         case 'confused': headRot += 3.4 * sstep(0, 0.45, s) * (1 - sstep(2.0, 2.5, s)) + Math.sin(s * 1.3) * 0.4; headX += 6 * sstep(0, 0.45, s) * (1 - sstep(2.0, 2.5, s)); break;
         case 'love': headRot += Math.sin(s * 2 * Math.PI * 0.7) * 1.6; if (s > 1.1 && !this._events.hearts2) { this._events.hearts2 = 1; this.effect('hearts', { count: 3 }); } break;
+        case 'consult-left': case 'consult-right': {
+          // слушает кита: голова чуть к нему, ладонь у уха «ловит» слова, ушко-плавник вздрагивает
+          const side = st === 'consult-left' ? -1 : 1, k = this._immTalkEnv(side);
+          headRot += side * -0.5 + Math.sin(s * 1.2) * 0.8 - side * k * 1.6; headY += k * 2;
+          ex.cup = Math.sin(s * 1.5) * 0.7 - k * (2.6 + Math.sin(s * 2 * Math.PI * 2.4) * 0.8);
+          if (k > 0.5 && !this._events.lk) { this._events.lk = 1; (side < 0 ? sp.finL : sp.finR).kick(140); sp.ahoge.kick(side * 60); }
+          if (k < 0.1) this._events.lk = 0;
+          break;
+        }
+        case 'notes': {
+          // пишет: штрихи карандашом, паузы «перечитать», лёгкие кивки по строкам
+          const fast = this._imm && this._imm.stage === 'answer' ? 1.35 : 1, c = s * fast;
+          const pause = sstep(0.6, 0.8, Math.sin(c * 0.75 + 0.4) * 0.5 + 0.5);
+          ex.pencil = (Math.sin(c * 2 * Math.PI * 3.1) * 2.2 + Math.sin(c * 2 * Math.PI * 6.3) * 0.7) * (1 - pause) + pause * 1.2;
+          headRot += Math.sin(c * 0.9) * 0.5 - 0.3 + pause * Math.sin(s * 1.7) * 0.6; headY += Math.sin(c * 2 * Math.PI * 0.45) * 1.5;
+          break;
+        }
       }
 
       // пружины
@@ -1012,7 +1415,8 @@
       P.faceX = LX * 9 + (P.faceScan || 0) * 6 + this.sp.fcx.step(dt); P.faceY = LY * 6 + this.sp.fcy.step(dt); P.faceScan = 0;
       // вторичные движения тянутся за головой
       const hv = (P.headRot - (this._prevHead ?? P.headRot)) / Math.max(dt, 1e-3); this._prevHead = P.headRot;
-      const hyv = (P.headY + (P.hop || 0) - (this._prevHY ?? 0)) / Math.max(dt, 1e-3); this._prevHY = P.headY + (P.hop || 0);
+      const hy_ = P.headY + (P.hop || 0) + (P.walkY || 0);
+      const hyv = (hy_ - (this._prevHY ?? hy_)) / Math.max(dt, 1e-3); this._prevHY = hy_;
       sp.ahoge.target = ahogeBias + Math.sin(t * 1.9) * 1.6 - P.headRot * 0.6; sp.ahoge.kick(-hv * 0.35 * dt * 60 * 0.06 + hyv * 0.02 * dt * 60);
       P.ahoge = sp.ahoge.step(dt) * 0.6;
       sp.finL.target = finBias + noise1(t * 0.5, 21) * 1.5; sp.finR.target = finBias + noise1(t * 0.5, 23) * 1.5;
@@ -1028,22 +1432,27 @@
       sp.sx.target = 1; sp.sy.target = 1;
       P.sx = sp.sx.step(dt); P.sy = sp.sy.step(dt);
       if (st === 'dragged') { sp.rot.target = 0; P.rot = clamp(sp.rot.step(dt) * 0.5 + Math.sin(t * 2.2) * 1.2, -DRAG_MAX_ROT, DRAG_MAX_ROT); }
-      else { sp.rot.target = 0; P.rot = sp.rot.step(dt) * 0.3 + sway + (P.walkLean || 0); }
+      else { sp.rot.target = 0; P.rot = sp.rot.step(dt) * 0.3 + sway + (this._trem || 0) + (P.walkLean || 0); }
       P.rootY = (P.hop || 0) + (P.walkY || 0);
       sp.zoom.target = this.zoom > 0 ? this.zoom : 1; P.zoom = sp.zoom.step(dt);
+
+      // «Погружение»
+      if (this._imm) this._immStep(dt);
 
       // эффекты
       this.fx = this.fx.filter(f => (t - f.t0 - (f.delay || 0)) < f.life && !(f.dying && (t - f.dying > 0.35 || t - f.t0 < (f.delay || 0))));
     }
-    // ───────── Ходьба: цикл из 8 нарисованных кадров (rig.walk)
+    // ───────── Ходьба: цикл из 8 нарисованных кадров (rig.walk), как в 0.15.0
     // Кадры меняются в тот момент, когда опорная ступня в кадре сдвинулась назад ровно на столько,
     // сколько тело прошло вперёд (длительности кадров ∝ шагу опорной ноги), поэтому ступня в мире
     // стоит на месте. Пока кадр держится, голени чуть наклоняются назад (comp) — без «езды» ступни.
+    // Разгон и торможение: темп шагов (wk.rate) плавно растёт на старте и падает перед остановкой;
+    // кадры и скорость окна (walkVelocity) масштабируются одинаково, поэтому ступни не скользят.
     // Старт и остановка — через позу 3/4 (turn-*); разворот — 3/4 → анфас → 3/4; шаг доигрывается
     // до кадра, где ноги рядом.
     _wkStart(name) {
       const C = this.rig.walk[name];
-      this._wk = { name, C, mode: 'in', t: 0, ft: 0, idx: -1, next: null };
+      this._wk = { name, C, mode: 'in', t: 0, ft: 0, idx: -1, next: null, a: 0, rate: C.minRate ?? 0.42 };
       [...C.frames, C.turn].forEach(p => this._ensure(p).catch(() => {}));
       this._wkShow(C.turn, 0.6);
     }
@@ -1056,12 +1465,12 @@
     _wkReady(C) { return C.frames.every(f => this.tex.has(f) && this.meshes.has(f)); }
     _wkUpdate(dt) {
       const wk = this._wk, P = this.P, sp = this.sp;
-      P.walkY = 0; P.legShear = 0; this._walking = false;
+      P.walkY = 0; P.legShear = 0; P.walkLean = 0; this._walking = false;
       if (!wk) return { headY: 0, headRot: 0 };
       const C = wk.C, TI = C.turnIn || 0.12, TO = C.turnOut || 0.12;
       if (wk.mode === 'in') {
         wk.t += dt;
-        if (wk.t >= TI && this._wkReady(C)) { wk.mode = 'walk'; wk.t = 0; wk.ft = 0; wk.idx = -1; }
+        if (wk.t >= TI && this._wkReady(C)) { wk.mode = 'walk'; wk.t = 0; wk.ft = 0; wk.idx = -1; wk.a = 0; }
         else return { headY: 0, headRot: 0 };
       }
       if (wk.mode === 'out' || wk.mode === 'mid') {
@@ -1075,21 +1484,25 @@
         } else if (wk.mode === 'mid' && wk.t >= 0.12) { this._wk = null; this.play(nx.name, Object.assign({}, nx.opts, { _wk: true })); }
         return { headY: 0, headRot: 0 };
       }
-      // mode 'walk'
+      // mode 'walk': темп — разгон после старта, торможение, когда попросили остановиться
+      const r0 = C.minRate ?? 0.42;
+      wk.a = clamp(wk.a + (wk.next ? -dt / (C.rampOut || 0.45) : dt / (C.rampIn || 0.55)), 0, 1);
+      wk.rate = r0 + (1 - r0) * (wk.a * wk.a * (3 - 2 * wk.a));
       const run = !!(this.stateDef && this.stateDef.run);
-      wk.ft += dt * this._walkRate();
-      P.walkLean = run ? C.dir * 5 : 0;
+      wk.ft += dt * wk.rate * this._walkRate();
+      P.walkLean = run ? C.dir * 5 * wk.rate : 0;
       const per = C.ms.reduce((a, b) => a + b, 0) / 1000, tt = wk.ft % per;
       let idx = 0, t0 = 0;
       for (let i = 0, acc = 0; i < C.ms.length; i++) { const d = C.ms[i] / 1000; if (tt < acc + d) { idx = i; t0 = acc; break; } acc += d; }
       if (idx !== wk.idx) {
-        // остановка: на кадре «проход» (ноги рядом)
-        if (wk.next && wk.idx >= 0 && (idx === 2 || idx === 6)) { this.layers = [{ pose: C.frames[idx], a: 1 }]; wk.mode = 'out'; wk.t = 0; return { headY: 0, headRot: 0 }; }
+        // остановка: уже притормозила и дошла до кадра «проход» (ноги рядом)
+        if (wk.next && wk.a <= 0.08 && wk.idx >= 0 && (idx === 2 || idx === 6)) { this.layers = [{ pose: C.frames[idx], a: 1 }]; wk.mode = 'out'; wk.t = 0; return { headY: 0, headRot: 0 }; }
         wk.idx = idx;
         this._cancelTrans();
         this.layers = [{ pose: C.frames[idx], a: 1 }];
+        let k = 0.45 + 0.55 * wk.rate;
         if (idx === 0 || idx === 4) {
-          const k = run ? 1.7 : 1;
+          if (run) k *= 1.7;
           sp.ahoge.kick(-38 * k); sp.sy.kick(-0.35 * k); sp.sx.kick(0.22 * k);
           // бег: «штрихи» движения позади раз в два шага
           if (run && idx === 0) { const c = this._anchor('center'); this._spawnFx('motion', { at: [c[0] - C.dir * 360, c[1] - 160], flip: C.dir < 0 }); }
@@ -1098,7 +1511,7 @@
       this._walking = true;
       const v = C.stride / per, D = C.adv[idx];
       P.legShear = C.dir * (C.comp ?? 0.6) * (D / 2 - v * (tt - t0));
-      P.tailPhase = 2 * Math.PI * (wk.ft / per); P.tailAmp = 5; P.tailLag = 1.5; P.tailBias = 0;
+      P.tailPhase = 2 * Math.PI * (wk.ft / per); P.tailAmp = 5 * (0.6 + 0.4 * wk.rate); P.tailLag = 1.5; P.tailBias = 0;
       return { headY: 0, headRot: 0 };
     }
     _idleBrain(dt) {
@@ -1118,27 +1531,29 @@
         if (k < 1.2) { this.P.tailAmp += Math.sin(k / 1.2 * Math.PI) * 7; } else this._tailFlick = null;
       }
     }
+    // Моргание — покадровое, как в рисованной анимации (без полупрозрачных «двойных» глаз):
+    //   открыт → [полузакрыт] → закрыт (~0.12 с) → [полузакрыт] → открыт.
+    // Полузакрытый кадр рисуется, только если у позы есть его рисунок (rig.halfPatch); иначе — чистая смена.
     _blink(dt, sty) {
       const P = this.P;
+      const hold = Math.max(this._forceClosed >= 0.5 ? 1 : 0, this._squeeze || 0);
       if (this.blinkT < 0) {
-        if (sty.blink !== false && this.state !== 'blink') {
+        if (sty.blink !== false && this.state !== 'blink' && !hold) {
           this.blinkAt -= dt;
-          if (this.blinkAt <= 0) { this.blinkT = 0; this.doubleBlink = Math.random() < 0.18; }
+          if (this.blinkAt <= 0) { this.blinkT = 0; this.doubleBlink = Math.random() < 0.16; }
         }
-        P.blinkL = P.blinkR = 0; P.blinkPatch = this._forceClosed || 0;
+        P.blinkL = P.blinkR = 0; P.blinkStage = hold ? 2 : 0; P.blinkPatch = P.blinkStage === 2 ? 1 : 0;
         return;
       }
       this.blinkT += dt;
-      // закрываются мгновенно (как в аниме), держим ~0.1 с, открываются мягко за ~55 мс.
-      // Глаз не сжимаем: сжатие оставляло реснички на месте и давало «рваный» кадр.
-      const b = this.blinkT, HOLD = 0.105, OPEN = 0.04, tot = HOLD + OPEN;
-      let k = b < HOLD ? 1 : 1 - easeInOut(clamp((b - HOLD) / OPEN, 0, 1));
-      if (b >= tot) {
-        k = 0;
-        if (this.doubleBlink) { this.doubleBlink = false; this.blinkT = -0.12; this.blinkAt = 0; } else { this.blinkT = -1; this.blinkAt = rnd(this.o.blinkMin || 2.2, Math.max(this.o.blinkMin || 2.2, this.o.blinkMax || 5.8)); }
+      const b = this.blinkT, H1 = 0.034, H2 = H1 + 0.085, H3 = H2 + 0.05;
+      let st = b < H1 ? 1 : b < H2 ? 2 : b < H3 ? 1 : 0;
+      if (b >= H3) {
+        if (this.doubleBlink) { this.doubleBlink = false; this.blinkT = -1; this.blinkAt = 0.09; }
+        else { this.blinkT = -1; this.blinkAt = rnd(this.o.blinkMin || 2.4, Math.max(this.o.blinkMin || 2.4, this.o.blinkMax || 6.0)); }
       }
-      if (this.blinkT < 0 && this.blinkAt === 0) { this.blinkT = -1; this.blinkAt = 0.11; }
-      P.blinkL = P.blinkR = 0; P.blinkPatch = Math.max(k, this._forceClosed || 0);
+      if (hold) st = 2;
+      P.blinkL = P.blinkR = 0; P.blinkStage = st; P.blinkIn = b < H1; P.blinkPatch = st === 2 ? 1 : st === 1 ? 0.5 : 0;
     }
 
     // ───────── отрисовка
@@ -1161,7 +1576,11 @@
         gl.uniform1f(this.loc.uAlpha, 0.55 * k); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.bindVertexArray(null);
       }
       // эффекты позади
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       this._drawFx(root, -1);
+      // «Погружение»: киты-помощники позади Дипи
+      if (this._imm) this._immDraw();
+
       // позы: аддитивное смешивание премультиплицированных цветов → честный кроссфейд без «просвета»
       const n = this.layers.length;
       gl.blendFunc(gl.ONE, n > 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
@@ -1176,11 +1595,17 @@
         tx.used = this.time;
         const PP = (L.hx || L.hy || L.fx || L.fy) ? Object.assign({}, P, { headX: P.headX + (L.hx || 0), headY: P.headY + (L.hy || 0), faceX: P.faceX + (L.fx || 0), faceY: P.faceY + (L.fy || 0) }) : P;
         this._drawMesh(m, tx, PP, root, L.a);
-        const pa = n === 1 && m.patch && this.tex.has(m.patchName) ? (P.blinkPatch || 0) : 0;
-        if (pa > 0.001) {
-          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-          this._drawMesh(m.patch, this.tex.get(m.patchName), PP, root, L.a * pa);
-          gl.blendFunc(gl.ONE, n > 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+        // заплатка глаз: полузакрытые или закрытые, целиком (без полупрозрачности)
+        const stg = n === 1 ? (P.blinkStage || 0) : 0;
+        if (stg) {
+          let pm = null, pt = null;
+          if (stg === 1 && m.half && this.tex.has(m.halfName)) { pm = m.half; pt = this.tex.get(m.halfName); }
+          else if ((stg === 2 || P.blinkIn) && m.patch && this.tex.has(m.patchName)) { pm = m.patch; pt = this.tex.get(m.patchName); }
+          if (pm) {
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            this._drawMesh(pm, pt, PP, root, L.a);
+            gl.blendFunc(gl.ONE, n > 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+          }
         }
       }
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -1225,13 +1650,33 @@
           case 'twinkle': { const k = age / f.life; s = Math.sin(Math.min(1, k) * Math.PI) * (0.9 + 0.2 * Math.sin(age * 20 + f.seed)); r = age * 90 + f.seed * 30; a = 1; break; }
           case 'rise': { const k = age / f.life; y -= easeOut(k) * 230; x += Math.sin(age * 3 + f.seed) * 16; s = (k < 0.15 ? easeOut(k / 0.15) : 1) * (1 - k * 0.25); r = Math.sin(age * 2.6 + f.seed) * 12; a = 1 - sstep(0.65, 1, k); break; }
           case 'tear': { const k = age / f.life; s = 0.55 + sstep(0, 0.25, k) * 0.45; y += k * k * 170; x += f.drift * k; a = sstep(0, 0.1, k) * (1 - sstep(0.7, 1, k)); break; }
-          case 'throb': { s = (age < 0.16 ? easeOut(age / 0.16) * 1.15 : 1) * (1 + 0.13 * Math.max(0, Math.sin(age * 2 * Math.PI * 2.4))); a = 1 - sstep(f.life - 0.3, f.life, age); break; }
+          case 'throb': {
+            // появляется «чпок», потом пульсирует; во время злости — в такт фырканью
+            const pop = age < 0.2 ? easeOut(age / 0.2) * (1 + 0.22 * Math.sin(Math.min(1, age / 0.2) * Math.PI)) : 1;
+            const beat = this.state === 'angry' && this._angerBeat != null ? Math.exp(-(t - this._angerBeat) * 7) * 0.22 : 0;
+            s = pop * (1 + 0.1 * Math.max(0, Math.sin(age * 2 * Math.PI * 2.2)) + beat); r = Math.sin(age * 3.1 + (f.seed || 0)) * 4;
+            a = 1 - sstep(f.life - 0.3, f.life, age); break;
+          }
+          case 'steam': {
+            const k = clamp(age / f.life, 0, 1), e = easeOut(k);
+            x += f.dir * (e * 120 + Math.sin(age * 9 + f.seed) * 4); y -= e * 95 + k * k * 30;
+            s = 0.45 + 0.75 * e; r = f.dir * (e * 25) + Math.sin(age * 7 + f.seed) * 6;
+            a = sstep(0, 0.08, k) * (1 - sstep(0.45, 1, k)); break;
+          }
           case 'arc': { const k = age / f.life; s = 0.8 + k * 0.4; a = sstep(0, 0.2, k) * (1 - sstep(0.5, 1, k)); x += f.flip * k * 10; break; }
+          case 'bub': {
+            // всплывает с покачиванием, в конце — «чпок»: чуть раздувается и исчезает
+            const k = age / f.life, pk = sstep(0.9, 1, k);
+            y -= f.v * age; x += Math.sin(age * f.fr + f.seed) * f.amp * Math.min(1, age * 1.5);
+            s = sstep(0, 0.1, k) * (0.85 + 0.15 * sstep(0, 0.3, k)) * (1 + 0.45 * pk) * (1 + 0.04 * Math.sin(age * 7 + f.seed));
+            a = (f.al || 1) * (1 - pk) * sstep(0, 0.06, k); r = Math.sin(age * 2 + f.seed) * 8; break;
+          }
         }
         if (f.dying) a *= 1 - clamp((t - f.dying) / 0.3, 0, 1);
         if (a <= 0.003 || s <= 0.003) continue;
         const ar = tx.h / tx.w, w = f.w * s, h = f.w * ar * s;
-        let M = mat3mul(T(x, y), mat3mul(Rz(r * DEG), S(w * (f.flip && f.kind === 'arc' ? f.flip : 1), h)));
+        const fl = f.kind === 'arc' && f.flip ? f.flip : f.kind === 'steam' ? f.dir : 1;
+        let M = mat3mul(T(x, y), mat3mul(Rz(r * DEG), S(w * fl, h)));
         if (f.follow) M = mat3mul(root, M);
         gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tx.t);
         gl.uniformMatrix3fv(this.loc.uModel, false, M); gl.uniform1f(this.loc.uAlpha, a);

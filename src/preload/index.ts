@@ -17,6 +17,7 @@ import type {
   StatsSummary,
   UpdateState
 } from '../shared/api'
+import type { ImmerseOp } from '../shared/immersion'
 
 const api: DeepeApi = {
   getSettings: () => ipcRenderer.invoke('settings:get') as Promise<SettingsBundle>,
@@ -53,6 +54,11 @@ const api: DeepeApi = {
   },
   onWalk: (cb) => {
     ipcRenderer.on('chibi:walk', (_e, state: WalkState) => cb(state))
+  },
+  onImmerse: (cb) => {
+    ipcRenderer.on('chibi:immerse', (_e, op: ImmerseOp) => {
+      if (op && typeof op === 'object') cb(op)
+    })
   },
   walkSpeed: (velocity, supported) => ipcRenderer.send('chibi:walk-speed', Number(velocity) || 0, !!supported),
   onPanelSection: (cb) => {

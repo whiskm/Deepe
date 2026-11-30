@@ -22,7 +22,7 @@ export const ANIMATIONS: AnimationInfo[] = [
   { name: 'scared', kind: 'reaction', dur: 2400, ru: 'испуг, страх: вздрагивает, отскакивает, дрожит, руки вверх, капля пота' },
   { name: 'sad', kind: 'reaction', dur: 2600, ru: 'грусть, расстроена: опускает голову, капля' },
   { name: 'cry', kind: 'reaction', dur: 3800, ru: 'плачет, обиделась до слёз: слёзы, всхлипывает' },
-  { name: 'angry', kind: 'reaction', dur: 2800, ru: 'сердится, злится, дуется: значок злости, мотает головой и отворачивается' },
+  { name: 'angry', kind: 'reaction', dur: 3600, ru: 'злится: сердито топает, значок злости пульсирует, «хмф!» с паром из ушей, хвост хлещет, отворачивается, потом остывает' },
   { name: 'confused', kind: 'reaction', dur: 2600, ru: 'растерянность, «не поняла»: наклоняет голову, вопросительный знак' },
   { name: 'relieved', kind: 'reaction', dur: 2400, ru: 'облегчение, «фух»: выдыхает, рука на груди' },
   { name: 'yawn', kind: 'reaction', dur: 1900, ru: 'зевает, устала, скучно' },
@@ -48,6 +48,9 @@ export const ANIMATIONS: AnimationInfo[] = [
   { name: 'tail-up', kind: 'loop', ru: 'бодрая, хвост поднят' },
   { name: 'tail-low', kind: 'loop', ru: 'хвост опущен' },
   { name: 'dragged', kind: 'loop', ru: 'висит в воздухе, будто её несут' },
+  { name: 'consult-left', kind: 'loop', ru: 'слушает собеседника слева, ладонь у уха (советуется)' },
+  { name: 'consult-right', kind: 'loop', ru: 'слушает собеседника справа, ладонь у уха (советуется)' },
+  { name: 'notes', kind: 'loop', ru: 'пишет в блокноте с галочками, сверяет и проверяет' },
   { name: 'walk', kind: 'loop', ru: 'шагает на месте (чтобы правда пройтись по экрану — app_control walk)' },
   { name: 'run', kind: 'loop', ru: 'бежит на месте (чтобы правда пробежаться по экрану — app_control walk с pace=run)' },
   { name: 'sparkles', kind: 'effect', ru: 'эффект: искры вокруг' },
@@ -58,7 +61,10 @@ export const ANIMATIONS: AnimationInfo[] = [
   { name: 'question', kind: 'effect', ru: 'эффект: вопросительный знак' },
   { name: 'anger', kind: 'effect', ru: 'эффект: значок злости' },
   { name: 'thought', kind: 'effect', ru: 'эффект: облачко мыслей' },
-  { name: 'zzz', kind: 'effect', ru: 'эффект: буквы Z, как во сне' }
+  { name: 'zzz', kind: 'effect', ru: 'эффект: буквы Z, как во сне' },
+  { name: 'steam', kind: 'effect', ru: 'эффект: пар из ушей от злости' },
+  { name: 'bubbles', kind: 'effect', ru: 'эффект: всплывают пузырьки, как под водой' },
+  { name: 'check', kind: 'effect', ru: 'эффект: галочка, «проверено»' }
 ]
 
 export const ANIMATION_NAMES = ANIMATIONS.map((a) => a.name)
@@ -108,6 +114,8 @@ export const MOODS: Array<{ name: string; ru: string }> = [
   { name: 'angry', ru: 'грубость, несправедливость, тебя дразнят' },
   { name: 'confused', ru: 'непонятно, о чём речь, странная просьба' },
   { name: 'relieved', ru: 'опасность миновала, проблема решилась' },
+  { name: 'greet', ru: 'пользователь поздоровался, пришёл, вернулся' },
+  { name: 'wave', ru: 'пользователь прощается, уходит, желает спокойной ночи' },
   { name: 'tired', ru: 'пользователь устал, очень поздно, скука' }
 ]
 
@@ -133,6 +141,11 @@ const MOOD_ALIASES: Record<string, string> = {
   puzzled: 'confused',
   relief: 'relieved',
   sleepy: 'tired',
+  hello: 'greet',
+  hi: 'greet',
+  bye: 'wave',
+  goodbye: 'wave',
+  farewell: 'wave',
   // в истории эмоция хранится именем реакции: tired → yawn
   yawn: 'tired',
   bored: 'tired'
