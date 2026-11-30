@@ -259,6 +259,27 @@ export function normalizeConfig(raw: unknown): ImmersionConfig {
   return { version: 2, enabled: r.enabled === true, initialized: r.initialized === true, profiles: all, lastProfileId: last }
 }
 
+/**
+ * Настройки из config.json любой версии. Версия 1 (до профилей) хранила параметры режима прямо в корне:
+ * они 1:1 становятся профилем «Стандартный», тумблер и флаг первого включения сохраняются.
+ * migrated — файл нужно переписать версией 2 (старый копируется рядом до записи).
+ */
+export function migrateConfig(raw: unknown): { config: ImmersionConfig; migrated: boolean } {
+  if (!raw || typeof raw !== 'object') return { config: defaultImmersionConfig(), migrated: false }
+  const r = raw as Record<string, unknown>
+  if (r.version === 2 && Array.isArray(r.profiles)) return { config: normalizeConfig(r), migrated: false }
+  return {
+    config: {
+      version: 2,
+      enabled: r.enabled === true,
+      initialized: r.initialized === true,
+      profiles: [standardProfile(normalizeParams(r))],
+      lastProfileId: STANDARD_PROFILE_ID
+    },
+    migrated: true
+  }
+}
+
 /** Профиль по id; неизвестный или пустой id — «Стандартный». */
 export function profileById(cfg: ImmersionConfig, id: string | null | undefined): ImmersionProfile {
   return cfg.profiles.find((p) => p.id === id) ?? cfg.profiles.find((p) => p.id === STANDARD_PROFILE_ID) ?? standardProfile()

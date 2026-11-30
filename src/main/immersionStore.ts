@@ -8,7 +8,7 @@
  * иначе — из документации DeepSeek (src/shared/immersion.ts, KNOWN_MODELS).
  */
 import { app } from 'electron'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
@@ -23,7 +23,7 @@ import {
   defaultImmersionConfig,
   defaultParams,
   maxLevel,
-  normalizeConfig,
+  migrateConfig,
   normalizeParams,
   profileById,
   profileId,
@@ -51,17 +51,57 @@ function configPath(): string {
   return join(immersionDir(), 'config.json')
 }
 
+/**
+ * Чтение настроек при запуске. Файл версии 1 (до профилей) копируется в config.v1.backup.json, его параметры
+ * становятся профилем «Стандартный», файл переписывается версией 2. Нечитаемый файл тоже сохраняется рядом
+ * (config.broken-<время>.json), чтобы значения по умолчанию не затёрли его при первой записи.
+ */
 export function loadImmersionConfig(): ImmersionConfig {
+  const path = configPath()
+  if (!existsSync(path)) {
+    config = defaultImmersionConfig()
+    return config
+  }
+  let raw: unknown
   try {
-    if (existsSync(configPath())) {
-      config = normalizeConfig(JSON.parse(readFileSync(configPath(), 'utf8').replace(/^\uFEFF/, '')))
-      return config
-    }
+    raw = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''))
   } catch (err) {
     console.error('[immersion] cannot read config, using defaults', err)
+    keepCopy(path, `config.broken-${Date.now()}.json`)
+    config = defaultImmersionConfig()
+    return config
   }
-  config = defaultImmersionConfig()
+  const { config: loaded, migrated } = migrateConfig(raw)
+  config = loaded
+  if (migrated) {
+    // без копии старого файла не переписываем: так прежние настройки нельзя потерять
+    if (keepCopy(path, 'config.v1.backup.json')) {
+      writeConfig(loaded)
+      console.log('[immersion] настройки перенесены в профиль «Стандартный», прежний файл: config.v1.backup.json')
+    }
+  }
   return config
+}
+
+/** Копия файла рядом; если имя занято (повторная миграция после отката версии), с меткой времени. */
+function keepCopy(path: string, name: string): boolean {
+  const dir = immersionDir()
+  const target = existsSync(join(dir, name)) ? join(dir, name.replace(/\.json$/, `-${Date.now()}.json`)) : join(dir, name)
+  try {
+    copyFileSync(path, target)
+    return true
+  } catch (err) {
+    console.error('[immersion] cannot keep a copy of config', err)
+    return false
+  }
+}
+
+function writeConfig(next: ImmersionConfig): void {
+  try {
+    writeFileSync(configPath(), JSON.stringify(next, null, 2), 'utf8')
+  } catch (err) {
+    console.error('[immersion] cannot write config', err)
+  }
 }
 
 export function getImmersionConfig(): ImmersionConfig {
@@ -70,11 +110,7 @@ export function getImmersionConfig(): ImmersionConfig {
 
 function save(next: ImmersionConfig): void {
   config = next
-  try {
-    writeFileSync(configPath(), JSON.stringify(next, null, 2), 'utf8')
-  } catch (err) {
-    console.error('[immersion] cannot write config', err)
-  }
+  writeConfig(next)
   for (const cb of listeners) {
     try {
       cb(next)
