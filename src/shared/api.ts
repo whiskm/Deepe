@@ -55,6 +55,12 @@ export interface WalkState {
   dir?: -1 | 1
   /** множитель скорости шага (1 — обычный) */
   rate?: number
+  /** длина пути окна в px: по ней Дипи заранее начинает тормозить и встаёт ровно в точке */
+  distance?: number
+  /** active=true посреди прогулки: начать торможение сейчас (окно едет, пока Дипи не встанет) */
+  brake?: boolean
+  /** active=false: остановиться сразу, без торможения на месте (окно дальше не едет) */
+  halt?: boolean
 }
 
 export type Presence = 'awake' | 'asleep' | 'hidden'
@@ -210,8 +216,9 @@ export interface DeepeApi {
   onWalk(cb: (state: WalkState) => void): void
   /** слой «Погружения» у маскота: киты, пузырьки, позы этапов (src/main/immerseMascot.ts) */
   onImmerse(cb: (op: ImmerseOp) => void): void
-  /** скорость шага плеера в px/с (со знаком): main двигает окно ровно с ней. supported=false — плеер не умеет ходить */
-  walkSpeed(velocity: number, supported: boolean): void
+  /** скорость шага плеера в px/с (со знаком): main двигает окно ровно с ней. supported=false — плеер не умеет ходить;
+   *  stopped=true — Дипи дотормозила и встала: прогулка закончена */
+  walkSpeed(velocity: number, supported: boolean, stopped?: boolean): void
   /** открыть настройки на нужном разделе (id раздела из схемы) */
   onPanelSection(cb: (id: string) => void): void
   activity(): void

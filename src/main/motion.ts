@@ -25,6 +25,11 @@ const MAX_MS = 20_000
 /** Сколько обычно занимает «тронуться с места» в плеере, мс: для оценки длительности. */
 const START_MS = 300
 const TICK_MS = 16
+/** Дольше этого торможение по просьбе не ждём: плеер мог не ответить (окно скрыто, нет WebGL). */
+const BRAKE_MS = 3000
+/** Окно не сдвинулось на столько px несколько тиков подряд: система его не пускает, дальше не идём. */
+const STUCK_PX = 8
+const STUCK_TICKS = 4
 
 /** То же, что WalkState в shared/api: что сообщаем окну персонажа. */
 export interface WalkInfo {
@@ -34,6 +39,12 @@ export interface WalkInfo {
   dir?: -1 | 1
   /** множитель скорости шага: настройка «Скорость ходьбы» и ускорение на дальних прогулках */
   rate?: number
+  /** длина пути в px: плеер сам начинает тормозить так, чтобы встать ровно в конце */
+  distance?: number
+  /** начать торможение сейчас (стоп по просьбе): окно едет, пока Дипи не встанет */
+  brake?: boolean
+  /** остановиться сразу, без торможения на месте */
+  halt?: boolean
 }
 
 export type StopReason = 'arrived' | 'stopped' | 'drag' | 'sleep' | 'hide' | 'pilot' | 'gone'
@@ -49,6 +60,13 @@ interface Walk {
   k: number
   /** px/с от плеера; null — ещё не прислал */
   speed: number | null
+  /** -1 влево, 1 вправо: скорость с другим знаком (Дипи ещё доворачивается) окно не двигает */
+  dir: -1 | 1
+  rate: number
+  /** попросили остановиться: ждём, пока плеер дотормозит (stopped), не дольше BRAKE_MS */
+  braking: number | null
+  /** сколько тиков подряд окно не встало туда, куда его поставили (упёрлось в край) */
+  stuck: number
   fallback: number
   waitUntil: number
   last: number
@@ -181,6 +199,10 @@ export function walkTo(win: BrowserWindow, to: { x: number; y: number }, pace: P
     span,
     k: 0,
     speed: null,
+    dir,
+    rate: Math.round(rate * 100) / 100,
+    braking: null,
+    stuck: 0,
     fallback,
     waitUntil: now + WAIT_MS,
     last: now,
@@ -188,22 +210,41 @@ export function walkTo(win: BrowserWindow, to: { x: number; y: number }, pace: P
     timer: setInterval(() => tick(), TICK_MS)
   }
   current = walk
-  send(win, { active: true, pace, dir, rate: Math.round(rate * 100) / 100 })
+  send(win, { active: true, pace, dir, rate: walk.rate, distance: Math.round(span) })
   return ms
+}
+
+/**
+ * Остановиться по просьбе: Дипи тормозит на ходу (окно едет вместе с ней), а не перебирает ногами на месте.
+ * Конец — когда плеер пришлёт stopped, дойдёт до точки или выйдет BRAKE_MS.
+ */
+export function brakeWalk(): void {
+  const walk = current
+  if (!walk || walk.braking !== null) return
+  walk.braking = Date.now()
+  send(walk.win, { active: true, pace: walk.pace, dir: walk.dir, rate: walk.rate, brake: true })
 }
 
 /**
  * Скорость от плеера (px/с, со знаком). supported=false — плеер ходить не умеет
  * (запасная картинка): едем с расчётной скоростью.
  */
-export function setWalkSpeed(win: BrowserWindow, velocity: number, supported: boolean): void {
+export function setWalkSpeed(win: BrowserWindow, velocity: number, supported: boolean, stopped = false): void {
   const walk = current
   if (!walk || walk.win !== win) return
   if (!supported) {
     walk.speed = walk.fallback
     return
   }
-  const v = Math.abs(Number(velocity) || 0)
+  if (stopped) {
+    // дотормозила и встала: прогулка закончена там, где стоят ноги (обычно в пределах пары px от точки)
+    walk.speed = 0
+    stopWalk('arrived', false)
+    return
+  }
+  const raw = Number(velocity) || 0
+  // шаг в другую сторону (ещё доходит прошлую прогулку или разворачивается): окно ждёт
+  const v = Math.sign(raw) === walk.dir ? Math.abs(raw) : 0
   // чужие числа из рендерера: не быстрее 4 ширин окна в секунду
   walk.speed = Math.min(v, win.getBounds().width * 4)
 }
@@ -218,6 +259,10 @@ function tick(): void {
   const now = Date.now()
   const dt = Math.min(100, now - walk.last)
   walk.last = now
+  if (walk.braking !== null && now - walk.braking > BRAKE_MS) {
+    stopWalk('stopped', true)
+    return
+  }
   if (walk.speed === null && now >= walk.waitUntil) walk.speed = walk.fallback
   if (!walk.speed) return
   walk.k = Math.min(1, walk.k + (walk.speed * dt) / 1000 / walk.span)
@@ -231,18 +276,31 @@ function tick(): void {
   } catch (err) {
     // ошибка в таймере стала бы окном «JavaScript error in the main process»: останавливаемся
     console.error('[walk] setPosition failed', x, y, err)
-    stopWalk('stopped')
+    stopWalk('stopped', true)
     return
   }
-  if (k >= 1) stopWalk('arrived')
+  // система не пустила окно дальше (край экрана, другой монитор): стоим, а не шагаем на месте
+  const now2 = walk.win.getBounds()
+  walk.stuck = Math.abs(now2.x - x) > STUCK_PX || Math.abs(now2.y - y) > STUCK_PX ? walk.stuck + 1 : 0
+  if (walk.stuck >= STUCK_TICKS) {
+    if (process.env['DEEPE_DEBUG_WALK']) console.log('[walk] stuck at', JSON.stringify(now2), 'wanted', x, y)
+    stopWalk('arrived', true)
+    return
+  }
+  // дошла: плеер начал тормозить заранее, поэтому ноги к этому моменту почти стоят
+  if (k >= 1) stopWalk('arrived', false)
 }
 
-/** Остановиться. Безопасно вызывать, когда никто не идёт. */
-export function stopWalk(reason: StopReason): void {
+/**
+ * Остановиться. Безопасно вызывать, когда никто не идёт.
+ * halt — без торможения на месте (окно сразу стоит: сон, перетаскивание, прыжок, управление ПК).
+ * Без halt плеер доигрывает шаг: так новая прогулка подхватывает старую без остановки.
+ */
+export function stopWalk(reason: StopReason, halt = reason !== 'stopped' && reason !== 'arrived'): void {
   const walk = current
   if (!walk) return
   current = null
   clearInterval(walk.timer)
-  send(walk.win, { active: false })
+  send(walk.win, halt ? { active: false, halt: true } : { active: false })
   walk.onEnd(reason)
 }

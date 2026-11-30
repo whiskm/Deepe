@@ -60,7 +60,7 @@ const api: DeepeApi = {
       if (op && typeof op === 'object') cb(op)
     })
   },
-  walkSpeed: (velocity, supported) => ipcRenderer.send('chibi:walk-speed', Number(velocity) || 0, !!supported),
+  walkSpeed: (velocity, supported, stopped) => ipcRenderer.send('chibi:walk-speed', Number(velocity) || 0, !!supported, stopped === true),
   onPanelSection: (cb) => {
     ipcRenderer.on('panel:section', (_e, id: string) => cb(String(id)))
   },

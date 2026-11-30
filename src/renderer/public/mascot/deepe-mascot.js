@@ -563,13 +563,14 @@
       const wk = this._wk;
       if (wk && !opts._wk) {
         if (def.walk2 === wk.name) {
-          wk.next = null;
+          wk.next = null; wk.stopFt = null;
           // ходьба ↔ бег в ту же сторону: шаг продолжается, меняется только темп
           if (this.state !== name) { this.state = name; this.stateDef = def; this.persist = name; }
           return this;
         }
         wk.next = { name, opts };
         if (wk.mode === 'in') { wk.mode = 'out'; wk.t = 0; }
+        else if (wk.mode === 'walk' && wk.stopFt == null) wk.stopFt = this._wkStopFt();
         return this;
       }
       if (def.loop) this.persist = name;
@@ -641,8 +642,49 @@
       const wk = this._wk;
       if (!wk || wk.mode !== 'walk' || !this.viewport) return 0;
       const C = wk.C, v = C.stride / (C.ms.reduce((a, b) => a + b, 0) / 1000) * (wk.rate ?? 1);
-      const cssPerRig = this.viewport.s / (this.canvas.width / Math.max(1, this.canvas.getBoundingClientRect().width || this.canvas.width));
-      return C.dir * v * cssPerRig * (this.speed || 1) * this._walkRate();
+      return C.dir * v * this._cssPerRig() * (this.speed || 1) * this._walkRate();
+    }
+    /** CSS-пикселей на единицу рига. */
+    _cssPerRig() { return this.viewport.s / (this.canvas.width / Math.max(1, this.canvas.getBoundingClientRect().width || this.canvas.width)); }
+    /** Сейчас Дипи тормозит перед остановкой (ей уже велели закончить шаг). */
+    get walkBraking() { return !!(this._wk && this._wk.next); }
+    /**
+     * Сколько CSS-пикселей она ещё пройдёт, если начать тормозить сейчас: темп шагов падает за rampOut,
+     * потом шаг доигрывается до кадра «проход» (ноги рядом). Считается тем же шагом, что и _wkUpdate,
+     * поэтому приложение может начать торможение заранее и остановить окно ровно там, где встали ноги.
+     * 0 — не идёт (ещё трогается с места или уже остановилась).
+     */
+    brakeDistance() {
+      const wk = this._wk;
+      if (!wk || wk.mode !== 'walk' || !this.viewport) return 0;
+      const C = wk.C, per = C.ms.reduce((a, b) => a + b, 0) / 1000;
+      const stop = wk.stopFt ?? this._wkStopFt();
+      return C.stride / per * this._cssPerRig() * Math.max(0, stop - wk.ft);
+    }
+    /** Длина одного шага в CSS px (полцикла): остановки возможны только через шаг, в кадре «проход». 0 — не идёт. */
+    stepLength() {
+      const wk = this._wk;
+      if (!wk || !this.viewport) return 0;
+      return wk.C.stride / 2 * this._cssPerRig();
+    }
+    /**
+     * Где в цикле шага (ft) она встанет, если начать тормозить сейчас: начало кадра «проход» (2 или 6)
+     * после того, как темп упал до минимума. Точка запоминается при торможении (wk.stopFt), и шаг
+     * обрывается ровно в ней: иначе дрожание кадров решало бы, встать сейчас или через полшага.
+     */
+    _wkStopFt() {
+      const wk = this._wk, C = wk.C, r0 = C.minRate ?? 0.42, per = C.ms.reduce((a, b) => a + b, 0) / 1000, wr = this._walkRate();
+      const starts = []; for (let i = 0, acc = 0; i < C.ms.length; i++) { starts.push(acc); acc += C.ms[i] / 1000; }
+      const frameAt = (ft) => { const tt = ft % per; for (let i = C.ms.length - 1; i >= 0; i--) if (tt >= starts[i]) return i; return 0; };
+      const h = 1 / 240;
+      let a = wk.a, ft = wk.ft, idx = wk.idx;
+      for (let n = 0; n < 4800; n++) {
+        a = clamp(a - h / (C.rampOut || 0.45), 0, 1);
+        ft += h * (r0 + (1 - r0) * (a * a * (3 - 2 * a))) * wr;
+        const i = frameAt(ft);
+        if (i !== idx) { if (a <= 0.08 && idx >= 0 && (i === 2 || i === 6)) return ft - (ft % per) + starts[i]; idx = i; }
+      }
+      return ft;
     }
 
 
@@ -1466,7 +1508,7 @@
     // до кадра, где ноги рядом.
     _wkStart(name) {
       const C = this.rig.walk[name];
-      this._wk = { name, C, mode: 'in', t: 0, ft: 0, idx: -1, next: null, a: 0, rate: C.minRate ?? 0.42 };
+      this._wk = { name, C, mode: 'in', t: 0, ft: 0, idx: -1, next: null, stopFt: null, a: 0, rate: C.minRate ?? 0.42 };
       [...C.frames, C.turn].forEach(p => this._ensure(p).catch(() => {}));
       this._wkShow(C.turn, 0.6);
     }
@@ -1510,7 +1552,7 @@
       for (let i = 0, acc = 0; i < C.ms.length; i++) { const d = C.ms[i] / 1000; if (tt < acc + d) { idx = i; t0 = acc; break; } acc += d; }
       if (idx !== wk.idx) {
         // остановка: уже притормозила и дошла до кадра «проход» (ноги рядом)
-        if (wk.next && wk.a <= 0.08 && wk.idx >= 0 && (idx === 2 || idx === 6)) { this.layers = [{ pose: C.frames[idx], a: 1 }]; wk.mode = 'out'; wk.t = 0; return { headY: 0, headRot: 0 }; }
+        if (wk.next && wk.idx >= 0 && (idx === 2 || idx === 6) && (wk.stopFt != null ? wk.ft >= wk.stopFt - 1e-6 : wk.a <= 0.08)) { this.layers = [{ pose: C.frames[idx], a: 1 }]; wk.mode = 'out'; wk.t = 0; return { headY: 0, headRot: 0 }; }
         wk.idx = idx;
         this._cancelTrans();
         this.layers = [{ pose: C.frames[idx], a: 1 }];

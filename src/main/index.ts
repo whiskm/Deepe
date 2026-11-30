@@ -41,7 +41,7 @@ import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/i
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, runAbility, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA } from '../shared/schema'
-import { isWalking, setWalkSpeed, stopWalk, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
+import { brakeWalk, isWalking, setWalkSpeed, stopWalk, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
 import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
@@ -848,11 +848,13 @@ function registerAbilityHandlers(): void {
     },
     stop_walk: () => {
       if (!isWalking()) return 'Я и так стою.'
-      stopWalk('stopped')
+      // тормозит на ходу и встаёт, а не перебирает ногами на месте
+      brakeWalk()
       return 'Стою.'
     },
     move: (args) => {
-      stopWalk('stopped')
+      // прыжок: прогулка обрывается сразу
+      stopWalk('stopped', true)
       if (presence !== 'awake') wake()
       if (!chibi || chibi.isDestroyed()) return 'Не вижу себя на экране.'
       const displays = orderedDisplays()
@@ -1228,7 +1230,7 @@ function applySettings(): void {
   applyAutostart()
   applyUpdateSettings()
   // ходьбу выключили посреди прогулки: останавливаемся; новый интервал прогулок применяется сразу
-  if (get('walk.enabled') === false) stopWalk('stopped')
+  if (get('walk.enabled') === false) brakeWalk()
   if (wanderTimer) scheduleWander()
   broadcastSettings()
   rebuildTray()
@@ -1704,10 +1706,10 @@ function registerIpc(): void {
   ipcMain.on('panel:open', (_e, view: PanelView) => openPanel(view))
   ipcMain.on('panel:settings', (_e, section: string) => openSettingsSection(String(section)))
   ipcMain.on('panel:close', () => panel?.hide())
-  ipcMain.on('chibi:walk-speed', (e, velocity: unknown, supported: unknown) => {
+  ipcMain.on('chibi:walk-speed', (e, velocity: unknown, supported: unknown, stopped: unknown) => {
     if (!chibi || chibi.isDestroyed() || e.sender !== chibi.webContents) return
-    if (process.env['DEEPE_DEBUG_WALK']) console.log('[walk] speed', velocity, supported, chibi.getBounds().width)
-    setWalkSpeed(chibi, Number(velocity) || 0, supported === true)
+    if (process.env['DEEPE_DEBUG_WALK']) console.log('[walk] speed', velocity, supported, stopped === true ? 'stopped' : '', chibi.getBounds().width)
+    setWalkSpeed(chibi, Number(velocity) || 0, supported === true, stopped === true)
   })
 
   ipcMain.on('chibi:click', () => {
