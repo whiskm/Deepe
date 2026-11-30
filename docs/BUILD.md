@@ -279,5 +279,27 @@ gh release create v0.8.1 `
 | `DEEPE_WALK_DELAY=мс` | задержка перед `DEEPE_WALK` |
 | `DEEPE_DEBUG_WALK=1` | логировать конец каждой прогулки и позицию окна |
 | `DEEPE_WANDER_SEC=с` | гулять самой каждые N секунд (вместо минут из настроек) |
+| `DEEPE_TEST_SCRIPT=json` | сценарий проверки: `[{"at":2500,"send":"текст"},{"at":9000,"stop":true},{"at":9500,"immersion":false},{"at":10000,"plain":true},{"at":11000,"shot":true},{"at":12000,"eval":{"target":"panel","code":"..."}},{"at":13000,"capture":{"target":"chibi","file":"..."}},{"at":15000,"quit":true}]` |
+| `DEEPE_DEBUG_IMMERSE=1` | «Погружение»: печатать каждый запрос (участник, model, thinking, reasoning_effort), строку статуса и вызовы маскота |
+| `DEEPE_IMMERSION_COMPACT_CHARS=n` | порог сжатия цепочки Дипи в символах (по умолчанию 160 000) |
+
+## «Погружение» на заглушке
+
+ТЗ и пакет анимаций: `docs/pogruzhenie/`. Код: `src/main/immersion.ts` (конвейер и цикл Дипи),
+`src/main/immersionStore.ts` (настройки режима в `userData/immersion/config.json`, модели из `GET /models`),
+`src/main/immersionBudget.ts` (профили расходов и резерв), `src/main/immerseMascot.ts` (вызовы маскота),
+окна — `src/renderer/shared/immersion-bar.ts` (тумблер и строка статуса) и `src/renderer/panel/immersion-settings.ts`.
+Материалы задач хранятся в `userData/immersion/tasks-<чат>.json`.
+
+```bash
+MOCK_LOG=/tmp/requests.jsonl node scripts/mock-deepseek.js     # журнал: роль, model, thinking, reasoning_effort, сообщения
+MOCK_REJECT_MAX=1 …     # API не принимает reasoning_effort=max
+MOCK_USAGE_SCALE=12 …   # во сколько раз больше токенов в usage (проверка лимитов и напоминаний)
+```
+
+Сценарии заглушки по словам в вопросе: «противоречие» (А1 и А2 расходятся, П1.1 ошибается),
+«откажи А» / «откажи П» (участники отвечают 500), «баланс» (402 у Дипи), «65 шагов», «посоветуйся»
+(К1–К3), «повтор», «уточни» (вопрос пользователю), «на пк» (снимок экрана), «прошлое» (`read_advice("З1/К0·А1")`),
+«медленно» (участники по 3 с). `GET /models` отдаёт `mock-medium` (своя ступень `medium`) и `mock-fixed` (уровень задаёт модель).
 
 Все хуки работают только при явно заданной переменной и не влияют на обычный запуск.
