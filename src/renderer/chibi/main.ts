@@ -33,6 +33,8 @@ interface DeepeMascotInstance {
   helperFail(slot: number): void
   immerseEnd(kind: string): void
   readonly immersed: boolean
+  /** поза текущего этапа «Погружения»; null — режим не идёт */
+  readonly stagePose: string | null
   /** скорость ходьбы в CSS px/с со знаком, 0 — стоит или разворачивается */
   walkVelocity(): number
   /** сколько CSS px она ещё пройдёт, если начать тормозить сейчас (0 — не идёт) */
@@ -279,6 +281,11 @@ function effectiveBase(): string {
     if (afterglow && Date.now() < afterglow.until) return afterglow.pose
   }
   return base
+}
+
+/** Поза после прогулки: в «Погружении» поза этапа (блокнот, киты, облачко), иначе фоновая. */
+function restPose(): string {
+  return (immersed && mascot?.stagePose) || effectiveBase()
 }
 
 /** Хвост вверх после ответа, вниз после ошибки: через AFTERGLOW_MS снова обычный покой. */
@@ -589,7 +596,8 @@ function startBraking(): void {
   if (!mascot || braking) return
   braking = true
   try {
-    mascot.play(effectiveBase())
+    // поза после остановки: в «Погружении» поза этапа, иначе фоновая
+    mascot.play(restPose())
   } catch {
     mascot.stopWalk()
     showBase()
@@ -664,7 +672,7 @@ window.deepe.onWalk((state) => {
   if (state.halt && mascot && mascot.stateDef?.walk2) {
     try {
       mascot.stopWalk()
-      mascot.play(effectiveBase())
+      mascot.play(restPose())
     } catch {
       showBase()
     }
@@ -673,7 +681,7 @@ window.deepe.onWalk((state) => {
   // дошла: обратно в текущую фоновую позу (если тормозила заранее, шаг уже почти доигран)
   if (mascot && mascot.stateDef?.walk2) {
     try {
-      mascot.play(effectiveBase())
+      mascot.play(restPose())
     } catch {
       showBase()
     }

@@ -80,7 +80,8 @@ export const SCHEMA: SectionDef[] = [
         { value: 'far', label: 'Далеко: через полэкрана' }
       ], help: 'Для прогулок самой и «погуляй»', agent: 'ask' },
       { key: 'walk.runChance', label: 'Бегом вместо шага', type: 'range', min: 0, max: 100, step: 5, default: 15, unit: '%', help: 'Как часто сама прогулка будет пробежкой', agent: 'ask' },
-      { key: 'walk.speed', label: 'Скорость', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1, help: 'И для шага, и для бега', agent: 'ask' }
+      { key: 'walk.speed', label: 'Скорость', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1, help: 'И для шага, и для бега', agent: 'ask' },
+      { key: 'walk.avoidWindows', label: 'Выходить из-за окон', type: 'boolean', default: true, help: 'Большое окно и диалог закрывают Дипи. Если окно закрывает её дольше 5 с, она выходит на видное место. С выключенной ходьбой перепрыгивает', agent: 'ask' }
     ]
   },
   {
