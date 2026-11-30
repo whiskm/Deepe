@@ -3,10 +3,12 @@ import type { FieldDef, SectionDef } from '../../shared/schema'
 import { ChatLog } from '../shared/chat-log'
 import { ImmersionBar } from '../shared/immersion-bar'
 import { IMMERSION_SETTINGS_CSS, buildImmersionSettings } from './immersion-settings'
+import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
+import { LIMIT_LABELS, limitText, resetText } from '../../shared/limits'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName } from '../shared/ui'
@@ -423,6 +425,20 @@ function renderSettings(): void {
       if (fields.length === 0) continue
       shown += fields.length
 
+      if (section.id === 'limits') {
+        // три лимита, замок паролем и сброс: своя карточка вместо полей схемы
+        list.append(
+          buildLimitsSettings(
+            () => values,
+            (key, value) => {
+              values = { ...values, [key]: value }
+              commit(key, value, 0)
+            }
+          )
+        )
+        continue
+      }
+
       const card = el('div', 'section')
       card.dataset.section = section.id
       const head = el('div', 'section-head')
@@ -805,69 +821,6 @@ function heatmapCard(data: HeatmapData): HTMLElement {
   return card
 }
 
-function passwordBlock(hasPassword: boolean, onDone: () => void): HTMLElement {
-  const wrap = el('div', 'pw-block')
-  const msg = el('div', 'pw-msg')
-  const resetRow = el('div', 'pw-row')
-  const input = el('input')
-  input.type = 'password'
-  input.placeholder = hasPassword ? 'Пароль сброса' : 'Новый пароль (мин. 4 символа)'
-  const btn = el('button', 'btn-secondary', hasPassword ? 'Сбросить счётчики' : 'Задать пароль')
-  btn.addEventListener('click', () => {
-    const password = input.value
-    if (!password) {
-      msg.textContent = 'Введи пароль.'
-      return
-    }
-    if (hasPassword) {
-      void window.deepe.limitsReset(password).then((res) => {
-        msg.textContent = res.ok ? 'Счётчики сброшены. История трат сохранена.' : (res.error ?? 'Ошибка')
-        if (res.ok) {
-          input.value = ''
-          onDone()
-        }
-      })
-    } else {
-      void window.deepe.limitsSetPassword(password).then((res) => {
-        msg.textContent = res.ok ? 'Пароль задан.' : (res.error ?? 'Ошибка')
-        if (res.ok) onDone()
-      })
-    }
-  })
-  resetRow.append(input, btn)
-  wrap.append(resetRow)
-
-  if (hasPassword) {
-    const toggle = el('button', 'link-btn', 'Сменить пароль')
-    const changeRow = el('div', 'pw-row')
-    changeRow.hidden = true
-    const current = el('input')
-    current.type = 'password'
-    current.placeholder = 'Текущий'
-    const next = el('input')
-    next.type = 'password'
-    next.placeholder = 'Новый'
-    const save = el('button', 'btn-secondary', 'Сохранить')
-    save.addEventListener('click', () => {
-      void window.deepe.limitsSetPassword(next.value, current.value).then((res) => {
-        msg.textContent = res.ok ? 'Пароль изменён.' : (res.error ?? 'Ошибка')
-        if (res.ok) {
-          current.value = ''
-          next.value = ''
-          changeRow.hidden = true
-        }
-      })
-    })
-    toggle.addEventListener('click', () => {
-      changeRow.hidden = !changeRow.hidden
-    })
-    changeRow.append(current, next, save)
-    wrap.append(toggle, changeRow)
-  }
-  wrap.append(msg)
-  return wrap
-}
-
 async function renderStats(): Promise<void> {
   const token = ++renderToken
   content.innerHTML = ''
@@ -930,18 +883,16 @@ async function renderStats(): Promise<void> {
   content.append(chartCard)
 
   if (data.modes && data.modes.immersion.requests > 0) {
-    // «Погружение» и бюджеты: каждая запись входит в общую сумму один раз, профили считаются раздельно
-    const { card: immCard } = sectionCard('Погружение и бюджеты')
+    // каждая запись входит в общую сумму и ровно в один режим
+    const { card: immCard } = sectionCard('Обычный чат и «Погружение»')
     const table = el('div', 'mode-table')
     const head = el('div', 'mode-row mode-head')
     head.append(el('span', undefined, ''), el('span', undefined, 'Сегодня'), el('span', undefined, 'Неделя'), el('span', undefined, 'Всего'))
     table.append(head)
     const rows: Array<[keyof NonNullable<typeof data.modes>, string]> = [
       ['all', 'Вся статистика'],
-      ['immersion', '«Погружение»'],
-      ['shared', 'Общий бюджет (чат + общий профиль)'],
-      ['own', 'Свой бюджет «Погружения»'],
-      ['none', 'Без денежного лимита']
+      ['chat', 'Обычный чат'],
+      ['immersion', '«Погружение»']
     ]
     for (const [key, label] of rows) {
       const r = data.modes[key]
@@ -953,20 +904,29 @@ async function renderStats(): Promise<void> {
     content.append(immCard)
   }
 
-  const badge = data.limits.enabled ? el('div', 'badge', data.limits.exceeded ? 'исчерпан' : 'включены') : undefined
-  const { card: limitsCard } = sectionCard('Лимиты', badge)
+  const anyExceeded = data.limits.limits.some((l) => l.enabled && l.exceeded)
+  const badge = data.limits.enabled ? el('div', 'badge', anyExceeded ? 'исчерпан' : 'включены') : undefined
+  const setup = el('button', 'tool-btn', 'Настроить')
+  setup.title = 'Настройки → Лимиты: суммы, окна, пароль и сброс'
+  setup.addEventListener('click', () => window.deepe.openSettings('limits'))
+  const head = el('div', 'limits-head-actions')
+  if (badge) head.append(badge)
+  head.append(setup)
+  const { card: limitsCard } = sectionCard('Лимиты', head)
+  const on = data.limits.limits.filter((l) => l.enabled)
   if (!data.limits.enabled) {
-    limitsCard.append(el('div', 'section-desc', 'Лимиты выключены. Включаются в Настройках → Лимиты трат.'))
+    limitsCard.append(el('div', 'section-desc', 'Лимиты выключены. Включаются в Настройках → Лимиты.'))
+  } else if (on.length === 0) {
+    limitsCard.append(el('div', 'section-desc', 'Лимиты включены, но ни один не задан.'))
   } else {
     const body = el('div', 'limits-body')
-    if (data.limits.percentDay !== null && data.limits.dayLimit !== null) {
-      body.append(limitRow(values['limits.windowKind'] === 'rolling' ? '24 часа' : 'День', data.limits.percentDay, data.limits.spentToday, data.limits.dayLimit))
+    for (const l of on) {
+      const row = limitRow(`${LIMIT_LABELS[l.id]} · ${limitText(l)}`, l.percent, l.spent, l.usd)
+      const when = l.kind === 'rolling' ? `за последние ${l.windowText}` : l.idle ? 'окно откроет первый запрос' : l.resetsAt ? `обнулится ${resetText(l.resetsAt)}` : ''
+      if (when) row.append(el('div', 'limit-when', when))
+      body.append(row)
     }
-    if (data.limits.percentWeek !== null && data.limits.weekLimit !== null) {
-      body.append(limitRow(values['limits.windowKind'] === 'rolling' ? '7 дней' : 'Неделя', data.limits.percentWeek, data.limits.spentWeek, data.limits.weekLimit))
-    }
-    if (body.childElementCount === 0) body.append(el('div', 'section-desc', 'Лимиты включены, но бюджеты не заданы.'))
-    limitsCard.append(body, passwordBlock(data.limits.hasPassword, () => void renderStats()))
+    limitsCard.append(body)
   }
   content.append(limitsCard)
 

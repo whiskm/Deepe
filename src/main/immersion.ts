@@ -44,13 +44,13 @@ import { budgetView, estimateCall, reserve } from './immersionBudget'
 import { deepeModelFor, getImmersionConfig, getProfile, immersionDir, listModels, modelInfo } from './immersionStore'
 import { immerseMascot } from './immerseMascot'
 import {
-  PROFILE_LABELS,
   apiLevel,
   maxLevel,
   normalizeLabel,
   parseAdviceRef,
   paramsOf,
   participantsOf,
+  type ImmersionLimits,
   type ImmersionParams,
   type ImmersionProfile,
   type ImmersionStatus,
@@ -133,6 +133,8 @@ function saveTask(record: TaskRecord): void {
 interface Snapshot {
   /** параметры профиля чата на момент отправки: правки профиля идущую задачу не меняют */
   cfg: ImmersionParams
+  /** общие пределы режима (шаги, консультации, напоминание) на момент отправки */
+  limits: ImmersionLimits
   profileId: string
   profileName: string
   participants: Participant[]
@@ -142,7 +144,6 @@ interface Snapshot {
   chatModel: string
   chatThinking: boolean
   chatEffort: string
-  profile: ImmersionParams['spend']['profile']
 }
 
 interface Task {
@@ -193,7 +194,7 @@ function effortTag(spec: { thinking?: boolean; effort?: string }): string {
  * Возвращает функцию, которая освобождает резерв после ответа или отмены.
  */
 async function gate(task: Task, spec: CallSpec, signal: AbortSignal): Promise<() => void> {
-  const view = budgetView(task.snap.profile, task.snap.cfg.spend.own, task.record.spentUsd)
+  const view = budgetView(task.record.spentUsd)
   if (view.mode !== 'none' && view.exceeded) {
     if (view.mode === 'hard') throw new BudgetStop(view.exceeded)
     if (view.mode === 'soft' && !task.budgetApproved) {
@@ -204,7 +205,7 @@ async function gate(task: Task, spec: CallSpec, signal: AbortSignal): Promise<()
           name: 'limit_override',
           args: '',
           kind: 'budget',
-          message: `Исчерпан ${view.exceeded} («${PROFILE_LABELS[task.snap.profile]}»). Продолжить задачу «Погружения»?`
+          message: `Исчерпан ${view.exceeded}. Продолжить задачу «Погружения»?`
         },
         signal
       )
@@ -216,7 +217,7 @@ async function gate(task: Task, spec: CallSpec, signal: AbortSignal): Promise<()
     }
     if (view.mode === 'warn' && task.turn) noticeOnce(task.turn, `Исчерпан ${view.exceeded}, но выбрано «Только предупреждать»: продолжаю.`)
   }
-  return reserve(task.snap.profile, estimateCall(spec.model, effortTag(spec)) ?? 0)
+  return reserve(view.mode === 'none' ? 0 : estimateCall(spec.model, effortTag(spec)) ?? 0)
 }
 
 /**
@@ -224,7 +225,7 @@ async function gate(task: Task, spec: CallSpec, signal: AbortSignal): Promise<()
  * иначе (и когда истории стоимости ещё нет) — по одному, с проверкой остатка перед каждым.
  */
 async function batch<T>(task: Task, items: Array<{ model: string; effort: string; run: () => Promise<T> }>): Promise<T[]> {
-  const view = budgetView(task.snap.profile, task.snap.cfg.spend.own, task.record.spentUsd)
+  const view = budgetView(task.record.spentUsd)
   let parallel = true
   if (view.mode !== 'none' && view.mode !== 'warn' && Number.isFinite(view.remaining)) {
     const estimates = items.map((i) => estimateCall(i.model, i.effort))
@@ -247,13 +248,14 @@ function newTaskId(): string {
   return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 }
 
-function snapshot(profile: ImmersionProfile): Snapshot {
+function snapshot(profile: ImmersionProfile, limits: ImmersionLimits): Snapshot {
   const cfg = paramsOf(profile)
   const deepe = deepeModelFor(cfg)
   const chatThinking = Boolean(get<boolean>('model.thinking'))
   const configured = Number(get<number>('model.maxTokens') ?? 8192)
   return {
     cfg: JSON.parse(JSON.stringify(cfg)) as ImmersionParams,
+    limits: JSON.parse(JSON.stringify(limits)) as ImmersionLimits,
     profileId: profile.id,
     profileName: profile.name,
     participants: participantsOf(cfg),
@@ -263,8 +265,7 @@ function snapshot(profile: ImmersionProfile): Snapshot {
     deepeMaxTokens: cfg.deepe.maxTokens ?? Math.max(configured, 32768),
     chatModel: String(get<string>('model.chatModel') ?? 'deepseek-flash'),
     chatThinking,
-    chatEffort: String(get<string>('model.reasoningEffort') ?? 'high'),
-    profile: cfg.spend.profile
+    chatEffort: String(get<string>('model.reasoningEffort') ?? 'high')
   }
 }
 
@@ -293,8 +294,9 @@ export function immersionStatus(): ImmersionStatus | null {
   return lastStatus
 }
 
-function profileThreshold(snap: Snapshot): string | undefined {
-  return budgetView(snap.profile, snap.cfg.spend.own, 0).threshold
+/** Денежные лимиты задачи для строки статуса: «неделя $1.00 за 7 дней, «Погружение» $1.00 за 24 ч». */
+function limitsThreshold(): string | undefined {
+  return budgetView(0).threshold
 }
 
 /* ------------------------------ запросы к моделям ------------------------------ */
@@ -334,7 +336,6 @@ function recordUsage(task: Task, spec: CallSpec, usage: Usage): void {
     sessionId: task.record.sessionId,
     label: spec.label ?? 'immersion',
     mode: 'immersion',
-    profile: task.snap.profile,
     taskId: task.record.id,
     participant: spec.participant,
     effort: spec.thinking === false ? 'none' : spec.effort ?? '-'
@@ -401,7 +402,7 @@ let currentKey = ''
 
 /** Мягкое напоминание: расход задачи пересёк очередную отметку «каждые $X» — сумма ненадолго в строке статуса. */
 function remindSpend(task: Task): void {
-  const every = task.snap.cfg.remindEveryUsd
+  const every = task.snap.limits.remindEveryUsd
   if (!every || every <= 0) return
   const marks = Math.floor(task.record.spentUsd / every + 1e-9)
   if (marks <= task.reminded) return
@@ -688,7 +689,7 @@ function deepeSystem(task: Task): string {
       'Сверь аргументы вариантов и замечаний. Ты можешь отклонить ошибочную правку, объединить верные части или предложить своё решение.',
       'Для действий используй обычные инструменты. read_advice возвращает полный текст ответа участника по номеру.',
       consultAllowed(task)
-        ? `Если нужен ещё один взгляд (неожиданный результат, решение не сработало, проверяющие разошлись), спроси участников инструментом consult — на любом шаге.${task.snap.cfg.consult.mode === 'limit' ? ` Пользователь разрешил не больше ${task.snap.cfg.consult.limit} консультаций на задачу.` : ''}`
+        ? `Если нужен ещё один взгляд (неожиданный результат, решение не сработало, проверяющие разошлись), спроси участников инструментом consult — на любом шаге.${task.snap.limits.consult.mode === 'limit' ? ` Пользователь разрешил не больше ${task.snap.limits.consult.limit} консультаций на задачу.` : ''}`
         : 'Повторные консультации выключены: продолжай сама с тем, что уже известно.',
       'Если критичное условие известно только пользователю, задай ему один точный вопрос инструментом ask_user.',
       'Когда задача решена, дай итоговый ответ обычным сообщением без вызова инструментов: его увидит пользователь. Не пересказывай номера участников, если пользователь не спрашивал.',
@@ -730,7 +731,7 @@ const ASK_USER_TOOL = {
 }
 
 function consultAllowed(task: Task): boolean {
-  return task.snap.cfg.consult.mode !== 'off' && !task.consultsExhausted
+  return task.snap.limits.consult.mode !== 'off' && !task.consultsExhausted
 }
 
 function deepeTools(task: Task): unknown[] {
@@ -818,7 +819,7 @@ async function consult(task: Task, toolCall: ToolCall, args: Record<string, unkn
   const signal = leadSignal
   const turn = leadTurn
   if (!signal || !turn) return 'Консультация сейчас недоступна.'
-  const cfg = task.snap.cfg
+  const cfg = task.snap.limits
   if (cfg.consult.mode === 'off') return 'Повторные консультации выключены пользователем, продолжай сама.'
   if (cfg.consult.mode === 'limit' && task.record.consults.length >= cfg.consult.limit) {
     task.consultsExhausted = true
@@ -956,7 +957,7 @@ function maxRejected(err: unknown, task: Task): Error | null {
 /** Шаги ведущей Дипи до итогового ответа. */
 async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<void> {
   const { sessionId } = task.record
-  const cfg = task.snap.cfg
+  const cfg = task.snap.limits
   leadSignal = signal
   leadTurn = turn
   if (task.shot && !task.askText && !modelInfo(task.snap.deepeModel).vision) {
@@ -970,7 +971,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
       saveTask(task.record)
       emitStatus(task, { line: `Достигнут предел шагов «Погружения» (${cfg.steps.limit})`, phase: 'stopped' })
       immerseMascot.end('stop')
-      noticeOnce(turn, `Достигнут предел шагов «Погружения» (${cfg.steps.limit}). Его можно изменить в Настройки → Погружение → Лимиты.`)
+      noticeOnce(turn, `Достигнут предел шагов «Погружения» (${cfg.steps.limit}). Его можно изменить в Настройки → Погружение → Пределы «Погружения».`)
       closeTurn(turn, 'chat:done', { note: 'Достигнут предел шагов' })
       return
     }
@@ -1096,7 +1097,7 @@ function pause(task: Task, turn: TurnState, ask: ToolCall): void {
 
 function startTask(sessionId: string, text: string, attachment: Screenshot | null): Task {
   // профиль погружения этого чата (удалённый или неизвестный — «Стандартный»)
-  const snap = snapshot(getProfile(sessionProfileId(sessionId)))
+  const snap = snapshot(getProfile(sessionProfileId(sessionId)), getImmersionConfig().limits)
   const number = readTasks(sessionId).reduce((n, t) => Math.max(n, t.number), 0) + 1
   const id = `${sessionId.slice(0, 8)}-${newTaskId()}`
   if (process.env['DEEPE_DEBUG_IMMERSE']) console.log(`[immersion] З${number}: профиль «${snap.profileName}» (${snap.profileId}), чат ${sessionId}`)
@@ -1138,9 +1139,9 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
       consults: 0,
       calls: 0,
       spentUsd: 0,
-      profileLabel: PROFILE_LABELS[snap.profile],
+      limitsLabel: limitsThreshold() ? 'Лимиты приложения' : 'Без денежных лимитов',
       profileName: snap.profileName,
-      threshold: profileThreshold(snap)
+      threshold: limitsThreshold()
     }
   }
   saveTask(record)
@@ -1155,7 +1156,7 @@ function stopByBudget(task: Task, turn: TurnState, err: BudgetStop): void {
   emitStatus(task, { line: `Остановлено: исчерпан ${err.threshold}`, phase: 'stopped' })
   immerseMascot.end('stop')
   closeTurn(turn, 'chat:error', {
-    message: `Исчерпан ${err.threshold} (профиль «${PROFILE_LABELS[task.snap.profile]}»). Новые платные вызовы «Погружения» остановлены. Пороги — в Настройки → Погружение → Лимиты.`,
+    message: `Исчерпан ${err.threshold}. Новые платные вызовы «Погружения» остановлены. Лимиты — в Настройки → Лимиты.`,
     limit: true,
     immersionLimit: true
   })

@@ -35,7 +35,7 @@ import {
   setSessionProfileId
 } from './chat'
 import { immersionDelegate, immersionStatus, onImmersionToggled, recoverInterruptedTasks, stopIdleImmersion, takePlainAnswer } from './immersion'
-import { applyProfileOp, getImmersionConfig, listModels, loadImmersionConfig, onImmersionConfig, onProfileDeleted, setImmersionEnabled } from './immersionStore'
+import { applyProfileOp, getImmersionConfig, listModels, loadImmersionConfig, onImmersionConfig, onProfileDeleted, setImmersionEnabled, setImmersionLimits } from './immersionStore'
 import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
 import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
@@ -45,7 +45,8 @@ import { brakeWalk, isWalking, setWalkSpeed, stopWalk, targetPoint, walkTo, WAND
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
 import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
-import { computeState, resetCounters, setPassword, type LimitState } from './limits'
+import { computeState, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
+import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { startForegroundWatcher, stopForegroundWatcher } from './watcher'
@@ -763,14 +764,24 @@ async function statusText(): Promise<string> {
         ? 'Баланс: нет API-ключа.'
         : `Баланс: не удалось узнать (${balance.error ?? 'ошибка'}).`,
     `Траты: сегодня $${spend.today.cost.toFixed(4)} (${spend.today.requests} запросов), за месяц $${spend.month.cost.toFixed(4)}.`,
-    limits.enabled && limits.percent !== null
-      ? `Лимит: осталось ${Math.round(limits.percent)}% ${limits.window === 'week' ? 'недельного' : 'дневного'}${limits.exceeded ? ' (исчерпан)' : ''}.`
-      : 'Лимиты выключены.',
+    limitsLine(limits),
     `Обновления: ${updateText()}.`,
     `Память: ${memoryFacts().length} фактов.`,
     `Мои изменения настроек: ${activeChanges().length > 0 ? activeChanges().map((c) => `${c.label} ${c.before} → ${c.after}`).join('; ') : 'нет'}.`
   ]
   return lines.join('\n')
+}
+
+/** Лимиты одной строкой для status: остаток каждого включённого лимита и когда обнулится. */
+function limitsLine(state: LimitState): string {
+  if (!state.enabled) return 'Лимиты выключены.'
+  const on = state.limits.filter((l) => l.enabled)
+  if (on.length === 0) return 'Лимиты включены, но ни один не задан.'
+  const parts = on.map((l) => {
+    const reset = l.kind !== 'rolling' && l.resetsAt ? `, обнулится ${resetText(l.resetsAt)}` : l.idle ? ', окно откроет первый запрос' : ''
+    return `«${l.title}» ${limitText(l)}: потрачено $${l.spent.toFixed(4)}, осталось ${Math.round(l.percent)}%${l.exceeded ? ' (исчерпан)' : ''}${reset}`
+  })
+  return `Лимиты${state.hasPassword ? ' (защищены паролем)' : ''}: ${parts.join('; ')}.`
 }
 
 /** get_settings: текущие значения словами и что можно поставить. Ключ и токены не показываем. */
@@ -1460,18 +1471,28 @@ const PRESETS: Record<string, Record<string, string | number | boolean>> = {
     'agent.confirmations': 'always',
     'agent.shellMode': 'off',
     'limits.enabled': true,
-    'limits.dailyUsd': 0.1,
-    'limits.weeklyUsd': 1,
-    'limits.mode': 'hard',
+    'limits.chat.enabled': true,
+    'limits.chat.usd': 0.1,
+    'limits.chat.hours': 24,
+    'limits.chat.mode': 'hard',
+    'limits.week.enabled': true,
+    'limits.week.usd': 1,
+    'limits.week.mode': 'hard',
+    'limits.immersion.mode': 'hard',
     'agent.autoReturnSec': 30
   },
   balanced: {
     'agent.confirmations': 'dangerous',
     'agent.shellMode': 'readonly',
     'limits.enabled': true,
-    'limits.dailyUsd': 1,
-    'limits.weeklyUsd': 1,
-    'limits.mode': 'soft',
+    'limits.chat.enabled': true,
+    'limits.chat.usd': 1,
+    'limits.chat.hours': 24,
+    'limits.chat.mode': 'soft',
+    'limits.week.enabled': true,
+    'limits.week.usd': 1,
+    'limits.week.mode': 'soft',
+    'limits.immersion.mode': 'soft',
     'agent.autoReturnSec': 60
   },
   max: {
@@ -1491,21 +1512,32 @@ function exportsDir(): string {
 function registerIpc(): void {
   ipcMain.handle('settings:get', () => bundle())
   ipcMain.handle('settings:set', (_e, key: string, value: string | number | boolean) => {
+    // лимиты под паролем: без разблокировки значение не меняется, окно получает прежнее
+    if (isLimitKey(String(key)) && !limitsEditable()) return bundle()
     setValue(key, value)
     applySettings()
+    if (isLimitKey(String(key))) broadcastLimits(computeState())
     return bundle()
   })
   ipcMain.handle('settings:reset', () => {
     forgetActive('сброс настроек')
+    // лимиты под паролем сброс всех настроек не трогает
+    const kept = limitsEditable() ? [] : Object.entries(getValues()).filter(([key]) => isLimitKey(key))
     resetAll()
+    for (const [key, value] of kept) setValue(key, value)
     applySettings()
+    broadcastLimits(computeState())
     return bundle()
   })
   ipcMain.handle('settings:applyPreset', (_e, name: string) => {
     const preset = PRESETS[String(name)]
     if (preset) {
-      for (const [key, value] of Object.entries(preset)) setValue(key, value)
+      for (const [key, value] of Object.entries(preset)) {
+        if (isLimitKey(key) && !limitsEditable()) continue
+        setValue(key, value)
+      }
       applySettings()
+      broadcastLimits(computeState())
     }
     return bundle()
   })
@@ -1578,6 +1610,7 @@ function registerIpc(): void {
     const op = parseProfileOp(raw)
     return op ? applyProfileOp(op) : { ok: false, error: 'Неизвестное действие с профилем' }
   })
+  ipcMain.handle('immersion:limits', (_e, raw: unknown) => setImmersionLimits(raw))
   ipcMain.handle('immersion:profileUsage', (_e, id: string) => sessionsWithProfile(String(id)))
   ipcMain.handle('immersion:chatProfile', (_e, sessionId?: string) => sessionProfileId(String(sessionId || activeSession() || ensureSession().id)))
   ipcMain.handle('immersion:setChatProfile', (_e, sessionId: string, profileId: string) =>
@@ -1626,9 +1659,15 @@ function registerIpc(): void {
     broadcastLimits(computeState())
     return result
   })
-  ipcMain.handle('limits:reset', (_e, password: string) => {
-    const result = resetCounters(String(password ?? ''))
+  ipcMain.handle('limits:reset', (_e, password: string, what: unknown) => {
+    const target: LimitId | 'all' = what === 'chat' || what === 'week' || what === 'immersion' ? what : 'all'
+    const result = resetCounters(String(password ?? ''), target)
     if (result.ok) broadcastLimits(result.state)
+    return result
+  })
+  ipcMain.handle('limits:unlock', (_e, password: unknown) => {
+    const result = unlockLimits(typeof password === 'string' ? password : null)
+    broadcastLimits(result.state)
     return result
   })
   ipcMain.handle('stats:summary', () => ({
@@ -1673,7 +1712,8 @@ function registerIpc(): void {
       const picked = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
       if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true }
       const parsed = JSON.parse(readFileSync(picked.filePaths[0], 'utf8').replace(/^﻿/, '')) as unknown
-      const count = importValues(parsed)
+      // лимиты под паролем импорт не меняет
+      const count = importValues(parsed, limitsEditable() ? undefined : isLimitKey)
       forgetActive('импорт настроек')
       applySettings()
       return { ok: true, count, bundle: bundle() }
@@ -1755,6 +1795,7 @@ if (!gotLock) {
     app.setAppUserModelId('com.whiskm.deepe')
     registerMascotProtocol()
     loadSettings()
+    initLimits()
     loadState()
     initChat(sendChatEvent, (busy) => setWorking(busy))
     // «Погружение»: настройки режима, задача вместо обычного цикла чата, слой китов у маскота
@@ -1763,7 +1804,15 @@ if (!gotLock) {
     if (interrupted > 0) console.log(`[immersion] прервано задач при прошлом запуске: ${interrupted}`)
     setTurnDelegate({ prepare: immersionDelegate, stopIdle: stopIdleImmersion })
     initImmerseMascot((op) => broadcast('chibi:immerse', op))
-    onImmersionConfig((cfg) => broadcast('immersion:changed', cfg))
+    let immersionOn = getImmersionConfig().enabled
+    onImmersionConfig((cfg) => {
+      broadcast('immersion:changed', cfg)
+      // индикатор лимита у Дипи показывает лимиты режима, который сейчас включён
+      if (cfg.enabled !== immersionOn) {
+        immersionOn = cfg.enabled
+        broadcastLimits(computeState())
+      }
+    })
     // удалённый профиль: его чаты переходят на «Стандартный»
     onProfileDeleted((id) => reassignSessionProfile(id, STANDARD_PROFILE_ID))
     // журнал изменений настроек: откатить временные, что истекли, пока приложение было закрыто

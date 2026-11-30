@@ -97,8 +97,10 @@ const api: DeepeApi = {
   limitsState: () => ipcRenderer.invoke('limits:state') as Promise<LimitState>,
   limitsSetPassword: (password, current) =>
     ipcRenderer.invoke('limits:setPassword', password, current) as Promise<{ ok: boolean; error?: string }>,
-  limitsReset: (password) =>
-    ipcRenderer.invoke('limits:reset', password) as Promise<{ ok: boolean; error?: string; state: LimitState }>,
+  limitsReset: (password, what) =>
+    ipcRenderer.invoke('limits:reset', password, what ?? 'all') as Promise<{ ok: boolean; error?: string; state: LimitState }>,
+  limitsUnlock: (password) =>
+    ipcRenderer.invoke('limits:unlock', password) as Promise<{ ok: boolean; error?: string; state: LimitState }>,
   statsSummary: () => ipcRenderer.invoke('stats:summary') as Promise<StatsSummary>,
   statsDaily: (days) =>
     ipcRenderer.invoke('stats:daily', days) as Promise<Array<{ date: string; cost: number; requests: number }>>,
@@ -142,6 +144,7 @@ const api: DeepeApi = {
   immersionGet: () => ipcRenderer.invoke('immersion:get') as Promise<ImmersionConfig>,
   immersionToggle: (enabled) => ipcRenderer.invoke('immersion:toggle', Boolean(enabled)) as Promise<ImmersionConfig>,
   immersionProfile: (op) => ipcRenderer.invoke('immersion:profile', op) as Promise<ProfileResult>,
+  immersionLimits: (limits) => ipcRenderer.invoke('immersion:limits', limits) as Promise<ImmersionConfig>,
   immersionProfileUsage: (id) => ipcRenderer.invoke('immersion:profileUsage', String(id)) as Promise<number>,
   immersionChatProfile: (sessionId) => ipcRenderer.invoke('immersion:chatProfile', sessionId ?? '') as Promise<string>,
   immersionSetChatProfile: (sessionId, profileId) =>

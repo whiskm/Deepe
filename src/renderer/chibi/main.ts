@@ -841,10 +841,11 @@ function applyLimits(state: LimitState): void {
   root.style.setProperty('--gauge-color', color)
   gaugeFill.style.width = `${Math.max(0, Math.min(100, percent))}%`
   gaugeLabel.textContent = `${percent}%`
-  const spent = state.window === 'day' ? state.spentToday : state.spentWeek
-  const limit = state.window === 'day' ? state.dayLimit : state.weekLimit
-  const label = state.window === 'day' ? 'дневного' : 'недельного'
-  gauge.title = `Осталось ${percent}% ${label} лимита ($${spent.toFixed(4)} из $${(limit ?? 0).toFixed(2)})`
+  // индикатор показывает лимит с наименьшим остатком среди лимитов текущего режима (чат или «Погружение»)
+  const shown = state.limits.find((l) => l.id === state.gauge)
+  gauge.title = shown
+    ? `Осталось ${percent}% лимита «${shown.title}» ($${shown.spent.toFixed(4)} из $${shown.usd.toFixed(2)} за ${shown.windowText})`
+    : `Осталось ${percent}% лимита`
 
   const low = percent < 10
   if (low !== lowLimit) {

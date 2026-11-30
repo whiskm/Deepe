@@ -230,7 +230,7 @@ export class ImmersionBar {
     this.line.textContent = s.line
     this.plainBtn.hidden = !s.offerPlain
     this.stopBtn.hidden = !(waiting && !this.busy)
-    const spend = `≈ ${usd(s.spentUsd)} (оценка по тарифу) · ${s.profileLabel}${s.threshold ? ` · порог ${s.threshold}` : ''}`
+    const spend = `≈ ${usd(s.spentUsd)} (оценка по тарифу) · ${s.threshold ? `лимиты: ${s.threshold}` : s.limitsLabel}`
     const profile = s.profileName ? ` · «${s.profileName}»` : ''
     const counters = el('span', undefined, `З${s.number}${profile} · шагов ${s.steps} · консультаций ${s.consults} · обращений к API ${s.calls}`)
     const money = el('span', undefined, spend)

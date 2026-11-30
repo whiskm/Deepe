@@ -10,27 +10,29 @@
 import { app } from 'electron'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { get } from './settings'
+import { get, getValues, setValue } from './settings'
 import { getApiKey } from './secrets'
 import {
   DEEPSEEK_LEVELS,
   KNOWN_MODELS,
   PROFILES_MAX,
   STANDARD_PROFILE_ID,
+  apiLevel,
   cleanProfileName,
   copyName,
   deepeCompatible,
   defaultImmersionConfig,
   defaultParams,
-  maxLevel,
   migrateConfig,
+  normalizeLimits,
   normalizeParams,
   profileById,
   profileId,
   validateProfileName,
-  withoutAppLimits,
   type ImmersionConfig,
+  type ImmersionLimits,
   type ImmersionParams,
+  type LegacySpend,
   type ImmersionProfile,
   type ModelInfo,
   type ProfileOp,
@@ -52,9 +54,11 @@ function configPath(): string {
 }
 
 /**
- * Чтение настроек при запуске. Файл версии 1 (до профилей) копируется в config.v1.backup.json, его параметры
- * становятся профилем «Стандартный», файл переписывается версией 2. Нечитаемый файл тоже сохраняется рядом
- * (config.broken-<время>.json), чтобы значения по умолчанию не затёрли его при первой записи.
+ * Чтение настроек при запуске. Файл прежней версии копируется в config.v<версия>.backup.json и переписывается
+ * версией 3: версия 1 (до профилей) становится профилем «Стандартный», в версии 2 шаги, консультации и
+ * напоминание «Стандартного» становятся общими, а его свой бюджет — лимитом «Погружения» в настройках.
+ * Нечитаемый файл тоже сохраняется рядом (config.broken-<время>.json), чтобы значения по умолчанию
+ * не затёрли его при первой записи.
  */
 export function loadImmersionConfig(): ImmersionConfig {
   const path = configPath()
@@ -71,16 +75,50 @@ export function loadImmersionConfig(): ImmersionConfig {
     config = defaultImmersionConfig()
     return config
   }
-  const { config: loaded, migrated } = migrateConfig(raw)
+  const { config: loaded, migrated, from, legacySpend } = migrateConfig(raw)
   config = loaded
   if (migrated) {
     // без копии старого файла не переписываем: так прежние настройки нельзя потерять
-    if (keepCopy(path, 'config.v1.backup.json')) {
+    const backup = `config.v${from}.backup.json`
+    if (keepCopy(path, backup)) {
       writeConfig(loaded)
-      console.log('[immersion] настройки перенесены в профиль «Стандартный», прежний файл: config.v1.backup.json')
+      if (legacySpend) moveLegacySpend(legacySpend)
+      console.log(`[immersion] настройки перенесены в версию 3, прежний файл: ${backup}`)
     }
   }
   return config
+}
+
+/**
+ * Свой бюджет профиля (версии 1–2) → лимит «Погружения» в настройках. Сутки становятся окном 24 ч,
+ * неделя (если суток не было) — окном 7 дней, предел на задачу переносится как есть. Раньше свой бюджет
+ * действовал и при выключенных лимитах приложения: тогда лимиты включаются, но чат и неделя остаются выключены.
+ */
+function moveLegacySpend(spend: LegacySpend): void {
+  if (spend.profile !== 'own' || (spend.taskUsd === null && spend.dayUsd === null && spend.weekUsd === null)) return
+  const values = getValues()
+  if (values['limits.enabled'] !== true) {
+    setValue('limits.chat.enabled', false)
+    setValue('limits.week.enabled', false)
+    setValue('limits.enabled', true)
+  }
+  setValue('limits.immersion.enabled', spend.dayUsd !== null || spend.weekUsd !== null || spend.taskUsd !== null)
+  if (spend.dayUsd !== null) {
+    setValue('limits.immersion.usd', spend.dayUsd)
+    setValue('limits.immersion.period', 24)
+    setValue('limits.immersion.unit', 'hours')
+  } else if (spend.weekUsd !== null) {
+    setValue('limits.immersion.usd', spend.weekUsd)
+    setValue('limits.immersion.period', 7)
+    setValue('limits.immersion.unit', 'days')
+  } else {
+    // был только предел на задачу: окно с большой суммой не мешает
+    setValue('limits.immersion.usd', 10000)
+  }
+  setValue('limits.immersion.window', spend.windowKind)
+  setValue('limits.immersion.taskUsd', spend.taskUsd ?? 0)
+  setValue('limits.immersion.mode', spend.mode)
+  console.log('[immersion] свой бюджет «Стандартного» перенесён в Настройки → Лимиты → «Погружение»')
 }
 
 /** Копия файла рядом; если имя занято (повторная миграция после отката версии), с меткой времени. */
@@ -173,7 +211,7 @@ export async function applyProfileOp(op: ProfileOp): Promise<ProfileResult> {
       else {
         // новый профиль: значения по умолчанию и модель Дипи по правилу первого включения
         const models = await listModels().catch(() => KNOWN_MODELS)
-        params = { ...defaultParams(), deepe: { model: pickDeepeModel(models), maxTokens: null } }
+        params = { ...defaultParams(), deepe: { model: pickDeepeModel(models), effort: 'max', maxTokens: null } }
       }
       const created: ImmersionProfile = { id: profileId(), name, ...renewCardIds(params) }
       save({ ...cfg, profiles: [...cfg.profiles, created] })
@@ -190,10 +228,6 @@ export async function applyProfileOp(op: ProfileOp): Promise<ProfileResult> {
     case 'update': {
       const params = normalizeParams(op.params)
       save(withProfile(cfg, op.id, (p) => ({ id: p.id, name: p.name, ...params })))
-      return { ok: true, config: getImmersionConfig(), id: op.id }
-    }
-    case 'noLimits': {
-      save(withProfile(cfg, op.id, (p) => withoutAppLimits(p)))
       return { ok: true, config: getImmersionConfig(), id: op.id }
     }
     case 'delete': {
@@ -216,6 +250,13 @@ export async function applyProfileOp(op: ProfileOp): Promise<ProfileResult> {
       return { ok: true, config: getImmersionConfig(), id: STANDARD_PROFILE_ID, moved }
     }
   }
+}
+
+/** Шаги, консультации и напоминание: одни на все профили. */
+export function setImmersionLimits(raw: unknown): ImmersionConfig {
+  const limits: ImmersionLimits = normalizeLimits(raw)
+  save({ ...getImmersionConfig(), limits })
+  return getImmersionConfig()
 }
 
 /** У копии свои id карточек и раундов: правка копии не задевает оригинал даже по ссылке. */
@@ -322,9 +363,12 @@ export function modelInfo(id: string): ModelInfo {
   return cache?.models.find((m) => m.id === id) ?? guessInfo(id)
 }
 
-/** Модель ведущей Дипи и её максимум для задачи (с учётом «Как в обычном чате»). */
+/**
+ * Модель ведущей Дипи и её уровень размышления для задачи (с учётом «Как в обычном чате»).
+ * Уровень профиля сводится к уровням модели (у DeepSeek: low, high, max); null — уровень задаёт модель.
+ */
 export function deepeModelFor(cfg: ImmersionParams): { model: string; effort: string | null; compatible: boolean } {
   const model = cfg.deepe.model || String(get<string>('model.chatModel') ?? 'deepseek-flash')
   const info = modelInfo(model)
-  return { model, effort: maxLevel(info), compatible: deepeCompatible(info) }
+  return { model, effort: info.levels.length > 0 ? apiLevel(cfg.deepe.effort, info) : null, compatible: deepeCompatible(info) }
 }

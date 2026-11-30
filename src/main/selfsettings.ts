@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { get, setValue } from './settings'
 import { fieldByKey, SCHEMA, type FieldDef } from '../shared/schema'
 import { settingValue, type Args } from '../shared/abilities'
+import { isLimitKey } from '../shared/limits'
+import { hasPassword } from './limits'
 import type { SettingChangeInfo, SettingDuration } from '../shared/api'
 
 /**
@@ -105,6 +107,9 @@ export function previewChange(args: Args, sources: string[] = []): { error: stri
     return { error: `«${field.label}» Дипи не видит и не меняет: это защищает API-ключ. Пользователь меняет это сам в Настройках → ${sectionOf(key)}.` }
   }
   if (!field.agent) return { error: `«${field.label}» меняет только пользователь: Настройки → ${sectionOf(key)}.` }
+  if (isLimitKey(key) && hasPassword()) {
+    return { error: `«${field.label}»: лимиты защищены паролем, их меняет только пользователь в Настройки → Лимиты.` }
+  }
   const guarded = field.agent === 'guarded'
   if (guarded && sources.length > 0) {
     return {
@@ -189,6 +194,12 @@ function revertEntries(list: Entry[], why: string): string[] {
     timers.delete(entry.id)
     entry.revertedAt = Date.now()
     const current = get<Value>(entry.key)
+    if (isLimitKey(entry.key) && hasPassword()) {
+      // лимиты под паролем: откатить их может только пользователь
+      entry.revertNote = 'лимиты под паролем, не трогала'
+      lines.push(`«${entry.label}»: оставила ${formatValue(field, current)} (лимиты защищены паролем)`)
+      continue
+    }
     if (!field || current !== entry.rawAfter) {
       // после Дипи настройку поменяли вручную: не трогаем
       entry.revertNote = 'изменена вручную, не трогала'
