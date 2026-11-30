@@ -287,7 +287,14 @@ function snapshot(profile: ImmersionProfile, limits: ImmersionLimits): Snapshot 
 
 /* ------------------------------ строка статуса ------------------------------ */
 
+/** Задача закончилась (остановлена лимитом, ошибкой, закрыта): участники, которые ещё отвечают, её не трогают. */
+function ended(task: Task): boolean {
+  return task.record.status !== 'running' && task.record.status !== 'paused'
+}
+
 function emitStatus(task: Task, patch: Partial<ImmersionStatus>): void {
+  // запоздалый ответ участника после остановки задачи не заменяет «Остановлено…» на «Готовлю варианты»
+  if (ended(task) && !patch.phase) return
   task.status = {
     ...task.status,
     ...patch,
@@ -703,7 +710,7 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
       ...budgetKey(task, p),
       run: async () => {
         const advice = await askParticipant(task, p, 0, `Вопрос пользователя:\n${question}`, analystSystem(), signal)
-        if (signal.aborted) return
+        if (signal.aborted || ended(task)) return
         task.record.advice.push(advice)
         if (advice.ok) {
           ready += 1
