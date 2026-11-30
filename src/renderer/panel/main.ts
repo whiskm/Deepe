@@ -439,12 +439,12 @@ function renderSettings(): void {
       for (const field of fields) card.append(makeField(field))
       list.append(card)
       // «Погружение» — сразу после модели: состав, карточки, лимиты режима
-      if (section.id === 'model' && (!q || /погруж|аналит|провер|консульт|immers/.test(q) || sectionMatches)) {
+      if (section.id === 'model' && (!q || /погруж|аналит|провер|консульт|профил|immers/.test(q) || sectionMatches)) {
         list.append(buildImmersionSettings(() => values))
         shown += 1
       }
     }
-    if (q && /погруж|аналит|провер|консульт|immers/.test(q) && !list.querySelector('[data-section="immersion"]')) {
+    if (q && /погруж|аналит|провер|консульт|профил|immers/.test(q) && !list.querySelector('[data-section="immersion"]')) {
       list.append(buildImmersionSettings(() => values))
       shown += 1
     }

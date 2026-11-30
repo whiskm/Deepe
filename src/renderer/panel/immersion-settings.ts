@@ -1,9 +1,14 @@
 /**
- * Настройки → Погружение: состав участников (карточки с моделью и уровнем), раунды проверки,
- * ведущая Дипи, лимиты режима (шаги, консультации, расходы) и действие «Без лимитов приложения».
+ * Настройки → Погружение: профили погружения (создать, переименовать, дублировать, удалить) и параметры
+ * выбранного профиля: состав участников (карточки с моделью и уровнем), раунды проверки, ведущая Дипи,
+ * лимиты режима (шаги, консультации, расходы) и действие «Без лимитов приложения».
  */
 import {
+  PROFILES_MAX,
   PROFILE_LABELS,
+  PROFILE_NAME_MAX,
+  STANDARD_PROFILE_ID,
+  cleanProfileName,
   cardId,
   deepeCompatible,
   initialCalls,
@@ -13,12 +18,15 @@ import {
   paramsOf,
   participantsOf,
   profileById,
+  uniqueProfileName,
+  validateProfileName,
   type AdvisorCard,
   type EffortChoice,
   type ImmersionConfig,
   type ImmersionParams,
   type ImmersionProfile,
-  type ModelInfo
+  type ModelInfo,
+  type ProfileResult
 } from '../../shared/immersion'
 
 type Values = Record<string, string | number | boolean>
@@ -39,12 +47,84 @@ function option(select: HTMLSelectElement, value: string, label: string, disable
 
 const ONE_CALL_NOTE = 'Может быть превышен не больше чем на один вызов'
 
+/** «1 аналитик», «2 аналитика», «5 аналитиков». */
+function plural(n: number, one: string, few: string, many: string): string {
+  const m10 = n % 10
+  const m100 = n % 100
+  const word = m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many
+  return `${n} ${word}`
+}
+
+/** Короткая сводка профиля для строки списка. */
+function profileSummary(p: ImmersionProfile): string {
+  const rounds = p.rounds.length
+  return [
+    plural(p.analysts.length, 'аналитик', 'аналитика', 'аналитиков'),
+    rounds > 0 ? plural(rounds, 'раунд проверки', 'раунда проверки', 'раундов проверки') : 'без проверки',
+    `Дипи: ${p.deepe.model || 'как в чате'}`
+  ].join(' · ')
+}
+
+/**
+ * Карточка настроек пересоздаётся при каждом показе раздела, поэтому подписки на события main — одна на модуль:
+ * они передают событие текущей карточке. Выбранный в списке профиль тоже живёт здесь и переживает поиск.
+ */
+interface CardHooks {
+  onConfig(all: ImmersionConfig): void
+  select(id: string): void
+}
+let currentCard: CardHooks | null = null
+let rememberedId: string = STANDARD_PROFILE_ID
+let wired = false
+
+function wire(): void {
+  if (wired) return
+  wired = true
+  window.deepe.onImmersion((all) => currentCard?.onConfig(all))
+  // «Управлять профилями…» у поля ввода: открыть на профиле текущего чата
+  window.deepe.onPanelSection((id) => {
+    if (id !== 'immersion-profiles') return
+    void window.deepe.immersionChatProfile().then((profileId) => {
+      rememberedId = profileId
+      currentCard?.select(profileId)
+    })
+  })
+}
+
 export function buildImmersionSettings(getValues: () => Values): HTMLElement {
   const card = el('div', 'section imm-settings')
   card.dataset.section = 'immersion'
-  /** редактируемый профиль погружения */
+  /** все профили и редактируемый профиль погружения */
+  let all: ImmersionConfig | null = null
   let cfg: ImmersionProfile | null = null
   let models: ModelInfo[] = []
+  /** имя в строке списка: новый профиль или переименование */
+  let editing: { mode: 'create' | 'rename'; id?: string; value: string; error: string | null } | null = null
+  /** подтверждение удаления: сколько чатов перейдёт на «Стандартный» */
+  let confirmDelete: { id: string; chats: number } | null = null
+  /** итог последнего действия («Профиль удалён…») или ошибка от main */
+  let opNote: { text: string; error: boolean } | null = null
+  wire()
+
+  const select = (id: string): void => {
+    if (!all) return
+    cfg = profileById(all, id)
+    rememberedId = cfg.id
+    editing = null
+    confirmDelete = null
+    render()
+  }
+
+  const applyResult = (res: ProfileResult, selectId?: string): boolean => {
+    if (!res.ok) {
+      opNote = { text: res.error, error: true }
+      return false
+    }
+    all = res.config
+    cfg = profileById(all, selectId ?? res.id)
+    rememberedId = cfg.id
+    return true
+  }
 
   const chatModel = (): string => String(getValues()['model.chatModel'] ?? 'deepseek-flash')
   const chatEffortLabel = (): string =>
@@ -54,8 +134,7 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
   const save = (next: ImmersionProfile, rerender = false): void => {
     cfg = next
     void window.deepe.immersionProfile({ op: 'update', id: next.id, params: paramsOf(next) }).then((res) => {
-      if (!res.ok) return
-      cfg = profileById(res.config, next.id)
+      if (!applyResult(res, next.id)) return render()
       if (rerender) render()
       else refreshCounts()
     })
@@ -126,6 +205,243 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     return row
   }
 
+  /** Имя профиля прямо в строке списка: Enter — сохранить, Esc — отмена, ошибка под полем. */
+  const nameEditor = (): HTMLElement => {
+    const state = editing!
+    const wrap = el('div', 'imm-prof-edit')
+    const input = el('input', 'imm-prof-input')
+    input.type = 'text'
+    input.value = state.value
+    input.maxLength = PROFILE_NAME_MAX + 20
+    input.setAttribute('aria-label', state.mode === 'create' ? 'Имя нового профиля' : 'Новое имя профиля')
+    const count = el('span', 'imm-prof-count')
+    const ok = el('button', 'tool-btn primary', state.mode === 'create' ? 'Создать' : 'Сохранить')
+    const cancel = el('button', 'tool-btn', 'Отмена')
+    const error = el('div', 'imm-prof-error')
+    error.setAttribute('role', 'alert')
+    const check = (): void => {
+      state.value = input.value
+      state.error = validateProfileName(input.value, all?.profiles ?? [], state.id)
+      const len = cleanProfileName(input.value).length
+      count.textContent = `${len}/${PROFILE_NAME_MAX}`
+      count.classList.toggle('over', len > PROFILE_NAME_MAX)
+      // пустое поле не ругаем, пока пользователь не попробовал сохранить
+      error.textContent = state.error && input.value !== '' ? state.error : ''
+      input.classList.toggle('invalid', Boolean(error.textContent))
+      input.setAttribute('aria-invalid', String(Boolean(error.textContent)))
+      ok.disabled = state.error !== null
+    }
+    const commit = (): void => {
+      check()
+      if (state.error) {
+        error.textContent = state.error
+        input.classList.add('invalid')
+        return
+      }
+      ok.disabled = true
+      const name = cleanProfileName(input.value)
+      const request = state.mode === 'create' ? window.deepe.immersionProfile({ op: 'create', name }) : window.deepe.immersionProfile({ op: 'rename', id: state.id!, name })
+      void request.then((res) => {
+        if (!res.ok) {
+          // main проверяет имя ещё раз (окно могло не знать о профиле из другого окна)
+          state.error = res.error
+          error.textContent = res.error
+          input.classList.add('invalid')
+          ok.disabled = false
+          return
+        }
+        applyResult(res)
+        editing = null
+        opNote = state.mode === 'create' ? { text: `Профиль «${cfg?.name}» создан. Выбрать его можно у поля ввода в любом чате.`, error: false } : null
+        render()
+      })
+    }
+    input.addEventListener('input', check)
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault()
+        commit()
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        editing = null
+        render()
+      }
+    })
+    ok.addEventListener('click', commit)
+    cancel.addEventListener('click', () => {
+      editing = null
+      render()
+    })
+    const row = el('div', 'imm-prof-edit-row')
+    row.append(input, count, ok, cancel)
+    wrap.append(row, error)
+    check()
+    window.requestAnimationFrame(() => {
+      input.focus()
+      input.select()
+    })
+    return wrap
+  }
+
+  const startCreate = (): void => {
+    if (!all) return
+    editing = { mode: 'create', value: uniqueProfileName('Профиль', all.profiles, true), error: null }
+    confirmDelete = null
+    opNote = null
+    render()
+  }
+
+  const startRename = (p: ImmersionProfile): void => {
+    if (p.id === STANDARD_PROFILE_ID) return
+    cfg = p
+    rememberedId = p.id
+    editing = { mode: 'rename', id: p.id, value: p.name, error: null }
+    confirmDelete = null
+    opNote = null
+    render()
+  }
+
+  const duplicate = (p: ImmersionProfile): void => {
+    void window.deepe.immersionProfile({ op: 'duplicate', id: p.id }).then((res) => {
+      if (applyResult(res)) opNote = { text: `Создана копия «${cfg?.name}». Её можно переименовать и настроить ниже.`, error: false }
+      render()
+    })
+  }
+
+  const askDelete = (p: ImmersionProfile): void => {
+    if (p.id === STANDARD_PROFILE_ID) return
+    void window.deepe.immersionProfileUsage(p.id).then((chats) => {
+      confirmDelete = { id: p.id, chats }
+      editing = null
+      opNote = null
+      render()
+    })
+  }
+
+  const doDelete = (p: ImmersionProfile): void => {
+    void window.deepe.immersionProfile({ op: 'delete', id: p.id }).then((res) => {
+      confirmDelete = null
+      if (applyResult(res, STANDARD_PROFILE_ID)) {
+        const moved = res.ok ? res.moved ?? 0 : 0
+        opNote = {
+          text: `Профиль «${p.name}» удалён.${moved > 0 ? ` ${plural(moved, 'чат перешёл', 'чата перешли', 'чатов перешли')} на «Стандартный».` : ''}`,
+          error: false
+        }
+      }
+      render()
+    })
+  }
+
+  const profilesBlock = (): HTMLElement => {
+    const box = el('div', 'imm-group imm-profiles')
+    box.dataset.section = 'immersion-profiles'
+    box.append(el('div', 'imm-group-title', 'Профили погружения'))
+    box.append(
+      el(
+        'div',
+        'help',
+        'У каждого чата свой профиль: выбор — у поля ввода, когда «Погружение» включено. Новый чат получает профиль, выбранный последним. Ниже — параметры выбранного в списке профиля.'
+      )
+    )
+    const list = el('div', 'imm-prof-list')
+    list.setAttribute('role', 'listbox')
+    list.setAttribute('aria-label', 'Профили погружения')
+    const profiles = all?.profiles ?? []
+    for (const p of profiles) {
+      const selected = p.id === cfg?.id
+      const row = el('div', `imm-prof${selected ? ' selected' : ''}`)
+      row.setAttribute('role', 'option')
+      row.setAttribute('aria-selected', String(selected))
+      if (editing?.mode === 'rename' && editing.id === p.id) {
+        row.classList.add('editing')
+        row.append(nameEditor())
+      } else {
+        row.tabIndex = selected ? 0 : -1
+        const name = el('div', 'imm-prof-title')
+        name.append(el('span', 'imm-prof-name', p.name))
+        if (p.id === STANDARD_PROFILE_ID) name.append(el('span', 'imm-prof-tag', 'по умолчанию'))
+        row.append(name, el('div', 'imm-prof-meta', profileSummary(p)))
+        row.title = p.id === STANDARD_PROFILE_ID ? 'Профиль по умолчанию: его нельзя удалить или переименовать' : 'Двойной щелчок или F2 — переименовать'
+        row.addEventListener('click', () => select(p.id))
+        row.addEventListener('dblclick', () => startRename(p))
+        row.addEventListener('keydown', (e) => {
+          const i = profiles.indexOf(p)
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault()
+            const next = profiles[Math.max(0, Math.min(profiles.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]
+            select(next.id)
+            window.requestAnimationFrame(() => card.querySelector<HTMLElement>('.imm-prof.selected')?.focus())
+          } else if (e.key === 'F2') {
+            e.preventDefault()
+            startRename(p)
+          } else if (e.key === 'Delete') {
+            e.preventDefault()
+            askDelete(p)
+          }
+        })
+      }
+      list.append(row)
+      if (confirmDelete?.id === p.id) {
+        const ask = el('div', 'imm-prof-confirm')
+        ask.setAttribute('role', 'alertdialog')
+        const n = confirmDelete.chats
+        ask.append(
+          el(
+            'div',
+            undefined,
+            `Удалить профиль «${p.name}»? ${n > 0 ? `${plural(n, 'чат с ним перейдёт', 'чата с ним перейдут', 'чатов с ним перейдут')} на «Стандартный».` : 'Чатов с этим профилем нет.'}`
+          )
+        )
+        const yes = el('button', 'tool-btn danger', 'Удалить')
+        yes.addEventListener('click', () => doDelete(p))
+        const no = el('button', 'tool-btn', 'Отмена')
+        no.addEventListener('click', () => {
+          confirmDelete = null
+          render()
+        })
+        const btns = el('div', 'imm-prof-confirm-btns')
+        btns.append(yes, no)
+        ask.append(btns)
+        list.append(ask)
+        window.requestAnimationFrame(() => no.focus())
+      }
+    }
+    if (editing?.mode === 'create') {
+      const row = el('div', 'imm-prof selected editing')
+      row.append(nameEditor())
+      list.append(row)
+    }
+    box.append(list)
+
+    const actions = el('div', 'imm-prof-actions')
+    const full = profiles.length >= PROFILES_MAX
+    const add = el('button', 'tool-btn', '＋ Создать')
+    add.disabled = full || editing !== null
+    add.title = full ? `Не больше ${PROFILES_MAX} профилей` : 'Новый профиль со значениями по умолчанию'
+    add.addEventListener('click', startCreate)
+    const isStandard = cfg?.id === STANDARD_PROFILE_ID
+    const rename = el('button', 'tool-btn', 'Переименовать')
+    rename.disabled = isStandard || editing !== null
+    rename.title = isStandard ? '«Стандартный» не переименовывается' : 'Переименовать выбранный профиль'
+    rename.addEventListener('click', () => cfg && startRename(cfg))
+    const dup = el('button', 'tool-btn', 'Дублировать')
+    dup.disabled = full || editing !== null
+    dup.title = full ? `Не больше ${PROFILES_MAX} профилей` : 'Копия выбранного профиля со всеми параметрами'
+    dup.addEventListener('click', () => cfg && duplicate(cfg))
+    const del = el('button', 'tool-btn danger', 'Удалить')
+    del.disabled = isStandard || editing !== null
+    del.title = isStandard ? '«Стандартный» нельзя удалить' : 'Удалить выбранный профиль'
+    del.addEventListener('click', () => cfg && askDelete(cfg))
+    actions.append(add, rename, dup, del)
+    box.append(actions)
+    if (opNote) {
+      const note = el('div', opNote.error ? 'imm-prof-error' : 'imm-prof-note', opNote.text)
+      note.setAttribute('role', opNote.error ? 'alert' : 'status')
+      box.append(note)
+    }
+    return box
+  }
+
   const render = (): void => {
     if (!cfg) return
     const c = cfg
@@ -140,6 +456,10 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
         'Аналитики готовят варианты, проверяющие ищут в них ошибки, Дипи сверяет и отвечает сама. Каждое обращение к участнику — отдельный запрос к модели, ключ API один на всех. Тумблер — под полем ввода в чате.'
       )
     )
+    card.append(profilesBlock())
+    const paramsHead = el('div', 'imm-params-title')
+    paramsHead.append('Параметры профиля ', el('b', undefined, `«${c.name}»`))
+    card.append(paramsHead)
     countsEl = el('div', 'imm-counts')
     card.append(countsEl)
     refreshCounts()
@@ -359,8 +679,7 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     const freeBtn = el('button', noAppLimits(c) ? 'tool-btn active' : 'tool-btn', noAppLimits(c) ? '✓ Без лимитов приложения' : 'Без лимитов приложения')
     freeBtn.addEventListener('click', () => {
       void window.deepe.immersionProfile({ op: 'noLimits', id: c.id }).then((res) => {
-        if (!res.ok) return
-        cfg = profileById(res.config, c.id)
+        applyResult(res, c.id)
         render()
       })
     })
@@ -376,17 +695,30 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     card.append(limits)
   }
 
+  const hooks: CardHooks = {
+    onConfig: (next) => {
+      // тумблер и выбор профиля в чате не перерисовывают настройки; список и параметры профилей — да
+      const structural = !all || JSON.stringify(next.profiles) !== JSON.stringify(all.profiles)
+      all = next
+      cfg = profileById(next, cfg?.id ?? rememberedId)
+      if (structural && !card.contains(document.activeElement)) render()
+    },
+    select: (id) => {
+      rememberedId = id
+      if (!all || cfg?.id === id) return
+      select(id)
+      // перерисовка заменила блок, который панель подсветила при переходе: подсветить новый
+      const block = card.querySelector<HTMLElement>('.imm-profiles')
+      block?.classList.add('flash')
+      window.setTimeout(() => block?.classList.remove('flash'), 1600)
+    }
+  }
+  currentCard = hooks
   void Promise.all([window.deepe.immersionGet(), window.deepe.immersionModels().catch(() => [] as ModelInfo[])]).then(([c, m]) => {
-    cfg = profileById(c, null)
+    all = c
+    cfg = profileById(c, rememberedId)
     models = m
     render()
-  })
-  window.deepe.onImmersion((all: ImmersionConfig) => {
-    // тумблер в чате не перерисовывает настройки; параметры профиля — да
-    const next = profileById(all, cfg?.id)
-    const structural = !cfg || JSON.stringify(next) !== JSON.stringify(cfg)
-    cfg = next
-    if (structural && !card.contains(document.activeElement)) render()
   })
   card.append(el('div', 'section-desc', 'Загружаю…'))
   return card
@@ -420,6 +752,48 @@ select.invalid { border-color: rgba(251, 191, 36, 0.7); }
 .imm-free .tool-btn { align-self: flex-start; }
 .imm-free .tool-btn.active { border-color: rgba(52, 211, 153, 0.6); color: #6ee7b7; }
 input[hidden] { display: none; }
+.imm-profiles { border-top: none; }
+.imm-profiles.flash { animation: section-flash 1.6s ease-out; border-radius: 10px; }
+.imm-prof-list { display: flex; flex-direction: column; gap: 4px; }
+.imm-prof { display: flex; flex-direction: column; gap: 2px; padding: 7px 10px; border-radius: 10px; border: 1px solid rgba(139, 92, 246, 0.16); background: rgba(255, 255, 255, 0.03); cursor: pointer; outline: none; transition: border-color 0.12s, background 0.12s; animation: immProfIn 0.16s ease-out; }
+.imm-prof:hover { border-color: rgba(167, 139, 250, 0.4); }
+.imm-prof:focus-visible { box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.7); }
+.imm-prof.selected { border-color: rgba(167, 139, 250, 0.75); background: linear-gradient(140deg, rgba(91, 141, 239, 0.14), rgba(109, 74, 255, 0.16)); }
+.imm-prof.editing { cursor: default; }
+.imm-prof-title { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.imm-prof-name { font-weight: 700; font-size: 12.5px; color: #ede9fe; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imm-prof-tag { flex: 0 0 auto; font-size: 9.5px; padding: 1px 6px; border-radius: 6px; background: rgba(139, 92, 246, 0.18); color: #c4b5fd; }
+.imm-prof-meta { font-size: 10.5px; color: #8f89ad; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imm-prof-edit { display: flex; flex-direction: column; gap: 3px; }
+.imm-prof-edit-row { display: flex; align-items: center; gap: 6px; }
+.imm-prof-edit-row .imm-prof-input { flex: 1; min-width: 0; max-width: none; }
+.imm-prof-input.invalid { border-color: rgba(248, 113, 113, 0.75); }
+.imm-prof-count { font-size: 10px; color: #8f89ad; font-variant-numeric: tabular-nums; }
+.imm-prof-count.over { color: #f87171; }
+.imm-prof-error { font-size: 11px; color: #fca5a5; }
+.imm-prof-error:empty { display: none; }
+.imm-prof-note { font-size: 11px; color: #86efac; }
+.imm-prof-confirm { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.08); font-size: 11.5px; color: #fecdd3; animation: immProfIn 0.16s ease-out; }
+.imm-prof-confirm-btns { display: flex; gap: 6px; }
+.imm-prof-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.imm-prof-actions .tool-btn { padding: 5px 9px; }
+.imm-prof-actions .tool-btn.danger { margin-left: auto; }
+.imm-settings .tool-btn:focus-visible { outline: 2px solid rgba(167, 139, 250, 0.85); outline-offset: 1px; }
+.imm-settings .tool-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.imm-settings .tool-btn.primary { background: linear-gradient(140deg, #5b8def, #6d4aff); border-color: rgba(167, 139, 250, 0.8); color: #fff; }
+.imm-settings .tool-btn.danger { border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.1); color: #fda4af; }
+.imm-params-title { margin: 4px 12px 6px; padding-top: 8px; border-top: 1px solid rgba(139, 92, 246, 0.12); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: #a59fc9; }
+.imm-params-title b { text-transform: none; letter-spacing: 0; color: #ddd6fe; font-size: 12px; }
+@keyframes immProfIn { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .imm-prof, .imm-prof-confirm { animation: none; } }
+:root[data-theme='light'] .imm-prof { background: rgba(109, 74, 255, 0.03); }
+:root[data-theme='light'] .imm-prof.selected { background: rgba(109, 74, 255, 0.09); }
+:root[data-theme='light'] .imm-prof-name, :root[data-theme='light'] .imm-params-title b { color: #2e2a45; }
+:root[data-theme='light'] .imm-prof-tag { color: #5b3fd6; }
+:root[data-theme='light'] .imm-prof-error { color: #dc2626; }
+:root[data-theme='light'] .imm-prof-note { color: #15803d; }
+:root[data-theme='light'] .imm-prof-confirm { color: #9f1239; }
+:root[data-theme='light'] .imm-settings .tool-btn.danger { color: #be123c; }
 :root[data-theme='light'] .imm-card { background: rgba(109, 74, 255, 0.04); }
 :root[data-theme='light'] .imm-num { color: #5b3fd6; }
 :root[data-theme='light'] .imm-settings .imm-counts { color: #2c4a8a; }
