@@ -254,6 +254,8 @@ export interface DeepeApi {
   typing(active: boolean): void
   chatCaptureScreen(): void
   closePopup(): void
+  /** перейти в другое окно диалога: маленькое (popup) или большое (panel); текущее закрывается, чат тот же */
+  switchChatWindow(to: 'popup' | 'panel'): void
   getBalance(force?: boolean): Promise<BalanceInfo>
   limitsState(): Promise<LimitState>
   limitsSetPassword(password: string, current?: string): Promise<{ ok: boolean; error?: string }>

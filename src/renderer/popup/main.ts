@@ -138,13 +138,13 @@ input.addEventListener('blur', () => setTyping(false))
 sendBtn.addEventListener('click', () => void send())
 stopBtn.addEventListener('click', () => window.deepe.chatStop())
 closeBtn.addEventListener('click', () => window.deepe.closePopup())
-panelBtn.addEventListener('click', () => {
-  window.deepe.closePopup()
-  window.deepe.openPanel('chat')
-})
+panelBtn.addEventListener('click', () => window.deepe.switchChatWindow('panel'))
 newBtn.addEventListener('click', () => {
   if (log.busy) return
-  void window.deepe.chatNew().then(() => loadCurrent())
+  // текущий чат и так пустой: main оставляет его, курсор сразу в поле ввода
+  void window.deepe.chatNew()
+    .then(() => loadCurrent())
+    .then(() => input.focus())
 })
 eyeBtn.addEventListener('click', () => window.deepe.chatCaptureScreen())
 attachmentDrop.addEventListener('click', () => window.deepe.chatClearAttachment())

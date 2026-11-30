@@ -80,6 +80,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return node
 }
 
+/** Задача ждёт пользователя: вопрос или выбор «Ответить в обычном режиме». */
+function waitingOf(s: ImmersionStatus): boolean {
+  return s.phase === 'wait' || Boolean(s.offerPlain)
+}
+
 function usd(v: number): string {
   if (v <= 0) return '$0.00'
   return v >= 0.1 ? `$${v.toFixed(2)}` : `$${v.toFixed(4)}`
@@ -184,11 +189,23 @@ export class ImmersionBar {
     if (sessionId === this.sessionId) this.picker.setSelected(profileId)
   }
 
-  /** Окно открыло другой чат (или создало новый): список показывает профиль этого чата. */
+  /** Окно открыло другой чат (или создало новый): список показывает профиль этого чата, строка — только его задачу. */
   setSession(sessionId: string | null): void {
     if (sessionId === this.sessionId) return
     this.sessionId = sessionId
     this.refreshProfile()
+    if (this.last && !this.ours(this.last)) this.hideStatus()
+  }
+
+  /** Задача этого чата. Пока окно не знает свой чат (новый чат до первого ответа), показываем любую. */
+  private ours(s: ImmersionStatus): boolean {
+    return !this.sessionId || !s.sessionId || s.sessionId === this.sessionId
+  }
+
+  private hideStatus(): void {
+    window.clearTimeout(this.hideTimer)
+    this.status.hidden = true
+    this.meta.hidden = true
   }
 
   private refreshProfile(): void {
@@ -206,10 +223,13 @@ export class ImmersionBar {
     })
   }
 
-  /** Окно знает, идёт ли ход: кнопка «Остановить» в строке нужна только для задачи на паузе. */
+  /**
+   * Окно знает, идёт ли ход: кнопка «Остановить» в строке нужна только для задачи на паузе.
+   * Строку не показываем заново: иначе обычный запрос после задачи вытаскивал её последний статус.
+   */
   setBusy(busy: boolean): void {
     this.busy = busy
-    if (this.last) this.applyStatus(this.last)
+    if (this.last) this.stopBtn.hidden = !(waitingOf(this.last) && !busy)
   }
 
   /** Событие чата: строка статуса «Погружения». */
@@ -218,13 +238,14 @@ export class ImmersionBar {
   }
 
   private applyStatus(s: ImmersionStatus): void {
+    if (!this.ours(s)) return
     const fresh = !this.last || this.last.taskId !== s.taskId
     if (!fresh && this.last && s.note && s.note !== this.last.note) this.flashNote(s.note)
     else if (fresh && s.note) this.flashNote(s.note)
     this.last = s
     window.clearTimeout(this.hideTimer)
     const finished = s.phase === 'done' || s.phase === 'stopped' || s.phase === 'closed'
-    const waiting = s.phase === 'wait' || Boolean(s.offerPlain)
+    const waiting = waitingOf(s)
     this.status.hidden = false
     this.status.className = `imm-status${finished ? ' idle' : waiting ? ' wait' : s.phase === 'error' ? ' error' : ''}`
     this.line.textContent = s.line
@@ -238,10 +259,7 @@ export class ImmersionBar {
     this.meta.replaceChildren(counters, money)
     this.meta.hidden = false
     if (finished) {
-      this.hideTimer = window.setTimeout(() => {
-        this.status.hidden = true
-        this.meta.hidden = true
-      }, 6000)
+      this.hideTimer = window.setTimeout(() => this.hideStatus(), 6000)
     }
   }
 

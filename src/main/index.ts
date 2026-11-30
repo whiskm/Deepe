@@ -42,6 +42,7 @@ import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './
 import { implementAbilities, runAbility, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA } from '../shared/schema'
 import { brakeWalk, isWalking, setWalkSpeed, stopWalk, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
+import { coversPoint, initCover, restack, stopCover } from './cover'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
 import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
@@ -258,6 +259,8 @@ function createChibi(): BrowserWindow {
   })
   chibi.setAlwaysOnTop(true, 'screen-saver')
   chibi.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  // клик по Дипи под большим окном поднимает её окно: возвращаем под большое
+  chibi.on('focus', () => restack())
   chibi.on('hide', () => {
     stopDrag(true)
     chibi?.setIgnoreMouseEvents(false)
@@ -358,6 +361,9 @@ function createPanel(): BrowserWindow {
     webPreferences: webPrefs
   })
   loadPage(panel, 'panel')
+  // окно подняли кликом: Дипи, если она под ним, снова прямо под ним, а не под другими окнами
+  panel.on('focus', () => restack())
+  panel.on('show', () => restack())
   panel.webContents.on('did-finish-load', () => {
     panel?.webContents.send('panel:view', pendingPanelView)
   })
@@ -431,6 +437,20 @@ function openPopup(): void {
   if (pendingConfirm) popup!.webContents.send('chat:event', pendingConfirm)
 }
 
+/**
+ * Одна кнопка между окнами диалога: из маленького в большое и обратно. Окно, из которого перешли,
+ * закрывается, поэтому два открытых окна этой кнопкой сводятся в одно. Чат тот же: оба показывают текущий.
+ */
+function switchChatWindow(to: 'popup' | 'panel'): void {
+  if (to === 'panel') {
+    hidePopup()
+    openPanel('chat')
+    return
+  }
+  if (panel && !panel.isDestroyed()) panel.hide()
+  openPopup()
+}
+
 function hidePopup(): void {
   if (popup && !popup.isDestroyed()) popup.hide()
 }
@@ -446,11 +466,9 @@ function togglePopup(): void {
 function startTopmostGuard(): void {
   if (topmostTimer) clearInterval(topmostTimer)
   topmostTimer = setInterval(() => {
-    for (const win of [chibi, popup]) {
-      if (win && !win.isDestroyed() && win.isVisible()) {
-        win.setAlwaysOnTop(true, 'screen-saver')
-      }
-    }
+    // Дипи «поверх всех» или под большим окном, если зашла под него (src/main/cover.ts)
+    restack()
+    if (popup && !popup.isDestroyed() && popup.isVisible()) popup.setAlwaysOnTop(true, 'screen-saver')
     if (isPilotActive() && shield && !shield.isDestroyed() && shield.isVisible()) shield.setAlwaysOnTop(true, 'screen-saver')
   }, 5000)
 }
@@ -1269,7 +1287,7 @@ function registerHotkeys(): void {
 
 function applySettings(): void {
   if (chibi && !chibi.isDestroyed()) {
-    chibi.setAlwaysOnTop(true, 'screen-saver')
+    restack()
     const b = chibi.getBounds()
     const size = chibiSize(displayFor(b))
     const pos = clampToDisplay(b.x, b.y, size.width, size.height)
@@ -1302,6 +1320,42 @@ function overChibi(p: Electron.Point, win: Electron.Rectangle): boolean {
   return nx * nx + ny * ny <= 1
 }
 
+/** Окна приложения закрывают Дипи; закрыли дольше 5 с — она выходит на видное место (src/main/cover.ts). */
+function startCover(): void {
+  initCover({
+    chibi: () => chibi,
+    windows: () => [panel, popup],
+    dragging: () => dragOffset !== null,
+    canLeave: () =>
+      presence === 'awake' &&
+      !dragOffset &&
+      !capturing &&
+      !isWalking() &&
+      !isPilotActive() &&
+      get('walk.avoidWindows') !== false,
+    leave: (to) => {
+      if (!chibi || chibi.isDestroyed()) return
+      if (get('walk.enabled') === false) {
+        // ходьба выключена: перепрыгивает, как по просьбе «перейди в угол»
+        chibi.setPosition(to.x, to.y)
+        afterMove()
+        if (!working) chibiMode('surprised')
+        return
+      }
+      walkTo(
+        chibi,
+        to,
+        'walk',
+        (reason) => {
+          if (process.env['DEEPE_DEBUG_WALK']) console.log('[walk] out of cover', reason, JSON.stringify(chibi?.getBounds()))
+          afterMove()
+        },
+        Number(get('walk.speed')) || 1
+      )
+    }
+  })
+}
+
 function startCursorLoop(): void {
   if (cursorTimer) clearInterval(cursorTimer)
   cursorTimer = setInterval(() => {
@@ -1313,7 +1367,8 @@ function startCursorLoop(): void {
     const dy = p.y - (box.y + box.height * 0.42)
     const dist = Math.hypot(dx, dy)
 
-    const over = overChibi(p, b)
+    // курсор над окном приложения, которое её закрывает: на Дипи не наводят
+    const over = overChibi(p, b) && !coversPoint(p)
     // За пределами окна оно уже готово к следующему быстрому клику.
     // Сквозными делаем лишь прозрачные поля, пока мышь действительно над ними.
     const inside = p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height
@@ -1398,6 +1453,10 @@ function runDevHooks(): void {
         switchChat?: string
         chatProfile?: string
         dump?: boolean
+        /** поставить окно: проверка порядка окон и выхода Дипи из-за окна */
+        place?: { target: 'chibi' | 'popup' | 'panel'; x: number; y: number; width?: number; height?: number }
+        /** напечатать границы окон и «поверх всех» */
+        where?: boolean
       }>
       const windowOf = (name: string): BrowserWindow | null => (name === 'chibi' ? chibi : name === 'popup' ? popup : panel)
       for (const step of steps) {
@@ -1446,6 +1505,21 @@ function runDevHooks(): void {
                 const sessionId = takePlainAnswer()
                 if (sessionId) answerLastPlainly(sessionId)
                 console.log('[dev] plain', sessionId)
+              }
+              if (step.place) {
+                const win = windowOf(step.place.target)
+                if (win && !win.isDestroyed()) {
+                  const b = win.getBounds()
+                  win.setBounds({ x: step.place.x, y: step.place.y, width: step.place.width ?? b.width, height: step.place.height ?? b.height })
+                }
+              }
+              if (step.where) {
+                const info = (['chibi', 'panel', 'popup'] as const).map((name) => {
+                  const win = windowOf(name)
+                  if (!win || win.isDestroyed()) return `${name}: нет`
+                  return `${name}: ${JSON.stringify(win.getBounds())} ${win.isVisible() ? 'видно' : 'скрыто'}${win.isAlwaysOnTop() ? ' поверх всех' : ''}`
+                })
+                console.log('[dev] where', info.join(' | '), isWalking() ? '| идёт' : '')
               }
               if (step.mode) chibiMode(step.mode)
               if (step.shot) await screenshotHotkey()
@@ -1801,6 +1875,7 @@ function registerIpc(): void {
     togglePopup()
   })
   ipcMain.on('popup:close', () => hidePopup())
+  ipcMain.on('chat:window', (_e, to: unknown) => switchChatWindow(to === 'popup' ? 'popup' : 'panel'))
   ipcMain.on('window:dragStart', (_e, offsetX: number, offsetY: number) => {
     touchActivity()
     // взяли мышкой посреди прогулки: останавливаемся
@@ -1931,6 +2006,7 @@ if (!gotLock) {
     registerHotkeys()
     applyAutostart()
     startCursorLoop()
+    startCover()
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа
     screen.on('display-removed', () => applySettings())
@@ -1955,6 +2031,7 @@ if (!gotLock) {
   app.on('will-quit', () => {
     if (cursorTimer) clearInterval(cursorTimer)
     if (topmostTimer) clearInterval(topmostTimer)
+    stopCover()
     clearSleepTimer()
     clearHideTimer()
     if (wanderTimer) clearTimeout(wanderTimer)

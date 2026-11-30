@@ -350,15 +350,49 @@ function newId(): string {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`
 }
 
-export function createSession(title = 'Новый диалог'): SessionMeta {
-  const meta: SessionMeta = { id: newId(), title, createdAt: Date.now(), updatedAt: Date.now(), count: 0 }
-  // новый чат получает профиль погружения, выбранный последним в любом чате
-  const record: SessionRecord = { ...meta, immersionProfileId: lastProfileId() }
-  writeIndex([record, ...readIndex()])
-  writeFileSync(sessionPath(meta.id), '', 'utf8')
-  activeSessionId = meta.id
-  emit('chat:session', { sessionId: meta.id })
-  return meta
+const NEW_TITLE = 'Новый диалог'
+
+/** Чат без единого сообщения: так выглядит только что созданный чат. */
+function isBlank(record: SessionRecord): boolean {
+  return record.count === 0 && record.title === NEW_TITLE && readSession(record.id).length === 0
+}
+
+/**
+ * Новый чат. Пустых чатов больше одного не бывает: если открытый чат и так пустой, остаётся он;
+ * если пустой есть в списке, он поднимается наверх. Остальные пустые (накопились раньше) удаляются.
+ */
+export function createSession(): SessionMeta {
+  const index = readIndex()
+  const active = activeSessionId ? index.find((s) => s.id === activeSessionId) : undefined
+  const blanks = index.filter(isBlank)
+  const now = Date.now()
+  let record: SessionRecord
+  if (active && !busy && isBlank(active)) {
+    record = active
+  } else if (blanks.length > 0) {
+    record = blanks.sort((a, b) => b.updatedAt - a.updatedAt)[0]
+    // поднятый чат ведёт себя как новый: наверху списка, профиль погружения — выбранный последним
+    record.createdAt = now
+    record.updatedAt = now
+    record.immersionProfileId = lastProfileId()
+  } else {
+    // новый чат получает профиль погружения, выбранный последним в любом чате
+    record = { id: newId(), title: NEW_TITLE, createdAt: now, updatedAt: now, count: 0, immersionProfileId: lastProfileId() }
+    writeFileSync(sessionPath(record.id), '', 'utf8')
+  }
+  const extra = blanks.filter((s) => s.id !== record.id)
+  for (const s of extra) {
+    try {
+      if (existsSync(sessionPath(s.id))) unlinkSync(sessionPath(s.id))
+    } catch {
+      /* удалить не вышло: файл пустой, запись из списка всё равно убираем */
+    }
+  }
+  writeIndex([record, ...index.filter((s) => s.id !== record.id && !extra.includes(s))])
+  const changed = activeSessionId !== record.id || extra.length > 0
+  activeSessionId = record.id
+  if (changed) emit('chat:session', { sessionId: record.id })
+  return toMeta(record)
 }
 
 export function deleteSession(id: string): void {
@@ -404,7 +438,7 @@ export function appendMessage(id: string, message: StoredMessage): void {
   if (meta) {
     meta.count += 1
     meta.updatedAt = message.ts
-    if (meta.title === 'Новый диалог' && message.role === 'user') {
+    if (meta.title === NEW_TITLE && message.role === 'user') {
       meta.title = message.content.replace(/\s+/g, ' ').trim().slice(0, 48) || 'Диалог'
     }
     writeIndex(index)

@@ -87,6 +87,7 @@ const api: DeepeApi = {
   typing: (active) => ipcRenderer.send('chat:typing', Boolean(active)),
   chatCaptureScreen: () => ipcRenderer.send('chat:captureScreen'),
   closePopup: () => ipcRenderer.send('popup:close'),
+  switchChatWindow: (to) => ipcRenderer.send('chat:window', to === 'popup' ? 'popup' : 'panel'),
   chatConfirm: (id, approved, choice) => ipcRenderer.send('chat:confirm', id, approved, choice),
   settingsChanges: () => ipcRenderer.invoke('selfsettings:list') as Promise<SettingChangeInfo[]>,
   revertSettings: (target) => ipcRenderer.invoke('selfsettings:revert', target) as Promise<string>,
