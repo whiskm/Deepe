@@ -1,6 +1,6 @@
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
-import type { ImmerseOp } from './immersion'
+import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo } from './immersion'
 
 export type { ShowcaseItem }
 
@@ -104,6 +104,8 @@ export interface StoredChatMessage {
   name?: string
   image?: boolean
   mood?: string
+  immersion?: { taskId: string; number: number; kind: 'ask' | 'question' | 'reply' | 'final' }
+  notice?: boolean
   ts: number
 }
 
@@ -264,4 +266,13 @@ export interface DeepeApi {
   onUpdate(cb: (state: UpdateState) => void): void
   onLimits(cb: (state: LimitState) => void): void
   onChatEvent(cb: (event: ChatEvent) => void): void
+  /** «Погружение»: настройки режима, тумблер, модели, строка статуса задачи */
+  immersionGet(): Promise<ImmersionConfig>
+  immersionSet(config: ImmersionConfig): Promise<ImmersionConfig>
+  immersionToggle(enabled: boolean): Promise<ImmersionConfig>
+  immersionNoLimits(): Promise<ImmersionConfig>
+  immersionModels(force?: boolean): Promise<ModelInfo[]>
+  immersionStatus(): Promise<ImmersionStatus | null>
+  immersionPlain(): Promise<{ ok: boolean; error?: string }>
+  onImmersion(cb: (config: ImmersionConfig) => void): void
 }

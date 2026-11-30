@@ -1,5 +1,6 @@
 import type { Presence, SettingsBundle } from '../../shared/api'
 import { ChatLog } from '../shared/chat-log'
+import { ImmersionBar } from '../shared/immersion-bar'
 import { applyTheme, characterName } from '../shared/ui'
 import { API_KEYS_URL } from '../../shared/keys'
 
@@ -26,6 +27,11 @@ let typing = false
 let hasKey = true
 
 const KEY_PLACEHOLDER = 'Вставь сюда API-ключ DeepSeek (sk-…)'
+
+/** Тумблер «Погружение» и строка статуса задачи — сразу под полем ввода. */
+const immersion = new ImmersionBar()
+immersion.root.classList.add('popup-immersion')
+document.querySelector('.composer')?.after(immersion.root)
 
 function statusText(): string {
   if (!hasKey) return 'Ждёт API-ключ'
@@ -62,6 +68,7 @@ const log = new ChatLog({
   compact: true,
   emptyState,
   onBusy: (busy) => {
+    immersion.setBusy(busy)
     sendBtn.disabled = busy
     stopBtn.hidden = !busy
     input.disabled = busy
@@ -163,6 +170,7 @@ window.deepe.onChatEvent((event) => {
     }
     return
   }
+  immersion.handle(event.type, payload)
   log.handle(event.type, payload)
   refreshStatus()
 })

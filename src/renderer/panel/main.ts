@@ -1,6 +1,14 @@
 import type { HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, UpdateState } from '../../shared/api'
 import type { FieldDef, SectionDef } from '../../shared/schema'
 import { ChatLog } from '../shared/chat-log'
+import { ImmersionBar } from '../shared/immersion-bar'
+import { IMMERSION_SETTINGS_CSS, buildImmersionSettings } from './immersion-settings'
+
+{
+  const style = document.createElement('style')
+  style.textContent = IMMERSION_SETTINGS_CSS
+  document.head.append(style)
+}
 import { applyTheme, characterName } from '../shared/ui'
 
 const content = document.getElementById('content') as HTMLDivElement
@@ -430,6 +438,15 @@ function renderSettings(): void {
       }
       for (const field of fields) card.append(makeField(field))
       list.append(card)
+      // «Погружение» — сразу после модели: состав, карточки, лимиты режима
+      if (section.id === 'model' && (!q || /погруж|аналит|провер|консульт|immers/.test(q) || sectionMatches)) {
+        list.append(buildImmersionSettings(() => values))
+        shown += 1
+      }
+    }
+    if (q && /погруж|аналит|провер|консульт|immers/.test(q) && !list.querySelector('[data-section="immersion"]')) {
+      list.append(buildImmersionSettings(() => values))
+      shown += 1
     }
 
     if (shown === 0) list.append(el('div', 'empty-note', 'Ничего не найдено.'))
@@ -495,6 +512,7 @@ function renderSettings(): void {
 /* ------------------------------- чат ------------------------------- */
 
 let log: ChatLog | null = null
+let immersionBar: ImmersionBar | null = null
 let composerInput: HTMLTextAreaElement | null = null
 let sendBtn: HTMLButtonElement | null = null
 let stopBtn: HTMLButtonElement | null = null
@@ -570,6 +588,7 @@ function renderChat(): void {
     emptyState: chatEmptyState,
     onBusy: (value) => {
       busy = value
+      immersionBar?.setBusy(value)
       applyBusyUi()
       if (!value) window.setTimeout(() => composerInput?.focus(), 0)
     },
@@ -616,7 +635,11 @@ function renderChat(): void {
   stopBtn = stop
 
   composer.append(eye, input, stop, send)
-  view.append(toolbar, msgs, attachmentBar, composer)
+  // тумблер «Погружение» и строка статуса задачи — сразу под полем ввода
+  immersionBar = new ImmersionBar()
+  immersionBar.root.classList.add('panel-immersion')
+  immersionBar.setBusy(busy)
+  view.append(toolbar, msgs, attachmentBar, composer, immersionBar.root)
   content.append(view)
   applyBusyUi()
   void loadSession()
@@ -1048,6 +1071,7 @@ window.deepe.onChatEvent((event) => {
   }
   if (event.type === 'start') busy = true
   if (event.type === 'done' || event.type === 'error') busy = false
+  immersionBar?.handle(event.type, payload)
   if (log) log.handle(event.type, payload)
   else refreshStatus()
   if (event.type === 'session' || event.type === 'user') {

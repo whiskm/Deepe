@@ -3,7 +3,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { get } from './settings'
-import { dayStart, totalsSince, weekStart } from './ledger'
+import { dayStart, inSharedBudget, totalsSince, weekStart } from './ledger'
 import type { LimitState } from '../shared/api'
 
 export type { LimitState }
@@ -72,8 +72,9 @@ export function computeState(): LimitState {
   const now = Date.now()
   const startDay = Math.max(rolling ? now - 86_400_000 : dayStart(), resetAt)
   const startWeek = Math.max(rolling ? now - 7 * 86_400_000 : weekStart(), resetAt)
-  const spentToday = totalsSince(startDay).cost
-  const spentWeek = totalsSince(startWeek).cost
+  // общий бюджет: обычный чат и «Погружение» с общим профилем; свой бюджет и безлимит считаются отдельно
+  const spentToday = totalsSince(startDay, inSharedBudget).cost
+  const spentWeek = totalsSince(startWeek, inSharedBudget).cost
   const percentDay = dayLimit ? Math.max(0, Math.min(100, ((dayLimit - spentToday) / dayLimit) * 100)) : null
   const percentWeek = weekLimit ? Math.max(0, Math.min(100, ((weekLimit - spentWeek) / weekLimit) * 100)) : null
 

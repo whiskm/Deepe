@@ -4,6 +4,11 @@ import { join } from 'node:path'
 
 export type SpendKind = 'chat' | 'vision' | 'tool'
 
+/** Режим, в котором потрачено: обычный чат или «Погружение». Старые записи без метки — обычный чат. */
+export type SpendMode = 'chat' | 'immersion'
+/** Профиль расходов «Погружения»: shared — общий бюджет, own — свой, none — без денежного лимита. */
+export type SpendProfileTag = 'shared' | 'own' | 'none'
+
 export interface SpendEntry {
   ts: number
   model: string
@@ -14,6 +19,29 @@ export interface SpendEntry {
   costUsd: number
   sessionId?: string
   label?: string
+  mode?: SpendMode
+  profile?: SpendProfileTag
+  /** задача «Погружения» */
+  taskId?: string
+  /** участник: А1, П1.1, Дипи; снимок, сжатие */
+  participant?: string
+  /** уровень размышления запроса (для оценки резерва по средней) */
+  effort?: string
+}
+
+/** Запись входит в общий бюджет: обычный чат и «Погружение» с общим профилем (и старые записи без метки). */
+export function inSharedBudget(entry: SpendEntry): boolean {
+  return !entry.profile || entry.profile === 'shared'
+}
+
+export function isImmersion(entry: SpendEntry): boolean {
+  return entry.mode === 'immersion'
+}
+
+/** Слушатели новых записей: окна статистики и строки статуса обновляются сразу. */
+const spendListeners: Array<(entry: SpendEntry) => void> = []
+export function onSpend(cb: (entry: SpendEntry) => void): void {
+  spendListeners.push(cb)
 }
 
 function dir(): string {
@@ -32,6 +60,13 @@ export function recordSpend(entry: SpendEntry): void {
     writeFileSync(file, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', flag: 'a' })
   } catch (err) {
     console.error('[ledger] cannot write', err)
+  }
+  for (const cb of spendListeners) {
+    try {
+      cb(entry)
+    } catch (err) {
+      console.error('[ledger] listener failed', err)
+    }
   }
 }
 
@@ -125,9 +160,10 @@ export function hourlyHeatmap(days = 28): { cells: number[][]; costs: number[][]
   return { cells, costs, max, days }
 }
 
-export function totalsSince(since: number): PeriodTotals {
+export function totalsSince(since: number, filter?: (entry: SpendEntry) => boolean): PeriodTotals {
   const totals = emptyTotals()
   for (const entry of entriesSince(since)) {
+    if (filter && !filter(entry)) continue
     totals.cost += entry.costUsd
     totals.requests += 1
     totals.tokensIn += entry.tokensIn
@@ -228,7 +264,7 @@ export function dailyTotals(days = 14): DailyTotal[] {
 
 export function exportCsv(filePath: string): number {
   const entries = entriesSince(0)
-  const header = 'ts,iso,model,kind,label,tokens_in,tokens_out,cache_hit,cost_usd'
+  const header = 'ts,iso,model,kind,label,mode,profile,task,participant,tokens_in,tokens_out,cache_hit,cost_usd'
   const cell = (value: unknown): string => {
     const text = String(value ?? '')
     return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
@@ -240,6 +276,10 @@ export function exportCsv(filePath: string): number {
       cell(entry.model),
       cell(entry.kind),
       cell(entry.label ?? ''),
+      cell(entry.mode ?? 'chat'),
+      cell(entry.profile ?? (entry.mode === 'immersion' ? '' : 'shared')),
+      cell(entry.taskId ?? ''),
+      cell(entry.participant ?? ''),
       entry.tokensIn,
       entry.tokensOut,
       entry.cacheHit,

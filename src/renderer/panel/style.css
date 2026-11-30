@@ -1706,3 +1706,10 @@ input[type='checkbox']:checked::after {
 :root[data-theme='light'] .change-meta {
   color: #6b6590;
 }
+
+/* ---------- «Погружение» под полем ввода ---------- */
+
+.panel-immersion {
+  flex: 0 0 auto;
+  padding: 2px 4px 0;
+}

@@ -16,6 +16,8 @@ type Sink = (op: ImmerseOp) => void
 let sink: Sink = () => {}
 let active = false
 let stage: ImmerseStage | null = null
+/** с последней позы этапа маскот показывал действие на ПК или разрешение */
+let dirty = false
 /** Журнал вызовов для проверки на заглушке (DEEPE_DEBUG_IMMERSE=1 печатает его в консоль). */
 const journal: string[] = []
 
@@ -63,19 +65,26 @@ export const immerseMascot = {
   /** Отправка в «Погружении»: киты подплывают. helpers — аналитики и проверяющие в снимке. */
   start(helpers: number): void {
     active = true
+    dirty = false
     stage = 'prepare'
     send({ op: 'start', helpers: Math.max(1, helpers), stage: 'prepare' })
   },
   stage(next: ImmerseStage, helpers?: number[]): void {
     if (!active) return
     // повтор того же этапа не перезапускает позу (кроме консультации: там другой состав китов)
-    if (next === stage && next !== 'consult') return
+    if (next === stage && next !== 'consult' && !dirty) return
+    dirty = false
     stage = next
     send(helpers && helpers.length > 0 ? { op: 'stage', stage: next, helpers } : { op: 'stage', stage: next })
   },
-  /** После действия на ПК или карточки разрешения: снова поза этапа. */
+  /** Действие на ПК или запрос разрешения: маскот показывает существующие анимации, слой китов остаётся. */
+  action(): void {
+    if (active) dirty = true
+  },
+  /** После действия на ПК или карточки разрешения: снова поза этапа (один раз). */
   resume(): void {
-    if (!active || !stage) return
+    if (!active || !stage || !dirty) return
+    dirty = false
     send({ op: 'stage', stage })
   },
   talk(slot: number, check = false): void {

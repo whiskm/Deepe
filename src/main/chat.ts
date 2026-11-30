@@ -28,8 +28,18 @@ export interface StoredMessage {
   image?: boolean
   /** эмоция ответа из тега [[mood:X]] (сам тег из текста вырезан) */
   mood?: string
+  /**
+   * Реплика задачи «Погружения»: ask — вопрос пользователя, question — уточняющий вопрос Дипи,
+   * reply — ответ пользователя на него, final — итоговый ответ (хранится вместе с reasoning).
+   */
+  immersion?: { taskId: string; number: number; kind: 'ask' | 'question' | 'reply' | 'final' }
+  /** служебная пометка в ленте («Задача прервана»): видна пользователю, модели не отправляется */
+  notice?: boolean
   ts: number
 }
+
+/** Пометка для модели у итоговых ответов «Погружения» в обычном чате (ТЗ, раздел 3). */
+export const IMMERSION_FINAL_NOTE = '(ответ дан в режиме «Погружение» после консультации с участниками)'
 
 export interface SessionMeta {
   id: string
@@ -44,7 +54,7 @@ interface SessionRecord extends SessionMeta {
   summaryUpTo?: number
 }
 
-type Emitter = (channel: string, payload: unknown) => void
+export type Emitter = (channel: string, payload: unknown) => void
 type BusyHandler = (busy: boolean) => void
 
 let emit: Emitter = () => {}
@@ -59,6 +69,11 @@ const INTERRUPTED_TOOL = 'Выполнение инструмента прерв
 /** Снимок экрана, приложенный хоткеем к следующему сообщению. */
 let pendingAttachment: Screenshot | null = null
 
+/** Отправить событие в окна чата (панель и диалог). */
+export function emitChat(channel: string, payload: unknown): void {
+  emit(channel, payload)
+}
+
 export function setAttachment(shot: Screenshot | null): void {
   pendingAttachment = shot
   emit('chat:attachment', { attached: Boolean(shot), width: shot?.width, height: shot?.height })
@@ -68,7 +83,7 @@ export function hasAttachment(): boolean {
   return pendingAttachment !== null
 }
 
-function imageMessage(shot: Screenshot, text: string): ChatMessage {
+export function imageMessage(shot: Screenshot, text: string): ChatMessage {
   return {
     role: 'user',
     content: [
@@ -165,8 +180,12 @@ export function wrapExternal(source: string, content: string): string {
 
 /** Что из внешнего текста Дипи уже прочитала в этом чате: сайты, файлы, вывод команд, снимки экрана. */
 export function externalSources(sessionId: string): string[] {
+  return externalSourcesOf(readSession(sessionId))
+}
+
+export function externalSourcesOf(messages: StoredMessage[]): string[] {
   const out = new Set<string>()
-  for (const m of readSession(sessionId)) {
+  for (const m of messages) {
     if (m.role === 'user' && m.image) out.add('снимок экрана')
     if (m.role !== 'tool') continue
     const head = m.content.startsWith(EXTERNAL_OPEN) ? /^\[ВНЕШНИЙ ТЕКСТ · ([^·\]]+)/.exec(m.content)?.[1]?.trim() : undefined
@@ -208,7 +227,7 @@ function settingRequest(rawArgs: string, sources: string[]): { request?: Setting
   }
 }
 
-interface ConfirmRequest {
+export interface ConfirmRequest {
   id: string
   name: string
   args: string
@@ -220,7 +239,7 @@ interface ConfirmRequest {
   reason?: string
 }
 
-function requestConfirmation(sessionId: string, request: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
+export function requestConfirmation(sessionId: string, request: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolvePromise) => {
     const { id } = request
     let settled = false
@@ -368,7 +387,7 @@ export function readSession(id: string): StoredMessage[] {
   }
 }
 
-function appendMessage(id: string, message: StoredMessage): void {
+export function appendMessage(id: string, message: StoredMessage): void {
   try {
     writeFileSync(sessionPath(id), `${JSON.stringify(message)}\n`, { encoding: 'utf8', flag: 'a' })
   } catch (err) {
@@ -414,11 +433,11 @@ export function switchSession(id: string): SessionMeta | null {
   return found ? toMeta(found) : null
 }
 
-function thinkingEnabled(): boolean {
+export function thinkingEnabled(): boolean {
   return Boolean(get<boolean>('model.thinking'))
 }
 
-function moodsEnabled(): boolean {
+export function moodsEnabled(): boolean {
   return get<boolean>('character.reactToMessages') !== false
 }
 
@@ -440,9 +459,11 @@ function maxTokensFor(effort: string | undefined): number {
   return effort === 'max' ? Math.max(configured, 32768) : configured
 }
 
-function toApiMessage(message: StoredMessage, withReasoning: boolean, withMood = false): ChatMessage {
+export function toApiMessage(message: StoredMessage, withReasoning: boolean, withMood = false): ChatMessage {
   // тег эмоции возвращаем в историю: так модель видит, что ставила его раньше, и не забывает формат
-  const content = withMood && message.role === 'assistant' && message.mood ? `[[mood:${message.mood}]] ${message.content}` : message.content
+  let content = withMood && message.role === 'assistant' && message.mood ? `[[mood:${message.mood}]] ${message.content}` : message.content
+  // итоговый ответ «Погружения»: модель обычного чата знает, что он получен после консультации
+  if (message.role === 'assistant' && message.immersion?.kind === 'final') content = `${IMMERSION_FINAL_NOTE} ${content}`
   const base: ChatMessage = { role: message.role, content }
   if (message.role === 'assistant' && withReasoning) {
     // DeepSeek в режиме размышления с инструментами требует вернуть reasoning_content,
@@ -496,7 +517,8 @@ export function sanitizeHistory(messages: StoredMessage[]): StoredMessage[] {
   return out
 }
 
-function systemPrompt(): string {
+/** Системная инструкция Дипи. withMoods=false — без тегов эмоций (в «Погружении» реакцию показывает слой китов). */
+export function systemPrompt(withMoods = moodsEnabled()): string {
   const base = String(get<string>('model.systemPrompt') ?? '')
   const now = new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })
   const dirs = String(get<string>('agent.allowedDirs') ?? '')
@@ -522,7 +544,7 @@ function systemPrompt(): string {
       'Если изменение нужно ненадолго, предлагай duration=task или minutes. На «верни как было» вызывай undo_settings.',
     'Ты видна на экране как анимированный персонаж. Если просят показать эмоцию, позу, движение или все свои анимации, вызови show_animation и подбери имена по смыслу описания; «все анимации» — имя all. Если подходящей анимации нет, так и скажи.'
   ]
-  if (moodsEnabled()) {
+  if (withMoods) {
     parts.push(
       [
         'Эмоции. Начинай каждый ответ пользователю с тега [[mood:X]]: это твоя эмоциональная реакция на его последнее сообщение. Тег пользователь не видит, по нему персонаж играет анимацию.',
@@ -535,9 +557,14 @@ function systemPrompt(): string {
   return parts.join('\n')
 }
 
-export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string): ChatMessage[] {
+/** Обычная переписка без служебных пометок («Задача прервана»): её видит модель. */
+export function conversation(all: StoredMessage[]): StoredMessage[] {
   const limit = Number(get<number>('model.historyMessages') ?? 30)
-  const sliced = all.slice(-Math.max(2, limit))
+  return all.filter((m) => !m.notice).slice(-Math.max(2, limit))
+}
+
+export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string): ChatMessage[] {
+  const sliced = conversation(all)
   const firstUser = sliced.findIndex((m) => m.role === 'user')
   const trimmed = firstUser > 0 ? sliced.slice(firstUser) : sliced
   const system = summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()
@@ -550,7 +577,7 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
   ]
 }
 
-function friendlyError(err: unknown): string {
+export function friendlyError(err: unknown): string {
   if (err instanceof LlmError) {
     if (err.status === 401) return 'Ключ API не принят. Проверь его в Настройках → Модель.'
     if (err.status === 402) return 'На балансе DeepSeek недостаточно средств.'
@@ -570,10 +597,14 @@ function friendlyError(err: unknown): string {
   return String(err)
 }
 
-function isRetriable(err: unknown): boolean {
+export function isRetriable(err: unknown): boolean {
   if (err instanceof LlmError) return err.status === 0 || err.status === 429 || err.status >= 500
   if (err instanceof TypeError) return true
   return false
+}
+
+export function readSummary(sessionId: string): string | undefined {
+  return readIndex().find((r) => r.id === sessionId)?.summary
 }
 
 async function compactIfNeeded(
@@ -641,7 +672,7 @@ async function compactIfNeeded(
   emit('chat:notice', { sessionId, message: 'Старую часть диалога свернула в краткую сводку.' })
 }
 
-interface TurnState {
+export interface TurnState {
   sessionId: string
   startedAt: number
   /** done или error уже отправлены: второй раз не шлём */
@@ -650,20 +681,189 @@ interface TurnState {
   notices: Set<string>
 }
 
-function closeTurn(turn: TurnState, channel: 'chat:done' | 'chat:error', payload: Record<string, unknown>): void {
+export function closeTurn(turn: TurnState, channel: 'chat:done' | 'chat:error', payload: Record<string, unknown>): void {
   if (turn.closed) return
   turn.closed = true
   emit(channel, { sessionId: turn.sessionId, ...payload })
 }
 
-function noticeOnce(turn: TurnState, message: string): void {
+export function noticeOnce(turn: TurnState, message: string): void {
   if (turn.notices.has(message)) return
   turn.notices.add(message)
   emit('chat:notice', { sessionId: turn.sessionId, message })
 }
 
-function toolMessage(call: ToolCall, content: string): StoredMessage {
+export function toolMessage(call: ToolCall, content: string): StoredMessage {
   return { role: 'tool', content, tool_call_id: call.id, name: call.function.name, ts: Date.now() }
+}
+
+export interface ToolRunOptions {
+  /** куда класть ответы инструментов: история чата или цепочка задачи «Погружения» */
+  store: (message: StoredMessage) => void
+  /** что из внешнего текста уже прочитано (для карточки изменения настройки) */
+  sources: () => string[]
+  /** свой инструмент режима: вернуть текст ответа или null, если это обычный инструмент */
+  internal?: (call: ToolCall) => Promise<string | null>
+  /** перед действием и после него (маскот «Погружения» возвращается в позу этапа) */
+  onAction?: (name: string) => void
+  onActionDone?: (name: string) => void
+}
+
+/**
+ * Выполнить вызовы инструментов одного ответа модели: подтверждения, управление ПК, внешний текст, снимки.
+ * Общий код обычного чата и ведущей Дипи в «Погружении».
+ */
+export async function executeToolCalls(
+  turn: TurnState,
+  calls: ToolCall[],
+  signal: AbortSignal,
+  extra: ChatMessage[],
+  opts: ToolRunOptions
+): Promise<'done' | 'aborted'> {
+  const { sessionId } = turn
+  for (let index = 0; index < calls.length; index++) {
+    const call = calls[index]
+    if (signal.aborted) {
+      // ответы на оставшиеся вызовы, чтобы история осталась корректной
+      for (const rest of calls.slice(index)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
+      return 'aborted'
+    }
+    const toolName = call.function.name
+    const isUiTool = toolName.startsWith('ui_')
+
+    // свои инструменты режима (consult, read_advice, ask_user в «Погружении»): без подтверждений и чипов ПК
+    const internal = opts.internal ? await opts.internal(call) : null
+    if (internal !== null) {
+      opts.store(toolMessage(call, internal))
+      if (signal.aborted) {
+        for (const rest of calls.slice(index + 1)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
+        return 'aborted'
+      }
+      continue
+    }
+    opts.onAction?.(toolName)
+
+    if (isUiTool && reclaimedSince(turn.startedAt)) {
+      // пользователь нажал TAB (или аварийную комбинацию): не забираем управление обратно
+      opts.store(
+        toolMessage(call, 'Пользователь вернул себе управление компьютером. Не управляй ПК дальше в этой задаче, спроси пользователя.')
+      )
+      emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: call.function.arguments, output: 'управление вернули пользователю' })
+      continue
+    }
+
+    let callArgs = call.function.arguments
+    // изменение настройки: проверка (защитные — не в чате с внешним текстом) и карточка «было → станет»
+    let setting: SettingRequest | undefined
+    if (toolName === 'app_control') {
+      const checked = settingRequest(callArgs, opts.sources())
+      if (checked.error) {
+        opts.store(toolMessage(call, checked.error))
+        emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: callArgs, output: checked.error })
+        continue
+      }
+      setting = checked.request
+    }
+
+    const askWhy = needsConfirmation(toolName, callArgs, isUiTool && isPilotActive())
+    if (askWhy !== null) {
+      const approved = await requestConfirmation(
+        sessionId,
+        {
+          id: call.id,
+          name: toolName,
+          args: callArgs,
+          pilot: isUiTool,
+          kind: setting ? 'setting' : 'tool',
+          setting,
+          message: toolName === 'app_control' ? appControlConfirmText(callArgs) : undefined,
+          reason: askWhy || undefined
+        },
+        signal
+      )
+      if (signal.aborted) {
+        for (const rest of calls.slice(index)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
+        return 'aborted'
+      }
+      if (!approved) {
+        opts.store(toolMessage(call, 'Пользователь отклонил выполнение инструмента.'))
+        emit('chat:tool', {
+          sessionId,
+          id: call.id,
+          status: 'denied',
+          name: toolName,
+          args: call.function.arguments,
+          output: 'отклонено пользователем'
+        })
+        continue
+      }
+    }
+
+    // пользователь выбрал в карточке «навсегда» или «на время»: это важнее предложения модели
+    const choice = confirmChoices.get(call.id)
+    if (choice) {
+      confirmChoices.delete(call.id)
+      callArgs = JSON.stringify({ ...toolArgs(callArgs), duration: choice.duration, minutes: choice.minutes })
+    }
+
+    if (isUiTool && !isPilotActive()) {
+      const entered = await enterPilot('agent')
+      if (entered && reclaimedSince(turn.startedAt)) {
+        // TAB успели нажать, пока режим включался: действие уже не выполняем
+        opts.store(toolMessage(call, 'Пользователь вернул себе управление компьютером. Не управляй ПК дальше в этой задаче, спроси пользователя.'))
+        emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: call.function.arguments, output: 'управление вернули пользователю' })
+        continue
+      }
+      if (!entered) {
+        opts.store(toolMessage(call, 'Не удалось включить режим управления ПК (helper недоступен).'))
+        emit('chat:tool', {
+          sessionId,
+          id: call.id,
+          status: 'denied',
+          name: toolName,
+          args: call.function.arguments,
+          output: 'управление ПК недоступно'
+        })
+        continue
+      }
+    }
+
+    emit('chat:tool', {
+      sessionId,
+      id: call.id,
+      status: 'start',
+      name: toolName,
+      args: callArgs
+    })
+    let output = await runTool(toolName, callArgs)
+    // чужой текст помечаем: модель видит, где кончается просьба пользователя и начинаются данные
+    const external = EXTERNAL_TOOLS[toolName]
+    if (external) output = wrapExternal(external(toolArgs(callArgs)), output)
+    if (isUiTool) touchWatchdog()
+
+    if (toolName === 'screen_capture') {
+      const shot = takeScreenshot()
+      if (shot) {
+        extra.push(imageMessage(shot, `Вот снимок, сделанный инструментом screen_capture (${shot.width}×${shot.height}).`))
+        while (extra.filter((m) => Array.isArray(m.content)).length > 2) {
+          const imageIndex = extra.findIndex((m) => Array.isArray(m.content))
+          if (imageIndex >= 0) extra.splice(imageIndex, 1)
+        }
+      }
+    }
+
+    opts.store(toolMessage(call, output))
+    opts.onActionDone?.(toolName)
+    emit('chat:tool', {
+      sessionId,
+      id: call.id,
+      status: 'done',
+      name: toolName,
+      args: callArgs,
+      output: output.slice(0, 600)
+    })
+  }
+  return 'done'
 }
 
 async function runLoop(
@@ -815,136 +1015,11 @@ async function runLoop(
       return
     }
 
-    for (let index = 0; index < result.toolCalls.length; index++) {
-      const call = result.toolCalls[index]
-      if (signal.aborted) {
-        // ответы на оставшиеся вызовы, чтобы история осталась корректной
-        for (const rest of result.toolCalls.slice(index)) appendMessage(sessionId, toolMessage(rest, INTERRUPTED_TOOL))
-        return
-      }
-      const toolName = call.function.name
-      const isUiTool = toolName.startsWith('ui_')
-
-      if (isUiTool && reclaimedSince(turn.startedAt)) {
-        // пользователь нажал TAB (или аварийную комбинацию): не забираем управление обратно
-        appendMessage(
-          sessionId,
-          toolMessage(call, 'Пользователь вернул себе управление компьютером. Не управляй ПК дальше в этой задаче, спроси пользователя.')
-        )
-        emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: call.function.arguments, output: 'управление вернули пользователю' })
-        continue
-      }
-
-      let callArgs = call.function.arguments
-      // изменение настройки: проверка (защитные — не в чате с внешним текстом) и карточка «было → станет»
-      let setting: SettingRequest | undefined
-      if (toolName === 'app_control') {
-        const checked = settingRequest(callArgs, externalSources(sessionId))
-        if (checked.error) {
-          appendMessage(sessionId, toolMessage(call, checked.error))
-          emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: callArgs, output: checked.error })
-          continue
-        }
-        setting = checked.request
-      }
-
-      const askWhy = needsConfirmation(toolName, callArgs, isUiTool && isPilotActive())
-      if (askWhy !== null) {
-        const approved = await requestConfirmation(
-          sessionId,
-          {
-            id: call.id,
-            name: toolName,
-            args: callArgs,
-            pilot: isUiTool,
-            kind: setting ? 'setting' : 'tool',
-            setting,
-            message: toolName === 'app_control' ? appControlConfirmText(callArgs) : undefined,
-            reason: askWhy || undefined
-          },
-          signal
-        )
-        if (signal.aborted) {
-          for (const rest of result.toolCalls.slice(index)) appendMessage(sessionId, toolMessage(rest, INTERRUPTED_TOOL))
-          return
-        }
-        if (!approved) {
-          appendMessage(sessionId, toolMessage(call, 'Пользователь отклонил выполнение инструмента.'))
-          emit('chat:tool', {
-            sessionId,
-            id: call.id,
-            status: 'denied',
-            name: toolName,
-            args: call.function.arguments,
-            output: 'отклонено пользователем'
-          })
-          continue
-        }
-      }
-
-      // пользователь выбрал в карточке «навсегда» или «на время»: это важнее предложения модели
-      const choice = confirmChoices.get(call.id)
-      if (choice) {
-        confirmChoices.delete(call.id)
-        callArgs = JSON.stringify({ ...toolArgs(callArgs), duration: choice.duration, minutes: choice.minutes })
-      }
-
-      if (isUiTool && !isPilotActive()) {
-        const entered = await enterPilot('agent')
-        if (entered && reclaimedSince(turn.startedAt)) {
-          // TAB успели нажать, пока режим включался: действие уже не выполняем
-          appendMessage(sessionId, toolMessage(call, 'Пользователь вернул себе управление компьютером. Не управляй ПК дальше в этой задаче, спроси пользователя.'))
-          emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: call.function.arguments, output: 'управление вернули пользователю' })
-          continue
-        }
-        if (!entered) {
-          appendMessage(sessionId, toolMessage(call, 'Не удалось включить режим управления ПК (helper недоступен).'))
-          emit('chat:tool', {
-            sessionId,
-            id: call.id,
-            status: 'denied',
-            name: toolName,
-            args: call.function.arguments,
-            output: 'управление ПК недоступно'
-          })
-          continue
-        }
-      }
-
-      emit('chat:tool', {
-        sessionId,
-        id: call.id,
-        status: 'start',
-        name: toolName,
-        args: callArgs
-      })
-      let output = await runTool(toolName, callArgs)
-      // чужой текст помечаем: модель видит, где кончается просьба пользователя и начинаются данные
-      const external = EXTERNAL_TOOLS[toolName]
-      if (external) output = wrapExternal(external(toolArgs(callArgs)), output)
-      if (isUiTool) touchWatchdog()
-
-      if (toolName === 'screen_capture') {
-        const shot = takeScreenshot()
-        if (shot) {
-          extra.push(imageMessage(shot, `Вот снимок, сделанный инструментом screen_capture (${shot.width}×${shot.height}).`))
-          while (extra.filter((m) => Array.isArray(m.content)).length > 2) {
-            const imageIndex = extra.findIndex((m) => Array.isArray(m.content))
-            if (imageIndex >= 0) extra.splice(imageIndex, 1)
-          }
-        }
-      }
-
-      appendMessage(sessionId, toolMessage(call, output))
-      emit('chat:tool', {
-        sessionId,
-        id: call.id,
-        status: 'done',
-        name: toolName,
-        args: callArgs,
-        output: output.slice(0, 600)
-      })
-    }
+    const outcome = await executeToolCalls(turn, result.toolCalls, signal, extra, {
+      store: (message) => appendMessage(sessionId, message),
+      sources: () => externalSources(sessionId)
+    })
+    if (outcome === 'aborted') return
   }
 
   noticeOnce(turn, `Достигнут лимит шагов (${maxSteps}). Напиши «продолжай», чтобы я продолжила.`)
@@ -974,6 +1049,32 @@ export function sendLocalAssistant(reply: string): { sessionId: string } {
   return { sessionId: session.id }
 }
 
+/** Ход, который выполняет не обычный цикл чата, а другой режим («Погружение»). */
+export interface DelegatedTurn {
+  /** метка сообщения пользователя в истории */
+  tag?: StoredMessage['immersion']
+  run(turn: TurnState, signal: AbortSignal, ctx: { apiKey: string; baseUrl: string; attachment: Screenshot | null; text: string }): Promise<void>
+  /** после хода (в том числе после ошибки и остановки) */
+  finish?(info: { aborted: boolean; error?: string }): void
+}
+
+export interface TurnDelegate {
+  /** Решить до записи сообщения пользователя: null — обычный чат. */
+  prepare(sessionId: string, text: string, attachment: Screenshot | null): DelegatedTurn | null
+  /** «Остановить», когда ход не идёт (задача на паузе): true — что-то остановлено. */
+  stopIdle(): boolean
+}
+
+let delegate: TurnDelegate | null = null
+
+export function setTurnDelegate(next: TurnDelegate): void {
+  delegate = next
+}
+
+export function activeSession(): string | null {
+  return activeSessionId
+}
+
 export function sendMessage(text: string): { sessionId: string } {
   let trimmed = text.trim()
   if (!trimmed && !pendingAttachment) throw new Error('Пустое сообщение')
@@ -987,11 +1088,33 @@ export function sendMessage(text: string): { sessionId: string } {
   if (!trimmed) trimmed = 'Посмотри на снимок экрана и коротко скажи, что видишь.'
 
   const session = ensureSession()
+  const delegated = delegate ? delegate.prepare(session.id, trimmed, attachment) : null
   const userMessage: StoredMessage = { role: 'user', content: trimmed, ts: Date.now() }
   if (attachment) userMessage.image = true
+  if (delegated?.tag) userMessage.immersion = delegated.tag
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
-  emit('chat:start', { sessionId: session.id })
+  startTurn(session.id, apiKey, attachment, trimmed, delegated)
+  return { sessionId: session.id }
+}
+
+/**
+ * Ответить обычным чатом на последний вопрос, который уже в истории
+ * («Ответить в обычном режиме», когда «Погружение» не подготовило ни одного варианта).
+ */
+export function answerLastPlainly(sessionId: string): void {
+  if (busy) throw new Error('Deepe ещё не закончила')
+  const apiKey = getApiKey()
+  if (!apiKey) throw new Error('Сначала вставь API-ключ DeepSeek в Настройках → Модель.')
+  const last = [...readSession(sessionId)].reverse().find((m) => m.role === 'user')
+  if (!last) throw new Error('Нет вопроса для ответа')
+  activeSessionId = sessionId
+  startTurn(sessionId, apiKey, null, last.content, null)
+}
+
+function startTurn(sessionId: string, apiKey: string, attachment: Screenshot | null, trimmed: string, delegated: DelegatedTurn | null): void {
+  const session = { id: sessionId }
+  emit('chat:start', { sessionId: session.id, immersion: Boolean(delegated) })
 
   busy = true
   onBusyChange(true)
@@ -1008,24 +1131,37 @@ export function sendMessage(text: string): { sessionId: string } {
   const baseUrl = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com')
   const model = String(get<string>('model.chatModel') ?? 'deepseek-flash')
 
-  void runLoop(turn, model, apiKey, baseUrl, controller.signal, attachment)
+  let failure: string | undefined
+  const running = delegated
+    ? delegated.run(turn, controller.signal, { apiKey, baseUrl, attachment, text: trimmed })
+    : runLoop(turn, model, apiKey, baseUrl, controller.signal, attachment)
+  void running
     .catch((err) => {
       if (controller.signal.aborted) return
       console.error('[chat] turn failed', err)
-      closeTurn(turn, 'chat:error', { message: friendlyError(err) })
+      failure = friendlyError(err)
+      closeTurn(turn, 'chat:error', { message: failure })
     })
     .finally(() => {
       busy = false
       if (abortController === controller) abortController = null
       exitPilot('turn-end')
+      try {
+        delegated?.finish?.({ aborted: controller.signal.aborted, error: failure })
+      } catch (err) {
+        console.error('[chat] finish failed', err)
+      }
       // при остановке цикл выходит молча: закрываем ход, чтобы окна сняли «думает» и кнопки
       closeTurn(turn, 'chat:done', { aborted: controller.signal.aborted })
       onBusyChange(false)
     })
-
-  return { sessionId: session.id }
 }
 
 export function stopGeneration(): void {
-  if (abortController) abortController.abort()
+  if (abortController) {
+    abortController.abort()
+    return
+  }
+  // ход не идёт: возможно, задача «Погружения» ждёт ответа пользователя — «Остановить» закрывает её
+  delegate?.stopIdle()
 }
