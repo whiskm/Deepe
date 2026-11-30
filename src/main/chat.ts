@@ -495,7 +495,8 @@ function effortFor(hasImages: boolean): string | undefined {
   const text = String(get<string>('model.reasoningEffort') ?? 'high')
   const vision = String(get<string>('model.visionEffort') ?? 'same')
   const effort = hasImages && vision !== 'same' ? vision : text
-  return effort === 'high' || effort === 'max' ? effort : undefined
+  // три ступени DeepSeek V4 (документация «Режим размышления»): low, high, max
+  return effort === 'low' || effort === 'high' || effort === 'max' ? effort : undefined
 }
 
 /** Рассуждение входит в max_tokens: на «максимуме» 8К обрезали бы мысль на середине. */

@@ -110,11 +110,13 @@ export const SCHEMA: SectionDef[] = [
       ], agent: 'ask' },
       { key: 'model.thinking', label: 'Режим размышления', type: 'boolean', default: true, agent: 'ask' },
       { key: 'model.reasoningEffort', label: 'Усилие размышления', type: 'select', default: 'high', options: [
+        { value: 'low', label: 'Низкое: быстро и дёшево' },
         { value: 'high', label: 'Обычное' },
         { value: 'max', label: 'Максимум' }
-      ], help: 'Сколько модель думает перед ответом (reasoning_effort: high или max). «Максимум» умнее, но дольше и дороже: рассуждение оплачивается как ответ, а лимит ответа поднимается до 32 768 токенов', agent: 'ask' },
+      ], help: 'Сколько модель думает перед ответом (reasoning_effort: low, high или max — три ступени DeepSeek). «Низкое» для простых вопросов, «Обычное» на каждый день, «Максимум» для сложных задач: дольше и дороже, рассуждение оплачивается как ответ, а лимит ответа поднимается до 32 768 токенов. Без размышления — выключите «Режим размышления»', agent: 'ask' },
       { key: 'model.visionEffort', label: 'Усилие на скриншотах', type: 'select', default: 'max', options: [
         { value: 'same', label: 'Как текст' },
+        { value: 'low', label: 'Низкое' },
         { value: 'high', label: 'Обычное' },
         { value: 'max', label: 'Максимум' }
       ], help: 'Шаги, где модель смотрит на снимок экрана (вопрос по скрину, управление ПК). Там ошибки дороже всего, поэтому по умолчанию «Максимум»', agent: 'ask' },
