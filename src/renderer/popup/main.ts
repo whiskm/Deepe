@@ -63,6 +63,8 @@ function emptyState(): HTMLElement {
   return empty
 }
 
+const NEW_BUSY = 'Дипи выполняет задачу. Новый чат можно начать после ответа или после «Остановить»'
+
 const log = new ChatLog({
   container: messagesEl,
   compact: true,
@@ -73,6 +75,9 @@ const log = new ChatLog({
     stopBtn.hidden = !busy
     input.disabled = busy
     eyeBtn.disabled = busy
+    // пока идёт задача, новый чат не начать: оба окна держатся за её чат
+    newBtn.disabled = busy
+    newBtn.title = busy ? NEW_BUSY : 'Новый диалог'
     if (!busy) {
       waitingConfirm = false
       window.setTimeout(() => input.focus(), 0)
@@ -91,6 +96,11 @@ async function loadCurrent(): Promise<void> {
     const current = await window.deepe.chatCurrent()
     log.render(current.messages ?? [], Boolean(current.busy), current.meta?.id ?? null)
     immersion.setSession(current.meta?.id ?? null)
+    // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
+    for (const e of current.live ?? []) {
+      immersion.handle(e.type, e.payload)
+      log.handle(e.type, e.payload)
+    }
   } catch {
     log.render([], false, null)
   }

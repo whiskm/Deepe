@@ -226,7 +226,9 @@ export const SCHEMA: SectionDef[] = [
         { value: 'full-screen', label: 'Весь экран' },
         { value: 'active-window', label: 'Активное окно' }
       ], help: 'Для управления мышью Deepe всё равно снимает весь экран', agent: 'ask' },
-      { key: 'vision.keepScreenshots', label: 'Хранить последние снимки', type: 'number', min: 0, max: 100, step: 1, default: 0, help: 'Папка screenshots в данных Deepe; 0 — не хранить', agent: 'guarded' }
+      { key: 'vision.keepScreenshots', label: 'Хранить последние снимки', type: 'number', min: 0, max: 100, step: 1, default: 0, help: 'Папка screenshots в данных Deepe; 0 — не хранить', agent: 'guarded' },
+      { key: 'vision.seeSelf', label: 'Видеть себя на своих снимках', type: 'boolean', default: true, help: 'На снимках, которые Дипи делает сама, видны её моделька, маленький диалог и большое окно, а в ответе указано, где они. Выключено: она и её окна на снимке не видны', agent: 'ask' },
+      { key: 'vision.hotkeyShowsDeepe', label: 'Показывать Дипи на снимке по горячей клавише', type: 'boolean', default: true, help: 'Снимок экрана для Deepe по горячей клавише. Маленький диалог на нём не виден всегда, чтобы не закрывать экран', agent: 'ask' }
     ]
   },
   {

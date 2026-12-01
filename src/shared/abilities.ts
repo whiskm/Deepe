@@ -46,7 +46,8 @@ export const TARGETS = [
   'top-right',
   'cursor',
   'home',
-  'random'
+  'random',
+  'point'
 ] as const
 export type Target = (typeof TARGETS)[number]
 
@@ -69,9 +70,16 @@ export const PARAMS: Record<string, ParamDef> = {
     type: 'string',
     enum: [...TARGETS],
     description:
-      'walk/move: куда. left/right — на несколько шагов, left-edge/right-edge — к краю экрана, углы и center, cursor — к курсору мыши, home — на обычное место (правый нижний угол), random — куда-нибудь рядом'
+      'walk/move: куда. left/right — на несколько шагов, left-edge/right-edge — к краю экрана, углы и center, cursor — к курсору мыши, home — на обычное место (правый нижний угол), random — куда-нибудь рядом, point — в точку x, y последнего снимка экрана (центром модельки)'
   },
   pace: { type: 'string', enum: [...PACES], description: 'walk: walk — шагом, run — бегом' },
+  which: {
+    type: 'string',
+    enum: ['dialog', 'panel', 'all'],
+    description: 'close_windows: dialog — маленький диалог, panel — большое окно, all — оба (по умолчанию)'
+  },
+  x: { type: 'number', description: 'walk/move с to=point: X точки в пикселях последнего снимка screen_capture' },
+  y: { type: 'number', description: 'walk/move с to=point: Y точки в пикселях последнего снимка screen_capture' },
   minutes: {
     type: 'number',
     minimum: 1,
@@ -220,7 +228,7 @@ export const ABILITIES: AbilityDef[] = [
       'Пойти или побежать по экрану: окно персонажа перемещается с анимацией ходьбы. «Иди сюда» → to=cursor, «пробегись» → to=random, pace=run, «иди в левый угол» → to=bottom-left. ' +
       'Как часто и далеко гулять самой, скорость и выключатель ходьбы — настройки walk.*.',
     tier: 'free',
-    params: ['to', 'pace'],
+    params: ['to', 'pace', 'x', 'y'],
     tray: { to: 'random', pace: 'walk' },
     phrases: [
       { re: /^(?:погуляй|прогуляйся|походи|пройдись|гуляй|прогулка|walk)$/, args: () => ({ to: 'random', pace: 'walk' }) },
@@ -245,7 +253,7 @@ export const ABILITIES: AbilityDef[] = [
     title: 'Переместиться',
     description: 'Мгновенно переместиться: в угол или центр экрана (to) или на другой монитор (display).',
     tier: 'free',
-    params: ['to', 'display'],
+    params: ['to', 'display', 'x', 'y'],
     phrases: [
       {
         re: /^(?:переместись|перейди|перепрыгни|телепортируйся|переберись|прыгни)\s+(?:на|в)\s+(\d|[а-я]+)\s+(?:монитор|экран|дисплей)$/,
@@ -272,8 +280,10 @@ export const ABILITIES: AbilityDef[] = [
     name: 'close_windows',
     group: 'windows',
     title: 'Закрыть окна',
-    description: 'Закрыть диалог и панель Deepe (персонаж остаётся).',
+    description:
+      'Закрыть свои окна: маленький диалог, большое окно или оба (which). Персонаж остаётся. Закрытые во время задачи окна откроются снова, когда задача закончится.',
     tier: 'free',
+    params: ['which'],
     phrases: [{ re: /^(?:закрой|убери|спрячь)\s+(?:все\s+)?(?:окна|панель|диалог|чат)$/ }]
   },
   {

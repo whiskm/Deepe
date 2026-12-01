@@ -532,6 +532,8 @@ let log: ChatLog | null = null
 let immersionBar: ImmersionBar | null = null
 let composerInput: HTMLTextAreaElement | null = null
 let sendBtn: HTMLButtonElement | null = null
+/** «＋ Новый»: пока идёт задача, неактивна */
+let newChatBtn: HTMLButtonElement | null = null
 let stopBtn: HTMLButtonElement | null = null
 let attachmentBar: HTMLDivElement | null = null
 let historyOverlay: HTMLDivElement | null = null
@@ -540,6 +542,10 @@ let attachmentInfo: { attached: boolean; text: string } = { attached: false, tex
 
 function applyBusyUi(): void {
   if (sendBtn) sendBtn.disabled = busy
+  if (newChatBtn) {
+    newChatBtn.disabled = busy
+    newChatBtn.title = busy ? 'Дипи выполняет задачу. Новый чат можно начать после ответа или после «Остановить»' : 'Новый чат'
+  }
   if (stopBtn) stopBtn.hidden = !busy
   if (composerInput) composerInput.disabled = busy
   refreshStatus()
@@ -580,6 +586,11 @@ async function loadSession(id?: string): Promise<void> {
   busy = Boolean(view.busy)
   log.render(view.messages ?? [], busy, view.meta?.id ?? null)
   immersionBar?.setSession(view.meta?.id ?? null)
+  // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
+  for (const e of view.live ?? []) {
+    immersionBar?.handle(e.type, e.payload)
+    log.handle(e.type, e.payload)
+  }
   if (sessionTitle) sessionTitle.textContent = view.meta?.title ?? ''
   applyBusyUi()
 }
@@ -590,6 +601,7 @@ function renderChat(): void {
 
   const toolbar = el('div', 'chat-toolbar')
   const newBtn = el('button', 'tool-btn', '＋ Новый')
+  newChatBtn = newBtn
   newBtn.addEventListener('click', () => {
     if (busy) return
     // текущий чат и так пустой: main оставляет его, курсор сразу в поле ввода

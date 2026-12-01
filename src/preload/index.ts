@@ -74,6 +74,7 @@ const api: DeepeApi = {
   dragMove: () => ipcRenderer.send('window:dragMove'),
   dragEnd: () => ipcRenderer.send('window:dragEnd'),
   chibiClick: () => ipcRenderer.send('chibi:click'),
+  chibiMenu: () => ipcRenderer.send('chibi:menu'),
   quit: () => ipcRenderer.send('app:quit'),
   openExternal: (url) => ipcRenderer.send('shell:openExternal', url),
   chatList: () => ipcRenderer.invoke('chat:list') as Promise<ChatSessionMeta[]>,

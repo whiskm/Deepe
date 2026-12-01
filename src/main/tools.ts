@@ -9,6 +9,7 @@ import { withShieldHidden } from './pilot'
 import { clearMemory, forget, listMemory, memoryEnabled, remember } from './memory'
 import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
+import { closeAppWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
 
 export interface ToolDef {
@@ -285,6 +286,12 @@ function toScreen(x: number, y: number): { x: number; y: number; error?: string 
   }
 }
 
+/** Точка последнего снимка screen_capture в координатах экрана (без снимка — уже экранные координаты). */
+export function shotPoint(x: number, y: number): { x: number; y: number } {
+  const p = toScreen(x, y)
+  return { x: Math.round(p.x), y: Math.round(p.y) }
+}
+
 const HELPER_MISSING = 'Управление ПК недоступно: helper не запустился.'
 
 function windowLabel(w?: WindowDiag): string {
@@ -449,11 +456,51 @@ async function saveScreenshot(jpeg: Buffer): Promise<void> {
   }
 }
 
-type CaptureWrapper = <T>(take: () => Promise<T>) => Promise<T>
-let withCapture: CaptureWrapper = (take) => take()
+/** agent — снимок, который делает сама Дипи (screen_capture); hotkey — снимок по горячей клавише пользователя. */
+export type CaptureKind = 'agent' | 'hotkey'
+type CaptureWrapper = <T>(kind: CaptureKind, take: () => Promise<T>) => Promise<T>
+let withCapture: CaptureWrapper = (_kind, take) => take()
 
 export function setCaptureWrapper(wrapper: CaptureWrapper): void {
   withCapture = wrapper
+}
+
+/** Окно Дипи на экране: подпись для модели, рамка в координатах экрана и как его закрыть. */
+export interface SelfWindow {
+  label: string
+  bounds: { x: number; y: number; width: number; height: number }
+  hint?: string
+}
+let selfWindows: () => SelfWindow[] = () => []
+/** Окна Дипи, видимые на её снимке: моделька и её окна чата. */
+export function setSelfWindows(fn: () => SelfWindow[]): void {
+  selfWindows = fn
+}
+
+/** Клик насквозь через модельку: на время клика окно Дипи пропускает мышь в окно под ней. */
+type PassThrough = <T>(fn: () => Promise<T>) => Promise<T>
+let passThrough: PassThrough = (fn) => fn()
+export function setClickThrough(wrapper: PassThrough): void {
+  passThrough = wrapper
+}
+
+/** Где на последнем снимке Дипи и её окна, в пикселях снимка. Пусто, если их на снимке нет. */
+function selfNote(display: Electron.Display): string {
+  if (!shotMapping) return ''
+  const m = shotMapping
+  const b = display.bounds
+  const lines: string[] = []
+  for (const w of selfWindows()) {
+    const r = w.bounds
+    const x1 = Math.max(r.x, b.x)
+    const y1 = Math.max(r.y, b.y)
+    const x2 = Math.min(r.x + r.width, b.x + b.width)
+    const y2 = Math.min(r.y + r.height, b.y + b.height)
+    if (x2 <= x1 || y2 <= y1) continue
+    const px = (v: number, o: number): number => Math.round((v - o) * m.scale)
+    lines.push(`${w.label} на снимке в (${px(x1, b.x)}, ${px(y1, b.y)})…(${px(x2, b.x)}, ${px(y2, b.y)}).${w.hint ? ` ${w.hint}` : ''}`)
+  }
+  return lines.length ? `\n${lines.join('\n')}` : ''
 }
 
 function captureSize(display: Electron.Display): Electron.Size {
@@ -767,6 +814,41 @@ export const TOOLS: ToolDef[] = [
     }
   },
   {
+    name: 'window_list',
+    description:
+      'Окна других программ на компьютере: id, программа, заголовок и пометка «открыла ты». Свои окна Дипи (диалог и большое окно) закрывай через app_control close_windows.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    run: async () => {
+      const list = await listAppWindows()
+      if (list.length === 0) return 'Окон других программ с заголовком нет.'
+      return list
+        .map((w) => `${w.id} · ${w.program} · «${w.title}»${openedByDeepe(w.started) ? ' · открыла ты' : ''}`)
+        .join('\n')
+    }
+  },
+  {
+    name: 'window_close',
+    description:
+      'Закрыть окно другой программы как кнопкой ✕ (id из window_list или часть заголовка title). Программа сама спросит про несохранённые данные. ' +
+      'Окна, которые открыла ты, закрываются без вопроса; про остальные пользователь решает по настройке «Подтверждения».',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'number', description: 'id окна из window_list' },
+        title: { type: 'string', description: 'Часть заголовка окна, если id неизвестен' }
+      },
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const list = await listAppWindows()
+      const id = args.id !== undefined && Number.isInteger(Number(args.id)) ? Number(args.id) : null
+      const picked = pickWindow(list, id, String(args.title ?? ''))
+      if (typeof picked === 'string') return picked
+      return closeAppWindow(picked)
+    }
+  },
+  {
     name: 'ui_move',
     description: 'Переместить курсор мыши. Координаты — в пикселях последнего снимка screen_capture. Работает в режиме управления ПК.',
     dangerous: true,
@@ -814,7 +896,8 @@ export const TOOLS: ToolDef[] = [
       let outcome = await input.click(p.x, p.y, button, count)
       if (outcome.result?.reason === 'owner') {
         // под курсором оказался щит или виджет Deepe: прячем щит на время клика и кликаем насквозь
-        outcome = await withShieldHidden(() => input.click(p.x, p.y, button, count, true))
+        // моделька пропускает клик в окно под ней, маленький диалог и большое окно получают его сами
+        outcome = await withShieldHidden(() => passThrough(() => input.click(p.x, p.y, button, count, true)))
       }
       const label = `${count === 2 ? 'Двойной клик' : button === 'right' ? 'Правый клик' : 'Клик'} (${Math.round(x)}, ${Math.round(y)})`
       return describeInput(label, outcome)
@@ -894,7 +977,7 @@ export const TOOLS: ToolDef[] = [
       },
       additionalProperties: false
     },
-    run: (args) => withCapture(async () => {
+    run: (args) => withCapture('agent', async () => {
       lastScreenshot = null
       const primary = screen.getPrimaryDisplay()
       const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
@@ -931,7 +1014,7 @@ export const TOOLS: ToolDef[] = [
       const cursorNote = inside
         ? ` Курсор мыши (на снимке не нарисован) сейчас в (${Math.round((cursor.x - b.x) * scale)}, ${Math.round((cursor.y - b.y) * scale)}).`
         : ' Курсор мыши сейчас на другом мониторе.'
-      return `Снимок экрана готов (${lastScreenshot.width}×${lastScreenshot.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.${cursorNote}`
+      return `Снимок экрана готов (${lastScreenshot.width}×${lastScreenshot.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.${cursorNote}${selfNote(target)}`
     })
   }
 ]
@@ -939,7 +1022,7 @@ export const TOOLS: ToolDef[] = [
 /** Снимок всего основного экрана прямо сейчас (хоткей «Снимок экрана для Deepe»). */
 export async function captureScreenNow(): Promise<Screenshot | null> {
   try {
-    return await withCapture(() => captureMonitor(screen.getPrimaryDisplay()))
+    return await withCapture('hotkey', () => captureMonitor(screen.getPrimaryDisplay()))
   } catch (err) {
     console.error('[vision] capture failed', err)
     return null
@@ -958,6 +1041,9 @@ export function toolIsDangerous(name: string): boolean {
   return Boolean(TOOLS.find((t) => t.name === name)?.dangerous)
 }
 
+/** Действия, после которых может открыться окно программы. */
+const OPENS_WINDOWS = new Set(['shell_run', 'ui_click', 'ui_key', 'ui_type'])
+
 export async function runTool(name: string, rawArgs: string): Promise<string> {
   const tool = TOOLS.find((t) => t.name === name)
   if (!tool) return `Неизвестный инструмент: ${name}`
@@ -968,6 +1054,8 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
   } catch {
     return `Не удалось разобрать аргументы: ${rawArgs.slice(0, 300)}`
   }
+  // после команды, клика или клавиш могут открыться окна: их Дипи потом закрывает без вопроса
+  if (OPENS_WINDOWS.has(name)) noteDeepeAction()
   try {
     return truncate(await tool.run(args))
   } catch (err) {
