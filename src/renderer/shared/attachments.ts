@@ -118,21 +118,59 @@ export function guardWindowDrop(): void {
   window.addEventListener('drop', (e) => e.preventDefault())
 }
 
-/** Перетаскивание файлов в окно чата и Ctrl+V картинки в поле ввода. */
+/** Рамка «отпусти файл сюда» гаснет, если от файла над полем нет событий столько мс (Esc, файл ушёл мимо событий). */
+const HINT_IDLE_MS = 3000
+
+/**
+ * Перетаскивание файлов в окно чата и Ctrl+V картинки в поле ввода.
+ *
+ * Пунктирная рамка видна, пока файл над полем. dragenter и dragleave приходят от каждого вложенного элемента,
+ * поэтому считается глубина входа: рамка гаснет, когда файл вышел из поля (глубина 0), отпущен (drop),
+ * перетаскивание закончилось (dragend), окно потеряло фокус, файл над окном вне поля или событий нет HINT_IDLE_MS.
+ */
 export function wireFileInput(dropTarget: HTMLElement, input: HTMLElement): void {
   guardWindowDrop()
   const hasFiles = (e: DragEvent): boolean => Boolean(e.dataTransfer?.types.includes('Files'))
+  let depth = 0
+  let idle = 0
+  const hide = (): void => {
+    depth = 0
+    window.clearTimeout(idle)
+    dropTarget.classList.remove('drop-hint')
+  }
+  const show = (): void => {
+    dropTarget.classList.add('drop-hint')
+    window.clearTimeout(idle)
+    idle = window.setTimeout(hide, HINT_IDLE_MS)
+  }
+  dropTarget.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    depth += 1
+    show()
+  })
   dropTarget.addEventListener('dragover', (e) => {
     if (!hasFiles(e)) return
     e.preventDefault()
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
-    dropTarget.classList.add('drop-hint')
+    show()
   })
   dropTarget.addEventListener('dragleave', (e) => {
-    if (e.target === dropTarget) dropTarget.classList.remove('drop-hint')
+    if (!hasFiles(e)) return
+    depth = Math.max(0, depth - 1)
+    // relatedTarget, если Chromium его дал: элемент вне поля — файл ушёл из поля
+    const to = e.relatedTarget
+    if (depth === 0 || (to instanceof Node && !dropTarget.contains(to))) hide()
   })
+  // файл над окном, но вне поля (шапка большого окна)
+  window.addEventListener('dragover', (e) => {
+    if (e.target instanceof Node && !dropTarget.contains(e.target)) hide()
+  })
+  window.addEventListener('dragend', hide)
+  window.addEventListener('drop', hide)
+  window.addEventListener('blur', hide)
   dropTarget.addEventListener('drop', (e) => {
-    dropTarget.classList.remove('drop-hint')
+    hide()
     if (!hasFiles(e)) return
     e.preventDefault()
     const paths = droppedPaths(e)

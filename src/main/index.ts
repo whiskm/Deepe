@@ -504,11 +504,17 @@ function resetSleepTimer(): void {
   // «Засыпать через»: точное время или случайное из диапазона, заново после каждого действия
   const timeout = spanSeconds('presence.sleepAfter') * 1000
   const remaining = lastActivity + timeout - Date.now()
-  sleepTimer = setTimeout(() => {
+  const check = (): void => {
     if (dragOffset || capturing) touchActivity()
+    // идёт (прогулка, «Не мешать работе»): засыпает, когда дойдёт, а не посреди пути
+    if (isWalking()) {
+      sleepTimer = setTimeout(check, 1000)
+      return
+    }
     if (Date.now() - lastActivity >= timeout) goSleep()
     else resetSleepTimer()
-  }, Math.max(0, remaining))
+  }
+  sleepTimer = setTimeout(check, Math.max(0, remaining))
 }
 
 function wake(): void {
@@ -1624,11 +1630,15 @@ function startCuriosity(): void {
     apiKey: () => getApiKey() || null,
     capture: () => captureScreenNow(),
     deliver: (question) => {
-      if (presence !== 'awake') wake()
-      if (!postAssistantMessage(question)) return
+      if (isBusy()) return false
+      // спала или пряталась: сначала просыпается (анимация пробуждения), потом машет
+      const wasAwake = presence === 'awake'
+      if (!wasAwake) wake()
+      if (!postAssistantMessage(question)) return false
       openPopup()
       // вопрос, а не реакция на сообщение: машет, как при приветствии
-      setTimeout(() => chibiMode('greet'), presence === 'awake' ? 0 : 1400)
+      setTimeout(() => chibiMode('greet'), wasAwake ? 0 : 1400)
+      return true
     }
   })
 }

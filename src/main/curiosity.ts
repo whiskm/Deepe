@@ -23,8 +23,8 @@ export interface CuriosityHost {
   apiKey(): string | null
   /** снимок экрана для вопроса (без окон Дипи) */
   capture(): Promise<Screenshot | null>
-  /** вопрос готов: записать в текущий чат и открыть маленький диалог */
-  deliver(question: string, how: 'list' | 'own' | 'screen'): void
+  /** вопрос готов: записать в текущий чат и открыть маленький диалог; false — не вышло (началась задача) */
+  deliver(question: string, how: 'list' | 'own' | 'screen'): boolean
 }
 
 
@@ -200,13 +200,13 @@ async function ask(): Promise<void> {
       question = pickQuestion(questionList(), recent)
       how = 'list'
     }
-    if (!question || !host) return
+    // пока сочинялся вопрос, пользователь мог начать задачу: тогда вопрос не задан и не считается
+    if (!question || !host || !host.canAsk() || !host.deliver(question, how)) return
     recent.push(question)
     if (recent.length > 3) recent.shift()
     today.count += 1
     waitingReply = true
     debug('спрашиваю', how, question)
-    host.deliver(question, how)
   } finally {
     asking = false
     lastContact = Date.now()
