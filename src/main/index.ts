@@ -15,6 +15,7 @@ import {
   deleteSession,
   hasAttachment,
   addAttachments,
+  postAssistantMessage,
   attachmentRoom,
   removeAttachment,
   initChat,
@@ -49,7 +50,7 @@ import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint,
 import { coversPoint, initCover, restack, stopCover } from './cover'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
-import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
+import { dropUpdateToken, getApiKey, hasApiKey, saveApiKey } from './secrets'
 import { computeState, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, summary } from './ledger'
@@ -57,6 +58,7 @@ import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotCha
 import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
 import { imageAttachment, maxFiles, readAttachment } from './attachments'
+import { curiositySettingsChanged, initCuriosity, noteContact, stopCuriosity } from './curiosity'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase } from '../shared/animations'
@@ -101,6 +103,8 @@ let ignoringChibi = false
 let clickThrough = 0
 /** открыто окно выбора файлов: маленький диалог не прячется по потере фокуса */
 let pickingFiles = false
+/** Дипи спрятали по просьбе («спрячься»): «Любопытство» её не будит */
+let hiddenOnPurpose = false
 let lastHover = false
 let capturing = false
 let attaching = false
@@ -184,6 +188,8 @@ function notifyDone(): void {
 
 function sendChatEvent(channel: string, payload: unknown): void {
   const type = channel.startsWith('chat:') ? channel.slice(5) : channel
+  // пользователь написал: пауза «Любопытства» начинается заново
+  if (type === 'user') noteContact()
   const event = { type, payload }
   const data = (payload ?? {}) as Record<string, unknown>
   if (type === 'confirm') pendingConfirm = event
@@ -507,6 +513,7 @@ function resetSleepTimer(): void {
 
 function wake(): void {
   clearHideTimer()
+  hiddenOnPurpose = false
   if (!chibi || chibi.isDestroyed()) createChibi()
   const wasAsleep = presence !== 'awake'
   presence = 'awake'
@@ -811,6 +818,7 @@ function hideNow(minutes?: number): string {
   hidePopup()
   if (presence === 'awake') fallAsleep()
   presence = 'hidden'
+  hiddenOnPurpose = true
   chibi?.hide()
   broadcastPresence()
   rebuildTray()
@@ -1500,7 +1508,30 @@ function registerHotkeys(): void {
   if (hotkeyErrors.length > 0) console.error('[hotkey]', hotkeyErrors.join('; '))
 }
 
+/** «Любопытство» (src/main/curiosity.ts): давно не обращались, Дипи спрашивает сама и открывает маленький диалог. */
+function startCuriosity(): void {
+  initCuriosity({
+    canAsk: () =>
+      !working &&
+      !isPilotActive() &&
+      !dragOffset &&
+      !capturing &&
+      !(presence === 'hidden' && hiddenOnPurpose) &&
+      !(popup && !popup.isDestroyed() && popup.isVisible()),
+    apiKey: () => getApiKey() || null,
+    capture: () => captureScreenNow(),
+    deliver: (question) => {
+      if (presence !== 'awake') wake()
+      if (!postAssistantMessage(question)) return
+      openPopup()
+      // вопрос, а не реакция на сообщение: машет, как при приветствии
+      setTimeout(() => chibiMode('greet'), presence === 'awake' ? 0 : 1400)
+    }
+  })
+}
+
 function applySettings(): void {
+  curiositySettingsChanged()
   if (chibi && !chibi.isDestroyed()) {
     restack()
     const b = chibi.getBounds()
@@ -2132,6 +2163,7 @@ function registerIpc(): void {
 
   ipcMain.on('chibi:click', () => {
     touchActivity()
+    noteContact()
     if (presence !== 'awake') wake()
     togglePopup()
   })
@@ -2276,6 +2308,7 @@ if (!gotLock) {
     startCursorLoop()
     startCover()
     startKeepAway()
+    startCuriosity()
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа
     screen.on('display-removed', () => applySettings())
@@ -2302,6 +2335,7 @@ if (!gotLock) {
     if (topmostTimer) clearInterval(topmostTimer)
     stopCover()
     stopKeepAway()
+    stopCuriosity()
     clearSleepTimer()
     clearHideTimer()
     if (wanderTimer) clearTimeout(wanderTimer)

@@ -10,6 +10,7 @@ import { clearMemory, forget, listMemory, memoryEnabled, remember } from './memo
 import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
 import { sourceTool, REPO_URL } from './source'
+import { curiosityTool } from './curiosity'
 import { closeAppWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
 
@@ -845,6 +846,22 @@ export const TOOLS: ToolDef[] = [
     },
     run: async (args) =>
       sourceTool({ action: String(args.action ?? ''), path: String(args.path ?? ''), query: String(args.query ?? ''), ref: String(args.ref ?? 'installed') })
+  },
+  {
+    name: 'curiosity',
+    description:
+      'Список вопросов «Любопытства»: их ты задаёшь сама, когда с тобой давно не говорили (если пользователь включил «Любопытство»). ' +
+      'list — показать, add — добавить вопрос text, remove — убрать вопросы, где есть text. Меняй список, когда пользователь просит или рассказал, о чём его спрашивать.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'add', 'remove'] },
+        text: { type: 'string', description: 'add: вопрос; remove: вопрос или его часть' }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    run: async (args) => curiosityTool(String(args.action ?? ''), String(args.text ?? ''))
   },
   {
     name: 'window_list',

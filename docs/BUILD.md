@@ -261,6 +261,19 @@ Dev-шаг `{"fg":{"x":…,"y":…,"w":…,"h":…,"max":true}}` подстав�
 Поле «время» (`type: 'duration'`, `src/shared/duration.ts`): строка в секундах, «420» или «180-420» (диапазон, каждый
 раз случайное значение), «0» у поля с `zeroLabel` значит «никогда». В окне настроек число, единица и «диапазон».
 
+Вложения (`src/main/attachments.ts`, `src/renderer/shared/attachments.ts`). Кнопка 📎 (`chat:pickFiles`), перетаскивание
+в окно чата (`chat:attachPaths`, путь файла даёт `webUtils.getPathForFile` в preload), Ctrl+V картинки (`chat:pasteImage`,
+асинхронный `clipboard.read()` Electron 45) и файл на модельку (`chibi:dropFiles`). Картинки уменьшаются до 1920 px;
+текст PDF читает pdfjs-dist (обработчик в том же процессе через `globalThis.pdfjsWorker`), .docx читает mammoth.
+Обе библиотеки в devDependencies и собираются в бандл main (около 4 МБ в `out/main/chunks`), в установщик пакеты не идут.
+В истории у сообщения `files`: подпись, миниатюра, текст файла; `toApiMessage` добавляет текст модели в метках внешнего текста.
+
+«Любопытство» (`src/main/curiosity.ts`, раздел `curiosity`). Таймер «Пауза без общения» от последнего сообщения или клика.
+Не спрашивает, пока занята, открыт диалог, нет ввода за `curiosity.activeMin` (`powerMonitor.getSystemIdleTime`),
+в полноэкранной программе, в тихие часы, сверх `curiosity.perDay` и пока на прошлый вопрос не ответили. Вопрос из списка
+бесплатен, свой вопрос и вопрос по снимку стоят по запросу (лимит обычного чата). `DEEPE_CURIOSITY_SEC=5` и
+`DEEPE_DEBUG_CURIOSITY=1` для проверки.
+
 Исходники (`src/main/source.ts`): инструмент `source` скачивает архив тега `v<версия>` или ветки main с
 codeload.github.com, хранит его в `source/` папки данных и читает текстовые файлы из tar без зависимостей.
 

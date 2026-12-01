@@ -91,6 +91,16 @@ export function emitChat(channel: string, payload: unknown): void {
   emit(channel, payload)
 }
 
+/** Сообщение Дипи без вопроса пользователя («Любопытство»): в текущий чат, оба окна видят его сразу. */
+export function postAssistantMessage(content: string): string | null {
+  if (busy) return null
+  const session = ensureSession()
+  const message: StoredMessage = { role: 'assistant', content, ts: Date.now() }
+  appendMessage(session.id, message)
+  emit('chat:assistant', { sessionId: session.id, message })
+  return session.id
+}
+
 /** Окна чата показывают вложения следующего сообщения (миниатюры и подписи). */
 function emitAttachments(): void {
   const shot = pendingAttachments.find((a) => a.kind === 'image')
