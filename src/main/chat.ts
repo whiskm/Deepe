@@ -1,6 +1,7 @@
 import { knownWindow, openedByDeepe } from './appWindows'
+import { imageAttachment, infoOf, maxFiles, type Attachment, type AttachmentInfo } from './attachments'
 import { addToTurn, beforeTurn, closesTurn, openTurn, type LiveEvent, type LiveTurn } from '../shared/liveTurn'
-import { app } from 'electron'
+import { app, nativeImage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
@@ -22,6 +23,12 @@ import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } f
 import { durationText, previewChange } from './selfsettings'
 import type { ConfirmChoice, SettingDuration, SettingRequest } from '../shared/api'
 
+/** Вложение в истории: подпись, миниатюра картинки, текст файла (модель видит его в каждом следующем шаге). */
+export interface StoredFile extends AttachmentInfo {
+  text?: string
+  truncated?: boolean
+}
+
 export interface StoredMessage {
   role: 'user' | 'assistant' | 'tool'
   content: string
@@ -29,8 +36,10 @@ export interface StoredMessage {
   tool_calls?: ToolCall[]
   tool_call_id?: string
   name?: string
-  /** к сообщению был приложен снимок экрана (сама картинка в истории не хранится) */
+  /** к сообщению был приложен снимок экрана или картинка (сама картинка в истории не хранится) */
   image?: boolean
+  /** приложенные файлы и фото: подпись и миниатюра для ленты, текст файла для модели */
+  files?: StoredFile[]
   /** эмоция ответа из тега [[mood:X]] (сам тег из текста вырезан) */
   mood?: string
   /**
@@ -73,21 +82,81 @@ let onLimitsChange: (state: ReturnType<typeof computeState>) => void = () => {}
 
 const INTERRUPTED_TOOL = 'Выполнение инструмента прервано (пользователь остановил задачу).'
 
-/** Снимок экрана, приложенный хоткеем к следующему сообщению. */
-let pendingAttachment: Screenshot | null = null
+/** Файлы, фото и снимок экрана, приложенные к следующему сообщению (src/main/attachments.ts). */
+let pendingAttachments: Attachment[] = []
+const SHOT_NAME = 'Снимок экрана'
 
 /** Отправить событие в окна чата (панель и диалог). */
 export function emitChat(channel: string, payload: unknown): void {
   emit(channel, payload)
 }
 
+/** Сообщение Дипи без вопроса пользователя («Любопытство»): в текущий чат, оба окна видят его сразу. */
+export function postAssistantMessage(content: string): string | null {
+  if (busy) return null
+  const session = ensureSession()
+  const message: StoredMessage = { role: 'assistant', content, ts: Date.now() }
+  appendMessage(session.id, message)
+  emit('chat:assistant', { sessionId: session.id, message })
+  return session.id
+}
+
+/** Окна чата показывают вложения следующего сообщения (миниатюры и подписи). */
+function emitAttachments(): void {
+  const shot = pendingAttachments.find((a) => a.kind === 'image')
+  emit('chat:attachment', {
+    attached: pendingAttachments.length > 0,
+    items: pendingAttachments.map(infoOf),
+    width: shot?.kind === 'image' ? shot.shot.width : undefined,
+    height: shot?.kind === 'image' ? shot.shot.height : undefined
+  })
+}
+
+/** Снимок экрана по горячей клавише: заменяет прежний снимок, файлы остаются. null убирает все вложения. */
 export function setAttachment(shot: Screenshot | null): void {
-  pendingAttachment = shot
-  emit('chat:attachment', { attached: Boolean(shot), width: shot?.width, height: shot?.height })
+  if (!shot) pendingAttachments = []
+  else {
+    const img = imageAttachment(nativeImage.createFromBuffer(shot.data), SHOT_NAME)
+    // снимок уходит модели как есть (координаты кликов считаются по нему), миниатюра берётся из уменьшенной копии
+    const thumb = typeof img !== 'string' && img.kind === 'image' ? img.thumb : ''
+    const entry: Attachment = { kind: 'image', name: SHOT_NAME, shot, thumb }
+    pendingAttachments = [...pendingAttachments.filter((a) => a.name !== SHOT_NAME), entry]
+  }
+  emitAttachments()
+}
+
+/** Добавить вложения к следующему сообщению. Возвращает, что не поместилось (по пределу «Файлов в одном сообщении»). */
+export function addAttachments(list: Attachment[]): string[] {
+  const room = Math.max(0, maxFiles() - pendingAttachments.length)
+  const taken = list.slice(0, room)
+  pendingAttachments = [...pendingAttachments, ...taken]
+  if (taken.length > 0) emitAttachments()
+  return list.slice(room).map((a) => `«${a.name}»: не больше ${maxFiles()} файлов в одном сообщении (Настройки → Файлы в чате).`)
+}
+
+/** Убрать одно вложение (крестик на миниатюре). */
+export function removeAttachment(index: number): void {
+  if (index < 0 || index >= pendingAttachments.length) return
+  pendingAttachments = pendingAttachments.filter((_, i) => i !== index)
+  emitAttachments()
 }
 
 export function hasAttachment(): boolean {
-  return pendingAttachment !== null
+  return pendingAttachments.length > 0
+}
+
+/** Сколько ещё файлов поместится в сообщение. */
+export function attachmentRoom(): number {
+  return Math.max(0, maxFiles() - pendingAttachments.length)
+}
+
+/** Текст приложенных файлов для модели: каждый файл в метках внешнего текста. */
+function filesBlock(files: StoredFile[] | undefined): string {
+  const texts = (files ?? []).filter((f) => f.kind === 'text' && f.text)
+  if (texts.length === 0) return ''
+  return texts
+    .map((f) => wrapExternal(`файл ${f.name}`, `${f.text}${f.truncated ? '\n… дальше файл обрезан по пределу «Предел текста из файла»' : ''}`))
+    .join('\n\n')
 }
 
 export function imageMessage(shot: Screenshot, text: string): ChatMessage {
@@ -203,6 +272,7 @@ export function externalSourcesOf(messages: StoredMessage[]): string[] {
   const out = new Set<string>()
   for (const m of messages) {
     if (m.role === 'user' && m.image) out.add('снимок экрана')
+    if (m.role === 'user') for (const f of m.files ?? []) if (f.kind === 'text') out.add(`файл ${f.name}`)
     if (m.role !== 'tool') continue
     const head = m.content.startsWith(EXTERNAL_OPEN) ? /^\[ВНЕШНИЙ ТЕКСТ · ([^·\]]+)/.exec(m.content)?.[1]?.trim() : undefined
     if (head) out.add(head)
@@ -586,6 +656,12 @@ export function toApiMessage(message: StoredMessage, withReasoning: boolean, wit
   let content = withMood && message.role === 'assistant' && message.mood ? `[[mood:${message.mood}]] ${message.content}` : message.content
   // итоговый ответ «Погружения»: модель обычного чата знает, что он получен после консультации
   if (message.role === 'assistant' && message.immersion?.kind === 'final') content = `${IMMERSION_FINAL_NOTE} ${content}`
+  // текст приложенных файлов: модель видит его и в следующих шагах, лента показывает только подписи
+  if (message.role === 'user' && message.files?.length) {
+    const block = filesBlock(message.files)
+    const images = message.files.filter((f) => f.kind === 'image').map((f) => f.name)
+    content = [content, images.length ? `(Приложены картинки: ${images.join(', ')}.)` : '', block].filter(Boolean).join('\n\n')
+  }
   const base: ChatMessage = { role: message.role, content }
   if (message.role === 'assistant' && withReasoning) {
     // DeepSeek в режиме размышления с инструментами требует вернуть reasoning_content,
@@ -1016,14 +1092,15 @@ async function runLoop(
   apiKey: string,
   baseUrl: string,
   signal: AbortSignal,
-  attachment: Screenshot | null
+  images: Screenshot[]
 ): Promise<void> {
   const { sessionId } = turn
   const maxSteps = Math.max(1, Number(get<number>('agent.maxSteps') ?? 20))
   const visionModel = String(get<string>('model.visionModel') ?? 'deepseek-flash')
   const extra: ChatMessage[] = []
-  if (attachment) {
-    extra.push(imageMessage(attachment, `Снимок экрана, который пользователь приложил к сообщению (${attachment.width}×${attachment.height}).`))
+  for (const [i, shot] of images.entries()) {
+    const what = images.length > 1 ? `Картинка ${i + 1} из ${images.length}, которую` : 'Картинка (снимок экрана или фото), которую'
+    extra.push(imageMessage(shot, `${what} пользователь приложил к сообщению (${shot.width}×${shot.height}).`))
   }
   let lastUsage: Usage = {}
 
@@ -1225,24 +1302,34 @@ export function activeSession(): string | null {
 
 export function sendMessage(text: string): { sessionId: string } {
   let trimmed = text.trim()
-  if (!trimmed && !pendingAttachment) throw new Error('Пустое сообщение')
+  if (!trimmed && pendingAttachments.length === 0) throw new Error('Пустое сообщение')
   if (busy) throw new Error('Deepe ещё не закончила')
 
   const apiKey = getApiKey()
   if (!apiKey) throw new Error('Сначала вставь API-ключ DeepSeek в Настройках → Модель.')
 
-  const attachment = pendingAttachment
-  if (attachment) setAttachment(null)
-  if (!trimmed) trimmed = 'Посмотри на снимок экрана и коротко скажи, что видишь.'
+  const attached = pendingAttachments
+  if (attached.length > 0) setAttachment(null)
+  const images = attached.flatMap((a) => (a.kind === 'image' ? [a.shot] : []))
+  const files: StoredFile[] = attached.map((a) => (a.kind === 'text' ? { ...infoOf(a), text: a.text, truncated: a.truncated } : infoOf(a)))
+  if (!trimmed) {
+    const onlyShot = attached.length === 1 && attached[0].name === SHOT_NAME
+    trimmed = onlyShot ? 'Посмотри на снимок экрана и коротко скажи, что видишь.' : 'Посмотри приложенное и коротко скажи, что там.'
+  }
 
   const session = ensureSession()
-  const delegated = delegate ? delegate.prepare(session.id, trimmed, attachment) : null
+  // «Погружение» получает вопрос вместе с текстом файлов: участники видят то же, что и обычный чат
+  const block = filesBlock(files)
+  const delegated = delegate ? delegate.prepare(session.id, block ? `${trimmed}\n\n${block}` : trimmed, images[0] ?? null) : null
   const userMessage: StoredMessage = { role: 'user', content: trimmed, ts: Date.now() }
-  if (attachment) userMessage.image = true
+  if (images.length > 0) userMessage.image = true
+  // снимок по горячей клавише остаётся пометкой «снимок», остальные вложения видны подписями
+  const shown = files.filter((f) => f.name !== SHOT_NAME || attached.length > 1)
+  if (shown.length > 0) userMessage.files = shown
   if (delegated?.tag) userMessage.immersion = delegated.tag
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
-  startTurn(session.id, apiKey, attachment, trimmed, delegated)
+  startTurn(session.id, apiKey, images, trimmed, delegated)
   return { sessionId: session.id }
 }
 
@@ -1257,10 +1344,10 @@ export function answerLastPlainly(sessionId: string): void {
   const last = [...readSession(sessionId)].reverse().find((m) => m.role === 'user')
   if (!last) throw new Error('Нет вопроса для ответа')
   activeSessionId = sessionId
-  startTurn(sessionId, apiKey, null, last.content, null)
+  startTurn(sessionId, apiKey, [], last.content, null)
 }
 
-function startTurn(sessionId: string, apiKey: string, attachment: Screenshot | null, trimmed: string, delegated: DelegatedTurn | null): void {
+function startTurn(sessionId: string, apiKey: string, images: Screenshot[], trimmed: string, delegated: DelegatedTurn | null): void {
   const session = { id: sessionId }
   emit('chat:start', { sessionId: session.id, immersion: Boolean(delegated) })
 
@@ -1281,8 +1368,8 @@ function startTurn(sessionId: string, apiKey: string, attachment: Screenshot | n
 
   let failure: string | undefined
   const running = delegated
-    ? delegated.run(turn, controller.signal, { apiKey, baseUrl, attachment, text: trimmed })
-    : runLoop(turn, model, apiKey, baseUrl, controller.signal, attachment)
+    ? delegated.run(turn, controller.signal, { apiKey, baseUrl, attachment: images[0] ?? null, text: trimmed })
+    : runLoop(turn, model, apiKey, baseUrl, controller.signal, images)
   void running
     .catch((err) => {
       if (controller.signal.aborted) return

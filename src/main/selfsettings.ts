@@ -1,3 +1,4 @@
+import { readSpan, spanText } from '../shared/duration'
 import { app } from 'electron'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -61,6 +62,7 @@ export function sectionOf(key: string): string {
 
 export function formatValue(field: FieldDef | undefined, value: unknown): string {
   if (typeof value === 'boolean') return value ? 'вкл' : 'выкл'
+  if (field?.type === 'duration') return spanText(readSpan(value), field.zeroLabel)
   const option = field?.options?.find((o) => o.value === value)
   if (option) return option.label
   const text = `${String(value)}${field?.unit ? ` ${field.unit}` : ''}`

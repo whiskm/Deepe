@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, protocol, screen, shell } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, protocol, screen, shell } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
@@ -6,7 +6,7 @@ import { extname, join, normalize } from 'node:path'
 protocol.registerSchemesAsPrivileged([
   { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ])
-import { get, getValues, importValues, loadSettings, resetAll, setValue, bundle } from './settings'
+import { get, getValues, importValues, loadSettings, resetAll, setValue, bundle, spanSeconds } from './settings'
 import { getState, loadState, saveState } from './state'
 import {
   createSession,
@@ -14,6 +14,10 @@ import {
   loadView,
   deleteSession,
   hasAttachment,
+  addAttachments,
+  postAssistantMessage,
+  attachmentRoom,
+  removeAttachment,
   initChat,
   isBusy,
   listSessions,
@@ -46,12 +50,15 @@ import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint,
 import { coversPoint, initCover, restack, stopCover } from './cover'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
-import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
+import { dropUpdateToken, getApiKey, hasApiKey, saveApiKey } from './secrets'
 import { computeState, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
-import { startForegroundWatcher, stopForegroundWatcher } from './watcher'
+import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
+import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
+import { imageAttachment, maxFiles, readAttachment } from './attachments'
+import { curiositySettingsChanged, initCuriosity, noteContact, stopCuriosity } from './curiosity'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase } from '../shared/animations'
@@ -94,6 +101,10 @@ let movedDuringDrag = false
 let ignoringChibi = false
 /** идёт клик Дипи насквозь через её модельку: окно персонажа пропускает мышь */
 let clickThrough = 0
+/** открыто окно выбора файлов: маленький диалог не прячется по потере фокуса */
+let pickingFiles = false
+/** Дипи спрятали по просьбе («спрячься»): «Любопытство» её не будит */
+let hiddenOnPurpose = false
 let lastHover = false
 let capturing = false
 let attaching = false
@@ -177,6 +188,8 @@ function notifyDone(): void {
 
 function sendChatEvent(channel: string, payload: unknown): void {
   const type = channel.startsWith('chat:') ? channel.slice(5) : channel
+  // пользователь написал: пауза «Любопытства» начинается заново
+  if (type === 'user') noteContact()
   const event = { type, payload }
   const data = (payload ?? {}) as Record<string, unknown>
   if (type === 'confirm') pendingConfirm = event
@@ -403,7 +416,7 @@ function createPopup(): BrowserWindow {
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   loadPage(popup, 'popup')
   popup.on('blur', () => {
-    if (capturing || pendingConfirm) return
+    if (capturing || pendingConfirm || pickingFiles) return
     if (Date.now() - popupOpenedAt < 800) return
     setTimeout(() => {
       if (popup && !popup.isDestroyed() && !capturing && !dragOffset && !popup.isFocused() && !pendingConfirm) popup.hide()
@@ -480,8 +493,6 @@ function touchActivity(): void {
   lastActivity = Date.now()
 }
 
-const VISIBLE_SLEEP_MS = 4 * 60_000
-
 function clearSleepTimer(): void {
   if (sleepTimer) clearTimeout(sleepTimer)
   sleepTimer = null
@@ -490,7 +501,8 @@ function clearSleepTimer(): void {
 function resetSleepTimer(): void {
   clearSleepTimer()
   if (presence !== 'awake' || working || isPilotActive()) return
-  const timeout = (Number(get('presence.sleepTimeoutMin')) || 7) * 60_000
+  // «Засыпать через»: точное время или случайное из диапазона, заново после каждого действия
+  const timeout = spanSeconds('presence.sleepAfter') * 1000
   const remaining = lastActivity + timeout - Date.now()
   sleepTimer = setTimeout(() => {
     if (dragOffset || capturing) touchActivity()
@@ -501,6 +513,7 @@ function resetSleepTimer(): void {
 
 function wake(): void {
   clearHideTimer()
+  hiddenOnPurpose = false
   if (!chibi || chibi.isDestroyed()) createChibi()
   const wasAsleep = presence !== 'awake'
   presence = 'awake'
@@ -526,6 +539,9 @@ function goSleep(): void {
   chibiMode('sleep')
   broadcastPresence()
   rebuildTray()
+  // «Прятаться после сна через»: 0 — спит на экране, пока не разбудят
+  const vanish = spanSeconds('presence.vanishAfter')
+  if (vanish <= 0) return
   sleepTimer = setTimeout(() => {
     sleepTimer = null
     if (presence !== 'asleep') return
@@ -533,7 +549,7 @@ function goSleep(): void {
     chibi?.hide()
     broadcastPresence()
     rebuildTray()
-  }, VISIBLE_SLEEP_MS)
+  }, vanish * 1000)
 }
 
 /** Настройки на нужном блоке: «Управлять профилями…» у поля ввода, инструмент open_settings. */
@@ -626,6 +642,71 @@ async function withCaptureWindows<T>(kind: CaptureKind, take: () => Promise<T>):
       if (focused) openPopup()
       else dialog.showInactive()
     }
+  }
+}
+
+function stringList(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.filter((p): p is string => typeof p === 'string' && p.length > 0).slice(0, 50) : []
+}
+
+/** Что не прикрепилось: строкой в ленте окна чата. */
+function reportAttachErrors(errors: string[]): void {
+  if (errors.length > 0) sendChatEvent('chat:notice', { message: errors.join(' ') })
+}
+
+/** Файлы по путям → вложения следующего сообщения (пределы из «Файлы в чате»). */
+async function attachPaths(paths: string[]): Promise<void> {
+  const errors: string[] = []
+  for (const path of paths) {
+    if (attachmentRoom() <= 0) {
+      errors.push(`Не больше ${maxFiles()} файлов в одном сообщении (Настройки → Файлы в чате).`)
+      break
+    }
+    const att = await readAttachment(path)
+    if (typeof att === 'string') errors.push(att)
+    else errors.push(...addAttachments([att]))
+  }
+  reportAttachErrors(errors)
+}
+
+/** Ctrl+V картинки: первая картинка из буфера обмена (асинхронный clipboard Electron 45). */
+async function pasteImage(): Promise<void> {
+  try {
+    for (const item of await clipboard.read()) {
+      const type = item.types.find((t) => t.startsWith('image/'))
+      if (!type) continue
+      const blob = await item.getType(type)
+      if (!(blob instanceof Blob)) continue
+      const img = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()))
+      const att = imageAttachment(img, `Картинка из буфера ${new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}.jpg`)
+      if (typeof att === 'string') break
+      reportAttachErrors(addAttachments([att]))
+      return
+    }
+    sendChatEvent('chat:notice', { message: 'В буфере обмена нет картинки.' })
+  } catch (err) {
+    sendChatEvent('chat:notice', { message: `Не удалось взять картинку из буфера: ${err instanceof Error ? err.message : String(err)}` })
+  }
+}
+
+/** 📎: окно выбора файлов Windows. */
+async function pickFiles(parent: BrowserWindow | null): Promise<void> {
+  const options: Electron.OpenDialogOptions = {
+    title: 'Прикрепить файлы или фото',
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      { name: 'Картинки, текст, PDF и Word', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'ts', 'js', 'py', 'cs', 'html', 'css'] },
+      { name: 'Все файлы', extensions: ['*'] }
+    ]
+  }
+  // маленький диалог прячется при потере фокуса: окно выбора открываем без родителя, диалог держим открытым
+  pickingFiles = true
+  try {
+    const res = parent && parent !== popup ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+    if (!res.canceled) await attachPaths(res.filePaths)
+  } finally {
+    pickingFiles = false
+    if (parent === popup) openPopup()
   }
 }
 
@@ -737,6 +818,7 @@ function hideNow(minutes?: number): string {
   hidePopup()
   if (presence === 'awake') fallAsleep()
   presence = 'hidden'
+  hiddenOnPurpose = true
   chibi?.hide()
   broadcastPresence()
   rebuildTray()
@@ -1143,9 +1225,8 @@ async function runQuickCommand(command: AppCommand): Promise<string> {
 function scheduleWander(): void {
   if (wanderTimer) clearTimeout(wanderTimer)
   const devSec = Number(process.env['DEEPE_WANDER_SEC'])
-  // «раз в N минут» с разбросом ±40%, чтобы прогулки не шли по часам
-  const every = Math.min(30, Math.max(1, Number(get('walk.wanderMinutes')) || 5)) * 60_000
-  const ms = devSec > 0 ? devSec * 1000 : every * (0.6 + Math.random() * 0.8)
+  // «Гулять примерно раз в»: каждый раз случайное время из диапазона, чтобы прогулки не шли по часам
+  const ms = devSec > 0 ? devSec * 1000 : spanSeconds('walk.wanderEvery') * 1000
   wanderTimer = setTimeout(() => {
     scheduleWander()
     if (get('walk.enabled') === false || get('walk.wander') === false) return
@@ -1155,6 +1236,12 @@ function scheduleWander(): void {
     if (popup && !popup.isDestroyed() && popup.isVisible()) return
     if (panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused()) return
     const runChance = Math.min(100, Math.max(0, Number(get('walk.runChance') ?? 15))) / 100
+    // «Не мешать работе»: сама в активное окно другой программы не гуляет
+    if (chibi && !chibi.isDestroyed()) {
+      const b = chibi.getBounds()
+      const distance = WANDER_DISTANCE[String(get('walk.distance'))] ?? WANDER_DISTANCE.medium
+      if (blocksWander(b, targetPoint('random', b, displayFor(b), undefined, distance))) return
+    }
     startWalk('random', Math.random() < runChance ? 'run' : 'walk')
   }, ms)
 }
@@ -1421,7 +1508,30 @@ function registerHotkeys(): void {
   if (hotkeyErrors.length > 0) console.error('[hotkey]', hotkeyErrors.join('; '))
 }
 
+/** «Любопытство» (src/main/curiosity.ts): давно не обращались, Дипи спрашивает сама и открывает маленький диалог. */
+function startCuriosity(): void {
+  initCuriosity({
+    canAsk: () =>
+      !working &&
+      !isPilotActive() &&
+      !dragOffset &&
+      !capturing &&
+      !(presence === 'hidden' && hiddenOnPurpose) &&
+      !(popup && !popup.isDestroyed() && popup.isVisible()),
+    apiKey: () => getApiKey() || null,
+    capture: () => captureScreenNow(),
+    deliver: (question) => {
+      if (presence !== 'awake') wake()
+      if (!postAssistantMessage(question)) return
+      openPopup()
+      // вопрос, а не реакция на сообщение: машет, как при приветствии
+      setTimeout(() => chibiMode('greet'), presence === 'awake' ? 0 : 1400)
+    }
+  })
+}
+
 function applySettings(): void {
+  curiositySettingsChanged()
   if (chibi && !chibi.isDestroyed()) {
     restack()
     const b = chibi.getBounds()
@@ -1490,6 +1600,33 @@ function startCover(): void {
       )
     }
   })
+}
+
+/** «Не мешать работе» (src/main/keepAway.ts): отходит к краю активного окна другой программы или в угол. */
+function startKeepAway(): void {
+  initKeepAway({
+    chibi: () => chibi,
+    enabled: () => get('walk.keepAway') === true,
+    canMove: () =>
+      presence === 'awake' &&
+      !working &&
+      !dragOffset &&
+      !capturing &&
+      !isWalking() &&
+      !isPilotActive() &&
+      !(popup && !popup.isDestroyed() && popup.isVisible()),
+    delayMs: () => spanSeconds('walk.keepAwayDelay') * 1000,
+    go: (to) => {
+      if (!chibi || chibi.isDestroyed()) return
+      if (get('walk.enabled') === false) {
+        chibi.setPosition(to.x, to.y)
+        afterMove()
+        return
+      }
+      walkTo(chibi, to, 'walk', () => afterMove(), Number(get('walk.speed')) || 1)
+    }
+  })
+  onForeground(onActiveWindow)
 }
 
 function startCursorLoop(): void {
@@ -1591,6 +1728,8 @@ function runDevHooks(): void {
         dump?: boolean
         /** поставить окно: проверка порядка окон и выхода Дипи из-за окна */
         place?: { target: 'chibi' | 'popup' | 'panel'; x: number; y: number; width?: number; height?: number }
+        /** активное окно другой программы, как его прислал бы helper (Linux: координаты экрана) */
+        fg?: { x: number; y: number; w: number; h: number; max?: boolean; own?: boolean }
         /** напечатать границы окон и «поверх всех» */
         where?: boolean
       }>
@@ -1648,6 +1787,10 @@ function runDevHooks(): void {
                   const b = win.getBounds()
                   win.setBounds({ x: step.place.x, y: step.place.y, width: step.place.width ?? b.width, height: step.place.height ?? b.height })
                 }
+              }
+              if (step.fg) {
+                onActiveWindow({ fullscreen: false, title: 'тест', rect: { x: step.fg.x, y: step.fg.y, width: step.fg.w, height: step.fg.h }, maximized: Boolean(step.fg.max), own: Boolean(step.fg.own) })
+                console.log('[dev] fg', JSON.stringify(step.fg))
               }
               if (step.where) {
                 const info = (['chibi', 'panel', 'popup'] as const).map((name) => {
@@ -1898,6 +2041,19 @@ function registerIpc(): void {
   ipcMain.handle('selfsettings:list', () => activeChanges())
   ipcMain.handle('selfsettings:revert', (_e, target?: string) => revertChanges(typeof target === 'string' && target ? target : undefined))
   ipcMain.on('chat:clearAttachment', () => setAttachment(null))
+  ipcMain.on('chat:pickFiles', (e) => void pickFiles(BrowserWindow.fromWebContents(e.sender)))
+  ipcMain.on('chat:attachPaths', (_e, paths: unknown) => void attachPaths(stringList(paths)))
+  ipcMain.on('chat:pasteImage', () => void pasteImage())
+  ipcMain.on('chat:removeAttachment', (_e, index: unknown) => removeAttachment(Number(index)))
+  ipcMain.on('chibi:dropFiles', (_e, paths: unknown) => {
+    touchActivity()
+    if (presence !== 'awake') wake()
+    void attachPaths(stringList(paths)).then(() => {
+      // файлы на модельке: открывается окно чата, которое уже открыто, иначе маленький диалог
+      if (panel && !panel.isDestroyed() && panel.isVisible()) openPanel('chat')
+      else openPopup()
+    })
+  })
   ipcMain.on('chat:typing', (_e, active: boolean) => {
     touchActivity()
     if (active && presence === 'asleep') wake()
@@ -2007,6 +2163,7 @@ function registerIpc(): void {
 
   ipcMain.on('chibi:click', () => {
     touchActivity()
+    noteContact()
     if (presence !== 'awake') wake()
     togglePopup()
   })
@@ -2150,6 +2307,8 @@ if (!gotLock) {
     applyAutostart()
     startCursorLoop()
     startCover()
+    startKeepAway()
+    startCuriosity()
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа
     screen.on('display-removed', () => applySettings())
@@ -2175,6 +2334,8 @@ if (!gotLock) {
     if (cursorTimer) clearInterval(cursorTimer)
     if (topmostTimer) clearInterval(topmostTimer)
     stopCover()
+    stopKeepAway()
+    stopCuriosity()
     clearSleepTimer()
     clearHideTimer()
     if (wanderTimer) clearTimeout(wanderTimer)

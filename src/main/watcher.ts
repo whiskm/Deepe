@@ -4,6 +4,12 @@ import { helperAvailable, helperPath } from './input'
 export interface ForegroundInfo {
   fullscreen: boolean
   title: string
+  /** рамка окна в физических пикселях экрана; нет у старого helper */
+  rect?: { x: number; y: number; width: number; height: number }
+  /** окно развёрнуто на весь экран (IsZoomed) */
+  maximized?: boolean
+  /** активно окно самой Дипи */
+  own?: boolean
 }
 
 type Listener = (info: ForegroundInfo) => void
@@ -33,7 +39,8 @@ export function startForegroundWatcher(): void {
   }
   let child: ChildProcessWithoutNullStreams
   try {
-    child = spawn(helperPath(), ['--watch'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    // --owner: helper помечает окна самой Дипи (own), их «Не мешать работе» не обходит
+    child = spawn(helperPath(), ['--watch', '--owner', String(process.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
   } catch (err) {
     console.error('[watcher] cannot spawn', err)
     return
@@ -68,9 +75,14 @@ export function startForegroundWatcher(): void {
 
 function handleLine(line: string): void {
   try {
-    const event = JSON.parse(line) as { event?: string; fullscreen?: boolean; title?: string }
+    const event = JSON.parse(line) as { event?: string; fullscreen?: boolean; title?: string; x?: number; y?: number; w?: number; h?: number; max?: boolean; own?: boolean }
     if (event.event !== 'fg') return
     const info: ForegroundInfo = { fullscreen: Boolean(event.fullscreen), title: String(event.title ?? '') }
+    if ([event.x, event.y, event.w, event.h].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      info.rect = { x: event.x!, y: event.y!, width: event.w!, height: event.h! }
+      info.maximized = Boolean(event.max)
+      info.own = Boolean(event.own)
+    }
     last = info
     for (const cb of listeners) cb(info)
   } catch {

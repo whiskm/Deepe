@@ -1,4 +1,5 @@
 import { allFields, fieldByKey, SCHEMA, type FieldDef } from './schema'
+import { clampSpan, parseSpan, secondsText, writeSpan } from './duration'
 
 /**
  * Возможности Дипи: всё, что она умеет делать с собой и с приложением.
@@ -457,6 +458,9 @@ export function settingLine(f: FieldDef): string {
   else if (f.type === 'select') range = (f.options ?? []).map((o) => (o.label && o.label !== o.value ? `${o.value} («${o.label}»)` : o.value)).join(' | ')
   else if (f.type === 'color') range = '#RRGGBB'
   else if (f.type === 'number' || f.type === 'range') range = `${f.min ?? ''}…${f.max ?? ''}${f.unit ? ` ${f.unit}` : ''}`
+  else if (f.type === 'duration') {
+    range = `время от ${secondsText(f.min ?? 1)} до ${secondsText(f.max ?? 86400)} словами («30 с», «2 мин»)${f.range ? ' или диапазон («30 с…1 мин»)' : ''}${f.zeroLabel ? `, «${f.zeroLabel}»` : ''}`
+  }
   else range = 'текст'
   const help = f.help ? `; ${f.help}` : ''
   return `${f.key} (${f.label}): ${range}${help}; ${accessMark(f)}`
@@ -648,6 +652,14 @@ export function settingValue(field: FieldDef, raw: unknown, current: unknown): {
       if (typeof field.min === 'number' && n < field.min) n = field.min
       if (typeof field.max === 'number' && n > field.max) n = field.max
       return { value: n }
+    }
+    case 'duration': {
+      // «30 с», «2 мин», «30 с…1 мин», «никогда»; число без единицы — секунды
+      const span = parseSpan(text)
+      if (!span) return { error: 'нужно время: «30 с», «2 мин», «1 ч» или диапазон «30 с…1 мин»' }
+      if (span.max === 0 && !field.zeroLabel) return { error: 'время должно быть больше нуля' }
+      if (span.min !== span.max && !field.range) return { error: 'здесь только точное время, без диапазона' }
+      return { value: writeSpan(clampSpan(span, field.min ?? 1, field.max ?? 86400, Boolean(field.zeroLabel))) }
     }
     case 'select': {
       const option = field.options?.find((o) => o.value === text || o.label.toLowerCase() === text.toLowerCase())

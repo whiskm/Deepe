@@ -1,4 +1,5 @@
 import type { LimitState, SettingsBundle, ShowcaseItem, WalkState } from '../../shared/api'
+import { droppedPaths, guardWindowDrop } from '../shared/attachments'
 import type { ImmerseOp } from '../../shared/immersion'
 import { BASE_H, BASE_W, mascotPadding, roomFractions } from '../../shared/layout'
 import fallbackSvg from './deepe.svg?raw'
@@ -784,6 +785,21 @@ function finishPointer(e: PointerEvent | null): void {
     window.deepe.chibiClick()
   }
 }
+
+// файл или фото, отпущенные на модельку: вкладываются в текущий чат, main открывает окно чата
+guardWindowDrop()
+mascotEl.addEventListener('dragover', (e) => {
+  if (!e.dataTransfer?.types.includes('Files')) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'copy'
+})
+mascotEl.addEventListener('drop', (e) => {
+  e.preventDefault()
+  const paths = droppedPaths(e)
+  if (paths.length === 0) return
+  if (flag('character.reactToClicks', true)) react('greet')
+  window.deepe.chibiDropFiles(paths)
+})
 
 // правый клик: меню main (окна чата, настройки, статистика, сон, «Спрятать»); без анимаций клика
 mascotEl.addEventListener('contextmenu', (e) => {

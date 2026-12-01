@@ -1,5 +1,6 @@
-import type { Presence, SettingsBundle } from '../../shared/api'
+import type { ChatAttachmentInfo, Presence, SettingsBundle } from '../../shared/api'
 import { ChatLog } from '../shared/chat-log'
+import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { ImmersionBar } from '../shared/immersion-bar'
 import { applyTheme, characterName } from '../shared/ui'
 import { API_KEYS_URL } from '../../shared/keys'
@@ -16,7 +17,6 @@ const statusEl = document.getElementById('status') as HTMLDivElement
 const nameEl = document.getElementById('name') as HTMLDivElement
 const avatarEl = document.getElementById('avatar') as HTMLDivElement
 const attachmentEl = document.getElementById('attachment') as HTMLDivElement
-const attachmentText = document.getElementById('attachmentText') as HTMLSpanElement
 const attachmentDrop = document.getElementById('attachmentDrop') as HTMLButtonElement
 
 let presence: Presence = 'awake'
@@ -158,6 +158,11 @@ newBtn.addEventListener('click', () => {
 })
 eyeBtn.addEventListener('click', () => window.deepe.chatCaptureScreen())
 attachmentDrop.addEventListener('click', () => window.deepe.chatClearAttachment())
+// вложения: лоток с миниатюрами вместо строки «Снимок экрана приложен», 📎, перетаскивание и Ctrl+V
+const tray = new AttachmentTray()
+attachmentEl.replaceWith(tray.root)
+eyeBtn.before(attachButton('eye'))
+wireFileInput(document.body, input)
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') window.deepe.closePopup()
@@ -170,12 +175,11 @@ window.deepe.onChatEvent((event) => {
   const payload = event.payload
   if (event.type === 'attachment') {
     attached = Boolean(payload.attached)
-    attachmentEl.hidden = !attached
+    const items = Array.isArray(payload.items) ? (payload.items as ChatAttachmentInfo[]) : []
+    tray.update(items)
     if (attached) {
-      const w = Number(payload.width ?? 0)
-      const h = Number(payload.height ?? 0)
-      attachmentText.textContent = w && h ? `Снимок экрана приложен (${w}×${h})` : 'Снимок экрана приложен'
-      input.placeholder = 'Что спросить про этот снимок?'
+      const onlyShot = items.length === 1 && items[0].name === 'Снимок экрана'
+      input.placeholder = onlyShot ? 'Что спросить про этот снимок?' : 'Что спросить про приложенное?'
     } else {
       input.placeholder = hasKey ? 'Спроси что-нибудь…' : KEY_PLACEHOLDER
     }

@@ -7,6 +7,22 @@ export type FieldType =
   | 'boolean'
   | 'select'
   | 'color'
+  /** время: число с единицей (с, мин, ч) или диапазон «от … до»; хранится строкой в секундах (src/shared/duration.ts) */
+  | 'duration'
+
+/** Вопросы «Любопытства» по умолчанию: их правят пользователь и Дипи (инструмент curiosity). */
+const DEFAULT_QUESTIONS = [
+  'Как дела?',
+  'Чем сейчас занимаешься?',
+  'Как прошёл день?',
+  'Что интересного было сегодня?',
+  'Не устал? Может, сделать перерыв?',
+  'Над чем сейчас работаешь?',
+  'Что слушаешь или смотришь в последнее время?',
+  'Есть что-нибудь, с чем я могу помочь?',
+  'Что планируешь на вечер?',
+  'Ты сегодня пил воду?'
+].join('\n')
 
 export interface FieldDef {
   key: string
@@ -18,6 +34,10 @@ export interface FieldDef {
   unit?: string
   options?: Array<{ value: string; label: string }>
   help?: string
+  /** duration: можно задать диапазон «от … до» (каждый раз случайное значение) */
+  range?: boolean
+  /** duration: подпись для 0 («никогда»); без неё 0 не допускается */
+  zeroLabel?: string
   default: string | number | boolean
   /**
    * Может ли Дипи предложить изменить это поле (инструмент app_control → set_setting).
@@ -60,9 +80,10 @@ export const SCHEMA: SectionDef[] = [
   {
     id: 'presence',
     title: 'Присутствие и сон',
-    description: 'Через четыре минуты сна Deepe скроется. Разбудить её можно из меню значка в трее.',
+    description: 'Когда Дипи засыпает и когда скрывается. Разбудить её можно кликом, из меню значка в трее или по правому клику.',
     fields: [
-      { key: 'presence.sleepTimeoutMin', label: 'Засыпать через, мин', type: 'range', min: 1, max: 60, step: 1, default: 7, agent: 'ask' },
+      { key: 'presence.sleepAfter', label: 'Засыпать через', type: 'duration', min: 10, max: 4 * 3600, default: '420', range: true, help: 'Сколько ждать без дела перед сном. Можно диапазон: каждый раз случайное время из него', agent: 'ask' },
+      { key: 'presence.vanishAfter', label: 'Прятаться после сна через', type: 'duration', min: 10, max: 24 * 3600, default: '240', range: true, zeroLabel: 'никогда', help: 'Сколько Дипи спит на виду, прежде чем скрыться. «Никогда»: спит на экране, пока не разбудят', agent: 'ask' },
       { key: 'presence.startAsleep', label: 'Запускаться спящей', type: 'boolean', default: false, agent: 'ask' }
     ]
   },
@@ -73,7 +94,7 @@ export const SCHEMA: SectionDef[] = [
     fields: [
       { key: 'walk.enabled', label: 'Ходить по экрану', type: 'boolean', default: true, help: 'Выключено: Дипи стоит на месте и не ходит даже по просьбе. Перепрыгнуть в угол или на другой монитор можно всегда', agent: 'ask' },
       { key: 'walk.wander', label: 'Гулять самой', type: 'boolean', default: true, help: 'Иногда прохаживается вдоль экрана, когда ничего не делает и диалог закрыт', agent: 'ask' },
-      { key: 'walk.wanderMinutes', label: 'Гулять примерно раз в, мин', type: 'range', min: 1, max: 30, step: 1, default: 5, help: 'Точное время каждый раз немного разное', agent: 'ask' },
+      { key: 'walk.wanderEvery', label: 'Гулять примерно раз в', type: 'duration', min: 10, max: 2 * 3600, default: '180-420', range: true, help: 'Каждый раз случайное время из диапазона, чтобы прогулки не шли по часам', agent: 'ask' },
       { key: 'walk.distance', label: 'Как далеко уходить', type: 'select', default: 'medium', options: [
         { value: 'near', label: 'Рядом: пара шагов' },
         { value: 'medium', label: 'Средне' },
@@ -81,7 +102,9 @@ export const SCHEMA: SectionDef[] = [
       ], help: 'Для прогулок самой и «погуляй»', agent: 'ask' },
       { key: 'walk.runChance', label: 'Бегом вместо шага', type: 'range', min: 0, max: 100, step: 5, default: 15, unit: '%', help: 'Как часто сама прогулка будет пробежкой', agent: 'ask' },
       { key: 'walk.speed', label: 'Скорость', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1, help: 'И для шага, и для бега', agent: 'ask' },
-      { key: 'walk.avoidWindows', label: 'Выходить из-за окон', type: 'boolean', default: true, help: 'Большое окно и диалог закрывают Дипи. Если окно закрывает её дольше 5 с, она выходит на видное место. С выключенной ходьбой перепрыгивает', agent: 'ask' }
+      { key: 'walk.avoidWindows', label: 'Выходить из-за окон', type: 'boolean', default: true, help: 'Большое окно и диалог закрывают Дипи. Если окно закрывает её дольше 5 с, она выходит на видное место. С выключенной ходьбой перепрыгивает', agent: 'ask' },
+      { key: 'walk.keepAway', label: 'Не мешать работе', type: 'boolean', default: false, help: 'Перешли в окно другой программы, а Дипи стоит на нём: она отходит к его краю снаружи, а если окно на весь экран, в нижний угол. Остаётся видна поверх всех окон и сама в это окно не гуляет', agent: 'ask' },
+      { key: 'walk.keepAwayDelay', label: 'Отходить через', type: 'duration', min: 1, max: 600, default: '3-10', range: true, help: 'Сколько ждать после перехода в другое окно, чтобы не бегать на каждый Alt+Tab', agent: 'ask' }
     ]
   },
   {
@@ -230,6 +253,34 @@ export const SCHEMA: SectionDef[] = [
       { key: 'vision.keepScreenshots', label: 'Хранить последние снимки', type: 'number', min: 0, max: 100, step: 1, default: 0, help: 'Папка screenshots в данных Deepe; 0 — не хранить', agent: 'guarded' },
       { key: 'vision.seeSelf', label: 'Видеть себя на своих снимках', type: 'boolean', default: true, help: 'На снимках, которые Дипи делает сама, видны её моделька, маленький диалог и большое окно, а в ответе указано, где они. Выключено: она и её окна на снимке не видны', agent: 'ask' },
       { key: 'vision.hotkeyShowsDeepe', label: 'Показывать Дипи на снимке по горячей клавише', type: 'boolean', default: true, help: 'Снимок экрана для Deepe по горячей клавише. Маленький диалог на нём не виден всегда, чтобы не закрывать экран', agent: 'ask' }
+    ]
+  },
+  {
+    id: 'curiosity',
+    title: 'Любопытство',
+    description: 'Если к Дипи давно не обращались, она сама спрашивает, как дела и чем ты занят. Вопрос приходит в текущий чат, открывается маленький диалог. Включает только пользователь.',
+    fields: [
+      { key: 'curiosity.enabled', label: 'Спрашивать самой', type: 'boolean', default: false, help: 'Выключено: Дипи заговаривает, только когда к ней обращаются' },
+      { key: 'curiosity.after', label: 'Пауза без общения', type: 'duration', min: 60, max: 24 * 3600, default: '1200-3600', range: true, help: 'Через сколько после последнего обращения спросить. Диапазон: каждый раз случайное время из него', agent: 'ask' },
+      { key: 'curiosity.activeMin', label: 'Только если за ПК, мин', type: 'number', min: 1, max: 120, step: 1, default: 5, help: 'Спрашивает, только если мышью или клавиатурой пользовались за последние столько минут', agent: 'ask' },
+      { key: 'curiosity.skipFullscreen', label: 'Не мешать в полноэкранных программах', type: 'boolean', default: true, help: 'Игра, фильм, презентация во весь экран: не спрашивает', agent: 'ask' },
+      { key: 'curiosity.quietHours', label: 'Тихие часы', type: 'text', default: '23:00-09:00', help: 'В это время не спрашивает. Формат 23:00-09:00, пусто: тихих часов нет', agent: 'ask' },
+      { key: 'curiosity.perDay', label: 'Не больше раз в день', type: 'number', min: 1, max: 50, step: 1, default: 5, agent: 'ask' },
+      { key: 'curiosity.questions', label: 'Вопросы', type: 'textarea', default: DEFAULT_QUESTIONS, help: 'По одному на строку. Дипи берёт случайный, не повторяя три последних. Список правит и она сама (инструмент curiosity)', agent: 'ask' },
+      { key: 'curiosity.compose', label: 'Сочинять свои вопросы', type: 'boolean', default: false, help: 'Дипи придумывает вопрос сама по тому, что помнит о тебе, и по времени суток. Каждый такой вопрос стоит 1 запрос к модели', agent: 'ask' },
+      { key: 'curiosity.screen', label: 'Смотреть на экран', type: 'boolean', default: false, help: 'Иногда Дипи делает снимок экрана и спрашивает, чем ты занят. Снимок не сохраняется, вопрос стоит 1 запрос модели зрения. Включает только пользователь' },
+      { key: 'curiosity.screenShare', label: 'Как часто смотреть на экран', type: 'range', min: 0, max: 100, step: 5, unit: '%', default: 30, help: 'Доля вопросов со снимком, когда «Смотреть на экран» включено', agent: 'ask' },
+      { key: 'curiosity.stopWords', label: 'Не смотреть, если в заголовке окна', type: 'textarea', default: 'банк\nпароль\nоплата\nвход\nbank\npassword\nlogin\npay', help: 'По слову на строку. Если активное окно называется с одним из них, на экран Дипи не смотрит', agent: 'guarded' }
+    ]
+  },
+  {
+    id: 'files',
+    title: 'Файлы в чате',
+    description: 'Файлы и фото, приложенные к сообщению: кнопка 📎, перетаскивание в окно чата или на Дипи, Ctrl+V картинки.',
+    fields: [
+      { key: 'files.maxFileMb', label: 'Предел размера файла', type: 'number', min: 1, max: 500, step: 1, unit: 'МБ', default: 20, help: 'Файл больше этого не прикрепится. Картинки перед отправкой всё равно уменьшаются до 1920 px', agent: 'ask' },
+      { key: 'files.maxTextKb', label: 'Предел текста из файла', type: 'number', min: 1, max: 2000, step: 1, unit: 'КБ', default: 100, help: 'Сколько текста из файла (txt, код, PDF, .docx) уходит модели; дальше обрезается с пометкой. Большой текст дороже: 100 КБ это около 30 000 токенов', agent: 'ask' },
+      { key: 'files.maxCount', label: 'Файлов в одном сообщении', type: 'number', min: 1, max: 20, step: 1, default: 5, agent: 'ask' }
     ]
   },
   {

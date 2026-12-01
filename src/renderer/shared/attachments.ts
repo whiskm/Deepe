@@ -1,0 +1,158 @@
+import type { ChatAttachmentInfo } from '../../shared/api'
+
+/**
+ * Вложения следующего сообщения в окне чата (маленький диалог и большое окно): миниатюры с крестиком,
+ * кнопка 📎, перетаскивание файлов в окно и Ctrl+V картинки. Файлы читает main (src/main/attachments.ts).
+ */
+
+const CSS = `
+.att-tray { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px 0; }
+.att-tray[hidden] { display: none; }
+.att-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 3px 4px 3px 3px; border-radius: 8px;
+  border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font-size: 11px; }
+.att-chip img, .att-chip .att-icon { width: 28px; height: 28px; border-radius: 5px; object-fit: cover; flex: 0 0 auto; }
+.att-chip .att-icon { display: grid; place-items: center; background: rgba(255, 255, 255, 0.06); font-size: 14px; }
+.att-chip .att-text { display: flex; flex-direction: column; min-width: 0; }
+.att-chip .att-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.att-chip .att-note { color: #9c96bb; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.att-chip button { border: none; background: transparent; color: #b9b3d6; cursor: pointer; font-size: 12px; padding: 0 3px; flex: 0 0 auto; }
+.att-chip button:hover { color: #fda4af; }
+.file-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.file-tag { display: inline-flex; align-items: center; gap: 4px; max-width: 200px; padding: 2px 6px 2px 2px; border-radius: 6px;
+  background: rgba(0, 0, 0, 0.18); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-tag img { width: 22px; height: 22px; border-radius: 4px; object-fit: cover; }
+.drop-hint { outline: 2px dashed rgba(167, 139, 250, 0.8); outline-offset: -6px; }
+:root[data-theme='light'] .att-chip { color: #3b2f86; background: rgba(139, 92, 246, 0.08); }
+:root[data-theme='light'] .att-chip .att-note { color: #6b6591; }
+:root[data-theme='light'] .file-tag { background: rgba(255, 255, 255, 0.35); }
+`
+
+let styled = false
+export function ensureAttachmentStyles(): void {
+  if (styled) return
+  styled = true
+  const style = document.createElement('style')
+  style.textContent = CSS
+  document.head.append(style)
+}
+
+function icon(kind: 'image' | 'text', thumb?: string): HTMLElement {
+  if (kind === 'image' && thumb) {
+    const img = document.createElement('img')
+    img.src = thumb
+    img.alt = ''
+    return img
+  }
+  const span = document.createElement('span')
+  span.className = 'att-icon'
+  span.textContent = kind === 'image' ? '🖼' : '📄'
+  return span
+}
+
+/** Подписи вложений внутри пузыря сообщения пользователя в ленте. */
+export function fileTags(files: ChatAttachmentInfo[]): HTMLElement {
+  ensureAttachmentStyles()
+  const box = document.createElement('div')
+  box.className = 'file-tags'
+  for (const f of files) {
+    const tag = document.createElement('span')
+    tag.className = 'file-tag'
+    tag.title = `${f.name} · ${f.note}`
+    tag.append(icon(f.kind, f.thumb), f.name)
+    box.append(tag)
+  }
+  return box
+}
+
+/** Лоток вложений над полем ввода. */
+export class AttachmentTray {
+  readonly root: HTMLDivElement
+  items: ChatAttachmentInfo[] = []
+
+  constructor() {
+    ensureAttachmentStyles()
+    this.root = document.createElement('div')
+    this.root.className = 'att-tray'
+    this.root.hidden = true
+  }
+
+  update(items: ChatAttachmentInfo[]): void {
+    this.items = items
+    this.root.replaceChildren()
+    this.root.hidden = items.length === 0
+    items.forEach((item, index) => {
+      const chip = document.createElement('div')
+      chip.className = 'att-chip'
+      chip.title = `${item.name} · ${item.note}`
+      const text = document.createElement('div')
+      text.className = 'att-text'
+      const name = document.createElement('span')
+      name.className = 'att-name'
+      name.textContent = item.name
+      const note = document.createElement('span')
+      note.className = 'att-note'
+      note.textContent = item.note
+      text.append(name, note)
+      const remove = document.createElement('button')
+      remove.textContent = '✕'
+      remove.title = 'Убрать'
+      remove.addEventListener('click', () => window.deepe.chatRemoveAttachment(index))
+      chip.append(icon(item.kind, item.thumb), text, remove)
+      this.root.append(chip)
+    })
+  }
+}
+
+/** Пути файлов, которые перетащили (Electron: webUtils в preload). */
+export function droppedPaths(e: DragEvent): string[] {
+  const files = [...(e.dataTransfer?.files ?? [])]
+  return files.map((f) => window.deepe.pathForFile(f)).filter(Boolean)
+}
+
+let guarded = false
+/** Файл, отпущенный мимо поля чата, не открывается в окне вместо страницы (поведение Chromium по умолчанию). */
+export function guardWindowDrop(): void {
+  if (guarded) return
+  guarded = true
+  window.addEventListener('dragover', (e) => e.preventDefault())
+  window.addEventListener('drop', (e) => e.preventDefault())
+}
+
+/** Перетаскивание файлов в окно чата и Ctrl+V картинки в поле ввода. */
+export function wireFileInput(dropTarget: HTMLElement, input: HTMLElement): void {
+  guardWindowDrop()
+  const hasFiles = (e: DragEvent): boolean => Boolean(e.dataTransfer?.types.includes('Files'))
+  dropTarget.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    dropTarget.classList.add('drop-hint')
+  })
+  dropTarget.addEventListener('dragleave', (e) => {
+    if (e.target === dropTarget) dropTarget.classList.remove('drop-hint')
+  })
+  dropTarget.addEventListener('drop', (e) => {
+    dropTarget.classList.remove('drop-hint')
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    const paths = droppedPaths(e)
+    if (paths.length) window.deepe.chatAttachPaths(paths)
+  })
+  input.addEventListener('paste', (e) => {
+    const items = [...(e.clipboardData?.items ?? [])]
+    if (!items.some((i) => i.kind === 'file' && i.type.startsWith('image/'))) return
+    // картинку из буфера читает main (clipboard.readImage): так она не проходит через DOM
+    e.preventDefault()
+    window.deepe.chatPasteImage()
+  })
+}
+
+/** Кнопка 📎: выбрать файлы в окне Windows. */
+export function attachButton(className: string): HTMLButtonElement {
+  const btn = document.createElement('button')
+  btn.className = className
+  btn.textContent = '📎'
+  btn.title = 'Прикрепить файлы или фото (можно перетащить в окно или вставить картинку Ctrl+V)'
+  btn.addEventListener('click', () => window.deepe.chatPickFiles())
+  return btn
+}
