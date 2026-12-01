@@ -17,6 +17,8 @@ import type { ForegroundInfo } from './watcher'
 
 /** Окно закрывает больше этой доли силуэта: Дипи стоит на нём и мешает. */
 const IN_THE_WAY = 0.05
+/** Пока Дипи занята (идёт, задача, диалог), проверить снова через столько мс. */
+const RETRY_MS = 1500
 /** Ближе этого к углу экрана (px): Дипи уже в углу, второй раз не идёт. */
 const CORNER_SLACK = 48
 
@@ -76,8 +78,11 @@ function act(): void {
   timer = null
   const chibi = host?.chibi() ?? null
   if (!host || !active || !chibi || chibi.isDestroyed() || !chibi.isVisible()) return
-  if (!host.enabled() || !host.canMove()) {
-    debug('не отхожу: занята или выключено')
+  if (!host.enabled()) return
+  if (!host.canMove()) {
+    // идёт, занята задачей, держат мышкой, открыт диалог: решение откладывается, а не теряется
+    debug('пока не отхожу: занята, проверю через', RETRY_MS, 'мс')
+    timer = setTimeout(act, RETRY_MS)
     return
   }
   const to = awayPoint(chibi.getBounds(), active.rect, active.wide)

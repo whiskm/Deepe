@@ -67,10 +67,13 @@ function render(items: ChibiMenuEntry[]): void {
   })
 }
 
+// мышь ушла с пунктов: подсветка гаснет, как у системного меню
+menuEl.addEventListener('mouseleave', () => setActive(-1))
+
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') window.deepe.menuClose()
   else if (e.key === 'ArrowDown') setActive((active + 1) % buttons.length)
-  else if (e.key === 'ArrowUp') setActive((active - 1 + buttons.length) % buttons.length)
+  else if (e.key === 'ArrowUp') setActive(active < 0 ? buttons.length - 1 : (active - 1 + buttons.length) % buttons.length)
   else if ((e.key === 'Enter' || e.key === ' ') && active >= 0) buttons[active]?.click()
   else return
   e.preventDefault()
