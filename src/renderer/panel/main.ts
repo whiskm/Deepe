@@ -1,6 +1,7 @@
-import type { HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, UpdateState } from '../../shared/api'
+import type { ChatAttachmentInfo, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, UpdateState } from '../../shared/api'
 import type { FieldDef, SectionDef } from '../../shared/schema'
 import { ChatLog } from '../shared/chat-log'
+import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { UNIT_LABEL, UNIT_SECONDS, bestUnit, readSpan, writeSpan, type TimeUnit } from '../../shared/duration'
 import { ImmersionBar } from '../shared/immersion-bar'
 import { IMMERSION_SETTINGS_CSS, buildImmersionSettings } from './immersion-settings'
@@ -623,7 +624,8 @@ let stopBtn: HTMLButtonElement | null = null
 let attachmentBar: HTMLDivElement | null = null
 let historyOverlay: HTMLDivElement | null = null
 let sessionTitle: HTMLSpanElement | null = null
-let attachmentInfo: { attached: boolean; text: string } = { attached: false, text: '' }
+let attachmentInfo: { attached: boolean; items: ChatAttachmentInfo[] } = { attached: false, items: [] }
+let attachmentTray: AttachmentTray | null = null
 
 function applyBusyUi(): void {
   if (sendBtn) sendBtn.disabled = busy
@@ -657,10 +659,7 @@ function chatEmptyState(): HTMLElement {
 }
 
 function renderAttachment(): void {
-  if (!attachmentBar) return
-  attachmentBar.hidden = !attachmentInfo.attached
-  const text = attachmentBar.querySelector('.attachment-text')
-  if (text) text.textContent = attachmentInfo.text
+  attachmentTray?.update(attachmentInfo.items)
 }
 
 async function loadSession(id?: string): Promise<void> {
@@ -713,11 +712,9 @@ function renderChat(): void {
     onSessionChange: () => void loadSession()
   })
 
-  attachmentBar = el('div', 'attachment')
-  const drop = el('button', 'attachment-drop', '✕')
-  drop.title = 'Убрать снимок'
-  drop.addEventListener('click', () => window.deepe.chatClearAttachment())
-  attachmentBar.append(el('span', undefined, '📷'), el('span', 'attachment-text'), drop)
+  // вложения следующего сообщения: миниатюры с крестиком (src/renderer/shared/attachments.ts)
+  attachmentTray = new AttachmentTray()
+  attachmentBar = attachmentTray.root
   renderAttachment()
 
   const composer = el('div', 'composer active')
@@ -752,7 +749,8 @@ function renderChat(): void {
   stop.addEventListener('click', () => window.deepe.chatStop())
   stopBtn = stop
 
-  composer.append(eye, input, stop, send)
+  composer.append(attachButton('eye-btn'), eye, input, stop, send)
+  wireFileInput(view, input)
   // тумблер «Погружение» и строка статуса задачи — сразу под полем ввода
   immersionBar = new ImmersionBar()
   immersionBar.root.classList.add('panel-immersion')
@@ -1152,11 +1150,9 @@ window.deepe.onPilot((state) => {
 window.deepe.onChatEvent((event) => {
   const payload = event.payload
   if (event.type === 'attachment') {
-    const w = Number(payload.width ?? 0)
-    const h = Number(payload.height ?? 0)
     attachmentInfo = {
       attached: Boolean(payload.attached),
-      text: w && h ? `Снимок экрана приложен (${w}×${h})` : 'Снимок экрана приложен'
+      items: Array.isArray(payload.items) ? (payload.items as ChatAttachmentInfo[]) : []
     }
     renderAttachment()
     return

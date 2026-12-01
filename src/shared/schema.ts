@@ -242,6 +242,16 @@ export const SCHEMA: SectionDef[] = [
     ]
   },
   {
+    id: 'files',
+    title: 'Файлы в чате',
+    description: 'Файлы и фото, приложенные к сообщению: кнопка 📎, перетаскивание в окно чата или на Дипи, Ctrl+V картинки.',
+    fields: [
+      { key: 'files.maxFileMb', label: 'Предел размера файла', type: 'number', min: 1, max: 500, step: 1, unit: 'МБ', default: 20, help: 'Файл больше этого не прикрепится. Картинки перед отправкой всё равно уменьшаются до 1920 px', agent: 'ask' },
+      { key: 'files.maxTextKb', label: 'Предел текста из файла', type: 'number', min: 1, max: 2000, step: 1, unit: 'КБ', default: 100, help: 'Сколько текста из файла (txt, код, PDF, .docx) уходит модели; дальше обрезается с пометкой. Большой текст дороже: 100 КБ это около 30 000 токенов', agent: 'ask' },
+      { key: 'files.maxCount', label: 'Файлов в одном сообщении', type: 'number', min: 1, max: 20, step: 1, default: 5, agent: 'ask' }
+    ]
+  },
+  {
     id: 'interface',
     title: 'Интерфейс и уведомления',
     fields: [

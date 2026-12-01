@@ -104,6 +104,14 @@ export interface ChatSessionMeta {
   count: number
 }
 
+/** Вложение в окне чата и в ленте: подпись, миниатюра картинки. */
+export interface ChatAttachmentInfo {
+  name: string
+  kind: 'image' | 'text'
+  note: string
+  thumb?: string
+}
+
 export interface StoredChatMessage {
   role: 'user' | 'assistant' | 'tool'
   content: string
@@ -112,6 +120,7 @@ export interface StoredChatMessage {
   tool_call_id?: string
   name?: string
   image?: boolean
+  files?: ChatAttachmentInfo[]
   mood?: string
   immersion?: { taskId: string; number: number; kind: 'ask' | 'question' | 'reply' | 'final' }
   notice?: boolean
@@ -254,6 +263,17 @@ export interface DeepeApi {
   revertSettings(target?: string): Promise<string>
   onSettingsChanges(cb: (changes: SettingChangeInfo[]) => void): void
   chatClearAttachment(): void
+  /** 📎: выбрать файлы в окне Windows */
+  chatPickFiles(): void
+  /** вложить файлы по путям (перетаскивание в окно чата или на модельку) */
+  chatAttachPaths(paths: string[]): void
+  /** Ctrl+V картинки: main берёт её из буфера обмена */
+  chatPasteImage(): void
+  chatRemoveAttachment(index: number): void
+  /** путь файла, который перетащили (webUtils.getPathForFile) */
+  pathForFile(file: File): string
+  /** файлы отпустили на модельку: вложить в текущий чат и открыть окно чата */
+  chibiDropFiles(paths: string[]): void
   /** пользователь печатает в диалоге: персонаж «слушает» */
   typing(active: boolean): void
   chatCaptureScreen(): void

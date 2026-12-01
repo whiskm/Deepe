@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, protocol, screen, shell } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, protocol, screen, shell } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
@@ -14,6 +14,9 @@ import {
   loadView,
   deleteSession,
   hasAttachment,
+  addAttachments,
+  attachmentRoom,
+  removeAttachment,
   initChat,
   isBusy,
   listSessions,
@@ -53,6 +56,7 @@ import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthSta
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
+import { imageAttachment, maxFiles, readAttachment } from './attachments'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase } from '../shared/animations'
@@ -95,6 +99,8 @@ let movedDuringDrag = false
 let ignoringChibi = false
 /** идёт клик Дипи насквозь через её модельку: окно персонажа пропускает мышь */
 let clickThrough = 0
+/** открыто окно выбора файлов: маленький диалог не прячется по потере фокуса */
+let pickingFiles = false
 let lastHover = false
 let capturing = false
 let attaching = false
@@ -404,7 +410,7 @@ function createPopup(): BrowserWindow {
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   loadPage(popup, 'popup')
   popup.on('blur', () => {
-    if (capturing || pendingConfirm) return
+    if (capturing || pendingConfirm || pickingFiles) return
     if (Date.now() - popupOpenedAt < 800) return
     setTimeout(() => {
       if (popup && !popup.isDestroyed() && !capturing && !dragOffset && !popup.isFocused() && !pendingConfirm) popup.hide()
@@ -629,6 +635,71 @@ async function withCaptureWindows<T>(kind: CaptureKind, take: () => Promise<T>):
       if (focused) openPopup()
       else dialog.showInactive()
     }
+  }
+}
+
+function stringList(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.filter((p): p is string => typeof p === 'string' && p.length > 0).slice(0, 50) : []
+}
+
+/** Что не прикрепилось: строкой в ленте окна чата. */
+function reportAttachErrors(errors: string[]): void {
+  if (errors.length > 0) sendChatEvent('chat:notice', { message: errors.join(' ') })
+}
+
+/** Файлы по путям → вложения следующего сообщения (пределы из «Файлы в чате»). */
+async function attachPaths(paths: string[]): Promise<void> {
+  const errors: string[] = []
+  for (const path of paths) {
+    if (attachmentRoom() <= 0) {
+      errors.push(`Не больше ${maxFiles()} файлов в одном сообщении (Настройки → Файлы в чате).`)
+      break
+    }
+    const att = await readAttachment(path)
+    if (typeof att === 'string') errors.push(att)
+    else errors.push(...addAttachments([att]))
+  }
+  reportAttachErrors(errors)
+}
+
+/** Ctrl+V картинки: первая картинка из буфера обмена (асинхронный clipboard Electron 45). */
+async function pasteImage(): Promise<void> {
+  try {
+    for (const item of await clipboard.read()) {
+      const type = item.types.find((t) => t.startsWith('image/'))
+      if (!type) continue
+      const blob = await item.getType(type)
+      if (!(blob instanceof Blob)) continue
+      const img = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()))
+      const att = imageAttachment(img, `Картинка из буфера ${new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}.jpg`)
+      if (typeof att === 'string') break
+      reportAttachErrors(addAttachments([att]))
+      return
+    }
+    sendChatEvent('chat:notice', { message: 'В буфере обмена нет картинки.' })
+  } catch (err) {
+    sendChatEvent('chat:notice', { message: `Не удалось взять картинку из буфера: ${err instanceof Error ? err.message : String(err)}` })
+  }
+}
+
+/** 📎: окно выбора файлов Windows. */
+async function pickFiles(parent: BrowserWindow | null): Promise<void> {
+  const options: Electron.OpenDialogOptions = {
+    title: 'Прикрепить файлы или фото',
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      { name: 'Картинки, текст, PDF и Word', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'ts', 'js', 'py', 'cs', 'html', 'css'] },
+      { name: 'Все файлы', extensions: ['*'] }
+    ]
+  }
+  // маленький диалог прячется при потере фокуса: окно выбора открываем без родителя, диалог держим открытым
+  pickingFiles = true
+  try {
+    const res = parent && parent !== popup ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+    if (!res.canceled) await attachPaths(res.filePaths)
+  } finally {
+    pickingFiles = false
+    if (parent === popup) openPopup()
   }
 }
 
@@ -1939,6 +2010,19 @@ function registerIpc(): void {
   ipcMain.handle('selfsettings:list', () => activeChanges())
   ipcMain.handle('selfsettings:revert', (_e, target?: string) => revertChanges(typeof target === 'string' && target ? target : undefined))
   ipcMain.on('chat:clearAttachment', () => setAttachment(null))
+  ipcMain.on('chat:pickFiles', (e) => void pickFiles(BrowserWindow.fromWebContents(e.sender)))
+  ipcMain.on('chat:attachPaths', (_e, paths: unknown) => void attachPaths(stringList(paths)))
+  ipcMain.on('chat:pasteImage', () => void pasteImage())
+  ipcMain.on('chat:removeAttachment', (_e, index: unknown) => removeAttachment(Number(index)))
+  ipcMain.on('chibi:dropFiles', (_e, paths: unknown) => {
+    touchActivity()
+    if (presence !== 'awake') wake()
+    void attachPaths(stringList(paths)).then(() => {
+      // файлы на модельке: открывается окно чата, которое уже открыто, иначе маленький диалог
+      if (panel && !panel.isDestroyed() && panel.isVisible()) openPanel('chat')
+      else openPopup()
+    })
+  })
   ipcMain.on('chat:typing', (_e, active: boolean) => {
     touchActivity()
     if (active && presence === 'asleep') wake()

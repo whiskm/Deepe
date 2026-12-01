@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AppStatus,
   BalanceInfo,
@@ -85,6 +85,12 @@ const api: DeepeApi = {
   chatDelete: (id) => ipcRenderer.invoke('chat:delete', id) as Promise<void>,
   chatCurrent: () => ipcRenderer.invoke('chat:current') as Promise<ChatView>,
   chatClearAttachment: () => ipcRenderer.send('chat:clearAttachment'),
+  chatPickFiles: () => ipcRenderer.send('chat:pickFiles'),
+  chatAttachPaths: (paths) => ipcRenderer.send('chat:attachPaths', paths),
+  chatPasteImage: () => ipcRenderer.send('chat:pasteImage'),
+  chatRemoveAttachment: (index) => ipcRenderer.send('chat:removeAttachment', index),
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  chibiDropFiles: (paths) => ipcRenderer.send('chibi:dropFiles', paths),
   typing: (active) => ipcRenderer.send('chat:typing', Boolean(active)),
   chatCaptureScreen: () => ipcRenderer.send('chat:captureScreen'),
   closePopup: () => ipcRenderer.send('popup:close'),
