@@ -123,6 +123,7 @@ class InputHelper
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
@@ -967,6 +968,8 @@ class InputHelper
     {
         bool lastFullscreen = false;
         string lastTitle = "";
+        // рамка и «развёрнуто»: по ним Дипи отходит к краю активного окна («Не мешать работе»)
+        string lastShape = "";
         Timer timer = new Timer(delegate(object state)
         {
             IntPtr hwnd = GetForegroundWindow();
@@ -993,12 +996,19 @@ class InputHelper
             }
 
             string title = TitleOf(hwnd);
-            if (fullscreen != lastFullscreen || title != lastTitle)
+            bool own = _ownerPid != 0 && pid == _ownerPid;
+            string shape = rect.left + "," + rect.top + "," + (rect.right - rect.left) + "," + (rect.bottom - rect.top) + "," + (IsZoomed(hwnd) ? "1" : "0") + "," + (own ? "1" : "0");
+            if (fullscreen != lastFullscreen || title != lastTitle || shape != lastShape)
             {
                 lastFullscreen = fullscreen;
                 lastTitle = title;
+                lastShape = shape;
                 Emit("{\"event\":\"fg\",\"fullscreen\":" + (fullscreen ? "true" : "false") +
-                     ",\"title\":\"" + Escape(title) + "\"}");
+                     ",\"title\":\"" + Escape(title) + "\"" +
+                     ",\"x\":" + rect.left + ",\"y\":" + rect.top +
+                     ",\"w\":" + (rect.right - rect.left) + ",\"h\":" + (rect.bottom - rect.top) +
+                     ",\"max\":" + (IsZoomed(hwnd) ? "true" : "false") +
+                     ",\"own\":" + (own ? "true" : "false") + "}");
             }
         }, null, 2000, 2000);
         string line;

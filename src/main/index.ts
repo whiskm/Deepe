@@ -51,7 +51,8 @@ import { computeState, hasPassword as hasLimitsPassword, initLimits, limitsEdita
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
-import { startForegroundWatcher, stopForegroundWatcher } from './watcher'
+import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
+import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase } from '../shared/animations'
@@ -1156,6 +1157,12 @@ function scheduleWander(): void {
     if (popup && !popup.isDestroyed() && popup.isVisible()) return
     if (panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused()) return
     const runChance = Math.min(100, Math.max(0, Number(get('walk.runChance') ?? 15))) / 100
+    // «Не мешать работе»: сама в активное окно другой программы не гуляет
+    if (chibi && !chibi.isDestroyed()) {
+      const b = chibi.getBounds()
+      const distance = WANDER_DISTANCE[String(get('walk.distance'))] ?? WANDER_DISTANCE.medium
+      if (blocksWander(b, targetPoint('random', b, displayFor(b), undefined, distance))) return
+    }
     startWalk('random', Math.random() < runChance ? 'run' : 'walk')
   }, ms)
 }
@@ -1493,6 +1500,33 @@ function startCover(): void {
   })
 }
 
+/** «Не мешать работе» (src/main/keepAway.ts): отходит к краю активного окна другой программы или в угол. */
+function startKeepAway(): void {
+  initKeepAway({
+    chibi: () => chibi,
+    enabled: () => get('walk.keepAway') === true,
+    canMove: () =>
+      presence === 'awake' &&
+      !working &&
+      !dragOffset &&
+      !capturing &&
+      !isWalking() &&
+      !isPilotActive() &&
+      !(popup && !popup.isDestroyed() && popup.isVisible()),
+    delayMs: () => spanSeconds('walk.keepAwayDelay') * 1000,
+    go: (to) => {
+      if (!chibi || chibi.isDestroyed()) return
+      if (get('walk.enabled') === false) {
+        chibi.setPosition(to.x, to.y)
+        afterMove()
+        return
+      }
+      walkTo(chibi, to, 'walk', () => afterMove(), Number(get('walk.speed')) || 1)
+    }
+  })
+  onForeground(onActiveWindow)
+}
+
 function startCursorLoop(): void {
   if (cursorTimer) clearInterval(cursorTimer)
   cursorTimer = setInterval(() => {
@@ -1592,6 +1626,8 @@ function runDevHooks(): void {
         dump?: boolean
         /** поставить окно: проверка порядка окон и выхода Дипи из-за окна */
         place?: { target: 'chibi' | 'popup' | 'panel'; x: number; y: number; width?: number; height?: number }
+        /** активное окно другой программы, как его прислал бы helper (Linux: координаты экрана) */
+        fg?: { x: number; y: number; w: number; h: number; max?: boolean; own?: boolean }
         /** напечатать границы окон и «поверх всех» */
         where?: boolean
       }>
@@ -1649,6 +1685,10 @@ function runDevHooks(): void {
                   const b = win.getBounds()
                   win.setBounds({ x: step.place.x, y: step.place.y, width: step.place.width ?? b.width, height: step.place.height ?? b.height })
                 }
+              }
+              if (step.fg) {
+                onActiveWindow({ fullscreen: false, title: 'тест', rect: { x: step.fg.x, y: step.fg.y, width: step.fg.w, height: step.fg.h }, maximized: Boolean(step.fg.max), own: Boolean(step.fg.own) })
+                console.log('[dev] fg', JSON.stringify(step.fg))
               }
               if (step.where) {
                 const info = (['chibi', 'panel', 'popup'] as const).map((name) => {
@@ -2151,6 +2191,7 @@ if (!gotLock) {
     applyAutostart()
     startCursorLoop()
     startCover()
+    startKeepAway()
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа
     screen.on('display-removed', () => applySettings())
@@ -2176,6 +2217,7 @@ if (!gotLock) {
     if (cursorTimer) clearInterval(cursorTimer)
     if (topmostTimer) clearInterval(topmostTimer)
     stopCover()
+    stopKeepAway()
     clearSleepTimer()
     clearHideTimer()
     if (wanderTimer) clearTimeout(wanderTimer)
