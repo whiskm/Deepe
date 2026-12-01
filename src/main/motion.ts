@@ -114,6 +114,14 @@ export function targetPoint(
   return { x: px(p.x - r.left), y: px(p.y - r.top) }
 }
 
+/** Окно персонажа (win) так, чтобы центр модельки встал в точку p экрана, в пределах рабочей области монитора. */
+export function pointTarget(win: Electron.Rectangle, display: Electron.Display, p: Electron.Point): { x: number; y: number } {
+  const r = roomFor(win.width, win.height)
+  const box = boxOf(win)
+  const at = clampTo(walkArea(display, box.width, box.height), p.x - box.width / 2, p.y - box.height / 2)
+  return { x: px(at.x - r.left), y: px(at.y - r.top) }
+}
+
 function boxTarget(
   target: Target,
   bounds: Electron.Rectangle,
@@ -152,6 +160,9 @@ function boxTarget(
       const side = c.x >= bounds.x + w / 2 ? -1 : 1
       return clampTo(area, c.x - w / 2 + side * w * 0.55, c.y - h * 0.55)
     }
+    case 'point':
+      // точку снимка считает pointTarget; здесь без неё стоим на месте
+      return clampTo(area, bounds.x, bounds.y)
     case 'random':
     default: {
       const roomLeft = bounds.x - area.minX

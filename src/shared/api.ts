@@ -90,6 +90,8 @@ export interface ChatView {
   meta: ChatSessionMeta | null
   messages: StoredChatMessage[]
   busy: boolean
+  /** посреди задачи этого чата: её события с начала (messages — история до начала задачи) */
+  live?: ChatEvent[]
 }
 
 export type PanelView = 'chat' | 'settings' | 'stats'
@@ -233,6 +235,8 @@ export interface DeepeApi {
   dragMove(): void
   dragEnd(): void
   chibiClick(): void
+  /** правый клик по модельке: меню с окнами, сном и «Спрятать» */
+  chibiMenu(): void
   quit(): void
   openExternal(url: string): void
   chatList(): Promise<ChatSessionMeta[]>

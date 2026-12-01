@@ -160,6 +160,7 @@ export const SCHEMA: SectionDef[] = [
         { value: 'full', label: 'Полный доступ' }
       ], agent: 'guarded' },
       { key: 'agent.allowedDirs', label: 'Разрешённые папки', type: 'textarea', default: 'D:\\AI Work Region', help: 'По одной папке на строку', agent: 'guarded' },
+      { key: 'agent.sourceDir', label: 'Папка исходников', type: 'text', default: '', help: 'Копия репозитория Дипи (github.com/whiskm/deepe) на этом ПК. Дипи читает и правит её файлы как в разрешённой папке. Пусто: Дипи может сама найти копию на дисках и предложить путь', agent: 'guarded' },
       { key: 'agent.maxSteps', label: 'Максимум шагов на задачу', type: 'number', min: 1, max: 60, step: 1, default: 20, agent: 'guarded' },
       { key: 'agent.commandTimeoutSec', label: 'Таймаут команды, с', type: 'number', min: 5, max: 600, step: 5, default: 60, agent: 'guarded' },
       { key: 'agent.autoReturnSec', label: 'Автовозврат управления, с', type: 'number', min: 10, max: 600, step: 5, default: 60, agent: 'guarded' }
@@ -226,7 +227,9 @@ export const SCHEMA: SectionDef[] = [
         { value: 'full-screen', label: 'Весь экран' },
         { value: 'active-window', label: 'Активное окно' }
       ], help: 'Для управления мышью Deepe всё равно снимает весь экран', agent: 'ask' },
-      { key: 'vision.keepScreenshots', label: 'Хранить последние снимки', type: 'number', min: 0, max: 100, step: 1, default: 0, help: 'Папка screenshots в данных Deepe; 0 — не хранить', agent: 'guarded' }
+      { key: 'vision.keepScreenshots', label: 'Хранить последние снимки', type: 'number', min: 0, max: 100, step: 1, default: 0, help: 'Папка screenshots в данных Deepe; 0 — не хранить', agent: 'guarded' },
+      { key: 'vision.seeSelf', label: 'Видеть себя на своих снимках', type: 'boolean', default: true, help: 'На снимках, которые Дипи делает сама, видны её моделька, маленький диалог и большое окно, а в ответе указано, где они. Выключено: она и её окна на снимке не видны', agent: 'ask' },
+      { key: 'vision.hotkeyShowsDeepe', label: 'Показывать Дипи на снимке по горячей клавише', type: 'boolean', default: true, help: 'Снимок экрана для Deepe по горячей клавише. Маленький диалог на нём не виден всегда, чтобы не закрывать экран', agent: 'ask' }
     ]
   },
   {

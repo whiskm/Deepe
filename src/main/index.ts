@@ -11,6 +11,7 @@ import { getState, loadState, saveState } from './state'
 import {
   createSession,
   currentView,
+  loadView,
   deleteSession,
   hasAttachment,
   initChat,
@@ -41,18 +42,18 @@ import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/i
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, runAbility, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA } from '../shared/schema'
-import { brakeWalk, isWalking, setWalkSpeed, stopWalk, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
+import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { coversPoint, initCover, restack, stopCover } from './cover'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
 import { dropUpdateToken, hasApiKey, saveApiKey } from './secrets'
 import { computeState, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
-import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, recent, summary } from './ledger'
+import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setCaptureWrapper } from './tools'
+import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase } from '../shared/animations'
 import { memoryFacts, onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
@@ -91,6 +92,8 @@ let pendingPanelView: PanelView = 'chat'
 let dragOffset: Electron.Point | null = null
 let movedDuringDrag = false
 let ignoringChibi = false
+/** идёт клик Дипи насквозь через её модельку: окно персонажа пропускает мышь */
+let clickThrough = 0
 let lastHover = false
 let capturing = false
 let attaching = false
@@ -590,32 +593,76 @@ async function screenshotHotkey(): Promise<void> {
   }
 }
 
-/** Прячем диалог на время снимка, сохраняем его DOM и фокус. */
-async function withCaptureWindows<T>(take: () => Promise<T>): Promise<T> {
+/**
+ * Снимок экрана. Снимок самой Дипи (agent): она видит себя, маленький диалог и большое окно, скрыта только рамка
+ * управления ПК (настройка vision.seeSelf). Снимок по горячей клавише (hotkey): диалог прячется, чтобы не закрывать
+ * экран; моделька видна по настройке vision.hotkeyShowsDeepe. Скрытые окна исключаются из захвата (Windows),
+ * DOM и фокус диалога сохраняются.
+ */
+async function withCaptureWindows<T>(kind: CaptureKind, take: () => Promise<T>): Promise<T> {
   if (capturing) throw new Error('Снимок экрана уже выполняется.')
   capturing = true
   touchActivity()
-  const dialog = popup?.isVisible() ? popup : null
+  const seeSelf = kind === 'agent' && get('vision.seeSelf') !== false
+  const showDeepe = kind === 'agent' ? seeSelf : get('vision.hotkeyShowsDeepe') !== false
+  const dialog = !seeSelf && popup?.isVisible() ? popup : null
   const focused = dialog?.isFocused()
-  const protectedWindows = [chibi, panel, popup, shield].filter(
+  const hidden = (seeSelf ? [shield] : showDeepe ? [panel, popup, shield] : [chibi, panel, popup, shield]).filter(
     (win): win is BrowserWindow => Boolean(win && !win.isDestroyed())
   )
   try {
     dialog?.hide()
     if (process.platform === 'win32') {
-      for (const win of protectedWindows) win.setContentProtection(true)
+      for (const win of hidden) win.setContentProtection(true)
     }
     // Windows применяет исключения при следующей композиции рабочего стола.
     return await take()
   } finally {
     if (process.platform === 'win32') {
-      for (const win of protectedWindows) if (!win.isDestroyed()) win.setContentProtection(false)
+      for (const win of hidden) if (!win.isDestroyed()) win.setContentProtection(false)
     }
     capturing = false
     if (dialog && !dialog.isDestroyed() && !quitting) {
       if (focused) openPopup()
       else dialog.showInactive()
     }
+  }
+}
+
+/** Окна Дипи для пояснения к её снимку: моделька (силуэт) и открытые окна чата. */
+function selfWindowsForShot(): SelfWindow[] {
+  const out: SelfWindow[] = []
+  // «Видеть себя» выключено: на снимке её нет, и пояснения о ней тоже
+  if (get('vision.seeSelf') === false) return out
+  if (chibi && !chibi.isDestroyed() && chibi.isVisible()) {
+    out.push({
+      label: 'Ты (моделька Дипи)',
+      bounds: boxOf(chibi.getBounds()),
+      hint: 'Клик по тебе проходит в окно под тобой, но на снимке ты его закрываешь: чтобы увидеть, что под тобой, отойди (app_control walk или move) и сними экран снова.'
+    })
+  }
+  if (popup && !popup.isDestroyed() && popup.isVisible()) {
+    out.push({ label: 'Твой маленький диалог', bounds: popup.getBounds(), hint: 'Если мешает, закрой: app_control close_windows, which=dialog.' })
+  }
+  if (panel && !panel.isDestroyed() && panel.isVisible() && !panel.isMinimized()) {
+    out.push({ label: 'Твоё большое окно', bounds: panel.getBounds(), hint: 'Если мешает, закрой: app_control close_windows, which=panel.' })
+  }
+  return out
+}
+
+/** Клик насквозь через модельку: окно Дипи пропускает мышь, пока идёт клик (цикл курсора это учитывает). */
+async function withChibiPassThrough<T>(fn: () => Promise<T>): Promise<T> {
+  clickThrough += 1
+  if (chibi && !chibi.isDestroyed()) {
+    chibi.setIgnoreMouseEvents(true)
+    ignoringChibi = true
+  }
+  try {
+    // Windows пересчитывает окно под курсором при следующем движении мыши
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    return await fn()
+  } finally {
+    clickThrough -= 1
   }
 }
 
@@ -633,7 +680,32 @@ const TARGET_RU: Record<Target, string> = {
   'top-right': 'в правый верхний угол',
   cursor: 'к курсору',
   home: 'на своё место',
-  random: 'немного прогуляться'
+  random: 'немного прогуляться',
+  point: 'в указанное место'
+}
+
+/** to=point: точка x, y последнего снимка в координатах экрана. Ошибка — строка для модели. */
+function pointArg(args: Args): Electron.Point | string {
+  const x = Number(args.x)
+  const y = Number(args.y)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Для to=point нужны x и y в пикселях последнего снимка.'
+  return shotPoint(x, y)
+}
+
+/** Пойти (или мгновенно встать) так, чтобы центр модельки оказался в точке p. Возвращает длительность ходьбы в мс. */
+function goToPoint(p: Electron.Point, pace: Pace, jump: boolean): number {
+  if (!chibi || chibi.isDestroyed() || !chibi.isVisible()) return -1
+  const b = chibi.getBounds()
+  const display = screen.getDisplayNearestPoint(p)
+  // на другой монитор не дойти: перепрыгиваем
+  if (jump || display.id !== displayFor(b).id) {
+    const size = chibiSize(display)
+    const at = pointTarget({ ...b, width: size.width, height: size.height }, display, p)
+    chibi.setBounds({ x: at.x, y: at.y, width: size.width, height: size.height })
+    afterMove()
+    return 0
+  }
+  return walkTo(chibi, pointTarget(b, display, p), pace, () => afterMove(), Number(get('walk.speed')) || 1)
 }
 
 let hideTimer: NodeJS.Timeout | null = null
@@ -835,26 +907,33 @@ function immersionSettingsText(): string {
   return lines.join('\n')
 }
 
-/** get_settings: текущие значения словами и что можно поставить. Ключ и адрес API не показываем. */
+/**
+ * get_settings: каждая настройка с текущим значением, вариантами, пояснением и пометкой, кто её меняет.
+ * Значения ключа и адреса API не показываем. Всё собирается из схемы, новые настройки попадают сюда сами.
+ */
 function settingsText(section?: string): string {
   const ids = [...SCHEMA.map((s) => s.id), 'immersion']
   if (section && !ids.includes(section)) return `Нет раздела ${section}. Разделы: ${ids.join(', ')}.`
   const sections = section ? SCHEMA.filter((s) => s.id === section) : SCHEMA
-  const lines: string[] = []
+  const lines: string[] = [
+    'Пометки. «Меняешь сама через карточку»: set_setting, пользователь подтверждает в карточке. «Защитная»: так же, но нельзя, если в этом чате ты уже читала внешний текст (сайт, файл, вывод команды). «Только пользователь»: предложи открыть настройки (open_settings).'
+  ]
   const locked = hasLimitsPassword()
   for (const sec of sections) {
-    lines.push(`${sec.title} (${sec.id}):${sec.id === 'limits' && locked ? ' защищены паролем — меняет и сбрасывает только пользователь.' : ''}`)
+    lines.push('', `${sec.title} (${sec.id}):${sec.id === 'limits' && locked ? ' защищены паролем, меняет и сбрасывает только пользователь.' : ''}`)
+    if (sec.description) lines.push(`  ${sec.description}`)
     if (sec.id === 'limits') lines.push(`- Сейчас: ${limitsLine(computeState())}`)
     for (const f of sec.fields) {
       if (f.type === 'password' || f.key === 'model.baseUrl') {
-        lines.push(`- ${f.label}: скрыто, меняет только пользователь`)
+        lines.push(`- ${f.key} (${f.label}): значение скрыто; только пользователь`)
         continue
       }
-      if (!f.agent || (sec.id === 'limits' && locked)) {
-        lines.push(`- ${f.label} = ${formatValue(f, get(f.key))} (меняет только пользователь)`)
+      const value = formatValue(f, get(f.key))
+      if (sec.id === 'limits' && locked) {
+        lines.push(`- ${f.key} (${f.label}) = ${value}; только пользователь (пароль лимитов)`)
         continue
       }
-      lines.push(`- ${settingLine(f)} = ${formatValue(f, get(f.key))}`)
+      lines.push(`- ${settingLine(f)}. Сейчас: ${value}`)
     }
     // «Погружение» живёт в своём файле, а в настройках — сразу после модели
     if (sec.id === 'model' && !section) lines.push(immersionSettingsText())
@@ -892,11 +971,23 @@ function registerAbilityHandlers(): void {
       if (get('walk.enabled') === false) {
         return 'Ходьба выключена в настройках (Прогулки → Ходить по экрану). Перепрыгнуть в угол или на другой монитор могу (move).'
       }
-      if (isPilotActive()) return 'Сейчас я управляю компьютером, гулять не могу.'
       if (dragOffset) return 'Меня держат мышкой.'
       const to = (args.to as Target | undefined) ?? 'random'
       const pace = (args.pace as Pace | undefined) ?? 'walk'
+      // во время управления ПК ходит только сама Дипи, чтобы отойти от нужного места
+      if (isPilotActive() && (source !== 'agent' || to !== 'point')) {
+        return 'Сейчас я управляю компьютером: могу только отойти в точку снимка (to=point с x и y).'
+      }
       if (source !== 'tray') touchActivity()
+      if (to === 'point') {
+        const p = pointArg(args)
+        if (typeof p === 'string') return p
+        if (presence !== 'awake') wake()
+        const ms = goToPoint(p, pace, false)
+        if (ms < 0) return 'Не вижу себя на экране.'
+        if (ms === 0) return 'Стою в этом месте.'
+        return `${pace === 'run' ? 'Бегу' : 'Иду'} в указанное место (около ${Math.max(1, Math.round(ms / 1000))} с). Сделай новый снимок, когда дойду.`
+      }
       // курсор на другом мониторе: туда не дойти, перепрыгиваем
       if (to === 'cursor' && chibi && !chibi.isDestroyed()) {
         const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
@@ -938,6 +1029,13 @@ function registerAbilityHandlers(): void {
       }
       let to = args.to as Target | undefined
       if (!to && typeof args.display !== 'number') return 'Куда переместиться? Укажи to или display.'
+      if (to === 'point') {
+        const p = pointArg(args)
+        if (typeof p === 'string') return p
+        goToPoint(p, 'walk', true)
+        chibiMode('surprised')
+        return 'Готово: переместилась в указанное место.'
+      }
       if (to === 'cursor') display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
       to = to ?? 'home'
       jumpTo(to, display)
@@ -967,10 +1065,22 @@ function registerAbilityHandlers(): void {
       openPopup()
       return 'Открыла диалог.'
     },
-    close_windows: () => {
-      hidePopup()
-      if (panel && !panel.isDestroyed()) panel.hide()
-      return 'Закрыла окна.'
+    close_windows: (args, source) => {
+      const which = args.which === 'dialog' || args.which === 'panel' ? args.which : 'all'
+      const closeDialog = which !== 'panel' && Boolean(popup && !popup.isDestroyed() && popup.isVisible())
+      const closePanel = which !== 'dialog' && Boolean(panel && !panel.isDestroyed() && panel.isVisible())
+      if (!closeDialog && !closePanel) return which === 'all' ? 'Мои окна и так закрыты.' : 'Это окно и так закрыто.'
+      if (closeDialog) hidePopup()
+      if (closePanel) panel?.hide()
+      // окна мешали задаче: после ответа они возвращаются, чтобы пользователь его увидел
+      if (source === 'agent' && working) {
+        afterTurn.push(() => {
+          if (closePanel && panel && !panel.isDestroyed() && !panel.isVisible()) panel.showInactive()
+          if (closeDialog && popup && !popup.isDestroyed() && !popup.isVisible()) openPopup()
+        })
+      }
+      const what = closeDialog && closePanel ? 'маленький диалог и большое окно' : closeDialog ? 'маленький диалог' : 'большое окно'
+      return `Закрыла ${what}.${source === 'agent' && working ? ' Открою снова, когда закончу задачу.' : ''}`
     },
     set_setting: (args, source) => applyChange(args, source === 'agent' ? 'agent' : 'chat'),
     get_settings: (args) => settingsText(typeof args.section === 'string' ? args.section : undefined),
@@ -1180,6 +1290,32 @@ function iconPath(name: 'icon.png' | 'tray.png'): string {
   return join(dir, name)
 }
 
+/** Меню по правому клику на модельке: окна чата, настройки, статистика, сон и «Спрятать». */
+function showChibiMenu(): void {
+  if (!chibi || chibi.isDestroyed()) return
+  touchActivity()
+  const asleep = presence === 'asleep'
+  const items: Electron.MenuItemConstructorOptions[] = [
+    // второе окно остаётся открытым: оба окна можно держать сразу
+    {
+      label: 'Открыть маленький чат',
+      click: () => {
+        if (presence !== 'awake') wake()
+        openPopup()
+      }
+    },
+    { label: 'Открыть большой чат', click: () => openPanel('chat') },
+    { type: 'separator' },
+    { label: 'Настройки', click: () => openPanel('settings') },
+    { label: 'Статистика', click: () => openPanel('stats') },
+    { type: 'separator' },
+    asleep ? { label: 'Разбудить', click: () => wake() } : { label: 'Усыпить', click: () => void runAbility('sleep', {}, 'tray') },
+    { label: 'Спрятать', click: () => void runAbility('hide', {}, 'tray') }
+  ]
+  if (working) items.push({ type: 'separator' }, { label: 'Остановить задачу', click: () => stopGeneration() })
+  Menu.buildFromTemplate(items).popup({ window: chibi })
+}
+
 /** Подменю с возможностями из abilities.ts (поле tray), только те, что сейчас имеют смысл. */
 function trayActions(): Electron.MenuItemConstructorOptions[] {
   const fits: Record<string, () => boolean> = {
@@ -1372,7 +1508,7 @@ function startCursorLoop(): void {
     // За пределами окна оно уже готово к следующему быстрому клику.
     // Сквозными делаем лишь прозрачные поля, пока мышь действительно над ними.
     const inside = p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height
-    const ignore = inside && !over && !dragOffset
+    const ignore = clickThrough > 0 || (inside && !over && !dragOffset)
     if (ignore !== ignoringChibi) {
       ignoringChibi = ignore
       chibi.setIgnoreMouseEvents(ignore)
@@ -1672,7 +1808,7 @@ function registerIpc(): void {
 
   ipcMain.handle('chat:list', () => listSessions())
   ipcMain.handle('chat:new', () => createSession())
-  ipcMain.handle('chat:load', (_e, id: string) => ({ meta: switchSession(String(id)), messages: readSession(String(id)), busy: isBusy() }))
+  ipcMain.handle('chat:load', (_e, id: string) => loadView(String(id)))
   ipcMain.handle('chat:delete', (_e, id: string) => deleteSession(String(id)))
   ipcMain.handle('chat:send', async (_e, text: string) => {
     const value = String(text ?? '')
@@ -1874,6 +2010,7 @@ function registerIpc(): void {
     if (presence !== 'awake') wake()
     togglePopup()
   })
+  ipcMain.on('chibi:menu', () => showChibiMenu())
   ipcMain.on('popup:close', () => hidePopup())
   ipcMain.on('chat:window', (_e, to: unknown) => switchChatWindow(to === 'popup' ? 'popup' : 'panel'))
   ipcMain.on('window:dragStart', (_e, offsetX: number, offsetY: number) => {
@@ -1944,6 +2081,10 @@ if (!gotLock) {
       }
     )
     setLimitsListener((state) => broadcastLimits(state))
+    // индикатор у Дипи: после каждой траты (и «Погружения», и обычного чата) и раз в минуту,
+    // чтобы окно лимита обнулялось вовремя. Слушатель initLimits уже обновил начало сессии
+    onSpend(() => broadcastLimits(computeState()))
+    setInterval(() => broadcastLimits(computeState()), 60_000)
     registerIpc()
 
     createChibi()
@@ -1959,6 +2100,8 @@ if (!gotLock) {
 
     startForegroundWatcher()
     setCaptureWrapper(withCaptureWindows)
+    setSelfWindows(selfWindowsForShot)
+    setClickThrough(withChibiPassThrough)
 
     initUpdater()
     onUpdateChange((state) => {

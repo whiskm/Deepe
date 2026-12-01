@@ -785,6 +785,13 @@ function finishPointer(e: PointerEvent | null): void {
   }
 }
 
+// правый клик: меню main (окна чата, настройки, статистика, сон, «Спрятать»); без анимаций клика
+mascotEl.addEventListener('contextmenu', (e) => {
+  e.preventDefault()
+  if (down?.dragging) return
+  window.deepe.chibiMenu()
+})
+
 mascotEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || !e.isPrimary) return
   if (down) finishPointer(null)
