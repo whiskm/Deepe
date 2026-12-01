@@ -1,4 +1,5 @@
 import type { LimitState, SettingsBundle, ShowcaseItem, WalkState } from '../../shared/api'
+import { droppedPaths, guardWindowDrop } from '../shared/attachments'
 import type { ImmerseOp } from '../../shared/immersion'
 import { BASE_H, BASE_W, mascotPadding, roomFractions } from '../../shared/layout'
 import fallbackSvg from './deepe.svg?raw'
@@ -33,6 +34,8 @@ interface DeepeMascotInstance {
   helperFail(slot: number): void
   immerseEnd(kind: string): void
   readonly immersed: boolean
+  /** поза текущего этапа «Погружения»; null — режим не идёт */
+  readonly stagePose: string | null
   /** скорость ходьбы в CSS px/с со знаком, 0 — стоит или разворачивается */
   walkVelocity(): number
   /** сколько CSS px она ещё пройдёт, если начать тормозить сейчас (0 — не идёт) */
@@ -89,6 +92,8 @@ let lastPoke = 0
 let lastInput = Date.now()
 /** Последний клик по Дипи: клики чаще, чем раз в POKE_MS, — «тычки», от них она злится. */
 let lastClick = 0
+/** Последний клик, пока Дипи занята (busyNow): частые клики тогда только не мигают диалогом. */
+let lastBusyClick = 0
 const POKE_MS = 900
 /** Ушки дёргаются, когда курсор приходит к Дипи, но не чаще раза в 15 с. */
 let lastTwitch = 0
@@ -277,6 +282,11 @@ function effectiveBase(): string {
     if (afterglow && Date.now() < afterglow.until) return afterglow.pose
   }
   return base
+}
+
+/** Поза после прогулки: в «Погружении» поза этапа (блокнот, киты, облачко), иначе фоновая. */
+function restPose(): string {
+  return (immersed && mascot?.stagePose) || effectiveBase()
 }
 
 /** Хвост вверх после ответа, вниз после ошибки: через AFTERGLOW_MS снова обычный покой. */
@@ -587,7 +597,8 @@ function startBraking(): void {
   if (!mascot || braking) return
   braking = true
   try {
-    mascot.play(effectiveBase())
+    // поза после остановки: в «Погружении» поза этапа, иначе фоновая
+    mascot.play(restPose())
   } catch {
     mascot.stopWalk()
     showBase()
@@ -662,7 +673,7 @@ window.deepe.onWalk((state) => {
   if (state.halt && mascot && mascot.stateDef?.walk2) {
     try {
       mascot.stopWalk()
-      mascot.play(effectiveBase())
+      mascot.play(restPose())
     } catch {
       showBase()
     }
@@ -671,7 +682,7 @@ window.deepe.onWalk((state) => {
   // дошла: обратно в текущую фоновую позу (если тормозила заранее, шаг уже почти доигран)
   if (mascot && mascot.stateDef?.walk2) {
     try {
-      mascot.play(effectiveBase())
+      mascot.play(restPose())
     } catch {
       showBase()
     }
@@ -713,6 +724,17 @@ window.deepe.onHover((over) => {
 
 let down: { sx: number; sy: number; dragging: boolean; id: number } | null = null
 
+/** Фоновые позы работы: ответ, инструменты, управление ПК, запрос разрешения. */
+const WORK_POSES = new Set(['thinking', 'read', 'type', 'search', 'look-screen', 'pilot', 'permission'])
+
+/**
+ * Дипи чем-то занята: отвечает, работает с инструментами, ведёт «Погружение» или идёт.
+ * Тогда клик открывает диалог без приветствия, «ой» и злости; перетаскивание работает как всегда.
+ */
+function busyNow(): boolean {
+  return immersed || walking !== null || WORK_POSES.has(base)
+}
+
 function finishPointer(e: PointerEvent | null): void {
   if (!down) return
   if (e && e.pointerId !== down.id) return
@@ -731,6 +753,16 @@ function finishPointer(e: PointerEvent | null): void {
     /* ignore */
   }
   if (e && !dragging && dist <= 6) {
+    if (busyNow()) {
+      // клики во время работы не копятся в «тычки»: после неё первый клик снова просто приветствие
+      lastClick = 0
+      // частые клики не открывают и не закрывают диалог через раз
+      const now = Date.now()
+      const rapid = now - lastBusyClick < POKE_MS
+      lastBusyClick = now
+      if (!rapid) window.deepe.chibiClick()
+      return
+    }
     const now = Date.now()
     const rapid = now - lastClick < POKE_MS
     lastClick = now
@@ -753,6 +785,28 @@ function finishPointer(e: PointerEvent | null): void {
     window.deepe.chibiClick()
   }
 }
+
+// файл или фото, отпущенные на модельку: вкладываются в текущий чат, main открывает окно чата
+guardWindowDrop()
+mascotEl.addEventListener('dragover', (e) => {
+  if (!e.dataTransfer?.types.includes('Files')) return
+  e.preventDefault()
+  e.dataTransfer.dropEffect = 'copy'
+})
+mascotEl.addEventListener('drop', (e) => {
+  e.preventDefault()
+  const paths = droppedPaths(e)
+  if (paths.length === 0) return
+  if (flag('character.reactToClicks', true)) react('greet')
+  window.deepe.chibiDropFiles(paths)
+})
+
+// правый клик: меню main (окна чата, настройки, статистика, сон, «Спрятать»); без анимаций клика
+mascotEl.addEventListener('contextmenu', (e) => {
+  e.preventDefault()
+  if (down?.dragging) return
+  window.deepe.chibiMenu()
+})
 
 mascotEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || !e.isPrimary) return

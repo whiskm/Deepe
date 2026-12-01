@@ -17,6 +17,7 @@ import {
   KNOWN_MODELS,
   PROFILES_MAX,
   STANDARD_PROFILE_ID,
+  moveProfile,
   apiLevel,
   cleanProfileName,
   copyName,
@@ -248,6 +249,10 @@ export async function applyProfileOp(op: ProfileOp): Promise<ProfileResult> {
       }
       save(next)
       return { ok: true, config: getImmersionConfig(), id: STANDARD_PROFILE_ID, moved }
+    }
+    case 'move': {
+      save({ ...cfg, profiles: moveProfile(cfg.profiles, op.id, op.by) })
+      return { ok: true, config: getImmersionConfig(), id: op.id }
     }
   }
 }

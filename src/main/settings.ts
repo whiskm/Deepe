@@ -1,3 +1,4 @@
+import { clampSpan, pickSeconds, readSpan, writeSpan, type Span } from '../shared/duration'
 import { app } from 'electron'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -10,7 +11,7 @@ export const API_KEY_MASK = '••••••••'
 type Value = string | number | boolean
 type Values = Record<string, Value>
 
-const SETTINGS_VERSION = 3
+const SETTINGS_VERSION = 4
 
 /**
  * Миграции сохранённых значений.
@@ -19,9 +20,19 @@ const SETTINGS_VERSION = 3
  * v3: лимиты «в сутки / в неделю» стали тремя лимитами. Дневной — лимит обычного чата за 24 ч
  * с той же суммой и тем же отсчётом (календарный или скользящий), недельный — общий за 7 дней.
  * Реакция на исчерпание у обоих прежняя. Прежний файл копируется рядом (settings.v2.backup.json).
+ * v4: «Засыпать через, мин» и «Гулять примерно раз в, мин» стали полями «время» в секундах. Прогулки
+ * получили диапазон, равный прежнему скрытому разбросу ±40%: 5 мин стали «от 3 до 7 мин».
  */
 function migrate(stored: Values, fromVersion: number): Values {
   const out = { ...stored }
+  if (fromVersion < 4) {
+    const sleepMin = Number(out['presence.sleepTimeoutMin'])
+    if (Number.isFinite(sleepMin) && sleepMin > 0) out['presence.sleepAfter'] = String(Math.round(sleepMin * 60))
+    const wanderMin = Number(out['walk.wanderMinutes'])
+    if (Number.isFinite(wanderMin) && wanderMin > 0) out['walk.wanderEvery'] = `${Math.round(wanderMin * 36)}-${Math.round(wanderMin * 84)}`
+    delete out['presence.sleepTimeoutMin']
+    delete out['walk.wanderMinutes']
+  }
   if (fromVersion < 2) {
     if (out['vision.captureMode'] === 'active-window' || out['vision.captureMode'] === 'region') out['vision.captureMode'] = 'full-screen'
     if (out['character.shadow'] === true) out['character.shadow'] = false
@@ -53,6 +64,17 @@ function migrate(stored: Values, fromVersion: number): Values {
 
 let values: Values = {}
 
+/** Время из настройки-«времени» (секунды, src/shared/duration.ts): точное или диапазон. */
+export function getSpan(key: string): Span {
+  const def = fieldByKey(key)
+  return readSpan(values[key]) ?? readSpan(def?.default) ?? { min: 60, max: 60 }
+}
+
+/** Сколько секунд ждать на этот раз: точное время или случайное из диапазона настройки. */
+export function spanSeconds(key: string): number {
+  return pickSeconds(getSpan(key))
+}
+
 function settingsPath(): string {
   return join(app.getPath('userData'), 'settings.json')
 }
@@ -68,6 +90,10 @@ function coerce(key: string, raw: unknown): Value {
       if (typeof def.min === 'number') n = Math.max(def.min, n)
       if (typeof def.max === 'number') n = Math.min(def.max, n)
       return n
+    }
+    case 'duration': {
+      const span = readSpan(raw) ?? readSpan(def.default)
+      return span ? writeSpan(clampSpan(def.range ? span : { min: span.min, max: span.min }, def.min ?? 1, def.max ?? 86400, Boolean(def.zeroLabel))) : String(def.default)
     }
     case 'boolean':
       return Boolean(raw)

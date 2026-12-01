@@ -1,5 +1,6 @@
-import type { Presence, SettingsBundle } from '../../shared/api'
+import type { ChatAttachmentInfo, Presence, SettingsBundle } from '../../shared/api'
 import { ChatLog } from '../shared/chat-log'
+import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { ImmersionBar } from '../shared/immersion-bar'
 import { applyTheme, characterName } from '../shared/ui'
 import { API_KEYS_URL } from '../../shared/keys'
@@ -16,7 +17,6 @@ const statusEl = document.getElementById('status') as HTMLDivElement
 const nameEl = document.getElementById('name') as HTMLDivElement
 const avatarEl = document.getElementById('avatar') as HTMLDivElement
 const attachmentEl = document.getElementById('attachment') as HTMLDivElement
-const attachmentText = document.getElementById('attachmentText') as HTMLSpanElement
 const attachmentDrop = document.getElementById('attachmentDrop') as HTMLButtonElement
 
 let presence: Presence = 'awake'
@@ -63,6 +63,8 @@ function emptyState(): HTMLElement {
   return empty
 }
 
+const NEW_BUSY = 'Дипи выполняет задачу. Новый чат можно начать после ответа или после «Остановить»'
+
 const log = new ChatLog({
   container: messagesEl,
   compact: true,
@@ -73,6 +75,9 @@ const log = new ChatLog({
     stopBtn.hidden = !busy
     input.disabled = busy
     eyeBtn.disabled = busy
+    // пока идёт задача, новый чат не начать: оба окна держатся за её чат
+    newBtn.disabled = busy
+    newBtn.title = busy ? NEW_BUSY : 'Новый диалог'
     if (!busy) {
       waitingConfirm = false
       window.setTimeout(() => input.focus(), 0)
@@ -91,6 +96,11 @@ async function loadCurrent(): Promise<void> {
     const current = await window.deepe.chatCurrent()
     log.render(current.messages ?? [], Boolean(current.busy), current.meta?.id ?? null)
     immersion.setSession(current.meta?.id ?? null)
+    // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
+    for (const e of current.live ?? []) {
+      immersion.handle(e.type, e.payload)
+      log.handle(e.type, e.payload)
+    }
   } catch {
     log.render([], false, null)
   }
@@ -138,16 +148,21 @@ input.addEventListener('blur', () => setTyping(false))
 sendBtn.addEventListener('click', () => void send())
 stopBtn.addEventListener('click', () => window.deepe.chatStop())
 closeBtn.addEventListener('click', () => window.deepe.closePopup())
-panelBtn.addEventListener('click', () => {
-  window.deepe.closePopup()
-  window.deepe.openPanel('chat')
-})
+panelBtn.addEventListener('click', () => window.deepe.switchChatWindow('panel'))
 newBtn.addEventListener('click', () => {
   if (log.busy) return
-  void window.deepe.chatNew().then(() => loadCurrent())
+  // текущий чат и так пустой: main оставляет его, курсор сразу в поле ввода
+  void window.deepe.chatNew()
+    .then(() => loadCurrent())
+    .then(() => input.focus())
 })
 eyeBtn.addEventListener('click', () => window.deepe.chatCaptureScreen())
 attachmentDrop.addEventListener('click', () => window.deepe.chatClearAttachment())
+// вложения: лоток с миниатюрами вместо строки «Снимок экрана приложен», 📎, перетаскивание и Ctrl+V
+const tray = new AttachmentTray()
+attachmentEl.replaceWith(tray.root)
+eyeBtn.before(attachButton('eye'))
+wireFileInput(document.body, input)
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') window.deepe.closePopup()
@@ -160,12 +175,11 @@ window.deepe.onChatEvent((event) => {
   const payload = event.payload
   if (event.type === 'attachment') {
     attached = Boolean(payload.attached)
-    attachmentEl.hidden = !attached
+    const items = Array.isArray(payload.items) ? (payload.items as ChatAttachmentInfo[]) : []
+    tray.update(items)
     if (attached) {
-      const w = Number(payload.width ?? 0)
-      const h = Number(payload.height ?? 0)
-      attachmentText.textContent = w && h ? `Снимок экрана приложен (${w}×${h})` : 'Снимок экрана приложен'
-      input.placeholder = 'Что спросить про этот снимок?'
+      const onlyShot = items.length === 1 && items[0].name === 'Снимок экрана'
+      input.placeholder = onlyShot ? 'Что спросить про этот снимок?' : 'Что спросить про приложенное?'
     } else {
       input.placeholder = hasKey ? 'Спроси что-нибудь…' : KEY_PLACEHOLDER
     }

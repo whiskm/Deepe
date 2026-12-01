@@ -321,6 +321,20 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     })
   }
 
+  const move = (p: ImmersionProfile, by: -1 | 1): void => {
+    void window.deepe.immersionProfile({ op: 'move', id: p.id, by }).then((res) => {
+      opNote = null
+      applyResult(res)
+      render()
+      // фокус остаётся на той же кнопке, чтобы двигать профиль несколько раз подряд
+      window.requestAnimationFrame(() => {
+        const label = by < 0 ? 'Выше' : 'Ниже'
+        const btn = [...card.querySelectorAll<HTMLButtonElement>('.imm-prof-actions .tool-btn')].find((b) => b.textContent === label)
+        if (btn && !btn.disabled) btn.focus()
+      })
+    })
+  }
+
   const askDelete = (p: ImmersionProfile): void => {
     if (p.id === STANDARD_PROFILE_ID) return
     void window.deepe.immersionProfileUsage(p.id).then((chats) => {
@@ -445,7 +459,17 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     del.disabled = isStandard || editing !== null
     del.title = isStandard ? '«Стандартный» нельзя удалить' : 'Удалить выбранный профиль'
     del.addEventListener('click', () => cfg && askDelete(cfg))
-    actions.append(add, rename, dup, del)
+    // порядок списка — порядок в выпадающем списке у поля ввода
+    const index = cfg ? profiles.findIndex((p) => p.id === cfg?.id) : -1
+    const up = el('button', 'tool-btn', 'Выше')
+    up.disabled = index <= 0 || editing !== null
+    up.title = 'Поднять выбранный профиль в списке'
+    up.addEventListener('click', () => cfg && move(cfg, -1))
+    const down = el('button', 'tool-btn', 'Ниже')
+    down.disabled = index < 0 || index >= profiles.length - 1 || editing !== null
+    down.title = 'Опустить выбранный профиль в списке'
+    down.addEventListener('click', () => cfg && move(cfg, 1))
+    actions.append(add, rename, dup, del, up, down)
     box.append(actions)
     if (opNote) {
       const note = el('div', opNote.error ? 'imm-prof-error' : 'imm-prof-note', opNote.text)

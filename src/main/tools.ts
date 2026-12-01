@@ -9,6 +9,9 @@ import { withShieldHidden } from './pilot'
 import { clearMemory, forget, listMemory, memoryEnabled, remember } from './memory'
 import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
+import { sourceTool, REPO_URL } from './source'
+import { curiosityTool } from './curiosity'
+import { closeAppWindow, knownWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
 
 export interface ToolDef {
@@ -140,7 +143,8 @@ async function realPath(target: string): Promise<string> {
 }
 
 async function allowedDirs(): Promise<string[]> {
-  const raw = String(get<string>('agent.allowedDirs') ?? '')
+  // папка исходников (копия репозитория Дипи на ПК) разрешена вместе с остальными
+  const raw = `${String(get<string>('agent.allowedDirs') ?? '')}\n${String(get<string>('agent.sourceDir') ?? '')}`
   const dirs = raw
     .split(/\r?\n/)
     .map((line) => line.trim().replace(/^"|"$/g, ''))
@@ -152,6 +156,18 @@ async function isAllowed(target: string): Promise<boolean> {
   const real = await realPath(target)
   const dirs = await allowedDirs()
   return dirs.some((dir) => startsWithPath(real, dir))
+}
+
+/** Папка, куда установлена Дипи (в ней resources/app.asar с собранным кодом): её можно читать всегда. */
+export function installDir(): string {
+  // из исходников (pnpm dev) это папка проекта
+  return app.isPackaged ? dirname(dirname(app.getAppPath())) : app.getAppPath()
+}
+
+/** Читать можно в разрешённых папках и в папке установки Дипи (писать там нельзя). */
+async function isReadable(target: string): Promise<boolean> {
+  if (await isAllowed(target)) return true
+  return startsWithPath(await realPath(target), await realPath(installDir()))
 }
 
 function truncate(text: string, limit = MAX_RESULT): string {
@@ -283,6 +299,12 @@ function toScreen(x: number, y: number): { x: number; y: number; error?: string 
     x: shotMapping.offsetX + x / shotMapping.scale,
     y: shotMapping.offsetY + y / shotMapping.scale
   }
+}
+
+/** Точка последнего снимка screen_capture в координатах экрана (без снимка — уже экранные координаты). */
+export function shotPoint(x: number, y: number): { x: number; y: number } {
+  const p = toScreen(x, y)
+  return { x: Math.round(p.x), y: Math.round(p.y) }
 }
 
 const HELPER_MISSING = 'Управление ПК недоступно: helper не запустился.'
@@ -449,11 +471,51 @@ async function saveScreenshot(jpeg: Buffer): Promise<void> {
   }
 }
 
-type CaptureWrapper = <T>(take: () => Promise<T>) => Promise<T>
-let withCapture: CaptureWrapper = (take) => take()
+/** agent — снимок, который делает сама Дипи (screen_capture); hotkey — снимок по горячей клавише пользователя. */
+export type CaptureKind = 'agent' | 'hotkey'
+type CaptureWrapper = <T>(kind: CaptureKind, take: () => Promise<T>) => Promise<T>
+let withCapture: CaptureWrapper = (_kind, take) => take()
 
 export function setCaptureWrapper(wrapper: CaptureWrapper): void {
   withCapture = wrapper
+}
+
+/** Окно Дипи на экране: подпись для модели, рамка в координатах экрана и как его закрыть. */
+export interface SelfWindow {
+  label: string
+  bounds: { x: number; y: number; width: number; height: number }
+  hint?: string
+}
+let selfWindows: () => SelfWindow[] = () => []
+/** Окна Дипи, видимые на её снимке: моделька и её окна чата. */
+export function setSelfWindows(fn: () => SelfWindow[]): void {
+  selfWindows = fn
+}
+
+/** Клик насквозь через модельку: на время клика окно Дипи пропускает мышь в окно под ней. */
+type PassThrough = <T>(fn: () => Promise<T>) => Promise<T>
+let passThrough: PassThrough = (fn) => fn()
+export function setClickThrough(wrapper: PassThrough): void {
+  passThrough = wrapper
+}
+
+/** Где на последнем снимке Дипи и её окна, в пикселях снимка. Пусто, если их на снимке нет. */
+function selfNote(display: Electron.Display): string {
+  if (!shotMapping) return ''
+  const m = shotMapping
+  const b = display.bounds
+  const lines: string[] = []
+  for (const w of selfWindows()) {
+    const r = w.bounds
+    const x1 = Math.max(r.x, b.x)
+    const y1 = Math.max(r.y, b.y)
+    const x2 = Math.min(r.x + r.width, b.x + b.width)
+    const y2 = Math.min(r.y + r.height, b.y + b.height)
+    if (x2 <= x1 || y2 <= y1) continue
+    const px = (v: number, o: number): number => Math.round((v - o) * m.scale)
+    lines.push(`${w.label} на снимке в (${px(x1, b.x)}, ${px(y1, b.y)})…(${px(x2, b.x)}, ${px(y2, b.y)}).${w.hint ? ` ${w.hint}` : ''}`)
+  }
+  return lines.length ? `\n${lines.join('\n')}` : ''
 }
 
 function captureSize(display: Electron.Display): Electron.Size {
@@ -577,7 +639,7 @@ export const TOOLS: ToolDef[] = [
     run: async (args) => {
       const path = String(args.path ?? '')
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
-      if (!(await isAllowed(path))) return `Доступ к папке запрещён настройками: ${path}`
+      if (!(await isReadable(path))) return `Доступ к папке запрещён настройками: ${path}`
       const entries = await fs.readdir(path, { withFileTypes: true })
       entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
       const rows = await Promise.all(
@@ -614,7 +676,7 @@ export const TOOLS: ToolDef[] = [
       const path = String(args.path ?? '')
       const maxChars = Math.min(60000, Math.max(500, Number(args.maxChars ?? 12000) || 12000))
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
-      if (!(await isAllowed(path))) return `Доступ к файлу запрещён настройками: ${path}`
+      if (!(await isReadable(path))) return `Доступ к файлу запрещён настройками: ${path}`
       const stat = await fs.stat(path)
       if (stat.isDirectory()) return 'Это папка, а не файл. Используй list_dir.'
       if (stat.size > 8 * 1024 * 1024) return `Файл слишком большой (${Math.round(stat.size / 1024 / 1024)} МБ).`
@@ -767,6 +829,78 @@ export const TOOLS: ToolDef[] = [
     }
   },
   {
+    name: 'source',
+    description:
+      `Твои исходники на GitHub (${REPO_URL}, публичный репозиторий): list — список файлов (можно папку path), read — прочитать файл path, search — найти текст query. ` +
+      'По умолчанию твоя установленная версия; ref=main — последняя ветка main. Только чтение: править исходники можно в копии репозитория на ПК (настройка «Папка исходников»).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'read', 'search'] },
+        path: { type: 'string', description: 'Путь в репозитории, например src/main/index.ts или src/main' },
+        query: { type: 'string', description: 'search: что искать (без учёта регистра)' },
+        ref: { type: 'string', enum: ['installed', 'main'], description: 'installed — твоя версия (по умолчанию), main — ветка main' }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    run: async (args) =>
+      sourceTool({ action: String(args.action ?? ''), path: String(args.path ?? ''), query: String(args.query ?? ''), ref: String(args.ref ?? 'installed') })
+  },
+  {
+    name: 'curiosity',
+    description:
+      'Список вопросов «Любопытства»: их ты задаёшь сама, когда с тобой давно не говорили (если пользователь включил «Любопытство»). ' +
+      'list — показать, add — добавить вопрос text, remove — убрать вопросы, где есть text. Меняй список, когда пользователь просит или рассказал, о чём его спрашивать.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'add', 'remove'] },
+        text: { type: 'string', description: 'add: вопрос; remove: вопрос или его часть' }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    run: async (args) => curiosityTool(String(args.action ?? ''), String(args.text ?? ''))
+  },
+  {
+    name: 'window_list',
+    description:
+      'Окна других программ на компьютере: id, программа, заголовок и пометка «открыла ты». Свои окна Дипи (диалог и большое окно) закрывай через app_control close_windows.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    run: async () => {
+      const list = await listAppWindows()
+      if (list.length === 0) return 'Окон других программ с заголовком нет.'
+      return list
+        .map((w) => `${w.id} · ${w.program} · «${w.title}»${openedByDeepe(w.started) ? ' · открыла ты' : ''}`)
+        .join('\n')
+    }
+  },
+  {
+    name: 'window_close',
+    description:
+      'Закрыть окно другой программы как кнопкой ✕ (id из window_list или часть заголовка title). Программа сама спросит про несохранённые данные. ' +
+      'Окна, которые открыла ты, закрываются без вопроса; про остальные пользователь решает по настройке «Подтверждения».',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'number', description: 'id окна из window_list' },
+        title: { type: 'string', description: 'Часть заголовка окна, если id неизвестен' }
+      },
+      additionalProperties: false
+    },
+    run: async (args) => {
+      // по заголовку: то окно, о котором спросили в карточке подтверждения (по прошлому списку), а не новое с похожим заголовком
+      const asked = knownWindow(args)
+      const list = await listAppWindows()
+      const id = args.id !== undefined && Number.isInteger(Number(args.id)) ? Number(args.id) : asked?.id ?? null
+      const picked = pickWindow(list, id, String(args.title ?? ''))
+      if (typeof picked === 'string') return picked
+      return closeAppWindow(picked)
+    }
+  },
+  {
     name: 'ui_move',
     description: 'Переместить курсор мыши. Координаты — в пикселях последнего снимка screen_capture. Работает в режиме управления ПК.',
     dangerous: true,
@@ -814,7 +948,8 @@ export const TOOLS: ToolDef[] = [
       let outcome = await input.click(p.x, p.y, button, count)
       if (outcome.result?.reason === 'owner') {
         // под курсором оказался щит или виджет Deepe: прячем щит на время клика и кликаем насквозь
-        outcome = await withShieldHidden(() => input.click(p.x, p.y, button, count, true))
+        // моделька пропускает клик в окно под ней, маленький диалог и большое окно получают его сами
+        outcome = await withShieldHidden(() => passThrough(() => input.click(p.x, p.y, button, count, true)))
       }
       const label = `${count === 2 ? 'Двойной клик' : button === 'right' ? 'Правый клик' : 'Клик'} (${Math.round(x)}, ${Math.round(y)})`
       return describeInput(label, outcome)
@@ -894,7 +1029,7 @@ export const TOOLS: ToolDef[] = [
       },
       additionalProperties: false
     },
-    run: (args) => withCapture(async () => {
+    run: (args) => withCapture('agent', async () => {
       lastScreenshot = null
       const primary = screen.getPrimaryDisplay()
       const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
@@ -931,7 +1066,7 @@ export const TOOLS: ToolDef[] = [
       const cursorNote = inside
         ? ` Курсор мыши (на снимке не нарисован) сейчас в (${Math.round((cursor.x - b.x) * scale)}, ${Math.round((cursor.y - b.y) * scale)}).`
         : ' Курсор мыши сейчас на другом мониторе.'
-      return `Снимок экрана готов (${lastScreenshot.width}×${lastScreenshot.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.${cursorNote}`
+      return `Снимок экрана готов (${lastScreenshot.width}×${lastScreenshot.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.${cursorNote}${selfNote(target)}`
     })
   }
 ]
@@ -939,7 +1074,7 @@ export const TOOLS: ToolDef[] = [
 /** Снимок всего основного экрана прямо сейчас (хоткей «Снимок экрана для Deepe»). */
 export async function captureScreenNow(): Promise<Screenshot | null> {
   try {
-    return await withCapture(() => captureMonitor(screen.getPrimaryDisplay()))
+    return await withCapture('hotkey', () => captureMonitor(screen.getPrimaryDisplay()))
   } catch (err) {
     console.error('[vision] capture failed', err)
     return null
@@ -958,6 +1093,9 @@ export function toolIsDangerous(name: string): boolean {
   return Boolean(TOOLS.find((t) => t.name === name)?.dangerous)
 }
 
+/** Действия, после которых может открыться окно программы. */
+const OPENS_WINDOWS = new Set(['shell_run', 'ui_click', 'ui_key', 'ui_type'])
+
 export async function runTool(name: string, rawArgs: string): Promise<string> {
   const tool = TOOLS.find((t) => t.name === name)
   if (!tool) return `Неизвестный инструмент: ${name}`
@@ -968,9 +1106,15 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
   } catch {
     return `Не удалось разобрать аргументы: ${rawArgs.slice(0, 300)}`
   }
+  // после команды, клика или клавиш могут открыться окна: их Дипи потом закрывает без вопроса
+  const opens = OPENS_WINDOWS.has(name)
+  if (opens) noteDeepeAction()
   try {
     return truncate(await tool.run(args))
   } catch (err) {
     return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
+  } finally {
+    // долгая команда (сборка, установка) открывает окно в конце: отсчёт и от её завершения
+    if (opens) noteDeepeAction()
   }
 }

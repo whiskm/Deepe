@@ -1,6 +1,8 @@
-import type { HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, UpdateState } from '../../shared/api'
+import type { ChatAttachmentInfo, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, UpdateState } from '../../shared/api'
 import type { FieldDef, SectionDef } from '../../shared/schema'
 import { ChatLog } from '../shared/chat-log'
+import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
+import { UNIT_LABEL, UNIT_SECONDS, bestUnit, readSpan, writeSpan, type TimeUnit } from '../../shared/duration'
 import { ImmersionBar } from '../shared/immersion-bar'
 import { IMMERSION_SETTINGS_CSS, buildImmersionSettings } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
@@ -20,6 +22,7 @@ const brandLogo = document.getElementById('brandLogo') as HTMLDivElement
 const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab'))
 const wakeBtn = document.getElementById('wakeBtn') as HTMLButtonElement
 const closeBtn = document.getElementById('closeBtn') as HTMLButtonElement
+const compactBtn = document.getElementById('compactBtn') as HTMLButtonElement
 
 let sections: SectionDef[] = []
 let values: Record<string, string | number | boolean> = {}
@@ -167,6 +170,86 @@ function buildUpdateBlock(): HTMLElement {
 
 /* ------------------------------ поля ------------------------------ */
 
+/**
+ * Поле «время»: число и единица (с, мин, ч); с «диапазоном» — «от … до» в одной единице, каждый раз случайное
+ * значение из него; у полей с zeroLabel ещё «никогда». Сохраняется строкой в секундах (src/shared/duration.ts).
+ */
+function durationControl(field: FieldDef, value: string | number | boolean): HTMLElement {
+  const box = el('div', 'dur')
+  const span = readSpan(value) ?? readSpan(field.default) ?? { min: 60, max: 60 }
+  const never = Boolean(field.zeroLabel) && span.max === 0
+  const sample = never ? 60 : span.min
+  // единица, в которой оба края целые: 3…7 мин, а не 180…420 с
+  const units: TimeUnit[] = ['h', 'min', 's']
+  const unit = units.find((u) => sample % UNIT_SECONDS[u] === 0 && span.max % UNIT_SECONDS[u] === 0 && UNIT_SECONDS[u] <= Math.max(1, sample)) ?? bestUnit(sample)
+  const number = (v: number): HTMLInputElement => {
+    const input = el('input', 'dur-num')
+    input.type = 'number'
+    input.min = '0'
+    input.step = 'any'
+    input.value = String(Number((v / UNIT_SECONDS[unit]).toFixed(2)))
+    return input
+  }
+  const from = number(never ? 60 : span.min)
+  const to = number(never ? 60 : span.max)
+  const unitSel = el('select', 'dur-unit')
+  for (const u of units.slice().reverse()) {
+    const o = el('option', undefined, UNIT_LABEL[u])
+    o.value = u
+    unitSel.append(o)
+  }
+  unitSel.value = unit
+  const fromLabel = el('span', 'dur-word', 'от')
+  const toLabel = el('span', 'dur-word', 'до')
+  const rangeBox = el('label', 'dur-flag')
+  const rangeChk = el('input')
+  rangeChk.type = 'checkbox'
+  rangeChk.checked = !never && span.min !== span.max
+  rangeBox.append(rangeChk, 'диапазон')
+  rangeBox.title = 'Каждый раз случайное время между «от» и «до», чтобы Дипи была непредсказуемее'
+  const neverBox = el('label', 'dur-flag')
+  const neverChk = el('input')
+  neverChk.type = 'checkbox'
+  neverChk.checked = never
+  if (field.zeroLabel) neverBox.append(neverChk, field.zeroLabel)
+
+  const layout = (): void => {
+    const ranged = rangeChk.checked && !neverChk.checked
+    fromLabel.hidden = !ranged
+    toLabel.hidden = !ranged
+    to.hidden = !ranged
+    from.disabled = neverChk.checked
+    to.disabled = neverChk.checked
+    unitSel.disabled = neverChk.checked
+    rangeChk.disabled = neverChk.checked
+  }
+  const save = (): void => {
+    layout()
+    if (neverChk.checked) {
+      commit(field.key, '0')
+      return
+    }
+    const k = UNIT_SECONDS[unitSel.value as TimeUnit] ?? 1
+    const a = Number(from.value.replace(',', '.')) * k
+    const b = rangeChk.checked ? Number(to.value.replace(',', '.')) * k : a
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= 0) return
+    commit(field.key, writeSpan({ min: Math.min(a, b), max: Math.max(a, b) }))
+  }
+  rangeChk.addEventListener('change', () => {
+    // включили диапазон: «до» начинается с «от», дальше его двигает пользователь
+    if (rangeChk.checked && Number(to.value) <= Number(from.value)) to.value = String(Number(from.value) * 2)
+    save()
+  })
+  for (const input of [from, to]) input.addEventListener('change', save)
+  unitSel.addEventListener('change', save)
+  neverChk.addEventListener('change', save)
+  box.append(fromLabel, from, toLabel, to, unitSel)
+  if (field.range) box.append(rangeBox)
+  if (field.zeroLabel) box.append(neverBox)
+  layout()
+  return box
+}
+
 function makeControl(field: FieldDef, value: string | number | boolean): HTMLElement {
   const wrap = el('div', 'field-control')
   switch (field.type) {
@@ -203,6 +286,10 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
         }, 300)
       })
       wrap.append(input)
+      break
+    }
+    case 'duration': {
+      wrap.append(durationControl(field, value))
       break
     }
     case 'boolean': {
@@ -531,14 +618,21 @@ let log: ChatLog | null = null
 let immersionBar: ImmersionBar | null = null
 let composerInput: HTMLTextAreaElement | null = null
 let sendBtn: HTMLButtonElement | null = null
+/** «＋ Новый»: пока идёт задача, неактивна */
+let newChatBtn: HTMLButtonElement | null = null
 let stopBtn: HTMLButtonElement | null = null
 let attachmentBar: HTMLDivElement | null = null
 let historyOverlay: HTMLDivElement | null = null
 let sessionTitle: HTMLSpanElement | null = null
-let attachmentInfo: { attached: boolean; text: string } = { attached: false, text: '' }
+let attachmentInfo: { attached: boolean; items: ChatAttachmentInfo[] } = { attached: false, items: [] }
+let attachmentTray: AttachmentTray | null = null
 
 function applyBusyUi(): void {
   if (sendBtn) sendBtn.disabled = busy
+  if (newChatBtn) {
+    newChatBtn.disabled = busy
+    newChatBtn.title = busy ? 'Дипи выполняет задачу. Новый чат можно начать после ответа или после «Остановить»' : 'Новый чат'
+  }
   if (stopBtn) stopBtn.hidden = !busy
   if (composerInput) composerInput.disabled = busy
   refreshStatus()
@@ -565,10 +659,7 @@ function chatEmptyState(): HTMLElement {
 }
 
 function renderAttachment(): void {
-  if (!attachmentBar) return
-  attachmentBar.hidden = !attachmentInfo.attached
-  const text = attachmentBar.querySelector('.attachment-text')
-  if (text) text.textContent = attachmentInfo.text
+  attachmentTray?.update(attachmentInfo.items)
 }
 
 async function loadSession(id?: string): Promise<void> {
@@ -579,6 +670,11 @@ async function loadSession(id?: string): Promise<void> {
   busy = Boolean(view.busy)
   log.render(view.messages ?? [], busy, view.meta?.id ?? null)
   immersionBar?.setSession(view.meta?.id ?? null)
+  // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
+  for (const e of view.live ?? []) {
+    immersionBar?.handle(e.type, e.payload)
+    log.handle(e.type, e.payload)
+  }
   if (sessionTitle) sessionTitle.textContent = view.meta?.title ?? ''
   applyBusyUi()
 }
@@ -589,9 +685,13 @@ function renderChat(): void {
 
   const toolbar = el('div', 'chat-toolbar')
   const newBtn = el('button', 'tool-btn', '＋ Новый')
+  newChatBtn = newBtn
   newBtn.addEventListener('click', () => {
     if (busy) return
-    void window.deepe.chatNew().then((meta) => loadSession(meta.id))
+    // текущий чат и так пустой: main оставляет его, курсор сразу в поле ввода
+    void window.deepe.chatNew()
+      .then((meta) => loadSession(meta.id))
+      .then(() => composerInput?.focus())
   })
   const historyBtn = el('button', 'tool-btn', 'История')
   historyBtn.addEventListener('click', () => void toggleHistory(historyBtn))
@@ -612,11 +712,9 @@ function renderChat(): void {
     onSessionChange: () => void loadSession()
   })
 
-  attachmentBar = el('div', 'attachment')
-  const drop = el('button', 'attachment-drop', '✕')
-  drop.title = 'Убрать снимок'
-  drop.addEventListener('click', () => window.deepe.chatClearAttachment())
-  attachmentBar.append(el('span', undefined, '📷'), el('span', 'attachment-text'), drop)
+  // вложения следующего сообщения: миниатюры с крестиком (src/renderer/shared/attachments.ts)
+  attachmentTray = new AttachmentTray()
+  attachmentBar = attachmentTray.root
   renderAttachment()
 
   const composer = el('div', 'composer active')
@@ -651,7 +749,8 @@ function renderChat(): void {
   stop.addEventListener('click', () => window.deepe.chatStop())
   stopBtn = stop
 
-  composer.append(eye, input, stop, send)
+  composer.append(attachButton('eye-btn'), eye, input, stop, send)
+  wireFileInput(view, input)
   // тумблер «Погружение» и строка статуса задачи — сразу под полем ввода
   immersionBar = new ImmersionBar()
   immersionBar.root.classList.add('panel-immersion')
@@ -1012,6 +1111,12 @@ closeBtn.addEventListener('click', () => {
   window.deepe.closePanel()
 })
 
+// в маленькое окно с тем же чатом; большое закрывается
+compactBtn.addEventListener('click', () => {
+  flushCommits()
+  window.deepe.switchChatWindow('popup')
+})
+
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !historyOverlay) {
     flushCommits()
@@ -1045,11 +1150,9 @@ window.deepe.onPilot((state) => {
 window.deepe.onChatEvent((event) => {
   const payload = event.payload
   if (event.type === 'attachment') {
-    const w = Number(payload.width ?? 0)
-    const h = Number(payload.height ?? 0)
     attachmentInfo = {
       attached: Boolean(payload.attached),
-      text: w && h ? `Снимок экрана приложен (${w}×${h})` : 'Снимок экрана приложен'
+      items: Array.isArray(payload.items) ? (payload.items as ChatAttachmentInfo[]) : []
     }
     renderAttachment()
     return

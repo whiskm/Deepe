@@ -22,17 +22,18 @@ const CSS = `
 .imm-toggle input:checked ~ .imm-label { color: #e4defc; }
 .imm-tip { position: absolute; left: 0; bottom: calc(100% + 6px); white-space: nowrap; padding: 5px 8px; border-radius: 7px; background: #120d24; border: 1px solid rgba(139, 92, 246, 0.45); color: #e4defc; font-size: 11px; opacity: 0; pointer-events: none; transform: translateY(3px); transition: opacity 0.12s, transform 0.12s; z-index: 20; box-shadow: 0 6px 18px rgba(0,0,0,0.35); }
 .imm-toggle:hover .imm-tip, .imm-toggle:focus-within .imm-tip { opacity: 1; transform: none; }
-.imm-status { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 170px; }
+.imm-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; flex: 1 1 170px; }
 .imm-status[hidden] { display: none; }
 .imm-dot { width: 6px; height: 6px; border-radius: 50%; background: #7dd3fc; flex: 0 0 auto; animation: immPulse 1.4s ease-in-out infinite; }
 .imm-status.idle .imm-dot { animation: none; background: #8f89ad; }
 .imm-status.wait .imm-dot { background: #fbbf24; }
 .imm-status.error .imm-dot { animation: none; background: #f87171; }
-.imm-line { color: #ddd6fe; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.imm-line { color: #ddd6fe; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
 .imm-note { color: #fcd34d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .imm-note:empty { display: none; }
-.imm-btn { border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: 10.5px; padding: 2px 7px; cursor: pointer; flex: 0 0 auto; }
-.imm-btn.stop { border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.12); color: #fda4af; }
+.imm-btn { border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: 10.5px; padding: 2px 7px; cursor: pointer; flex: 0 0 auto; white-space: nowrap; }
+/* свой класс: правило .stop маленького диалога (кнопка ■ 30×30) иначе задевает и эту кнопку */
+.imm-btn.imm-stop { border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.12); color: #fda4af; }
 .imm-btn[hidden] { display: none; }
 .imm-meta { color: #8a84ab; font-size: 10.5px; display: flex; flex-wrap: wrap; column-gap: 10px; row-gap: 1px; padding-left: 34px; }
 .imm-meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
@@ -78,6 +79,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   if (cls) node.className = cls
   if (text !== undefined) node.textContent = text
   return node
+}
+
+/** Задача ждёт пользователя: вопрос или выбор «Ответить в обычном режиме». */
+function waitingOf(s: ImmersionStatus): boolean {
+  return s.phase === 'wait' || Boolean(s.offerPlain)
 }
 
 function usd(v: number): string {
@@ -141,7 +147,7 @@ export class ImmersionBar {
         this.plainBtn.disabled = false
       })
     })
-    this.stopBtn = el('button', 'imm-btn stop', 'Остановить')
+    this.stopBtn = el('button', 'imm-btn imm-stop', 'Остановить')
     this.stopBtn.hidden = true
     this.stopBtn.addEventListener('click', () => window.deepe.chatStop())
     this.status.append(el('span', 'imm-dot'), this.line, this.note, this.plainBtn, this.stopBtn)
@@ -184,11 +190,23 @@ export class ImmersionBar {
     if (sessionId === this.sessionId) this.picker.setSelected(profileId)
   }
 
-  /** Окно открыло другой чат (или создало новый): список показывает профиль этого чата. */
+  /** Окно открыло другой чат (или создало новый): список показывает профиль этого чата, строка — только его задачу. */
   setSession(sessionId: string | null): void {
     if (sessionId === this.sessionId) return
     this.sessionId = sessionId
     this.refreshProfile()
+    if (this.last && !this.ours(this.last)) this.hideStatus()
+  }
+
+  /** Задача этого чата. Пока окно не знает свой чат (новый чат до первого ответа), показываем любую. */
+  private ours(s: ImmersionStatus): boolean {
+    return !this.sessionId || !s.sessionId || s.sessionId === this.sessionId
+  }
+
+  private hideStatus(): void {
+    window.clearTimeout(this.hideTimer)
+    this.status.hidden = true
+    this.meta.hidden = true
   }
 
   private refreshProfile(): void {
@@ -206,10 +224,13 @@ export class ImmersionBar {
     })
   }
 
-  /** Окно знает, идёт ли ход: кнопка «Остановить» в строке нужна только для задачи на паузе. */
+  /**
+   * Окно знает, идёт ли ход: кнопка «Остановить» в строке нужна только для задачи на паузе.
+   * Строку не показываем заново: иначе обычный запрос после задачи вытаскивал её последний статус.
+   */
   setBusy(busy: boolean): void {
     this.busy = busy
-    if (this.last) this.applyStatus(this.last)
+    if (this.last) this.stopBtn.hidden = !(waitingOf(this.last) && !busy)
   }
 
   /** Событие чата: строка статуса «Погружения». */
@@ -218,13 +239,14 @@ export class ImmersionBar {
   }
 
   private applyStatus(s: ImmersionStatus): void {
+    if (!this.ours(s)) return
     const fresh = !this.last || this.last.taskId !== s.taskId
     if (!fresh && this.last && s.note && s.note !== this.last.note) this.flashNote(s.note)
     else if (fresh && s.note) this.flashNote(s.note)
     this.last = s
     window.clearTimeout(this.hideTimer)
     const finished = s.phase === 'done' || s.phase === 'stopped' || s.phase === 'closed'
-    const waiting = s.phase === 'wait' || Boolean(s.offerPlain)
+    const waiting = waitingOf(s)
     this.status.hidden = false
     this.status.className = `imm-status${finished ? ' idle' : waiting ? ' wait' : s.phase === 'error' ? ' error' : ''}`
     this.line.textContent = s.line
@@ -238,10 +260,7 @@ export class ImmersionBar {
     this.meta.replaceChildren(counters, money)
     this.meta.hidden = false
     if (finished) {
-      this.hideTimer = window.setTimeout(() => {
-        this.status.hidden = true
-        this.meta.hidden = true
-      }, 6000)
+      this.hideTimer = window.setTimeout(() => this.hideStatus(), 6000)
     }
   }
 

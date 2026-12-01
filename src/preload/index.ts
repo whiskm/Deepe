@@ -1,8 +1,9 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AppStatus,
   BalanceInfo,
   ChatEvent,
+  ChibiMenuEntry,
   ChatSessionMeta,
   ChatView,
   DeepeApi,
@@ -74,6 +75,13 @@ const api: DeepeApi = {
   dragMove: () => ipcRenderer.send('window:dragMove'),
   dragEnd: () => ipcRenderer.send('window:dragEnd'),
   chibiClick: () => ipcRenderer.send('chibi:click'),
+  chibiMenu: () => ipcRenderer.send('chibi:menu'),
+  onMenuItems: (cb) => {
+    ipcRenderer.on('menu:items', (_e, items: ChibiMenuEntry[]) => cb(Array.isArray(items) ? items : []))
+  },
+  menuReady: (width, height) => ipcRenderer.send('menu:ready', Number(width) || 0, Number(height) || 0),
+  menuPick: (id) => ipcRenderer.send('menu:pick', String(id)),
+  menuClose: () => ipcRenderer.send('menu:close'),
   quit: () => ipcRenderer.send('app:quit'),
   openExternal: (url) => ipcRenderer.send('shell:openExternal', url),
   chatList: () => ipcRenderer.invoke('chat:list') as Promise<ChatSessionMeta[]>,
@@ -84,9 +92,16 @@ const api: DeepeApi = {
   chatDelete: (id) => ipcRenderer.invoke('chat:delete', id) as Promise<void>,
   chatCurrent: () => ipcRenderer.invoke('chat:current') as Promise<ChatView>,
   chatClearAttachment: () => ipcRenderer.send('chat:clearAttachment'),
+  chatPickFiles: () => ipcRenderer.send('chat:pickFiles'),
+  chatAttachPaths: (paths) => ipcRenderer.send('chat:attachPaths', paths),
+  chatPasteImage: () => ipcRenderer.send('chat:pasteImage'),
+  chatRemoveAttachment: (index) => ipcRenderer.send('chat:removeAttachment', index),
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  chibiDropFiles: (paths) => ipcRenderer.send('chibi:dropFiles', paths),
   typing: (active) => ipcRenderer.send('chat:typing', Boolean(active)),
   chatCaptureScreen: () => ipcRenderer.send('chat:captureScreen'),
   closePopup: () => ipcRenderer.send('popup:close'),
+  switchChatWindow: (to) => ipcRenderer.send('chat:window', to === 'popup' ? 'popup' : 'panel'),
   chatConfirm: (id, approved, choice) => ipcRenderer.send('chat:confirm', id, approved, choice),
   settingsChanges: () => ipcRenderer.invoke('selfsettings:list') as Promise<SettingChangeInfo[]>,
   revertSettings: (target) => ipcRenderer.invoke('selfsettings:revert', target) as Promise<string>,

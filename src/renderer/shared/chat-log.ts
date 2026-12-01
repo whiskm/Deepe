@@ -1,4 +1,5 @@
-import type { SettingDuration, SettingRequest, StoredChatMessage } from '../../shared/api'
+import type { ChatAttachmentInfo, SettingDuration, SettingRequest, StoredChatMessage } from '../../shared/api'
+import { fileTags } from './attachments'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
 import { maskApiKeyInText } from '../../shared/keys'
 
@@ -27,7 +28,7 @@ export class ChatLog {
   private thinkingEl: HTMLElement | null = null
   private chips = new Map<string, HTMLElement>()
   private cards = new Map<string, { card: HTMLElement; resolve: (approved: boolean, reason?: string) => void }>()
-  private localEcho: { text: string; at: number } | null = null
+  private localEcho: { text: string; at: number; row: HTMLDivElement } | null = null
 
   constructor(private readonly opts: ChatLogOptions) {
     bindLinks(opts.container)
@@ -65,20 +66,27 @@ export class ChatLog {
 
   /* ----------------------------- элементы ----------------------------- */
 
-  addUser(text: string, image = false, force = true): void {
+  addUser(text: string, image = false, force = true, files: ChatAttachmentInfo[] = []): HTMLDivElement {
     const row = document.createElement('div')
     row.className = 'msg msg-user'
     const bubble = document.createElement('div')
     bubble.className = 'bubble-user'
+    this.fillUser(bubble, text, image, files)
+    row.append(bubble)
+    this.append(row, force)
+    return row
+  }
+
+  /** Текст пузыря и подписи вложений: файлы и фото миниатюрами, снимок по горячей клавише пометкой. */
+  private fillUser(bubble: HTMLElement, text: string, image: boolean, files: ChatAttachmentInfo[]): void {
     bubble.textContent = text
-    if (image) {
+    if (files.length > 0) bubble.append(fileTags(files))
+    else if (image) {
       const tag = document.createElement('span')
       tag.className = 'image-tag'
       tag.textContent = '📷 снимок экрана'
       bubble.append(tag)
     }
-    row.append(bubble)
-    this.append(row, force)
   }
 
   /** Есть ли сохранённый ключ API: от этого зависит, как маскируется ключ, вставленный в чат. */
@@ -87,8 +95,8 @@ export class ChatLog {
   /** Своё сообщение показываем сразу, повтор из main потом пропускаем. Вставленный ключ — только маской. */
   echoUser(text: string, image = false): void {
     const shown = maskApiKeyInText(text, this.hasKey)
-    this.addUser(shown, image)
-    this.localEcho = { text: shown, at: Date.now() }
+    const row = this.addUser(shown, image)
+    this.localEcho = { text: shown, at: Date.now(), row }
   }
 
   cancelEcho(): void {
@@ -416,7 +424,7 @@ export class ChatLog {
         this.systemBubble('bubble-notice', m.content)
         continue
       }
-      if (m.role === 'user') this.addUser(m.content, Boolean(m.image))
+      if (m.role === 'user') this.addUser(m.content, Boolean(m.image), true, m.files ?? [])
       else if (m.role === 'assistant') {
         this.addAssistant(m.content)
         for (const call of m.tool_calls ?? []) {
@@ -479,9 +487,14 @@ export class ChatLog {
       case 'user': {
         const message = payload.message as StoredChatMessage | undefined
         if (!message?.content) break
-        const echoed = this.localEcho && this.localEcho.text === message.content && Date.now() - this.localEcho.at < 8000
-        if (echoed) this.localEcho = null
-        else this.addUser(message.content, Boolean(message.image))
+        const echo = this.localEcho
+        const echoed = echo && echo.text === message.content && Date.now() - echo.at < 8000
+        if (echoed) {
+          // своё сообщение уже в ленте: дорисовываем подписи вложений, которые знает только main
+          const bubble = echo.row.querySelector<HTMLElement>('.bubble-user')
+          if (bubble && (message.files?.length || message.image)) this.fillUser(bubble, echo.text, Boolean(message.image), message.files ?? [])
+          this.localEcho = null
+        } else this.addUser(message.content, Boolean(message.image), true, message.files ?? [])
         break
       }
       case 'reasoning':
@@ -489,9 +502,11 @@ export class ChatLog {
         break
       case 'delta': {
         this.hideThinking()
-        this.streamingText += String(payload.text ?? '')
         const stick = this.nearBottom()
-        this.ensureStreaming().textContent = this.streamingText
+        // сначала пузырь (новый пузырь обнуляет текст), потом кусок: иначе первый кусок ответа терялся
+        const bubble = this.ensureStreaming()
+        this.streamingText += String(payload.text ?? '')
+        bubble.textContent = this.streamingText
         if (stick) this.scrollToBottom()
         break
       }

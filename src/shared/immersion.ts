@@ -280,9 +280,14 @@ export function normalizeConfig(raw: unknown): ImmersionConfig {
     else if (validateProfileName(p.name, profiles) !== null) p.name = uniqueProfileName(p.name, profiles)
     profiles.push(p)
   }
-  const standard = profiles.find((p) => p.id === STANDARD_PROFILE_ID) ?? standardProfile()
-  const rest = profiles.filter((p) => p.id !== STANDARD_PROFILE_ID).slice(0, PROFILES_MAX - 1)
-  const all = [standard, ...rest]
+  // порядок профилей задаёт пользователь (кнопки «Выше» и «Ниже»); «Стандартный» есть всегда, без него — первым
+  const isStandard = (p: ImmersionProfile): boolean => p.id === STANDARD_PROFILE_ID
+  const all: ImmersionProfile[] = profiles.some(isStandard) ? [] : [standardProfile()]
+  for (const p of profiles) {
+    // не больше PROFILES_MAX, место для «Стандартного» держим, пока он не встретился
+    const room = PROFILES_MAX - (all.some(isStandard) ? 0 : 1)
+    if (isStandard(p) || all.length < room) all.push(p)
+  }
   const last = typeof r.lastProfileId === 'string' && all.some((p) => p.id === r.lastProfileId) ? r.lastProfileId : STANDARD_PROFILE_ID
   return { version: 3, enabled: r.enabled === true, initialized: r.initialized === true, profiles: all, lastProfileId: last, limits: normalizeLimits(r.limits) }
 }
@@ -337,6 +342,8 @@ export type ProfileOp =
   | { op: 'rename'; id: string; name: string }
   | { op: 'update'; id: string; params: ImmersionParams }
   | { op: 'delete'; id: string }
+  /** поднять (-1) или опустить (+1) профиль в списке: в этом порядке профили в выпадающем списке у поля ввода */
+  | { op: 'move'; id: string; by: -1 | 1 }
 
 /** Действие из окна приходит через IPC: проверить форму, прежде чем передать хранилищу. */
 export function parseProfileOp(raw: unknown): ProfileOp | null {
@@ -355,9 +362,21 @@ export function parseProfileOp(raw: unknown): ProfileOp | null {
       return id ? { op: 'update', id, params: normalizeParams(r.params) } : null
     case 'delete':
       return id ? { op: 'delete', id } : null
+    case 'move':
+      return id && (r.by === -1 || r.by === 1) ? { op: 'move', id, by: r.by } : null
     default:
       return null
   }
+}
+
+/** Профили после сдвига одного из них на шаг вверх или вниз; на краю списка порядок не меняется. */
+export function moveProfile<T extends { id: string }>(profiles: readonly T[], id: string, by: -1 | 1): T[] {
+  const out = [...profiles]
+  const i = out.findIndex((p) => p.id === id)
+  const j = i + by
+  if (i < 0 || j < 0 || j >= out.length) return out
+  ;[out[i], out[j]] = [out[j], out[i]]
+  return out
 }
 
 export type ProfileResult = { ok: true; config: ImmersionConfig; id: string; moved?: number } | { ok: false; error: string }

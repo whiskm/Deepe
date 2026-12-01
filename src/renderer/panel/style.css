@@ -798,6 +798,36 @@ body {
   gap: 8px;
 }
 
+/* поле «время»: число, единица, «диапазон» и «никогда» в одну строку, переносится на узком окне */
+.dur {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.dur .dur-num {
+  width: 64px;
+}
+
+.dur .dur-word,
+.dur .dur-flag {
+  font-size: 11.5px;
+  color: #b9b3d6;
+  white-space: nowrap;
+}
+
+.dur .dur-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.dur [hidden] {
+  display: none;
+}
+
 .help {
   grid-column: 1 / -1;
   font-size: 10.5px;
@@ -932,6 +962,8 @@ input[type='checkbox']:checked::after {
   grid-template-columns: 1fr 1fr;
   gap: 10px;
   margin-top: 12px;
+  /* блок под карточками стоит на том же расстоянии, что и блоки между собой */
+  margin-bottom: 12px;
 }
 
 .stat-card {

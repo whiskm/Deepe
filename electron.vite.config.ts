@@ -3,10 +3,13 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 
 export default defineConfig({
   main: {
+    // pdfjs-dist и mammoth (текст из PDF и .docx во вложениях) стоят в devDependencies и собираются в бандл main:
+    // в установщик попадает только нужный код, без 37 МБ пакета pdfjs-dist. Холст pdfjs для текста не нужен
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/main/index.ts') }
+        input: { index: resolve(__dirname, 'src/main/index.ts') },
+        external: ['@napi-rs/canvas']
       }
     }
   },
@@ -27,6 +30,7 @@ export default defineConfig({
           chibi: resolve(__dirname, 'src/renderer/chibi/index.html'),
           panel: resolve(__dirname, 'src/renderer/panel/index.html'),
           popup: resolve(__dirname, 'src/renderer/popup/index.html'),
+          menu: resolve(__dirname, 'src/renderer/menu/index.html'),
           shield: resolve(__dirname, 'src/renderer/shield/index.html')
         }
       }

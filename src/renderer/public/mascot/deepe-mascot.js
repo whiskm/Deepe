@@ -774,8 +774,8 @@
         else if (kind === 'fail') { h.mode = 'sink'; h.mt = -i * 0.1; }
         else { h.mode = 'out'; h.mt = -i * 0.05; h.outDur = 0.55; }
       });
-      // пока держат мышкой, поза «висит» остаётся: реакцию на финал не играем, после приземления — покой
-      const held = !!this._drag;
+      // пока держат мышкой или Дипи идёт, поза остаётся: реакцию на финал не играем, потом — покой
+      const held = !!this._drag || this._walkPose();
       if (kind === 'done') { if (!held) this.play('happy'); this.effect('bubbles', { count: 16, burst: true }); }
       else if (kind === 'fail') { if (!held) this.play('sad'); }
       else {
@@ -1037,8 +1037,12 @@
       if (I.stage === 'wait') return 'attentive';
       return null;
     }
-    /** Поза режима. Пока Дипи держат мышкой, только запоминается: включится после приземления. */
-    _immShow(name) { if (this._drag) { this.persist = name; return; } this.play(name); }
+    /** Поза режима. Пока Дипи держат мышкой или она идёт, только запоминается: включится после приземления или остановки. */
+    _immShow(name) { if (this._drag || this._walkPose()) { this.persist = name; return; } this.play(name); }
+    /** Идёт или бежит (поза ходьбы): позы этапов и реакции на финал не обрывают шаг. */
+    _walkPose() { return !!(this.stateDef && this.stateDef.walk2); }
+    /** Поза текущего этапа «Погружения» (блокнот, киты, облачко); null — режим не идёт. */
+    get stagePose() { return this._immStagePose(); }
     _immSlot(i) { const I = this._imm; return Math.max(0, Math.min(i | 0, (I ? I.vis : 1) - 1)); }
     _immPickSide() {
       const I = this._imm, L = I.helpers.some(h => h.side < 0), R = I.helpers.some(h => h.side > 0);

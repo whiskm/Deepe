@@ -318,6 +318,13 @@ const server = http.createServer((req, res) => {
       else answer(res, ['Итог', ' после', ' 65', ' шагов.'])
       return
     }
+    // «инструмент NAME {json}»: вызвать любой инструмент, потом вернуть его ответ текстом (сквозные проверки)
+    const direct = /^инструмент\s+(\w+)\s+(\{.*\})\s*$/i.exec(userText.trim())
+    if (direct) {
+      if (last && last.role === 'tool') reply(['Ответ ', last.name, ': ', String(last.content).slice(0, 1500)], 'none')
+      else toolCalls(res, [[direct[1], direct[2]]], thinking)
+      return
+    }
     if (last && last.role === 'tool') {
       if (last.name === 'screen_capture') {
         answer(res, [
