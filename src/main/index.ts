@@ -1618,7 +1618,9 @@ function startCuriosity(): void {
       !dragOffset &&
       !capturing &&
       !(presence === 'hidden' && hiddenOnPurpose) &&
-      !(popup && !popup.isDestroyed() && popup.isVisible()),
+      !(popup && !popup.isDestroyed() && popup.isVisible()) &&
+      // пользователь пишет в большом окне: вопрос подождёт
+      !(panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused()),
     apiKey: () => getApiKey() || null,
     capture: () => captureScreenNow(),
     deliver: (question) => {
@@ -1672,6 +1674,7 @@ function startCover(): void {
   initCover({
     chibi: () => chibi,
     windows: () => [panel, popup],
+    overlays: () => [menuWin],
     dragging: () => dragOffset !== null,
     canLeave: () =>
       presence === 'awake' &&

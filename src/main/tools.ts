@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
 import { sourceTool, REPO_URL } from './source'
 import { curiosityTool } from './curiosity'
-import { closeAppWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
+import { closeAppWindow, knownWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
 
 export interface ToolDef {
@@ -891,8 +891,10 @@ export const TOOLS: ToolDef[] = [
       additionalProperties: false
     },
     run: async (args) => {
+      // по заголовку: то окно, о котором спросили в карточке подтверждения (по прошлому списку), а не новое с похожим заголовком
+      const asked = knownWindow(args)
       const list = await listAppWindows()
-      const id = args.id !== undefined && Number.isInteger(Number(args.id)) ? Number(args.id) : null
+      const id = args.id !== undefined && Number.isInteger(Number(args.id)) ? Number(args.id) : asked?.id ?? null
       const picked = pickWindow(list, id, String(args.title ?? ''))
       if (typeof picked === 'string') return picked
       return closeAppWindow(picked)
@@ -1105,10 +1107,14 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
     return `Не удалось разобрать аргументы: ${rawArgs.slice(0, 300)}`
   }
   // после команды, клика или клавиш могут открыться окна: их Дипи потом закрывает без вопроса
-  if (OPENS_WINDOWS.has(name)) noteDeepeAction()
+  const opens = OPENS_WINDOWS.has(name)
+  if (opens) noteDeepeAction()
   try {
     return truncate(await tool.run(args))
   } catch (err) {
     return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
+  } finally {
+    // долгая команда (сборка, установка) открывает окно в конце: отсчёт и от её завершения
+    if (opens) noteDeepeAction()
   }
 }

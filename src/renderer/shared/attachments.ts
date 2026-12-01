@@ -141,7 +141,7 @@ export function wireFileInput(dropTarget: HTMLElement, input: HTMLElement): void
   input.addEventListener('paste', (e) => {
     const items = [...(e.clipboardData?.items ?? [])]
     if (!items.some((i) => i.kind === 'file' && i.type.startsWith('image/'))) return
-    // картинку из буфера читает main (clipboard.readImage): так она не проходит через DOM
+    // картинку из буфера читает main (clipboard.read): так она не проходит через DOM
     e.preventDefault()
     window.deepe.chatPasteImage()
   })
