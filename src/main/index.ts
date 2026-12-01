@@ -6,7 +6,7 @@ import { extname, join, normalize } from 'node:path'
 protocol.registerSchemesAsPrivileged([
   { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ])
-import { get, getValues, importValues, loadSettings, resetAll, setValue, bundle } from './settings'
+import { get, getValues, importValues, loadSettings, resetAll, setValue, bundle, spanSeconds } from './settings'
 import { getState, loadState, saveState } from './state'
 import {
   createSession,
@@ -480,8 +480,6 @@ function touchActivity(): void {
   lastActivity = Date.now()
 }
 
-const VISIBLE_SLEEP_MS = 4 * 60_000
-
 function clearSleepTimer(): void {
   if (sleepTimer) clearTimeout(sleepTimer)
   sleepTimer = null
@@ -490,7 +488,8 @@ function clearSleepTimer(): void {
 function resetSleepTimer(): void {
   clearSleepTimer()
   if (presence !== 'awake' || working || isPilotActive()) return
-  const timeout = (Number(get('presence.sleepTimeoutMin')) || 7) * 60_000
+  // «Засыпать через»: точное время или случайное из диапазона, заново после каждого действия
+  const timeout = spanSeconds('presence.sleepAfter') * 1000
   const remaining = lastActivity + timeout - Date.now()
   sleepTimer = setTimeout(() => {
     if (dragOffset || capturing) touchActivity()
@@ -526,6 +525,9 @@ function goSleep(): void {
   chibiMode('sleep')
   broadcastPresence()
   rebuildTray()
+  // «Прятаться после сна через»: 0 — спит на экране, пока не разбудят
+  const vanish = spanSeconds('presence.vanishAfter')
+  if (vanish <= 0) return
   sleepTimer = setTimeout(() => {
     sleepTimer = null
     if (presence !== 'asleep') return
@@ -533,7 +535,7 @@ function goSleep(): void {
     chibi?.hide()
     broadcastPresence()
     rebuildTray()
-  }, VISIBLE_SLEEP_MS)
+  }, vanish * 1000)
 }
 
 /** Настройки на нужном блоке: «Управлять профилями…» у поля ввода, инструмент open_settings. */
@@ -1143,9 +1145,8 @@ async function runQuickCommand(command: AppCommand): Promise<string> {
 function scheduleWander(): void {
   if (wanderTimer) clearTimeout(wanderTimer)
   const devSec = Number(process.env['DEEPE_WANDER_SEC'])
-  // «раз в N минут» с разбросом ±40%, чтобы прогулки не шли по часам
-  const every = Math.min(30, Math.max(1, Number(get('walk.wanderMinutes')) || 5)) * 60_000
-  const ms = devSec > 0 ? devSec * 1000 : every * (0.6 + Math.random() * 0.8)
+  // «Гулять примерно раз в»: каждый раз случайное время из диапазона, чтобы прогулки не шли по часам
+  const ms = devSec > 0 ? devSec * 1000 : spanSeconds('walk.wanderEvery') * 1000
   wanderTimer = setTimeout(() => {
     scheduleWander()
     if (get('walk.enabled') === false || get('walk.wander') === false) return

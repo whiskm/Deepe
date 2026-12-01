@@ -7,6 +7,8 @@ export type FieldType =
   | 'boolean'
   | 'select'
   | 'color'
+  /** время: число с единицей (с, мин, ч) или диапазон «от … до»; хранится строкой в секундах (src/shared/duration.ts) */
+  | 'duration'
 
 export interface FieldDef {
   key: string
@@ -18,6 +20,10 @@ export interface FieldDef {
   unit?: string
   options?: Array<{ value: string; label: string }>
   help?: string
+  /** duration: можно задать диапазон «от … до» (каждый раз случайное значение) */
+  range?: boolean
+  /** duration: подпись для 0 («никогда»); без неё 0 не допускается */
+  zeroLabel?: string
   default: string | number | boolean
   /**
    * Может ли Дипи предложить изменить это поле (инструмент app_control → set_setting).
@@ -60,9 +66,10 @@ export const SCHEMA: SectionDef[] = [
   {
     id: 'presence',
     title: 'Присутствие и сон',
-    description: 'Через четыре минуты сна Deepe скроется. Разбудить её можно из меню значка в трее.',
+    description: 'Когда Дипи засыпает и когда скрывается. Разбудить её можно кликом, из меню значка в трее или по правому клику.',
     fields: [
-      { key: 'presence.sleepTimeoutMin', label: 'Засыпать через, мин', type: 'range', min: 1, max: 60, step: 1, default: 7, agent: 'ask' },
+      { key: 'presence.sleepAfter', label: 'Засыпать через', type: 'duration', min: 10, max: 4 * 3600, default: '420', range: true, help: 'Сколько ждать без дела перед сном. Можно диапазон: каждый раз случайное время из него', agent: 'ask' },
+      { key: 'presence.vanishAfter', label: 'Прятаться после сна через', type: 'duration', min: 10, max: 24 * 3600, default: '240', range: true, zeroLabel: 'никогда', help: 'Сколько Дипи спит на виду, прежде чем скрыться. «Никогда»: спит на экране, пока не разбудят', agent: 'ask' },
       { key: 'presence.startAsleep', label: 'Запускаться спящей', type: 'boolean', default: false, agent: 'ask' }
     ]
   },
@@ -73,7 +80,7 @@ export const SCHEMA: SectionDef[] = [
     fields: [
       { key: 'walk.enabled', label: 'Ходить по экрану', type: 'boolean', default: true, help: 'Выключено: Дипи стоит на месте и не ходит даже по просьбе. Перепрыгнуть в угол или на другой монитор можно всегда', agent: 'ask' },
       { key: 'walk.wander', label: 'Гулять самой', type: 'boolean', default: true, help: 'Иногда прохаживается вдоль экрана, когда ничего не делает и диалог закрыт', agent: 'ask' },
-      { key: 'walk.wanderMinutes', label: 'Гулять примерно раз в, мин', type: 'range', min: 1, max: 30, step: 1, default: 5, help: 'Точное время каждый раз немного разное', agent: 'ask' },
+      { key: 'walk.wanderEvery', label: 'Гулять примерно раз в', type: 'duration', min: 10, max: 2 * 3600, default: '180-420', range: true, help: 'Каждый раз случайное время из диапазона, чтобы прогулки не шли по часам', agent: 'ask' },
       { key: 'walk.distance', label: 'Как далеко уходить', type: 'select', default: 'medium', options: [
         { value: 'near', label: 'Рядом: пара шагов' },
         { value: 'medium', label: 'Средне' },
