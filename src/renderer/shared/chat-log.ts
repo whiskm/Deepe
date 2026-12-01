@@ -489,9 +489,11 @@ export class ChatLog {
         break
       case 'delta': {
         this.hideThinking()
-        this.streamingText += String(payload.text ?? '')
         const stick = this.nearBottom()
-        this.ensureStreaming().textContent = this.streamingText
+        // сначала пузырь (новый пузырь обнуляет текст), потом кусок: иначе первый кусок ответа терялся
+        const bubble = this.ensureStreaming()
+        this.streamingText += String(payload.text ?? '')
+        bubble.textContent = this.streamingText
         if (stick) this.scrollToBottom()
         break
       }

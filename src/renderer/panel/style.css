@@ -932,6 +932,8 @@ input[type='checkbox']:checked::after {
   grid-template-columns: 1fr 1fr;
   gap: 10px;
   margin-top: 12px;
+  /* блок под карточками стоит на том же расстоянии, что и блоки между собой */
+  margin-bottom: 12px;
 }
 
 .stat-card {

@@ -22,17 +22,18 @@ const CSS = `
 .imm-toggle input:checked ~ .imm-label { color: #e4defc; }
 .imm-tip { position: absolute; left: 0; bottom: calc(100% + 6px); white-space: nowrap; padding: 5px 8px; border-radius: 7px; background: #120d24; border: 1px solid rgba(139, 92, 246, 0.45); color: #e4defc; font-size: 11px; opacity: 0; pointer-events: none; transform: translateY(3px); transition: opacity 0.12s, transform 0.12s; z-index: 20; box-shadow: 0 6px 18px rgba(0,0,0,0.35); }
 .imm-toggle:hover .imm-tip, .imm-toggle:focus-within .imm-tip { opacity: 1; transform: none; }
-.imm-status { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 170px; }
+.imm-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; flex: 1 1 170px; }
 .imm-status[hidden] { display: none; }
 .imm-dot { width: 6px; height: 6px; border-radius: 50%; background: #7dd3fc; flex: 0 0 auto; animation: immPulse 1.4s ease-in-out infinite; }
 .imm-status.idle .imm-dot { animation: none; background: #8f89ad; }
 .imm-status.wait .imm-dot { background: #fbbf24; }
 .imm-status.error .imm-dot { animation: none; background: #f87171; }
-.imm-line { color: #ddd6fe; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.imm-line { color: #ddd6fe; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
 .imm-note { color: #fcd34d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .imm-note:empty { display: none; }
-.imm-btn { border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: 10.5px; padding: 2px 7px; cursor: pointer; flex: 0 0 auto; }
-.imm-btn.stop { border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.12); color: #fda4af; }
+.imm-btn { border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: 10.5px; padding: 2px 7px; cursor: pointer; flex: 0 0 auto; white-space: nowrap; }
+/* свой класс: правило .stop маленького диалога (кнопка ■ 30×30) иначе задевает и эту кнопку */
+.imm-btn.imm-stop { border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.12); color: #fda4af; }
 .imm-btn[hidden] { display: none; }
 .imm-meta { color: #8a84ab; font-size: 10.5px; display: flex; flex-wrap: wrap; column-gap: 10px; row-gap: 1px; padding-left: 34px; }
 .imm-meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
@@ -146,7 +147,7 @@ export class ImmersionBar {
         this.plainBtn.disabled = false
       })
     })
-    this.stopBtn = el('button', 'imm-btn stop', 'Остановить')
+    this.stopBtn = el('button', 'imm-btn imm-stop', 'Остановить')
     this.stopBtn.hidden = true
     this.stopBtn.addEventListener('click', () => window.deepe.chatStop())
     this.status.append(el('span', 'imm-dot'), this.line, this.note, this.plainBtn, this.stopBtn)

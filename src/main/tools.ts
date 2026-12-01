@@ -9,6 +9,7 @@ import { withShieldHidden } from './pilot'
 import { clearMemory, forget, listMemory, memoryEnabled, remember } from './memory'
 import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
+import { sourceTool, REPO_URL } from './source'
 import { closeAppWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
 
@@ -141,7 +142,8 @@ async function realPath(target: string): Promise<string> {
 }
 
 async function allowedDirs(): Promise<string[]> {
-  const raw = String(get<string>('agent.allowedDirs') ?? '')
+  // папка исходников (копия репозитория Дипи на ПК) разрешена вместе с остальными
+  const raw = `${String(get<string>('agent.allowedDirs') ?? '')}\n${String(get<string>('agent.sourceDir') ?? '')}`
   const dirs = raw
     .split(/\r?\n/)
     .map((line) => line.trim().replace(/^"|"$/g, ''))
@@ -153,6 +155,18 @@ async function isAllowed(target: string): Promise<boolean> {
   const real = await realPath(target)
   const dirs = await allowedDirs()
   return dirs.some((dir) => startsWithPath(real, dir))
+}
+
+/** Папка, куда установлена Дипи (в ней resources/app.asar с собранным кодом): её можно читать всегда. */
+export function installDir(): string {
+  // из исходников (pnpm dev) это папка проекта
+  return app.isPackaged ? dirname(dirname(app.getAppPath())) : app.getAppPath()
+}
+
+/** Читать можно в разрешённых папках и в папке установки Дипи (писать там нельзя). */
+async function isReadable(target: string): Promise<boolean> {
+  if (await isAllowed(target)) return true
+  return startsWithPath(await realPath(target), await realPath(installDir()))
 }
 
 function truncate(text: string, limit = MAX_RESULT): string {
@@ -624,7 +638,7 @@ export const TOOLS: ToolDef[] = [
     run: async (args) => {
       const path = String(args.path ?? '')
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
-      if (!(await isAllowed(path))) return `Доступ к папке запрещён настройками: ${path}`
+      if (!(await isReadable(path))) return `Доступ к папке запрещён настройками: ${path}`
       const entries = await fs.readdir(path, { withFileTypes: true })
       entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
       const rows = await Promise.all(
@@ -661,7 +675,7 @@ export const TOOLS: ToolDef[] = [
       const path = String(args.path ?? '')
       const maxChars = Math.min(60000, Math.max(500, Number(args.maxChars ?? 12000) || 12000))
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
-      if (!(await isAllowed(path))) return `Доступ к файлу запрещён настройками: ${path}`
+      if (!(await isReadable(path))) return `Доступ к файлу запрещён настройками: ${path}`
       const stat = await fs.stat(path)
       if (stat.isDirectory()) return 'Это папка, а не файл. Используй list_dir.'
       if (stat.size > 8 * 1024 * 1024) return `Файл слишком большой (${Math.round(stat.size / 1024 / 1024)} МБ).`
@@ -812,6 +826,25 @@ export const TOOLS: ToolDef[] = [
       const body = /json|text\/plain/i.test(contentType) ? raw : htmlToText(raw)
       return truncate(`HTTP ${res.status} ${res.url || url}\n\n${body}`)
     }
+  },
+  {
+    name: 'source',
+    description:
+      `Твои исходники на GitHub (${REPO_URL}, публичный репозиторий): list — список файлов (можно папку path), read — прочитать файл path, search — найти текст query. ` +
+      'По умолчанию твоя установленная версия; ref=main — последняя ветка main. Только чтение: править исходники можно в копии репозитория на ПК (настройка «Папка исходников»).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'read', 'search'] },
+        path: { type: 'string', description: 'Путь в репозитории, например src/main/index.ts или src/main' },
+        query: { type: 'string', description: 'search: что искать (без учёта регистра)' },
+        ref: { type: 'string', enum: ['installed', 'main'], description: 'installed — твоя версия (по умолчанию), main — ветка main' }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    run: async (args) =>
+      sourceTool({ action: String(args.action ?? ''), path: String(args.path ?? ''), query: String(args.query ?? ''), ref: String(args.ref ?? 'installed') })
   },
   {
     name: 'window_list',
