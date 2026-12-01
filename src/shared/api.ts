@@ -66,6 +66,10 @@ export interface WalkState {
 
 export type Presence = 'awake' | 'asleep' | 'hidden'
 
+/** Пункт меню правого клика по модельке (окно menu в стиле диалогов). */
+export type ChibiMenuIcon = 'chat' | 'window' | 'settings' | 'stats' | 'sleep' | 'wake' | 'hide' | 'stop'
+export type ChibiMenuEntry = { id: string; label: string; icon: ChibiMenuIcon; danger?: boolean } | { separator: true }
+
 export interface SettingsBundle {
   sections: SectionDef[]
   values: Record<string, string | number | boolean>
@@ -246,6 +250,11 @@ export interface DeepeApi {
   chibiClick(): void
   /** правый клик по модельке: меню с окнами, сном и «Спрятать» */
   chibiMenu(): void
+  /** окно меню: пункты от main, размер готового меню, выбор пункта, закрыть без выбора */
+  onMenuItems(cb: (items: ChibiMenuEntry[]) => void): void
+  menuReady(width: number, height: number): void
+  menuPick(id: string): void
+  menuClose(): void
   quit(): void
   openExternal(url: string): void
   chatList(): Promise<ChatSessionMeta[]>

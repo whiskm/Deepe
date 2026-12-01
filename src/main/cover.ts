@@ -41,6 +41,8 @@ export interface CoverHost {
   canLeave(): boolean
   /** уйти: to — угол окна персонажа */
   leave(to: { x: number; y: number }): void
+  /** окна, которые всегда выше Дипи, но не считаются закрывающими её (меню правого клика) */
+  overlays?(): Array<BrowserWindow | null>
 }
 
 let host: CoverHost | null = null
@@ -154,6 +156,8 @@ export function restack(): void {
     }
     // окна «поверх всех» (маленький диалог, большое окно с «Панель поверх окон») поднимаются над ней
     for (const w of cover.top) w.moveTop()
+    // меню правого клика открыто над Дипи: setAlwaysOnTop выше поднимает её, меню возвращаем наверх
+    for (const w of host?.overlays?.() ?? []) if (alive(w) && w.isVisible()) w.moveTop()
   } catch (err) {
     // moveAbove недоступен (Wayland) или окно закрылось между проверкой и вызовом
     if (process.env['DEEPE_DEBUG_WINDOWS']) console.warn('[cover] restack failed', err)

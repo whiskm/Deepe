@@ -3,6 +3,7 @@ import type {
   AppStatus,
   BalanceInfo,
   ChatEvent,
+  ChibiMenuEntry,
   ChatSessionMeta,
   ChatView,
   DeepeApi,
@@ -75,6 +76,12 @@ const api: DeepeApi = {
   dragEnd: () => ipcRenderer.send('window:dragEnd'),
   chibiClick: () => ipcRenderer.send('chibi:click'),
   chibiMenu: () => ipcRenderer.send('chibi:menu'),
+  onMenuItems: (cb) => {
+    ipcRenderer.on('menu:items', (_e, items: ChibiMenuEntry[]) => cb(Array.isArray(items) ? items : []))
+  },
+  menuReady: (width, height) => ipcRenderer.send('menu:ready', Number(width) || 0, Number(height) || 0),
+  menuPick: (id) => ipcRenderer.send('menu:pick', String(id)),
+  menuClose: () => ipcRenderer.send('menu:close'),
   quit: () => ipcRenderer.send('app:quit'),
   openExternal: (url) => ipcRenderer.send('shell:openExternal', url),
   chatList: () => ipcRenderer.invoke('chat:list') as Promise<ChatSessionMeta[]>,

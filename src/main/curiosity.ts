@@ -28,6 +28,9 @@ export interface CuriosityHost {
 }
 
 
+/** Пауза прошла, а спросить нельзя: через столько проверить снова. */
+const RETRY_MS = 60_000
+
 let host: CuriosityHost | null = null
 let timer: NodeJS.Timeout | null = null
 let asking = false
@@ -176,7 +179,8 @@ async function ask(): Promise<void> {
   const why = reasonNotToAsk()
   if (why) {
     debug('не спрашиваю:', why)
-    schedule()
+    // пауза уже прошла, но сейчас нельзя (тихие часы, открыт диалог): следующая проверка через минуту
+    schedule(RETRY_MS)
     return
   }
   asking = true
@@ -211,13 +215,13 @@ async function ask(): Promise<void> {
 }
 
 /** Следующий вопрос: через «Паузу без общения» после последнего обращения (случайное время из диапазона). */
-function schedule(): void {
+function schedule(minDelay = 5_000): void {
   if (timer) clearTimeout(timer)
   timer = null
   if (!curiosityEnabled() || waitingReply) return
   const dev = Number(process.env['DEEPE_CURIOSITY_SEC'])
   const wait = dev > 0 ? dev * 1000 : spanSeconds('curiosity.after') * 1000
-  const due = Math.max(5_000, lastContact + wait - Date.now())
+  const due = Math.max(dev > 0 ? 5_000 : minDelay, lastContact + wait - Date.now())
   timer = setTimeout(() => void ask(), due)
   debug('следующий вопрос через', Math.round(due / 1000), 'с')
 }

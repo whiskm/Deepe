@@ -72,11 +72,17 @@ async function load(ref: string): Promise<Files> {
   // ветка main меняется: её архив скачиваем заново раз за запуск, архив тега версии хранится на диске
   if (ref !== 'main') gz = await fs.readFile(file).catch(() => null)
   if (!gz) {
-    const res = await fetch(archiveUrl(ref), { signal: AbortSignal.timeout(60_000) })
-    if (!res.ok) throw new Error(`GitHub не отдал архив ${ref}: HTTP ${res.status}.`)
-    gz = Buffer.from(await res.arrayBuffer())
-    await fs.mkdir(dir, { recursive: true })
-    await fs.writeFile(file, gz).catch(() => undefined)
+    try {
+      const res = await fetch(archiveUrl(ref), { signal: AbortSignal.timeout(60_000) })
+      if (!res.ok) throw new Error(`GitHub не отдал архив ${ref}: HTTP ${res.status}.`)
+      gz = Buffer.from(await res.arrayBuffer())
+      await fs.mkdir(dir, { recursive: true })
+      await fs.writeFile(file, gz).catch(() => undefined)
+    } catch (err) {
+      // нет сети: ветка main из прошлой скачанной копии
+      gz = ref === 'main' ? await fs.readFile(file).catch(() => null) : null
+      if (!gz) throw err
+    }
   }
   const files = readTar(gunzipSync(gz))
   cache.set(ref, files)
