@@ -65,7 +65,7 @@ import { buildShowcase } from '../shared/animations'
 import { memoryFacts, onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
-import type { AppStatus, ConfirmChoice, PanelView, Presence } from '../shared/api'
+import type { AppStatus, ChibiMenuEntry, ChibiMenuIcon, ConfirmChoice, PanelView, Presence } from '../shared/api'
 import {
   besideChibi,
   chibiFromSaved,
@@ -1377,30 +1377,131 @@ function iconPath(name: 'icon.png' | 'tray.png'): string {
   return join(dir, name)
 }
 
-/** Меню по правому клику на модельке: окна чата, настройки, статистика, сон и «Спрятать». */
-function showChibiMenu(): void {
-  if (!chibi || chibi.isDestroyed()) return
-  touchActivity()
+/**
+ * Меню по правому клику на модельке: окна чата, настройки, статистика, сон и «Спрятать».
+ * Своё окно menu в стиле окон диалога (системное меню Windows выглядит чужим). Пункты собираются при каждом
+ * открытии: «Усыпить» или «Разбудить», «Остановить задачу» только во время задачи.
+ */
+interface MenuAction {
+  id: string
+  label: string
+  icon: ChibiMenuIcon
+  danger?: boolean
+  run: () => void
+}
+
+let menuWin: BrowserWindow | null = null
+let menuActions: MenuAction[] = []
+let menuOpenedAt = 0
+
+function chibiMenuActions(): Array<MenuAction | null> {
   const asleep = presence === 'asleep'
-  const items: Electron.MenuItemConstructorOptions[] = [
+  const items: Array<MenuAction | null> = [
     // второе окно остаётся открытым: оба окна можно держать сразу
     {
+      id: 'popup',
       label: 'Открыть маленький чат',
-      click: () => {
+      icon: 'chat',
+      run: () => {
         if (presence !== 'awake') wake()
         openPopup()
       }
     },
-    { label: 'Открыть большой чат', click: () => openPanel('chat') },
-    { type: 'separator' },
-    { label: 'Настройки', click: () => openPanel('settings') },
-    { label: 'Статистика', click: () => openPanel('stats') },
-    { type: 'separator' },
-    asleep ? { label: 'Разбудить', click: () => wake() } : { label: 'Усыпить', click: () => void runAbility('sleep', {}, 'tray') },
-    { label: 'Спрятать', click: () => void runAbility('hide', {}, 'tray') }
+    { id: 'panel', label: 'Открыть большой чат', icon: 'window', run: () => openPanel('chat') },
+    null,
+    { id: 'settings', label: 'Настройки', icon: 'settings', run: () => openPanel('settings') },
+    { id: 'stats', label: 'Статистика', icon: 'stats', run: () => openPanel('stats') },
+    null,
+    asleep
+      ? { id: 'wake', label: 'Разбудить', icon: 'wake', run: () => wake() }
+      : { id: 'sleep', label: 'Усыпить', icon: 'sleep', run: () => void runAbility('sleep', {}, 'tray') },
+    { id: 'hide', label: 'Спрятать', icon: 'hide', run: () => void runAbility('hide', {}, 'tray') }
   ]
-  if (working) items.push({ type: 'separator' }, { label: 'Остановить задачу', click: () => stopGeneration() })
-  Menu.buildFromTemplate(items).popup({ window: chibi })
+  if (working) items.push(null, { id: 'stop', label: 'Остановить задачу', icon: 'stop', danger: true, run: () => stopGeneration() })
+  return items
+}
+
+function createMenuWindow(): BrowserWindow {
+  menuWin = new BrowserWindow({
+    width: 240,
+    height: 260,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    show: false,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: webPrefs
+  })
+  menuWin.setAlwaysOnTop(true, 'screen-saver')
+  menuWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  loadPage(menuWin, 'menu')
+  // клик мимо меню: окно теряет фокус и закрывается, как системное меню
+  menuWin.on('blur', () => {
+    if (Date.now() - menuOpenedAt < 150) return
+    hideChibiMenu()
+  })
+  menuWin.on('close', (e) => {
+    if (quitting) return
+    e.preventDefault()
+    hideChibiMenu()
+  })
+  menuWin.on('closed', () => {
+    menuWin = null
+  })
+  return menuWin
+}
+
+function hideChibiMenu(): void {
+  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) menuWin.hide()
+}
+
+function showChibiMenu(): void {
+  if (!chibi || chibi.isDestroyed()) return
+  touchActivity()
+  const win = menuWin && !menuWin.isDestroyed() ? menuWin : createMenuWindow()
+  const list = chibiMenuActions()
+  menuActions = list.filter((a): a is MenuAction => a !== null)
+  const entries: ChibiMenuEntry[] = list.map((a) => (a ? { id: a.id, label: a.label, icon: a.icon, danger: a.danger } : { separator: true }))
+  // окно показывается после menu:ready, когда известен размер меню
+  const send = (): void => win.webContents.send('menu:items', entries)
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send)
+  else send()
+}
+
+/** Меню готово: окно под курсором, в пределах рабочей области монитора (у края открывается влево или вверх). */
+function placeChibiMenu(width: number, height: number): void {
+  const win = menuWin
+  if (!win || win.isDestroyed() || width <= 0 || height <= 0) return
+  // поля под тень по 10 px: угол самого меню встаёт ровно под курсор
+  const pad = 10
+  const cursor = screen.getCursorScreenPoint()
+  const area = screen.getDisplayNearestPoint(cursor).workArea
+  let x = cursor.x - pad
+  let y = cursor.y - pad
+  if (x + width - pad > area.x + area.width) x = cursor.x - width + pad
+  if (y + height - pad > area.y + area.height) y = cursor.y - height + pad
+  x = Math.max(area.x - pad, Math.min(x, area.x + area.width - width + pad))
+  y = Math.max(area.y - pad, Math.min(y, area.y + area.height - height + pad))
+  win.setBounds({ x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) })
+  menuOpenedAt = Date.now()
+  win.setAlwaysOnTop(true, 'screen-saver')
+  win.show()
+  win.moveTop()
+  win.focus()
+}
+
+function pickChibiMenu(id: string): void {
+  const action = menuActions.find((a) => a.id === id)
+  hideChibiMenu()
+  menuActions = []
+  action?.run()
 }
 
 /** Подменю с возможностями из abilities.ts (поле tray), только те, что сейчас имеют смысл. */
@@ -1718,8 +1819,8 @@ function runDevHooks(): void {
         popup?: boolean
         shot?: boolean
         panel?: string
-        eval?: { target: 'chibi' | 'popup' | 'panel'; code: string }
-        capture?: { target: 'chibi' | 'popup' | 'panel'; file: string }
+        eval?: { target: 'chibi' | 'popup' | 'panel' | 'menu'; code: string }
+        capture?: { target: 'chibi' | 'popup' | 'panel' | 'menu'; file: string }
         /** профили погружения: действие из настроек, новый чат, переход в чат, выбор профиля по имени, сводка */
         profile?: ProfileOp
         newChat?: boolean
@@ -1732,8 +1833,11 @@ function runDevHooks(): void {
         fg?: { x: number; y: number; w: number; h: number; max?: boolean; own?: boolean }
         /** напечатать границы окон и «поверх всех» */
         where?: boolean
+        /** открыть меню правого клика; pick: выбрать пункт по id */
+        menu?: boolean
+        pick?: string
       }>
-      const windowOf = (name: string): BrowserWindow | null => (name === 'chibi' ? chibi : name === 'popup' ? popup : panel)
+      const windowOf = (name: string): BrowserWindow | null => (name === 'chibi' ? chibi : name === 'popup' ? popup : name === 'menu' ? menuWin : panel)
       for (const step of steps) {
         setTimeout(() => {
           void (async () => {
@@ -1788,6 +1892,8 @@ function runDevHooks(): void {
                   win.setBounds({ x: step.place.x, y: step.place.y, width: step.place.width ?? b.width, height: step.place.height ?? b.height })
                 }
               }
+              if (step.menu) showChibiMenu()
+              if (step.pick) pickChibiMenu(step.pick)
               if (step.fg) {
                 onActiveWindow({ fullscreen: false, title: 'тест', rect: { x: step.fg.x, y: step.fg.y, width: step.fg.w, height: step.fg.h }, maximized: Boolean(step.fg.max), own: Boolean(step.fg.own) })
                 console.log('[dev] fg', JSON.stringify(step.fg))
@@ -2168,6 +2274,9 @@ function registerIpc(): void {
     togglePopup()
   })
   ipcMain.on('chibi:menu', () => showChibiMenu())
+  ipcMain.on('menu:ready', (_e, width: number, height: number) => placeChibiMenu(Number(width), Number(height)))
+  ipcMain.on('menu:pick', (_e, id: string) => pickChibiMenu(String(id)))
+  ipcMain.on('menu:close', () => hideChibiMenu())
   ipcMain.on('popup:close', () => hidePopup())
   ipcMain.on('chat:window', (_e, to: unknown) => switchChatWindow(to === 'popup' ? 'popup' : 'panel'))
   ipcMain.on('window:dragStart', (_e, offsetX: number, offsetY: number) => {

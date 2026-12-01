@@ -1,0 +1,124 @@
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background: transparent;
+  overflow: hidden;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  font-size: 12.5px;
+  color: #ede9fe;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* окно на 10 px шире меню со всех сторон: поля под тень */
+body {
+  padding: 10px;
+}
+
+.menu {
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 210px;
+  padding: 5px;
+  border-radius: 12px;
+  background: linear-gradient(170deg, rgba(30, 23, 54, 0.985), rgba(18, 14, 34, 0.985));
+  border: 1px solid rgba(139, 92, 246, 0.32);
+  box-shadow: 0 6px 16px rgba(8, 3, 24, 0.55);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 30px;
+  padding: 0 12px 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+}
+
+.item .icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: #a78bfa;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.item:hover .icon,
+.item.active .icon {
+  stroke: #c4b5fd;
+}
+
+.item:hover,
+.item.active {
+  background: rgba(139, 92, 246, 0.2);
+  color: #fff;
+}
+
+.item.danger {
+  color: #fda4af;
+}
+
+.item.danger .icon {
+  stroke: #fda4af;
+}
+
+.item.danger:hover,
+.item.danger.active {
+  background: rgba(244, 63, 94, 0.18);
+}
+
+.sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(139, 92, 246, 0.16);
+}
+
+/* ---------- светлая тема ---------- */
+
+:root[data-theme='light'] body {
+  color: #2a2348;
+}
+
+:root[data-theme='light'] .menu {
+  background: linear-gradient(170deg, rgba(250, 248, 255, 0.99), rgba(240, 236, 252, 0.99));
+  border-color: rgba(109, 74, 255, 0.28);
+  box-shadow: 0 6px 16px rgba(60, 40, 120, 0.22);
+}
+
+:root[data-theme='light'] .item .icon {
+  stroke: #6d4aff;
+}
+
+:root[data-theme='light'] .item:hover,
+:root[data-theme='light'] .item.active {
+  background: rgba(109, 74, 255, 0.12);
+  color: #2a2348;
+}
+
+:root[data-theme='light'] .item.danger {
+  color: #be123c;
+}
+
+:root[data-theme='light'] .item.danger .icon {
+  stroke: #be123c;
+}
+
+:root[data-theme='light'] .sep {
+  background: rgba(109, 74, 255, 0.14);
+}
