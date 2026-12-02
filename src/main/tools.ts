@@ -15,7 +15,7 @@ import { sourceTool, REPO_URL } from './source'
 import { curiosityTool } from './curiosity'
 import { closeAppWindow, knownWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
-import { pluginRunTool, pluginToolCatalog, pluginTools, pluginsView, reserveToolNames } from './plugins'
+import { installFromCatalog, pluginRunTool, pluginToolCatalog, pluginTools, pluginsView, reserveToolNames, setPluginEnabled } from './plugins'
 
 export interface ToolDef {
   name: string
@@ -665,7 +665,7 @@ function pluginsTool(action: string, id: string): string {
         : 'не установлен'
       return `- ${c.name} (${c.id}) v${c.version} — ${state}. ${c.aiDescription || c.description || ''}`
     })
-    return `Каталог плагинов (${view.catalog.length}):\n${lines.join('\n')}\nУстанавливает пользователь на вкладке «Плагины»; подробно — plugins info <id>.`
+    return `Каталог плагинов (${view.catalog.length}):\n${lines.join('\n')}\nУстановить: plugin_control install <id> (пользователь подтвердит карточкой). Подробно — plugins info <id>.`
   }
   if (action === 'info') {
     const q = id.trim().toLowerCase()
@@ -692,12 +692,63 @@ function pluginsTool(action: string, id: string): string {
         c.aiDescription || c.description ? `Что делает: ${c.aiDescription || c.description}` : '',
         c.author ? `Автор: ${c.author}` : '',
         c.homepage ? `Подробнее: ${c.homepage}` : '',
-        'Установить может пользователь на вкладке «Плагины».'
+        'Установить: plugin_control install <id> — пользователь подтвердит карточкой.'
       ].filter(Boolean).join('\n')
     }
     return `Плагин «${id}» не найден ни в установленных, ни в каталоге.`
   }
   return 'action: list (установленные), catalog (каталог с неустановленными) или info (подробно о плагине, plugins info <id>).'
+}
+
+/** Заголовок карточки подтверждения для plugin_control: что именно будет сделано и с каким плагином. */
+export function pluginControlConfirmText(rawArgs: string): string {
+  let args: Record<string, unknown> = {}
+  try {
+    const parsed = JSON.parse(rawArgs || '{}') as unknown
+    args = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    /* покажем общий текст */
+  }
+  const action = String(args.action ?? '')
+  const q = String(args.id ?? '').trim().toLowerCase()
+  const view = pluginsView()
+  const p = view.installed.find((x) => x.id.toLowerCase() === q) ?? view.installed.find((x) => x.name.toLowerCase().includes(q))
+  const c = view.catalog.find((x) => x.id.toLowerCase() === q) ?? view.catalog.find((x) => x.name.toLowerCase().includes(q))
+  const name = (p ?? c)?.name ?? String(args.id ?? '')
+  const ver = (p ?? c) ? ` v${(p ?? c)!.version}` : ''
+  if (action === 'install') return `Установить плагин «${name}»${ver} из каталога? Его код будет выполняться с правами Deepe.`
+  if (action === 'disable') return `Выключить плагин «${name}»? Его инструменты станут недоступны.`
+  if (action === 'enable') return `Включить плагин «${name}»? У Дипи появятся его инструменты.`
+  return 'Изменить плагины?'
+}
+
+/** Действия с плагинами: включить, выключить, установить из каталога. Подтверждается карточкой. */
+async function pluginControlTool(action: string, id: string): Promise<string> {
+  const q = id.trim().toLowerCase()
+  if (!q) return 'Нужен id плагина (его можно взять из plugins list или plugins catalog).'
+  const view = pluginsView()
+  const p = view.installed.find((x) => x.id.toLowerCase() === q) ?? view.installed.find((x) => x.name.toLowerCase().includes(q))
+  const c = view.catalog.find((x) => x.id.toLowerCase() === q) ?? view.catalog.find((x) => x.name.toLowerCase().includes(q))
+  if (action === 'enable') {
+    if (!p) return `Плагин «${id}» не установлен. Установить можно действием install (пользователь подтвердит карточкой).`
+    if (p.enabled) return `Плагин «${p.name}» уже включён.`
+    const r = await setPluginEnabled(p.id, true)
+    return r.ok ? `Плагин «${p.name}» включён: его инструменты снова доступны.` : `Не удалось включить «${p.name}»: ${r.error ?? 'неизвестная ошибка'}`
+  }
+  if (action === 'disable') {
+    if (!p) return `Плагин «${id}» не установлен.`
+    if (!p.enabled) return `Плагин «${p.name}» уже выключен.`
+    const r = await setPluginEnabled(p.id, false)
+    return r.ok ? `Плагин «${p.name}» выключен: его инструменты больше недоступны.` : `Не удалось выключить «${p.name}»: ${r.error ?? 'неизвестная ошибка'}`
+  }
+  if (action === 'install') {
+    if (p) return `Плагин «${p.name}» уже установлен (v${p.version}). Обновление делает пользователь на вкладке «Плагины».`
+    if (!c) return `Плагина «${id}» нет в каталоге. Что доступно: plugins catalog.`
+    if (c.builtin) return `«${c.name}» — встроенный плагин, он всегда установлен.`
+    const r = await installFromCatalog(c.id)
+    return r.ok ? `Плагин «${c.name}» v${c.version} установлен и включён. Его возможности — в plugins info ${c.id}.` : `Не удалось установить «${c.name}»: ${r.error ?? 'неизвестная ошибка'}`
+  }
+  return 'action: enable (включить), disable (выключить) или install (установить из каталога).'
 }
 
 export const TOOLS: ToolDef[] = [
@@ -1067,7 +1118,8 @@ export const TOOLS: ToolDef[] = [
     name: 'plugins',
     description:
       'Система плагинов Дипи: узнать, какие плагины установлены и что умеют, какие есть в каталоге (включая неустановленные), и подробности о конкретном плагине. ' +
-      'Инструменты включённых плагинов видны тебе как обычные инструменты (например window_focus/window_click/window_elements/window_click_element от «Пилот+») — сначала смотри plugins list/info, чтобы знать, что доступно и как этим пользоваться.',
+      'Инструменты включённых плагинов видны тебе как обычные инструменты (например window_focus/window_click/window_elements/window_click_element от «Пилот+») — сначала смотри plugins list/info, чтобы знать, что доступно и как этим пользоваться. ' +
+      'Изменить состояние (включить/выключить/установить) — инструментом plugin_control: пользователь подтверждает карточкой.',
     parameters: {
       type: 'object',
       properties: {
@@ -1078,6 +1130,23 @@ export const TOOLS: ToolDef[] = [
       additionalProperties: false
     },
     run: async (args) => pluginsTool(String(args.action ?? ''), String(args.id ?? ''))
+  },
+  {
+    name: 'plugin_control',
+    description:
+      'Включить или выключить плагин, установить плагин из каталога. Каждое действие пользователь подтверждает карточкой — выполняй его, только когда он явно попросил про плагины, или предложи и дождись разрешения. ' +
+      'Сначала смотри plugins list/catalog/info, чтобы взять правильный id.',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['enable', 'disable', 'install'], description: 'enable — включить установленный, disable — выключить, install — установить из каталога' },
+        id: { type: 'string', description: 'id или имя плагина (из plugins list/catalog)' }
+      },
+      required: ['action', 'id'],
+      additionalProperties: false
+    },
+    run: async (args) => pluginControlTool(String(args.action ?? ''), String(args.id ?? ''))
   },
   {
     name: 'window_list',

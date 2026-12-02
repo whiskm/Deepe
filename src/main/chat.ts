@@ -7,7 +7,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
-import { installDir, resetInputMemory, runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import { installDir, pluginControlConfirmText, resetInputMemory, runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import { REPO_URL } from './source'
 import { toolRisk } from '../shared/risk'
 import { auditOverride, checkBudget, computeState } from './limits'
@@ -208,6 +208,16 @@ function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): str
     if (tier === 'guarded') return ''
     if (policy === 'never') return null
     return tier === 'confirm' ? '' : null
+  }
+  if (name === 'plugin_control') {
+    const args = toolArgs(rawArgs)
+    const action = String(args.action ?? '')
+    // установка — чужой код с правами Deepe: карточка всегда, даже при «Не спрашивать»
+    if (action === 'install') return 'скачивается и запускается чужой код с правами Deepe'
+    if (policy === 'never') return null
+    if (action === 'enable') return 'у Дипи появятся инструменты плагина'
+    if (action === 'disable') return 'инструменты плагина станут недоступны'
+    return null
   }
   if (policy === 'never') return null
   if (name === 'window_close') {
@@ -1019,7 +1029,7 @@ export async function executeToolCalls(
           pilot: isUiTool,
           kind: setting ? 'setting' : 'tool',
           setting,
-          message: toolName === 'app_control' ? appControlConfirmText(callArgs) : undefined,
+          message: toolName === 'app_control' ? appControlConfirmText(callArgs) : toolName === 'plugin_control' ? pluginControlConfirmText(callArgs) : undefined,
           reason: askWhy || undefined
         },
         signal
