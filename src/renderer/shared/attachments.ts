@@ -22,6 +22,10 @@ const CSS = `
   background: rgba(0, 0, 0, 0.18); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-tag img { width: 22px; height: 22px; border-radius: 4px; object-fit: cover; }
 .out-files { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; max-width: 100%; }
+/* файлы от Дипи — снизу сообщения, на всю ширину (как вложения в DeepSeek Harness) */
+.msg.msg-with-files { flex-direction: column; align-items: flex-start; }
+.msg.msg-with-files .out-files { width: 100%; }
+.msg.msg-with-files .out-file { max-width: 100%; }
 .out-file { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px; border-radius: 8px;
   border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font-size: 11.5px; }
 .out-file-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;

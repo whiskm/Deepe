@@ -189,8 +189,13 @@ export class ChatLog {
     if (!files || files.length === 0) return
     const box = this.outCards(files)
     if (!box) return
-    if (row) row.append(box)
-    else this.append(box)
+    if (row) {
+      // файлы — снизу сообщения, на всю ширину, а не сбоку от пузыря
+      row.classList.add('msg-with-files')
+      row.append(box)
+    } else {
+      this.append(box)
+    }
   }
 
   /** Ход закончился раньше итогового ответа: файлы не теряются, показываем отдельной строкой. */
