@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, screen } from 'electron'
+import { app, BrowserWindow, desktopCapturer, nativeImage, screen } from 'electron'
 import { exec, execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
@@ -109,6 +109,70 @@ interface ShotMapping {
 
 let lastScreenshot: Screenshot | null = null
 let shotMapping: ShotMapping | null = null
+
+/** Грубый отпечаток последнего кадра для screen_capture if_changed (C): 16×16 отсчётов яркости. */
+let prevShotHash: { key: 'screen' | 'window'; hash: number[] } | null = null
+
+/** 16×16 отпечаток кадра: nativeImage уменьшает до 16×16, по пикселям — яркость. Без декодеров. */
+function frameHash(data: Buffer): number[] {
+  try {
+    const img = nativeImage.createFromBuffer(data)
+    if (img.isEmpty()) return []
+    const small = img.resize({ width: 16, height: 16 })
+    const bmp = small.toBitmap()
+    const out: number[] = []
+    const samples = Math.floor(bmp.length / 4)
+    const stride = Math.max(1, Math.floor(samples / (16 * 16)))
+    for (let i = 0; i < 16 * 16; i++) {
+      const off = Math.min(bmp.length - 4, i * 4 * stride)
+      const b = bmp[off] ?? 0
+      const g = bmp[off + 1] ?? 0
+      const r = bmp[off + 2] ?? 0
+      out.push(Math.round((r * 3 + g * 6 + b) / 10))
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+/** Доля заметно изменившихся отсчётов: 0 — тот же кадр, 1 — всё поменялось. */
+function framesDiffer(a: number[], b: number[]): number {
+  if (a.length === 0 || b.length === 0 || a.length !== b.length) return 1
+  let diff = 0
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 8) diff += 1
+  return diff / a.length
+}
+
+/* ---------------- защита от циклов кликов (B) ---------------- */
+
+/** Память кликов: точка, время, была ли видимая реакция (changed из helper v4). */
+interface ClickMemory {
+  x: number
+  y: number
+  at: number
+  changed: boolean
+}
+
+let clickMemory: ClickMemory[] = []
+const LOOP_RADIUS = 6
+const LOOP_WINDOW_MS = 5 * 60_000
+
+/** Новый ход (сообщение пользователя) — память кликов чистая. */
+export function resetInputMemory(): void {
+  clickMemory = []
+}
+
+/** Два безрезультатных клика в ту же область (≤6 px) — третий отклоняем, пока модель не попросит force. */
+function loopGuard(x: number, y: number): string | null {
+  clickMemory = clickMemory.filter((c) => Date.now() - c.at < LOOP_WINDOW_MS)
+  const misses = clickMemory.filter((c) => !c.changed && Math.abs(c.x - x) <= LOOP_RADIUS && Math.abs(c.y - y) <= LOOP_RADIUS)
+  if (misses.length < 2) return null
+  return (
+    'Два клика в эту область уже не дали видимой реакции. Остановись: сделай screen_capture и посмотри ' +
+    'или спроси пользователя. Третий клик в эту точку — только с параметром force: true.'
+  )
+}
 
 export function takeScreenshot(): Screenshot | null {
   const shot = lastScreenshot
@@ -351,11 +415,17 @@ function describeInput(action: string, outcome: InputOutcome): string {
   if (r.under) parts.push(`Под курсором: ${windowLabel(r.under)}.`)
   if (r.fgAfter && r.fgAfter.title !== r.fg?.title) parts.push(`Активное окно теперь: ${windowLabel(r.fgAfter)}.`)
   else if (r.fg) parts.push(`Активное окно: ${windowLabel(r.fg)}.`)
-  parts.push(
-    outcome.ok
-      ? 'Доставка не гарантирует реакцию программы: проверь результат новым screen_capture.'
-      : 'Не говори пользователю, что действие выполнено. Подробности в журнале input.log.'
-  )
+  if (r.changed === true) {
+    parts.push('Видимая реакция в точке есть.')
+  } else if (r.changed === false) {
+    parts.push('Видимой реакции нет: не повторяй действие в ту же точку, сделай screen_capture и посмотри.')
+  } else {
+    parts.push(
+      outcome.ok
+        ? 'Доставка не гарантирует реакцию программы: проверь результат новым screen_capture.'
+        : 'Не говори пользователю, что действие выполнено. Подробности в журнале input.log.'
+    )
+  }
   return parts.join(' ')
 }
 
@@ -986,7 +1056,8 @@ export const TOOLS: ToolDef[] = [
         x: { type: 'number', description: 'Координата X в пикселях снимка' },
         y: { type: 'number', description: 'Координата Y в пикселях снимка' },
         button: { type: 'string', enum: ['left', 'right'], description: 'Кнопка мыши' },
-        double: { type: 'boolean', description: 'Двойной клик' }
+        double: { type: 'boolean', description: 'Двойной клик' },
+        force: { type: 'boolean', description: 'Повторить клик в точку, где дважды не было видимой реакции (защита от цикла)' }
       },
       required: ['x', 'y'],
       additionalProperties: false
@@ -998,6 +1069,10 @@ export const TOOLS: ToolDef[] = [
       if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
       const p = toScreen(x, y)
       if (p.error) return p.error
+      if (args.force !== true) {
+        const blocked = loopGuard(x, y)
+        if (blocked) return blocked
+      }
       const count = args.double ? 2 : 1
       let outcome = await input.click(p.x, p.y, button, count)
       if (outcome.result?.reason === 'owner') {
@@ -1005,6 +1080,9 @@ export const TOOLS: ToolDef[] = [
         // моделька пропускает клик в окно под ней, маленький диалог и большое окно получают его сами
         outcome = await withShieldHidden(() => passThrough(() => input.click(p.x, p.y, button, count, true)))
       }
+      // помним: без «changed» (старый helper) считаем реакцию неизвестной — цикл не блокируем
+      clickMemory.push({ x, y, at: Date.now(), changed: outcome.result?.changed !== false })
+      if (clickMemory.length > 24) clickMemory.splice(0, clickMemory.length - 24)
       const label = `${count === 2 ? 'Двойной клик' : button === 'right' ? 'Правый клик' : 'Клик'} (${Math.round(x)}, ${Math.round(y)})`
       return describeInput(label, outcome)
     }
@@ -1079,12 +1157,14 @@ export const TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         display: { type: 'number', description: 'Номер монитора, начиная с 1 (по умолчанию 1 — основной)' },
-        target: { type: 'string', enum: ['screen', 'window'], description: 'screen — весь монитор, window — только активное окно' }
+        target: { type: 'string', enum: ['screen', 'window'], description: 'screen — весь монитор, window — только активное окно' },
+        if_changed: { type: 'boolean', description: 'true — не отправлять картинку в модель, если экран не изменился с прошлого снимка (проверяется локально, экономит токены). Вернётся текст' }
       },
       additionalProperties: false
     },
     run: (args) => withCapture('agent', async () => {
       lastScreenshot = null
+      const wantDelta = args.if_changed === true
       const primary = screen.getPrimaryDisplay()
       const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
       const index = Math.max(0, Math.floor(Number(args.display ?? 1)) - 1)
@@ -1104,6 +1184,7 @@ export const TOOLS: ToolDef[] = [
             const jpeg = win.thumbnail.toJPEG(82)
             const s = win.thumbnail.getSize()
             lastScreenshot = { data: jpeg, mime: 'image/jpeg', width: s.width, height: s.height }
+            prevShotHash = { key: 'window', hash: frameHash(jpeg) }
             shotMapping = null
             void saveScreenshot(jpeg)
             return `Снимок активного окна «${title}» готов (${s.width}×${s.height}). Для кликов мышью сделай снимок всего экрана (target: screen).`
@@ -1111,7 +1192,10 @@ export const TOOLS: ToolDef[] = [
         }
       }
 
-      lastScreenshot = await captureMonitor(target)
+      const shot = await captureMonitor(target)
+      const hash = frameHash(shot.data)
+      const prev = prevShotHash && prevShotHash.key === 'screen' ? prevShotHash.hash : null
+      prevShotHash = { key: 'screen', hash }
       // курсор на снимке не рисуется: сообщаем его место словами, чтобы модель видела, куда он встал
       const cursor = screen.getCursorScreenPoint()
       const b = target.bounds
@@ -1120,7 +1204,12 @@ export const TOOLS: ToolDef[] = [
       const cursorNote = inside
         ? ` Курсор мыши (на снимке не нарисован) сейчас в (${Math.round((cursor.x - b.x) * scale)}, ${Math.round((cursor.y - b.y) * scale)}).`
         : ' Курсор мыши сейчас на другом мониторе.'
-      return `Снимок экрана готов (${lastScreenshot.width}×${lastScreenshot.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.${cursorNote}${selfNote(target)}`
+      if (wantDelta && prev && framesDiffer(prev, hash) < 0.005) {
+        // экран не изменился: картинку в модель не отправляем, текст дешевле
+        return `Экран не изменился с прошлого снимка, координаты прежние.${cursorNote}`
+      }
+      lastScreenshot = shot
+      return `Снимок экрана готов (${shot.width}×${shot.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.${cursorNote}${selfNote(target)}`
     })
   }
 ]

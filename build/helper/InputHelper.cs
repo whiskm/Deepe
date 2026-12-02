@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-// Deepe input helper v3: блокирует ввод пользователя и вводит команды от приложения.
+// Deepe input helper v4: блокирует ввод пользователя и вводит команды от приложения.
+// v4: после click/key/type helper снимает хэш области 96×96 вокруг точки до и после действия и
+//     отвечает changed:true/false — «видимая реакция есть/нет» без картинки в модель.
 // Протокол: построчно через stdin/stdout. Перед командой можно поставить номер запроса: "@12 click 25 1065 left 1".
 //   block 1 | block 0
 //   move X Y
@@ -23,7 +27,11 @@ using System.Threading;
 // Асинхронные события: {"event":"ready"...}, {"event":"tab"}, {"event":"panic"}.
 class InputHelper
 {
-    const int VERSION = 3;
+    const int VERSION = 4;
+
+    // v4: локальная проверка реакции (хэш области экрана до/после действия)
+    const int REGION = 96;
+    const int HASH_WAIT_MS = 300;
 
     const int WH_KEYBOARD_LL = 13;
     const int WH_MOUSE_LL = 14;
@@ -617,6 +625,57 @@ class InputHelper
         Emit(r.Bool("ok", reached).Str("reason", reached ? "" : "position").ToString());
     }
 
+    // ---- v4: хэш области экрана (проверка «видимая реакция есть/нет», без картинки в модель) ----
+
+    static ulong Fnv(byte[] data)
+    {
+        ulong h = 1469598103934665603UL;
+        foreach (byte b in data) { h ^= b; h *= 1099511628211UL; }
+        return h;
+    }
+
+    /// Хэш области REGION×REGION вокруг точки (физические пиксели). Пустая строка — не удалось снять.
+    static string HashRegion(int cx, int cy)
+    {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        int left = Math.Max(vx, Math.Min(vx + vw - REGION, cx - REGION / 2));
+        int top = Math.Max(vy, Math.Min(vy + vh - REGION, cy - REGION / 2));
+        try
+        {
+            using (Bitmap bmp = new Bitmap(REGION, REGION, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(left, top, 0, 0, new Size(REGION, REGION));
+                }
+                BitmapData data = bmp.LockBits(new Rectangle(0, 0, REGION, REGION), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    int len = data.Stride * REGION;
+                    byte[] buf = new byte[len];
+                    Marshal.Copy(data.Scan0, buf, 0, len);
+                    return Fnv(buf).ToString("x16");
+                }
+                finally
+                {
+                    bmp.UnlockBits(data);
+                }
+            }
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    /// Добавить в ответ сравнение хэшей до/после: changed = оба сняты и различаются.
+    static void AddRegionChange(Json r, string before, string after)
+    {
+        bool changed = before.Length > 0 && after.Length > 0 && before != after;
+        r.Str("hashBefore", before).Str("hashAfter", after).Bool("changed", changed);
+    }
+
     static void HandleClick(int id, int x, int y, string button, int count, bool force)
     {
         if (RefuseReclaimed(id, "click")) return;
@@ -633,6 +692,7 @@ class InputHelper
         }
 
         _lastError = 0;
+        string hashBefore = HashRegion(x, y);
         POINT after;
         bool reached;
         string move = MoveTo(x, y, out after, out reached);
@@ -698,6 +758,9 @@ class InputHelper
         }
         Thread.Sleep(60);
         WindowInfo fgAfter = Describe(GetForegroundWindow());
+        // видимая реакция: хэш области после действия (суммарная пауза HASH_WAIT_MS)
+        Thread.Sleep(HASH_WAIT_MS - 60);
+        AddRegionChange(r, hashBefore, HashRegion(x, y));
         r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method).Raw("fgAfter", fgAfter.json);
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
@@ -737,6 +800,9 @@ class InputHelper
             ushort m = ModifierVk(part.Trim());
             if (m != 0 && !modifiers.Contains(m)) modifiers.Add(m);
         }
+        POINT cursor;
+        GetCursorPos(out cursor);
+        string hashBefore = HashRegion(cursor.x, cursor.y);
         _lastError = 0;
         int sent = 0;
         int expected = 2 + modifiers.Count * 2;
@@ -757,6 +823,8 @@ class InputHelper
             for (int i = modifiers.Count - 1; i >= 0; i--) keybd_event((byte)modifiers[i], (byte)MapVirtualKey(modifiers[i], 0), KEYEVENTF_KEYUP, UIntPtr.Zero);
             method = "keybd_event";
         }
+        Thread.Sleep(HASH_WAIT_MS);
+        AddRegionChange(r, hashBefore, HashRegion(cursor.x, cursor.y));
         r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method);
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
@@ -789,6 +857,9 @@ class InputHelper
             return;
         }
         _lastError = 0;
+        POINT cursor;
+        GetCursorPos(out cursor);
+        string hashBefore = HashRegion(cursor.x, cursor.y);
         int sent = 0, expected = 0, posted = 0;
         IntPtr focus = IntPtr.Zero;
         for (int i = 0; i < text.Length; i++)
@@ -809,6 +880,8 @@ class InputHelper
             }
             Thread.Sleep(8);
         }
+        Thread.Sleep(HASH_WAIT_MS);
+        AddRegionChange(r, hashBefore, HashRegion(cursor.x, cursor.y));
         r.Int("sent", sent).Int("expected", expected).Int("posted", posted).Int("err", _lastError)
             .Str("method", posted > 0 ? "sendinput+wm_char" : "sendinput");
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());

@@ -325,6 +325,25 @@ const server = http.createServer((req, res) => {
       else toolCalls(res, [[direct[1], direct[2]]], thinking)
       return
     }
+    // три клика подряд в одну точку: проверка защиты от циклов (третий отклоняется в коде)
+    const triple = /^кликни трижды в\s+(\d+)\s+(\d+)$/i.exec(userText.trim())
+    if (triple) {
+      if (last && last.role === 'tool') reply(['Ответ инструмента: ', String(last.content).slice(0, 500)], 'none')
+      else {
+        const args = JSON.stringify({ x: Number(triple[1]), y: Number(triple[2]) })
+        toolCalls(res, [['ui_click', args], ['ui_click', args], ['ui_click', args]], thinking)
+      }
+      return
+    }
+    // два снимка if_changed подряд: второй должен вернуться текстом без картинки
+    if (/^сними экран дважды/i.test(userText.trim())) {
+      if (last && last.role === 'tool') {
+        answer(res, ['Вижу', ' экран', '. ', hasImage ? '— картинка дошла до модели.' : '— но картинка не пришла.'])
+      } else {
+        toolCalls(res, [['screen_capture', JSON.stringify({ if_changed: true })], ['screen_capture', JSON.stringify({ if_changed: true })]], thinking)
+      }
+      return
+    }
     if (last && last.role === 'tool') {
       if (last.name === 'screen_capture') {
         answer(res, [

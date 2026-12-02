@@ -71,7 +71,7 @@ pnpm exec electron-builder --win portable --prepackaged release/win-unpacked `
 
 ```powershell
 C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
-  /nologo /target:exe /platform:x64 `
+  /nologo /target:exe /platform:x64 /r:System.Drawing.dll `
   /out:build\helper\deepe-input.exe build\helper\InputHelper.cs
 ```
 
@@ -83,6 +83,11 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
 Протокол v2 добавил команду `panic <VK> <ctrl> <alt> <shift>` и событие `{"event":"panic"}`:
 во время блокировки ввода глобальные хоткеи Windows не срабатывают, поэтому аварийную комбинацию
 ловит сам helper. Без нового helper TAB продолжает работать, а аварийная комбинация — только вне pilot.
+
+Протокол v4 (0.19.0):
+- После `click`/`key`/`type` helper снимает хэш области 96×96 вокруг точки до действия и через ~300 мс
+  после: в ответе `hashBefore`/`hashAfter` и `changed: true|false` — «видимая реакция есть/нет»
+  без картинки в модель. Модель получает текст «Видимой реакции нет…» и не повторяет клики вслепую.
 
 Протокол v3 (0.13.0):
 - Команда может начинаться с номера: `@12 click 25 1065 left 1`. На каждую команду helper отвечает

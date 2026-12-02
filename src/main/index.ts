@@ -77,7 +77,7 @@ import {
   updatePlugin
 } from './plugins'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
+import { captureScreenNow, inputDiagnosticsReport, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase } from '../shared/animations'
 import { memoryFacts, onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
@@ -1906,6 +1906,8 @@ function runDevHooks(): void {
         /** открыть меню правого клика; pick: выбрать пункт по id */
         menu?: boolean
         pick?: string
+        /** выполнить код в главном процессе (для смоук-тестов инструментов); результат печатается в [dev] main */
+        main?: string
       }>
       const windowOf = (name: string): BrowserWindow | null => (name === 'chibi' ? chibi : name === 'popup' ? popup : name === 'menu' ? menuWin : panel)
       for (const step of steps) {
@@ -1983,6 +1985,13 @@ function runDevHooks(): void {
               if (step.eval) {
                 const win = windowOf(step.eval.target)
                 if (win && !win.isDestroyed()) console.log(`[dev] eval ${step.eval.target}:`, String(await win.webContents.executeJavaScript(step.eval.code)).slice(0, 3000))
+              }
+              if (step.main) {
+                // прямой вызов инструментов из главного процесса — для смоук-тестов.
+                // Коду доступны: runTool, screen, get (настройки). Результат — в [dev] main.
+                const fn = Function('runTool', 'screen', 'get', `"use strict"; return (${step.main})`)
+                const value = await fn(runTool, screen, get)
+                console.log('[dev] main:', String(value).slice(0, 4000))
               }
               if (step.capture) {
                 const win = windowOf(step.capture.target)

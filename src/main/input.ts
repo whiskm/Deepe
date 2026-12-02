@@ -24,7 +24,7 @@ export interface WindowDiag {
   il?: string
 }
 
-/** Ответ helper v3 на команду ввода: что реально произошло и в каком окружении. */
+/** Ответ helper v4 на команду ввода: что реально произошло и в каком окружении. */
 export interface HelperResult extends HelperEvent {
   cmd?: string
   ok?: boolean
@@ -44,6 +44,11 @@ export interface HelperResult extends HelperEvent {
   under?: WindowDiag
   fg?: WindowDiag
   fgAfter?: WindowDiag
+  /** v4: хэш области 96×96 вокруг точки до и после действия */
+  hashBefore?: string
+  hashAfter?: string
+  /** v4: изменился ли экран в точке (false — видимой реакции нет) */
+  changed?: boolean
 }
 
 /** Итог команды ввода для инструмента: доставлено ли и почему нет. */

@@ -7,7 +7,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
-import { installDir, runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import { installDir, resetInputMemory, runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import { REPO_URL } from './source'
 import { toolRisk } from '../shared/risk'
 import { auditOverride, checkBudget, computeState } from './limits'
@@ -1383,6 +1383,8 @@ export function answerLastPlainly(sessionId: string): void {
 }
 
 function startTurn(sessionId: string, apiKey: string, images: Screenshot[], trimmed: string, delegated: DelegatedTurn | null): void {
+  // новый ход: память «безрезультатных кликов» чистая (защита от циклов)
+  resetInputMemory()
   const session = { id: sessionId }
   emit('chat:start', { sessionId: session.id, immersion: Boolean(delegated) })
 
