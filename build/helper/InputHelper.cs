@@ -144,6 +144,7 @@ class InputHelper
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
@@ -1032,7 +1033,29 @@ class InputHelper
 
     const int UIA_MAX = 200;
 
+    const uint WM_GETOBJECT = 0x003D;
+    const uint SMTO_ABORTIFHUNG = 0x0002;
+    static readonly IntPtr OBJID_CLIENT = unchecked((IntPtr)0xFFFFFFFC);
+
+    /// «Разбудить» accessibility-дерево (Chromium/Electron: Chrome, VS Code, окна Deepe и т.п.):
+    /// WM_GETOBJECT, как делает скринридер. Без этого такие окна отдают UIA только пустые панели.
+    static void WakeAccessibility(IntPtr hwnd)
+    {
+        try
+        {
+            IntPtr ignored;
+            SendMessageTimeout(hwnd, WM_GETOBJECT, IntPtr.Zero, OBJID_CLIENT, SMTO_ABORTIFHUNG, 800, out ignored);
+            Thread.Sleep(250); // дерево строится асинхронно
+        }
+        catch { }
+    }
+
     static string UiaCollect(AutomationElement el, int depth, int maxDepth, ref int count)
+    {
+        return UiaWalk(TreeWalker.ContentViewWalker, el, depth, maxDepth, ref count);
+    }
+
+    static string UiaWalk(TreeWalker walker, AutomationElement el, int depth, int maxDepth, ref int count)
     {
         StringBuilder sb = new StringBuilder();
         if (el == null || depth > maxDepth || count >= UIA_MAX) return "";
@@ -1050,11 +1073,11 @@ class InputHelper
                     .Append("\",\"x\":").Append((int)Math.Round(b.X)).Append(",\"y\":").Append((int)Math.Round(b.Y))
                     .Append(",\"w\":").Append((int)Math.Round(b.Width)).Append(",\"h\":").Append((int)Math.Round(b.Height)).Append('}');
             }
-            AutomationElement child = TreeWalker.ContentViewWalker.GetFirstChild(el);
+            AutomationElement child = walker.GetFirstChild(el);
             while (child != null && count < UIA_MAX)
             {
-                sb.Append(UiaCollect(child, depth + 1, maxDepth, ref count));
-                child = TreeWalker.ContentViewWalker.GetNextSibling(child);
+                sb.Append(UiaWalk(walker, child, depth + 1, maxDepth, ref count));
+                child = walker.GetNextSibling(child);
             }
         }
         return sb.ToString();
@@ -1066,11 +1089,21 @@ class InputHelper
         Json r = Result(id, "uia").Str("query", query);
         IntPtr hwnd = FindWindowByTitle(query);
         if (hwnd == IntPtr.Zero) { Emit(r.Bool("ok", false).Str("reason", "no-window").ToString()); return; }
+        WakeAccessibility(hwnd);
         try
         {
             AutomationElement root = AutomationElement.FromHandle(hwnd);
+            int depth = Math.Max(1, Math.Min(10, maxDepth));
             int count = 0;
-            string json = UiaCollect(root, 0, Math.Max(1, Math.Min(10, maxDepth)), ref count);
+            string json = UiaWalk(TreeWalker.ContentViewWalker, root, 0, depth, ref count);
+            // дерево почти пустое (Chromium/веб без «пробуждённого» accessibility): пробуем RawView —
+            // он видит элементы, которые Content-вид скрывает
+            if (count <= 2)
+            {
+                count = 0;
+                string raw = UiaWalk(TreeWalker.RawViewWalker, root, 0, depth, ref count);
+                if (raw.Length > json.Length) json = raw;
+            }
             Emit(r.Bool("ok", true).Int("count", count).Raw("elements", "[" + json + "]").ToString());
         }
         catch (Exception ex)
@@ -1131,6 +1164,7 @@ class InputHelper
         fu_needle = needle;
         fu_best = null;
         fu_bestScore = int.MaxValue;
+        WakeAccessibility(hwnd);
         try { FuWalk(AutomationElement.FromHandle(hwnd), 0); }
         catch { }
         if (fu_best == null) { Emit(r.Bool("ok", false).Str("reason", "no-element").ToString()); return; }

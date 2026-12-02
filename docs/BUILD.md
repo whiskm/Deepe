@@ -91,7 +91,9 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
 - `focus <title b64>` — найти видимое окно по заголовку (или классу), вывести на передний план, вернуть
   `rect`/`client` (клиентская область в физических пикселях экрана). `rect <title b64>` — без фокуса.
 - `uia <title b64> [depth]` — дерево элементов окна (UI Automation, ContentViewWalker): тип, имя и
-  прямоугольник в пикселях экрана, до 200 элементов.
+  прямоугольник в пикселях экрана, до 200 элементов. Перед обходом окну отправляется `WM_GETOBJECT`
+  (как скринридер) — так «просыпается» accessibility-дерево Chromium/Electron (Chrome, VS Code);
+  если Content-дерево почти пустое, повторяется обход RawViewWalker.
 - `uia_click <title b64> <kind b64> <needle b64> [left|right] [force]` — найти элемент по kind=name|type
   (подстрока) и кликнуть в центр его прямоугольника — с хэшем до/после, как обычный click.
 
