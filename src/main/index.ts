@@ -44,7 +44,7 @@ import { applyProfileOp, deepeModelFor, getImmersionConfig, getProfile, listMode
 import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
 import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
-import { implementAbilities, runAbility, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
+import { implementAbilities, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA } from '../shared/schema'
 import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { coversPoint, initCover, restack, stopCover } from './cover'
@@ -85,6 +85,7 @@ const POPUP_H = 440
 let chibi: BrowserWindow | null = null
 let panel: BrowserWindow | null = null
 let popup: BrowserWindow | null = null
+const chatPlacement = new WeakMap<BrowserWindow, 'beside' | 'manual'>()
 let shield: BrowserWindow | null = null
 let tray: Tray | null = null
 let topmostTimer: NodeJS.Timeout | null = null
@@ -414,6 +415,8 @@ function createPopup(): BrowserWindow {
   })
   popup.setAlwaysOnTop(true, 'screen-saver')
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  const win = popup
+  win.on('will-move', () => chatPlacement.set(win, 'manual'))
   loadPage(popup, 'popup')
   popup.on('blur', () => {
     if (capturing || pendingConfirm || pickingFiles) return
@@ -437,14 +440,25 @@ function chibiBounds(): Electron.Rectangle | null {
   return chibi && !chibi.isDestroyed() ? chibi.getBounds() : null
 }
 
+/** При закрытии окна чата скрываются и сами сохраняют свои границы до следующего открытия. */
+function positionChatForOpen(win: BrowserWindow, gap: number): void {
+  const { x, y, width, height } = win.getBounds()
+  // Если сохранённое окно осталось на отключённом мониторе, возвращаем его к персонажу.
+  if (chatPlacement.has(win) && screen.getAllDisplays().some(({ workArea: a }) =>
+    x < a.x + a.width && x + width > a.x && y < a.y + a.height && y + height > a.y
+  )) return
+  const pos = besideChibi(presence === 'awake' ? chibiBounds() : null, width, height, gap)
+  win.setPosition(pos.x, pos.y)
+  chatPlacement.set(win, 'beside')
+}
+
 function openPopup(): void {
   if (capturing) return
   touchActivity()
   if (!popup || popup.isDestroyed()) createPopup()
   popupOpenedAt = Date.now()
   if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[popup] open')
-  const pos = besideChibi(presence === 'awake' ? chibiBounds() : null, POPUP_W, POPUP_H)
-  popup!.setBounds({ x: pos.x, y: pos.y, width: POPUP_W, height: POPUP_H })
+  positionChatForOpen(popup!, 12)
   popup!.setAlwaysOnTop(true, 'screen-saver')
   popup!.show()
   popup!.moveTop()
@@ -575,12 +589,7 @@ function setChatProfile(sessionId: string, profileId: string): { ok: boolean; pr
 function openPanel(view: PanelView = 'chat'): void {
   pendingPanelView = view
   if (!panel || panel.isDestroyed()) createPanel()
-  const wasVisible = panel!.isVisible()
-  if (!wasVisible) {
-    const { width: pw, height: ph } = panel!.getBounds()
-    const pos = besideChibi(presence === 'awake' ? chibiBounds() : null, pw, ph, 14)
-    panel!.setBounds({ x: pos.x, y: pos.y, width: pw, height: ph })
-  }
+  positionChatForOpen(panel!, 14)
   panel!.show()
   panel!.focus()
   panel!.webContents.send('panel:view', view)
@@ -596,18 +605,20 @@ function panic(): void {
   console.log('[panic] stopped task and released input')
 }
 
-/** Хоткей «Снимок экрана для Deepe»: снимаем экран и прикладываем к следующему сообщению. */
-async function screenshotHotkey(): Promise<void> {
+/** Оба окна показывают вложения общего чата. Только глобальному хоткею нужно открыть диалог. */
+async function attachScreenshot(source: 'chat' | 'hotkey'): Promise<void> {
   if (attaching || capturing) return
   if (isBusy()) {
-    openPopup()
+    if (source === 'hotkey') openPopup()
     return
   }
   attaching = true
   try {
     const shot = await captureScreenNow()
-    if (presence !== 'awake') wake()
-    if (!popup?.isVisible()) openPopup()
+    if (source === 'hotkey') {
+      if (presence !== 'awake') wake()
+      if (!popup?.isVisible()) openPopup()
+    }
     if (shot) setAttachment(shot)
     else sendChatEvent('chat:error', { message: 'Не удалось сделать снимок экрана.' })
   } finally {
@@ -645,7 +656,7 @@ async function withCaptureWindows<T>(kind: CaptureKind, take: () => Promise<T>):
     }
     capturing = false
     if (dialog && !dialog.isDestroyed() && !quitting) {
-      if (focused) openPopup()
+      if (focused) dialog.show()
       else dialog.showInactive()
     }
   }
@@ -849,12 +860,12 @@ function orderedDisplays(): Electron.Display[] {
   return [primary, ...others]
 }
 
-/** Персонаж ушёл с места: запоминаем позицию, диалог переезжает к нему. */
+/** Персонаж ушёл с места: диалог следует за ним до первого ручного перемещения диалога. */
 function afterMove(): void {
   if (!chibi || chibi.isDestroyed()) return
   const b = chibi.getBounds()
   saveState({ chibiPos: chibiSavePos(b) })
-  if (popup && !popup.isDestroyed() && popup.isVisible()) {
+  if (popup && !popup.isDestroyed() && popup.isVisible() && chatPlacement.get(popup) === 'beside') {
     const pos = besideChibi(b, POPUP_W, POPUP_H)
     popup.setBounds({ x: pos.x, y: pos.y, width: POPUP_W, height: POPUP_H })
   }
@@ -1000,7 +1011,7 @@ function immersionSettingsText(): string {
  * Значения ключа и адреса API не показываем. Всё собирается из схемы, новые настройки попадают сюда сами.
  */
 function settingsText(section?: string): string {
-  const ids = [...SCHEMA.map((s) => s.id), 'immersion']
+  const ids = SETTINGS_SECTIONS.map((s) => s.id)
   if (section && !ids.includes(section)) return `Нет раздела ${section}. Разделы: ${ids.join(', ')}.`
   const sections = section ? SCHEMA.filter((s) => s.id === section) : SCHEMA
   const lines: string[] = [
@@ -1135,7 +1146,7 @@ function registerAbilityHandlers(): void {
       hidePopup()
       if (typeof args.section === 'string') openSettingsSection(args.section)
       else openPanel('settings')
-      const section = SCHEMA.find((s) => s.id === args.section)
+      const section = SETTINGS_SECTIONS.find((s) => s.id === args.section)
       return section ? `Открыла настройки, раздел «${section.title}».` : 'Открыла настройки.'
     },
     open_stats: () => {
@@ -1587,7 +1598,7 @@ function registerHotkeys(): void {
   const wanted: Array<[string, string, () => void]> = [
     ['hotkeys.toggle', 'Разбудить / усыпить', () => (presence === 'awake' ? goSleep() : wake())],
     ['hotkeys.pilot', 'Управление ПК', () => togglePilot()],
-    ['hotkeys.screenshot', 'Снимок экрана', () => void screenshotHotkey()],
+    ['hotkeys.screenshot', 'Снимок экрана', () => void attachScreenshot('hotkey')],
     ['hotkeys.panic', 'Аварийный возврат', () => panic()]
   ]
   const signature = wanted.map(([key]) => String(get(key) || '')).join('|')
@@ -1716,7 +1727,7 @@ function startCover(): void {
   })
 }
 
-/** «Не мешать работе» (src/main/keepAway.ts): отходит к краю активного окна другой программы или в угол. */
+/** «Не мешать работе» (src/main/keepAway.ts): отходит в сторону от активного окна другой программы. */
 function startKeepAway(): void {
   initKeepAway({
     chibi: () => chibi,
@@ -1920,7 +1931,7 @@ function runDevHooks(): void {
                 console.log('[dev] where', info.join(' | '), isWalking() ? '| идёт' : '')
               }
               if (step.mode) chibiMode(step.mode)
-              if (step.shot) await screenshotHotkey()
+              if (step.shot) await attachScreenshot('hotkey')
               if (step.popup) openPopup()
               if (step.panel) openPanel(step.panel as PanelView)
               if (step.eval) {
@@ -2179,7 +2190,7 @@ function registerIpc(): void {
     if (working || isPilotActive() || presence !== 'awake') return
     chibiMode(active ? 'listening' : 'awake')
   })
-  ipcMain.on('chat:captureScreen', () => void screenshotHotkey())
+  ipcMain.on('chat:captureScreen', () => void attachScreenshot('chat'))
   ipcMain.handle('balance:get', (_e, force: boolean) => fetchBalance(Boolean(force)))
   ipcMain.handle('limits:state', () => computeState())
   ipcMain.handle('limits:setPassword', (_e, password: string, current?: string) => {

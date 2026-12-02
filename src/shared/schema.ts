@@ -103,7 +103,7 @@ export const SCHEMA: SectionDef[] = [
       { key: 'walk.runChance', label: 'Бегом вместо шага', type: 'range', min: 0, max: 100, step: 5, default: 15, unit: '%', help: 'Как часто сама прогулка будет пробежкой', agent: 'ask' },
       { key: 'walk.speed', label: 'Скорость', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1, help: 'И для шага, и для бега', agent: 'ask' },
       { key: 'walk.avoidWindows', label: 'Выходить из-за окон', type: 'boolean', default: true, help: 'Большое окно и диалог закрывают Дипи. Если окно закрывает её дольше 5 с, она выходит на видное место. С выключенной ходьбой перепрыгивает', agent: 'ask' },
-      { key: 'walk.keepAway', label: 'Не мешать работе', type: 'boolean', default: false, help: 'Перешли в окно другой программы, а Дипи стоит на нём: она отходит к его краю снаружи, а если окно на весь экран, в нижний угол. Остаётся видна поверх всех окон и сама в это окно не гуляет', agent: 'ask' },
+      { key: 'walk.keepAway', label: 'Не мешать работе', type: 'boolean', default: false, help: 'Если Дипи перекрывает активное окно другой программы, она отходит на свободное место рядом. Если места нет, встаёт сбоку с отступом от края экрана. Остаётся видна поверх всех окон и сама в это окно не гуляет', agent: 'ask' },
       { key: 'walk.keepAwayDelay', label: 'Отходить через', type: 'duration', min: 1, max: 600, default: '3-10', range: true, help: 'Сколько ждать после перехода в другое окно, чтобы не бегать на каждый Alt+Tab', agent: 'ask' }
     ]
   },

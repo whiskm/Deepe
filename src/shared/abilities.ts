@@ -62,6 +62,9 @@ export function agentSettings(): FieldDef[] {
 
 export const DURATIONS = ['permanent', 'task', 'minutes', 'restart'] as const
 
+/** Разделы для app_control. У «Погружения» отдельное хранилище, его полей нет в SCHEMA. */
+export const SETTINGS_SECTIONS = [...SCHEMA.map(({ id, title }) => ({ id, title })), { id: 'immersion', title: 'Погружение' }]
+
 /**
  * Параметры общие для всех действий: одно имя всегда значит одно и то же.
  * Так модель видит плоский список полей, а не вложенные схемы для каждого действия.
@@ -90,8 +93,8 @@ export const PARAMS: Record<string, ParamDef> = {
   display: { type: 'number', minimum: 1, maximum: 8, description: 'move: номер монитора, 1 — основной' },
   section: {
     type: 'string',
-    enum: SCHEMA.map((s) => s.id),
-    description: 'open_settings: раздел настроек'
+    enum: SETTINGS_SECTIONS.map((s) => s.id),
+    description: 'get_settings, open_settings: раздел настроек'
   },
   key: {
     type: 'string',
@@ -528,7 +531,7 @@ export function appControlDescription(): string {
     'Управление собой и приложением Deepe: где ты на экране, ходьба, сон, окна, свои настройки, состояние, обновления. ' +
       'Используй его, когда просят что-то сделать с тобой или с Deepe; не используй для этого shell_run.',
     ...lines,
-    `Разделы настроек: ${SCHEMA.map((sec) => `${sec.id} (${sec.title})`).join(', ')}. Защитные: ${guardedSummary()}.`
+    `Разделы настроек: ${SETTINGS_SECTIONS.map((sec) => `${sec.id} (${sec.title})`).join(', ')}. Защитные: ${guardedSummary()}.`
   ].join('\n')
 }
 

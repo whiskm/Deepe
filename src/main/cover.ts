@@ -1,7 +1,6 @@
 import type { BrowserWindow } from 'electron'
 import { screen } from 'electron'
 import { boxOf, px, roomFor } from '../shared/layout'
-import { walkArea } from './motion'
 
 /**
  * Дипи и окна приложения: большое окно (диалог, настройки, статистика) и маленький диалог.
@@ -23,6 +22,8 @@ const HIDDEN_MS = 5000
 const FREE = 0.02
 /** Зазор между Дипи и краем окна, на которое она вышла посмотреть. */
 const GAP = 16
+/** Зазор между рамкой персонажа и рабочей областью монитора при обходе окна. */
+const SCREEN_INSET = 32
 /** Меньше этой доли силуэта под краем окна: порядок не меняем, чтобы не мигать на кромке. */
 const TOUCH = 0.01
 const TICK_MS = 250
@@ -91,11 +92,20 @@ export function coveredShare(box: Rect, rects: Rect[]): number {
   return points.length ? hit / points.length : 0
 }
 
+/** Пределы для левого верхнего угла рамки. На тесном экране уменьшаем отступ симметрично. */
+export function avoidanceArea(box: Rect, work: Rect) {
+  const dx = work.width - box.width
+  const dy = work.height - box.height
+  const insetX = Math.min(SCREEN_INSET, Math.floor(dx / 2))
+  const insetY = Math.min(SCREEN_INSET, Math.floor(dy / 2))
+  return { minX: work.x + insetX, maxX: work.x + dx - insetX, minY: work.y + insetY, maxY: work.y + dy - insetY }
+}
+
 /**
  * Ближайшее место для рамки Дипи (box), где окна её не закрывают: слева или справа от окна на той же высоте,
  * над ним или под ним, в пределах рабочей области. Шаг по вертикали «дороже» в 1.6 раза. null — места нет.
  */
-export function freeSpot(box: Rect, rects: Rect[], area: { minX: number; maxX: number; minY: number; maxY: number }): { x: number; y: number } | null {
+export function freeSpot(box: Rect, rects: Rect[], area: ReturnType<typeof avoidanceArea>): { x: number; y: number } | null {
   const clamp = (x: number, y: number): { x: number; y: number } => ({
     x: Math.min(Math.max(x, area.minX), area.maxX),
     y: Math.min(Math.max(y, area.minY), area.maxY)
@@ -196,7 +206,7 @@ function check(): void {
   coveredSince = null
   const b = chibi.getBounds()
   const display = screen.getDisplayNearestPoint({ x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) })
-  const spot = freeSpot(box, rects, walkArea(display, box.width, box.height))
+  const spot = freeSpot(box, rects, avoidanceArea(box, display.workArea))
   if (!spot) return
   const r = roomFor(b.width, b.height)
   if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[cover] выхожу из-за окна', JSON.stringify(box), '→', JSON.stringify(spot))
