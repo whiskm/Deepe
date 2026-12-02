@@ -61,7 +61,8 @@ export const PLUGINS_VIEW_CSS = `
 .pl-state { font-size:11.5px; color:var(--pl-dim); }
 .pl-searchwrap { margin-bottom:10px; }
 .pl-searchwrap input.pl-search { width:100%; max-width:none; }
-.pl-overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; z-index:60; }
+.pl-overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; z-index:60;
+  backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
 .pl-dialog { width:min(520px, calc(100vw - 40px)); max-height:min(560px, calc(100vh - 80px)); display:flex; flex-direction:column;
   background:var(--pl-panel); border:1px solid var(--pl-line); border-radius:16px; overflow:hidden;
   box-shadow:0 24px 64px rgba(4,2,12,.65); }
