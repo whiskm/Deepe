@@ -1,0 +1,894 @@
+/**
+ * Менеджер плагинов Deepe.
+ *
+ * Плагины живут в `userData/plugins/<id>/`: `manifest.json` + CommonJS-модуль (`main`, по умолчанию
+ * index.js). Модуль экспортирует функцию активации: `module.exports = async (host) => ({ deactivate })`.
+ * Плагины исполняются в главном процессе с полным доступом Node — как расширения VS Code.
+ *
+ * Также есть встроенные плагины (`registerBuiltinPlugin`): поставляются с приложением, их нельзя
+ * удалить, только выключить и сбросить. Встроенные плагины — путь миграции существующих функций.
+ *
+ * Каталог: встроенные записи + локальный `resources/plugins/catalog.json` + удалённый каталог
+ * (настройка `plugins.catalogUrl`, по умолчанию — GitHub-репозиторий приложения). Удалённые записи
+ * заменяют локальные по id.
+ */
+import { app, Notification, shell } from 'electron'
+import { createHash } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { existsSync, promises as fs } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
+import { compareVersions, PLUGIN_ID_RE, type CatalogEntry, type InstalledPluginInfo, type PluginFieldDef, type PluginManifest, type PluginOp, type PluginsView, type PluginValue } from '../shared/plugins'
+
+/* ---------------------------------- типы ---------------------------------- */
+
+export interface PluginToolSpec {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+  dangerous?: boolean
+}
+
+type ToolHandler = (args: Record<string, unknown>) => Promise<string> | string
+
+/** Возможности, которые приложение передаёт плагинам (адаптеры подключает main/index.ts). */
+export interface PluginHostAdapters {
+  /** можно ли сейчас что-то спросить/написать от лица Дипи */
+  canAsk(): boolean
+  /** отправить сообщение Дипи в текущий чат и показать маленький диалог; false — не вышло */
+  send(text: string): boolean
+  /** снимок экрана (для плагинов с вопросами по экрану) */
+  capture(): Promise<{ data: Buffer; mime: string; width?: number; height?: number } | null>
+  /** получить/изменить настройку приложения (для встроенных плагинов) */
+  getSetting(key: string): PluginValue | undefined
+  setSetting(key: string, value: PluginValue): void
+}
+
+/** API, которое получает плагин (хост v1). */
+export interface PluginHost {
+  appVersion: string
+  id: string
+  log(...args: unknown[]): void
+  settings: {
+    get<T extends PluginValue>(key: string): T
+    set(key: string, value: PluginValue): void
+    all(): Record<string, PluginValue>
+    reset(): void
+  }
+  tools: {
+    register(spec: PluginToolSpec, run: ToolHandler): void
+    unregister(name: string): void
+  }
+  events: {
+    on(event: string, handler: (payload: unknown) => void): void
+    off(event: string, handler: (payload: unknown) => void): void
+  }
+  chat: {
+    canAsk(): boolean
+    send(text: string): boolean
+  }
+  screen: {
+    capture(): Promise<{ data: Buffer; mime: string; width?: number; height?: number } | null>
+  }
+  app: {
+    getSetting(key: string): PluginValue | undefined
+    setSetting(key: string, value: PluginValue): void
+  }
+  notify(text: string): void
+}
+
+interface BuiltinPlugin {
+  manifest: PluginManifest
+  factory: (host: PluginHost) => unknown
+}
+
+interface PluginInstance {
+  manifest: PluginManifest
+  dir: string | null
+  enabled: boolean
+  settings: Record<string, PluginValue>
+  source: 'builtin' | 'catalog' | 'file'
+  installedAt: number
+  updatedAt: number
+  builtin: boolean
+  error: string
+  loaded: boolean
+  lifecycle: { deactivate?: () => void | Promise<void> } | null
+  tools: Map<string, { spec: PluginToolSpec; run: ToolHandler }>
+  handlers: Map<string, Set<(payload: unknown) => void>>
+}
+
+interface PluginStateFile {
+  version: 1
+  entries: Record<string, { enabled: boolean; settings: Record<string, PluginValue>; source: 'builtin' | 'catalog' | 'file'; installedAt: number; updatedAt: number }>
+  removed: Record<string, { settings: Record<string, PluginValue>; ts: number }>
+}
+
+/* ---------------------------------- состояние ---------------------------------- */
+
+const plugins: Map<string, PluginInstance> = new Map()
+const builtins: Map<string, BuiltinPlugin> = new Map()
+const catalog: Map<string, CatalogEntry> = new Map()
+const reservedToolNames = new Set<string>()
+
+let adapters: PluginHostAdapters | null = null
+let busy: { id: string; op: PluginOp } | null = null
+let remoteError = ''
+let remoteUrl = ''
+let onViewChange: ((view: PluginsView) => void) | null = null
+let remoteTimer: NodeJS.Timeout | null = null
+
+function debug(...args: unknown[]): void {
+  // stderr, а не stdout: у GUI-приложения stdout часто не подключён к консоли/логу
+  if (process.env['DEEPE_DEBUG_PLUGINS']) console.error('[plugins]', ...args)
+}
+
+function pluginsDir(): string {
+  return join(app.getPath('userData'), 'plugins')
+}
+
+function statePath(): string {
+  return join(pluginsDir(), 'state.json')
+}
+
+let state: PluginStateFile = { version: 1, entries: {}, removed: {} }
+
+async function loadState(): Promise<void> {
+  try {
+    const raw = await fs.readFile(statePath(), 'utf8')
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as Partial<PluginStateFile>
+    if (parsed && parsed.entries && typeof parsed.entries === 'object') state.entries = parsed.entries as PluginStateFile['entries']
+    if (parsed && parsed.removed && typeof parsed.removed === 'object') state.removed = parsed.removed as PluginStateFile['removed']
+  } catch {
+    /* первого запуска файла ещё нет */
+  }
+}
+
+async function saveState(): Promise<void> {
+  try {
+    await fs.mkdir(pluginsDir(), { recursive: true })
+    await fs.writeFile(statePath(), JSON.stringify(state, null, 2), 'utf8')
+  } catch (err) {
+    console.error('[plugins] cannot write state', err)
+  }
+}
+
+function persistEntry(id: string): void {
+  const p = plugins.get(id)
+  if (!p) return
+  state.entries[id] = {
+    enabled: p.enabled,
+    settings: { ...p.settings },
+    source: p.source,
+    installedAt: p.installedAt,
+    updatedAt: p.updatedAt
+  }
+  void saveState()
+}
+
+/* ------------------------------ значения настроек ------------------------------ */
+
+function coercePluginValue(def: PluginFieldDef, raw: unknown): PluginValue {
+  switch (def.type) {
+    case 'number':
+    case 'range': {
+      let n = typeof raw === 'number' ? raw : Number(String(raw).replace(',', '.'))
+      if (!Number.isFinite(n)) n = Number(def.default)
+      if (typeof def.min === 'number') n = Math.max(def.min, n)
+      if (typeof def.max === 'number') n = Math.min(def.max, n)
+      return n
+    }
+    case 'boolean':
+      return Boolean(raw)
+    case 'color': {
+      const s = String(raw ?? '')
+      return /^#[0-9a-fA-F]{6}$/.test(s) ? s : String(def.default)
+    }
+    case 'select': {
+      const s = String(raw ?? '')
+      return def.options?.some((o) => o.value === s) ? s : String(def.default)
+    }
+    default: {
+      const s = String(raw ?? '')
+      return s.length > 20000 ? s.slice(0, 20000) : s
+    }
+  }
+}
+
+function defaultsFromSchema(schema: PluginFieldDef[] | undefined): Record<string, PluginValue> {
+  const out: Record<string, PluginValue> = {}
+  for (const f of schema ?? []) out[f.key] = coercePluginValue(f, f.default)
+  return out
+}
+
+/** Значения настроек: сохранённые, дополненные умолчаниями схемы. */
+function pluginValues(p: PluginInstance): Record<string, PluginValue> {
+  const defaults = defaultsFromSchema(p.manifest.settings)
+  return { ...defaults, ...p.settings }
+}
+
+/* ---------------------------------- проверки ---------------------------------- */
+
+function validateManifest(m: Partial<PluginManifest> | null | undefined): string | null {
+  if (!m || typeof m !== 'object') return 'нет manifest.json'
+  if (m.api !== 1) return `неподдерживаемый api плагина: ${String(m.api)} (нужен 1)`
+  if (typeof m.id !== 'string' || !PLUGIN_ID_RE.test(m.id)) return 'неверный id плагина (латиница, цифры, точка, дефис)'
+  if (typeof m.name !== 'string' || !m.name.trim()) return 'нет имени'
+  if (typeof m.version !== 'string' || !m.version.trim()) return 'нет версии'
+  if (m.minApp && compareVersions(app.getVersion(), String(m.minApp)) < 0) {
+    return `нужна Deepe ${m.minApp} (установлена ${app.getVersion()})`
+  }
+  if (m.main && (m.main.includes('..') || m.main.includes('/') || m.main.includes('\\'))) return 'main должен быть именем файла в папке плагина'
+  for (const f of m.settings ?? []) {
+    if (!f || typeof f.key !== 'string' || !f.key) return 'у настройки нет key'
+    if (typeof f.label !== 'string') return `у настройки ${f.key} нет подписи`
+    if (!['text', 'textarea', 'password', 'number', 'range', 'boolean', 'select', 'color'].includes(f.type)) {
+      return `у настройки ${f.key} неверный тип`
+    }
+  }
+  return null
+}
+
+/* ---------------------------------- загрузка ---------------------------------- */
+
+async function readManifest(dir: string): Promise<PluginManifest | null> {
+  try {
+    const parsed = JSON.parse((await fs.readFile(join(dir, 'manifest.json'), 'utf8')).replace(/^\uFEFF/, '')) as Partial<PluginManifest>
+    const err = validateManifest(parsed)
+    if (err) return null
+    return parsed as PluginManifest
+  } catch {
+    return null
+  }
+}
+
+async function instantiate(p: PluginInstance): Promise<void> {
+  const host = makeHost(p)
+  try {
+    if (p.builtin) {
+      const builtin = builtins.get(p.manifest.id)
+      if (!builtin) throw new Error('встроенный плагин не зарегистрирован')
+      p.lifecycle = await maybeLifecycle(builtin.factory(host), host)
+    } else if (p.dir) {
+      const entry = join(p.dir, p.manifest.main ?? 'index.js')
+      if (!existsSync(entry)) throw new Error(`нет файла ${p.manifest.main ?? 'index.js'}`)
+      const req = createRequire(entry)
+      p.lifecycle = await maybeLifecycle(req(entry) as unknown, host)
+    }
+    p.loaded = true
+    p.error = ''
+    debug('плагин загружен', p.manifest.id, p.manifest.version)
+  } catch (err) {
+    p.error = err instanceof Error ? err.message : String(err)
+    console.error(`[plugins] ${p.manifest.id}: не загрузился:`, err)
+    unregisterAll(p)
+  }
+}
+
+async function maybeLifecycle(exported: unknown, host: PluginHost): Promise<{ deactivate?: () => void | Promise<void> } | null> {
+  if (typeof exported === 'function') {
+    const result = await Promise.resolve((exported as (host: PluginHost) => unknown)(host))
+    if (result && typeof result === 'object') return result as { deactivate?: () => void | Promise<void> }
+    return null
+  }
+  if (exported && typeof exported === 'object') return exported as { deactivate?: () => void | Promise<void> }
+  return null
+}
+
+async function deactivate(p: PluginInstance): Promise<void> {
+  if (!p.loaded) return
+  try {
+    await Promise.race([Promise.resolve(p.lifecycle?.deactivate?.()), new Promise((r) => setTimeout(r, 3000))])
+  } catch (err) {
+    console.error(`[plugins] ${p.manifest.id}: deactivate failed`, err)
+  }
+  unregisterAll(p)
+  p.lifecycle = null
+  p.loaded = false
+}
+
+function unregisterAll(p: PluginInstance): void {
+  for (const name of [...p.tools.keys()]) {
+    p.tools.delete(name)
+    debug('инструмент плагина снят', name)
+  }
+  p.handlers.clear()
+}
+
+/* ---------------------------------- хост API ---------------------------------- */
+
+function makeHost(p: PluginInstance): PluginHost {
+  return {
+    appVersion: app.getVersion(),
+    id: p.manifest.id,
+    log: (...args: unknown[]) => console.log(`[plugin:${p.manifest.id}]`, ...args),
+    settings: {
+      get: <T extends PluginValue>(key: string): T => pluginValues(p)[key] as T,
+      set: (key: string, value: PluginValue) => setPluginSetting(p.manifest.id, key, value),
+      all: () => pluginValues(p),
+      reset: () => resetPluginSettings(p.manifest.id)
+    },
+    tools: {
+      register: (spec, run) => registerPluginTool(p, spec, run),
+      unregister: (name) => {
+        p.tools.delete(String(name))
+        notifyViewChange()
+      }
+    },
+    events: {
+      on: (event, handler) => {
+        if (!p.handlers.has(event)) p.handlers.set(event, new Set())
+        p.handlers.get(event)!.add(handler)
+      },
+      off: (event, handler) => {
+        p.handlers.get(event)?.delete(handler)
+      }
+    },
+    chat: {
+      canAsk: () => adapters?.canAsk() ?? false,
+      send: (text) => adapters?.send(String(text)) ?? false
+    },
+    screen: {
+      capture: async () => (adapters ? adapters.capture() : null)
+    },
+    app: {
+      getSetting: (key) => adapters?.getSetting(String(key)),
+      setSetting: (key, value) => adapters?.setSetting(String(key), value)
+    },
+    notify: (text) => {
+      const body = String(text).slice(0, 200)
+      try {
+        if (Notification.isSupported()) new Notification({ title: `${p.manifest.name} (Deepe)`, body }).show()
+        else console.log(`[plugin:${p.manifest.id}]`, body)
+      } catch {
+        console.log(`[plugin:${p.manifest.id}]`, body)
+      }
+    }
+  }
+}
+
+/* ------------------------------ инструменты модели ------------------------------ */
+
+/** Зарезервировать имена инструментов ядра: плагин не может их переопределить. Вызывается из tools.ts. */
+export function reserveToolNames(names: Iterable<string>): void {
+  for (const n of names) reservedToolNames.add(n)
+}
+
+function registerPluginTool(p: PluginInstance, spec: PluginToolSpec, run: ToolHandler): void {
+  const name = String(spec?.name ?? '')
+  if (!name || reservedToolNames.has(name)) {
+    console.error(`[plugins] ${p.manifest.id}: имя инструмента «${name}» занято или неверно`)
+    return
+  }
+  p.tools.set(name, { spec, run })
+  debug('инструмент плагина', p.manifest.id, name)
+  notifyViewChange()
+}
+
+/** Инструменты активных плагинов — добавляются к TOOLS (src/main/tools.ts). */
+export function pluginTools(): Array<{ name: string; description: string; parameters: Record<string, unknown>; dangerous?: boolean }> {
+  const out: Array<{ name: string; description: string; parameters: Record<string, unknown>; dangerous?: boolean }> = []
+  for (const p of plugins.values()) {
+    if (!p.enabled || !p.loaded) continue
+    for (const t of p.tools.values()) out.push({ name: t.spec.name, description: t.spec.description, parameters: t.spec.parameters, dangerous: t.spec.dangerous })
+  }
+  return out
+}
+
+/** Выполнить инструмент плагина; null — такого инструмента у плагинов нет. */
+export async function pluginRunTool(name: string, args: Record<string, unknown>): Promise<string | null> {
+  for (const p of plugins.values()) {
+    if (!p.enabled || !p.loaded) continue
+    const t = p.tools.get(name)
+    if (t) return String(await t.run(args) ?? '')
+  }
+  return null
+}
+
+/* ---------------------------------- события ---------------------------------- */
+
+/** Событие приложения плагинам. Ошибки обработчиков не роняют приложение. */
+export function emitPluginEvent(event: string, payload: unknown): void {
+  for (const p of plugins.values()) {
+    if (!p.enabled || !p.loaded) continue
+    const set = p.handlers.get(event)
+    if (!set) continue
+    for (const handler of [...set]) {
+      try {
+        handler(payload)
+      } catch (err) {
+        console.error(`[plugins] ${p.manifest.id}: обработчик ${event} упал`, err)
+      }
+    }
+  }
+}
+
+/* ---------------------------------- каталог ---------------------------------- */
+
+function resourcesRoot(): string {
+  return app.isPackaged ? process.resourcesPath : app.getAppPath()
+}
+
+function localCatalogPath(): string {
+  return join(resourcesRoot(), 'plugins', 'catalog.json')
+}
+
+async function loadLocalCatalog(): Promise<void> {
+  try {
+    const parsed = JSON.parse((await fs.readFile(localCatalogPath(), 'utf8')).replace(/^\uFEFF/, '')) as { plugins?: Array<Partial<CatalogEntry>> }
+    for (const entry of parsed.plugins ?? []) {
+      if (!entry || typeof entry.id !== 'string' || !PLUGIN_ID_RE.test(entry.id)) continue
+      if (entry.builtin) continue
+      catalog.set(entry.id, { ...entry, source: 'local' } as CatalogEntry)
+    }
+  } catch {
+    /* каталога нет (например, в dev без файла) */
+  }
+}
+
+async function loadRemoteCatalog(): Promise<void> {
+  const url = String(adapters?.getSetting('plugins.catalogUrl') ?? '').trim()
+  remoteUrl = url
+  if (!url) return
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(20_000) })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const parsed = (await res.json()) as { plugins?: Array<Partial<CatalogEntry>> }
+    for (const entry of parsed.plugins ?? []) {
+      if (!entry || typeof entry.id !== 'string' || !PLUGIN_ID_RE.test(entry.id)) continue
+      if (entry.builtin) continue
+      catalog.set(entry.id, { ...entry, source: 'remote' } as CatalogEntry)
+    }
+    remoteError = ''
+    debug('удалённый каталог обновлён:', url)
+  } catch (err) {
+    remoteError = err instanceof Error ? err.message : String(err)
+    debug('удалённый каталог недоступен:', remoteError)
+  }
+  notifyViewChange()
+}
+
+function refreshCatalog(): void {
+  void loadRemoteCatalog()
+}
+
+/** Перечитать удалённый каталог и вернуть свежий список (IPC plugins:refresh). */
+export async function refreshPluginCatalog(): Promise<PluginsView> {
+  await loadRemoteCatalog()
+  return pluginsView()
+}
+
+/** Каталог: встроенные + локальный + удалённый (удалённый побеждает по id). */
+function catalogEntries(): CatalogEntry[] {
+  const out: CatalogEntry[] = []
+  for (const b of builtins.values()) {
+    out.push({
+      id: b.manifest.id,
+      name: b.manifest.name,
+      version: b.manifest.version,
+      description: b.manifest.description,
+      author: b.manifest.author,
+      homepage: b.manifest.homepage,
+      minApp: b.manifest.minApp,
+      builtin: true,
+      source: 'builtin'
+    })
+  }
+  for (const entry of catalog.values()) out.push(entry)
+  return out.sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+}
+
+/* ---------------------------------- представление ---------------------------------- */
+
+function notifyViewChange(): void {
+  onViewChange?.(pluginsView())
+}
+
+function toInfo(p: PluginInstance): InstalledPluginInfo {
+  const entry = catalogEntries().find((c) => c.id === p.manifest.id)
+  const latest = entry ? entry.version : null
+  const values = pluginValues(p)
+  const defaults = defaultsFromSchema(p.manifest.settings)
+  const modified = Object.keys(defaults).some((k) => values[k] !== defaults[k])
+  return {
+    id: p.manifest.id,
+    name: p.manifest.name,
+    version: p.manifest.version,
+    description: p.manifest.description ?? '',
+    author: p.manifest.author ?? '',
+    homepage: p.manifest.homepage ?? '',
+    builtin: p.builtin,
+    enabled: p.enabled,
+    hasUpdate: Boolean(latest && compareVersions(latest, p.manifest.version) > 0),
+    latestVersion: latest,
+    error: p.error,
+    settings: { schema: p.manifest.settings ?? [], values, modified },
+    source: p.source,
+    installedAt: p.installedAt,
+    updatedAt: p.updatedAt
+  }
+}
+
+export function pluginsView(): PluginsView {
+  return {
+    installed: [...plugins.values()].map(toInfo).sort((a, b) => a.name.localeCompare(b.name, 'ru')),
+    catalog: catalogEntries(),
+    busy,
+    catalogUrl: remoteUrl,
+    catalogError: remoteError,
+    dir: pluginsDir()
+  }
+}
+
+export function setPluginsChangeListener(fn: ((view: PluginsView) => void) | null): void {
+  onViewChange = fn
+}
+
+/* ---------------------------------- операции ---------------------------------- */
+
+/** Одна операция за раз; параллельные отклоняются с понятной ошибкой. */
+async function runOp(id: string, op: PluginOp, fn: () => Promise<void>): Promise<{ ok: boolean; error?: string }> {
+  if (busy) return { ok: false, error: `Сейчас выполняется «${busy.op}» для «${busy.id}» — подождите` }
+  busy = { id, op }
+  notifyViewChange()
+  try {
+    await fn()
+    debug('операция', op, id, '— ok')
+    return { ok: true }
+  } catch (err) {
+    console.error(`[plugins] ${op} ${id}:`, err)
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  } finally {
+    busy = null
+    notifyViewChange()
+  }
+}
+
+/** Распаковать zip в каталог. Windows: системный bsdtar; запасной путь — PowerShell. */
+function extractZip(zipPath: string, destDir: string): Promise<void> {
+  return new Promise((resolvePromise, reject) => {
+    const tar = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'tar.exe')
+    const run = (file: string, args: string[]): void => {
+      execFile(file, args, { windowsHide: true, timeout: 120_000 }, (err, _stdout, stderr) => {
+        if (err) {
+          reject(new Error(`не удалось распаковать архив: ${(stderr || err.message).slice(0, 300)}`))
+        } else {
+          resolvePromise()
+        }
+      })
+    }
+    run(tar, ['-xf', zipPath, '-C', destDir])
+    // Note: tar с Windows-путями с пробелами работает как отдельные аргументы; при сбое пробуем PowerShell.
+  })
+}
+
+async function extractZipFallback(zipPath: string, destDir: string): Promise<void> {
+  await new Promise<void>((resolvePromise, reject) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`],
+      { windowsHide: true, timeout: 180_000 },
+      (err, _stdout, stderr) => (err ? reject(new Error(`не удалось распаковать архив: ${(stderr || err.message).slice(0, 300)}`)) : resolvePromise())
+    )
+  })
+}
+
+/** Скачать архив каталога, проверить sha256 (если задан). */
+async function downloadZip(entry: CatalogEntry): Promise<Buffer> {
+  if (!entry.url) throw new Error('у записи каталога нет адреса загрузки')
+  const res = await fetch(entry.url, { signal: AbortSignal.timeout(120_000), redirect: 'follow' })
+  if (!res.ok) throw new Error(`загрузка не удалась: HTTP ${res.status}`)
+  const buf = Buffer.from(await res.arrayBuffer())
+  if (entry.sha256) {
+    const actual = createHash('sha256').update(buf).digest('base64')
+    if (actual !== entry.sha256) throw new Error('контрольная сумма архива не совпала — установка отменена')
+  }
+  return buf
+}
+
+/** Файлы zip в безопасный временный каталог и вернуть папку с manifest.json (снимая один уровень, если архив с корнем-папкой). */
+async function zipToDir(zipPath: string): Promise<string> {
+  const tmpRoot = join(pluginsDir(), '.tmp')
+  await fs.rm(tmpRoot, { recursive: true, force: true })
+  await fs.mkdir(tmpRoot, { recursive: true })
+  try {
+    await extractZip(zipPath, tmpRoot)
+  } catch (first) {
+    await fs.rm(tmpRoot, { recursive: true, force: true })
+    await fs.mkdir(tmpRoot, { recursive: true })
+    try {
+      await extractZipFallback(zipPath, tmpRoot)
+    } catch {
+      throw first
+    }
+  }
+  // снять один уровень, если в архиве одна папка
+  const entries = await fs.readdir(tmpRoot, { withFileTypes: true })
+  if (entries.length === 1 && entries[0].isDirectory()) {
+    const inner = join(tmpRoot, entries[0].name)
+    if (existsSync(join(inner, 'manifest.json'))) return inner
+  }
+  if (existsSync(join(tmpRoot, 'manifest.json'))) return tmpRoot
+  throw new Error('в архиве нет manifest.json в корне')
+}
+
+async function installDir(sourceDir: string, source: 'catalog' | 'file'): Promise<string> {
+  const manifest = await readManifest(sourceDir)
+  if (!manifest) throw new Error('в папке нет корректного manifest.json')
+  const err = validateManifest(manifest)
+  if (err) throw new Error(err)
+  if (builtins.has(manifest.id)) throw new Error(`«${manifest.id}» — встроенный плагин, установить так нельзя`)
+  const target = join(pluginsDir(), manifest.id)
+  await fs.mkdir(pluginsDir(), { recursive: true })
+  // выбрали уже установленную папку: просто перезагружаем плагин
+  if (resolve(sourceDir) === resolve(target)) {
+    const existing = plugins.get(manifest.id)
+    if (existing) {
+      await deactivate(existing)
+      existing.manifest = manifest
+      if (existing.enabled) await instantiate(existing)
+      persistEntry(manifest.id)
+      notifyViewChange()
+      return manifest.id
+    }
+  }
+  const now = Date.now()
+  const previous = plugins.get(manifest.id)
+  if (previous) await deactivate(previous)
+  const backup = `${target}.old-${now}`
+  let hadBackup = false
+  try {
+    if (existsSync(target)) {
+      await fs.rename(target, backup)
+      hadBackup = true
+    }
+    await fs.cp(sourceDir, target, { recursive: true, force: true })
+    if (hadBackup) await fs.rm(backup, { recursive: true, force: true })
+  } catch (err) {
+    if (hadBackup && existsSync(backup) && !existsSync(target)) await fs.rename(backup, target).catch(() => undefined)
+    if (previous) await instantiate(previous)
+    throw err
+  }
+  const stored = state.entries[manifest.id]
+  const restored = state.removed[manifest.id]?.settings
+  delete state.removed[manifest.id]
+  const instance: PluginInstance = {
+    manifest,
+    dir: target,
+    enabled: previous ? previous.enabled : (stored?.enabled ?? true),
+    settings: previous ? previous.settings : restored ?? stored?.settings ?? {},
+    source: previous ? previous.source : source,
+    installedAt: previous ? previous.installedAt : (stored?.installedAt ?? now),
+    updatedAt: now,
+    builtin: false,
+    error: '',
+    loaded: false,
+    lifecycle: null,
+    tools: new Map(),
+    handlers: new Map()
+  }
+  plugins.set(manifest.id, instance)
+  persistEntry(manifest.id)
+  if (instance.enabled) await instantiate(instance)
+  return manifest.id
+}
+
+export async function installFromCatalog(id: string): Promise<{ ok: boolean; error?: string }> {
+  const entry = catalogEntries().find((c) => c.id === id)
+  if (!entry) return { ok: false, error: 'Плагина нет в каталоге' }
+  if (entry.builtin) {
+    const builtin = builtins.get(id)
+    if (!builtin) return { ok: false, error: 'Встроенный плагин недоступен' }
+    return runOp(id, 'install', async () => {
+      await installBuiltinInstance(builtin)
+    })
+  }
+  return runOp(id, 'install', async () => {
+    const zip = await downloadZip(entry)
+    const zipPath = join(pluginsDir(), '.tmp-download.zip')
+    await fs.mkdir(pluginsDir(), { recursive: true })
+    await fs.writeFile(zipPath, zip)
+    try {
+      const dir = await zipToDir(zipPath)
+      await installDir(dir, 'catalog')
+    } finally {
+      await fs.rm(zipPath, { force: true }).catch(() => undefined)
+      await fs.rm(join(pluginsDir(), '.tmp'), { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+}
+
+export async function installFromPath(path: string): Promise<{ ok: boolean; error?: string }> {
+  const stat = await fs.stat(path).catch(() => null)
+  if (!stat) return { ok: false, error: 'Путь не найден' }
+  if (stat.isDirectory()) {
+    return runOp(basename(path), 'install', async () => {
+      await installDir(path, 'file')
+    })
+  }
+  if (!/\.zip$/i.test(path)) return { ok: false, error: 'Файл должен быть zip-архивом или папкой плагина' }
+  return runOp(basename(path), 'install', async () => {
+    try {
+      const dir = await zipToDir(path)
+      await installDir(dir, 'file')
+    } finally {
+      await fs.rm(join(pluginsDir(), '.tmp'), { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+}
+
+export async function updatePlugin(id: string): Promise<{ ok: boolean; error?: string }> {
+  const p = plugins.get(id)
+  if (!p) return { ok: false, error: 'Плагин не установлен' }
+  if (p.builtin) return { ok: false, error: 'Встроенные плагины обновляются вместе с Deepe' }
+  const entry = catalogEntries().find((c) => c.id === id)
+  if (!entry || !entry.url) return { ok: false, error: 'Обновления в каталоге нет' }
+  if (compareVersions(entry.version, p.manifest.version) <= 0) return { ok: false, error: 'Установлена актуальная версия' }
+  return runOp(id, 'update', async () => {
+    const zip = await downloadZip(entry)
+    const zipPath = join(pluginsDir(), '.tmp-download.zip')
+    await fs.mkdir(pluginsDir(), { recursive: true })
+    await fs.writeFile(zipPath, zip)
+    try {
+      const dir = await zipToDir(zipPath)
+      const manifest = await readManifest(dir)
+      if (!manifest || manifest.id !== id) throw new Error('в архиве плагин с другим id')
+      await installDir(dir, 'catalog')
+    } finally {
+      await fs.rm(zipPath, { force: true }).catch(() => undefined)
+      await fs.rm(join(pluginsDir(), '.tmp'), { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+}
+
+export async function uninstallPlugin(id: string, keepData: boolean): Promise<{ ok: boolean; error?: string }> {
+  const p = plugins.get(id)
+  if (!p) return { ok: false, error: 'Плагин не установлен' }
+  if (p.builtin) return { ok: false, error: 'Встроенный плагин удалить нельзя — его можно выключить' }
+  return runOp(id, 'uninstall', async () => {
+    await deactivate(p)
+    if (p.dir && existsSync(p.dir)) await fs.rm(p.dir, { recursive: true, force: true })
+    plugins.delete(id)
+    delete state.entries[id]
+    if (keepData) state.removed[id] = { settings: { ...p.settings }, ts: Date.now() }
+    else delete state.removed[id]
+    await saveState()
+  })
+}
+
+export async function setPluginEnabled(id: string, enabled: boolean): Promise<{ ok: boolean; error?: string }> {
+  const p = plugins.get(id)
+  if (!p) return { ok: false, error: 'Плагин не установлен' }
+  if (p.enabled === enabled) return { ok: true }
+  return runOp(id, enabled ? 'enable' : 'disable', async () => {
+    p.enabled = enabled
+    persistEntry(id)
+    if (enabled) await instantiate(p)
+    else await deactivate(p)
+  })
+}
+
+export function setPluginSetting(id: string, key: string, value: PluginValue): { ok: boolean; error?: string } {
+  const p = plugins.get(id)
+  if (!p) return { ok: false, error: 'Плагин не установлен' }
+  const def = p.manifest.settings?.find((f) => f.key === key)
+  if (!def) return { ok: false, error: `Настройки «${key}» нет в схеме плагина` }
+  p.settings[key] = coercePluginValue(def, value)
+  persistEntry(id)
+  emitPluginEvent('plugin:settings', { id: p.manifest.id, key, values: pluginValues(p) })
+  notifyViewChange()
+  return { ok: true }
+}
+
+export function resetPluginSettings(id: string): { ok: boolean; error?: string } {
+  const p = plugins.get(id)
+  if (!p) return { ok: false, error: 'Плагин не установлен' }
+  p.settings = {}
+  persistEntry(id)
+  emitPluginEvent('plugin:settings', { id: p.manifest.id, key: null, values: pluginValues(p) })
+  notifyViewChange()
+  return { ok: true }
+}
+
+export function openPluginFolder(id: string): { ok: boolean; error?: string } {
+  const p = plugins.get(id)
+  if (!p) return { ok: false, error: 'Плагин не установлен' }
+  if (!p.dir) return { ok: false, error: 'У встроенного плагина нет папки' }
+  void shell.openPath(p.dir)
+  return { ok: true }
+}
+
+export async function openPluginsRoot(): Promise<void> {
+  await fs.mkdir(pluginsDir(), { recursive: true })
+  await shell.openPath(pluginsDir())
+}
+
+/* ---------------------------------- встроенные ---------------------------------- */
+
+/**
+ * Зарегистрировать встроенный плагин (функция приложения, перенесённая в систему плагинов).
+ * Вызывается до initPlugins; плагин сразу появляется в каталоге и списке установленных.
+ */
+export function registerBuiltinPlugin(manifest: PluginManifest, factory: (host: PluginHost) => unknown): void {
+  builtins.set(manifest.id, { manifest: { ...manifest, builtin: true }, factory })
+}
+
+async function installBuiltinInstance(builtin: BuiltinPlugin): Promise<void> {
+  const manifest = builtin.manifest
+  const existing = plugins.get(manifest.id)
+  if (existing) return
+  const stored = state.entries[manifest.id]
+  const restored = state.removed[manifest.id]?.settings
+  delete state.removed[manifest.id]
+  const now = Date.now()
+  const instance: PluginInstance = {
+    manifest,
+    dir: null,
+    enabled: stored?.enabled ?? true,
+    settings: restored ?? stored?.settings ?? {},
+    source: 'builtin',
+    installedAt: stored?.installedAt ?? now,
+    updatedAt: now,
+    builtin: true,
+    error: '',
+    loaded: false,
+    lifecycle: null,
+    tools: new Map(),
+    handlers: new Map()
+  }
+  plugins.set(manifest.id, instance)
+  persistEntry(manifest.id)
+  if (instance.enabled) await instantiate(instance)
+}
+
+/* ---------------------------------- инициализация ---------------------------------- */
+
+/** Загрузить состояние, каталог и включённые плагины. Вызывается после загрузки настроек. */
+export async function initPlugins(hostAdapters: PluginHostAdapters): Promise<void> {
+  adapters = hostAdapters
+  await loadState()
+  await loadLocalCatalog()
+  // внешние плагины из папки (установленные вручную или предыдущими версиями)
+  await fs.mkdir(pluginsDir(), { recursive: true })
+  const dirs = await fs.readdir(pluginsDir(), { withFileTypes: true }).catch(() => [])
+  for (const entry of dirs) {
+    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.includes('.old-')) continue
+    const dir = join(pluginsDir(), entry.name)
+    const manifest = await readManifest(dir)
+    if (!manifest) {
+      console.error('[plugins] папка без корректного manifest.json пропущена:', entry.name)
+      continue
+    }
+    if (builtins.has(manifest.id)) continue
+    const stored = state.entries[manifest.id]
+    const instance: PluginInstance = {
+      manifest,
+      dir,
+      enabled: stored?.enabled ?? true,
+      settings: stored?.settings ?? {},
+      source: stored?.source ?? 'file',
+      installedAt: stored?.installedAt ?? Date.now(),
+      updatedAt: stored?.updatedAt ?? Date.now(),
+      builtin: false,
+      error: '',
+      loaded: false,
+      lifecycle: null,
+      tools: new Map(),
+      handlers: new Map()
+    }
+    plugins.set(manifest.id, instance)
+    persistEntry(manifest.id)
+    if (instance.enabled) await instantiate(instance)
+  }
+  // встроенные плагины
+  for (const builtin of builtins.values()) await installBuiltinInstance(builtin)
+  // удалённый каталог — в фоне, с повтором при недоступности
+  refreshCatalog()
+  if (!remoteTimer) remoteTimer = setInterval(refreshCatalog, 6 * 60 * 60 * 1000)
+  notifyViewChange()
+}
+
+/** Остановить все плагины перед выходом. */
+export async function stopPlugins(): Promise<void> {
+  for (const p of plugins.values()) await deactivate(p)
+}

@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "id": "example.hello",
+  "name": "Привет-плагин",
+  "version": "1.0.0",
+  "description": "Пример плагина Deepe: инструмент для модели, свои настройки и реакция на события чата. Показывает устройство API плагинов.",
+  "author": "whiskm",
+  "homepage": "https://github.com/whiskm/deepe",
+  "settings": [
+    { "key": "greeting", "label": "Приветствие", "type": "text", "default": "Привет!", "help": "Что плагин отвечает на инструмент plugin_hello" },
+    { "key": "noteEveryMessage", "label": "Замечать каждое сообщение", "type": "boolean", "default": false, "help": "Писать в журнал Deepe каждый раз, когда пользователь отправляет сообщение" }
+  ]
+}

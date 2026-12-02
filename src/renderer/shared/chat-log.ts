@@ -1,9 +1,19 @@
-import type { ChatAttachmentInfo, SettingDuration, SettingRequest, StoredChatMessage } from '../../shared/api'
-import { fileTags } from './attachments'
+import type { ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage } from '../../shared/api'
+import { ensureAttachmentStyles, fileTags } from './attachments'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
 import { maskApiKeyInText } from '../../shared/keys'
 
 type ChipStatus = 'start' | 'done' | 'denied'
+
+const OUT_ICONS: Record<OutFileInfo['kind'], string> = { image: '🖼', text: '📄', binary: '📦' }
+
+/** Размер файла словами: «512 Б», «12 КБ», «1,5 МБ». */
+function sizeText(size: number): string {
+  const bytes = Math.max(0, Math.round(Number(size) || 0))
+  if (bytes < 1024) return `${bytes} Б`
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} КБ`
+  return `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`
+}
 
 export interface ChatLogOptions {
   container: HTMLElement
@@ -29,8 +39,13 @@ export class ChatLog {
   private chips = new Map<string, HTMLElement>()
   private cards = new Map<string, { card: HTMLElement; resolve: (approved: boolean, reason?: string) => void }>()
   private localEcho: { text: string; at: number; row: HTMLDivElement } | null = null
+  /** файлы Дипи из события file: рисуются под итоговым сообщением (или отдельно, если ответа не было) */
+  private pendingFiles: OutFileInfo[] = []
+  /** id уже нарисованных карточек: событие file и само сообщение не дублируют друг друга */
+  private shownFiles = new Set<string>()
 
   constructor(private readonly opts: ChatLogOptions) {
+    ensureAttachmentStyles()
     bindLinks(opts.container)
   }
 
@@ -103,8 +118,8 @@ export class ChatLog {
     this.localEcho = null
   }
 
-  private addAssistant(content: string): void {
-    if (!content.trim()) return
+  private addAssistant(content: string): HTMLDivElement | null {
+    if (!content.trim()) return null
     const row = document.createElement('div')
     row.className = 'msg msg-assistant'
     const bubble = document.createElement('div')
@@ -112,6 +127,98 @@ export class ChatLog {
     bubble.innerHTML = mdToHtml(content)
     row.append(bubble)
     this.append(row)
+    return row
+  }
+
+  /* ------------------------- файлы от Дипи (send_file) ------------------------- */
+
+  /** Одна карточка: иконка по виду, имя, размер и кнопки «Сохранить» / «Показать в папке». */
+  private outCard(file: OutFileInfo): HTMLElement {
+    const card = document.createElement('div')
+    card.className = 'out-file'
+    card.dataset.fileId = file.id
+
+    const icon = document.createElement('span')
+    icon.className = 'out-file-icon'
+    icon.textContent = OUT_ICONS[file.kind] ?? '📄'
+
+    const text = document.createElement('div')
+    text.className = 'out-file-text'
+    const name = document.createElement('span')
+    name.className = 'out-file-name'
+    name.textContent = file.name
+    name.title = file.name
+    const size = document.createElement('span')
+    size.className = 'out-file-size'
+    size.textContent = sizeText(file.size)
+    text.append(name, size)
+
+    const actions = document.createElement('div')
+    actions.className = 'out-file-actions'
+    const save = document.createElement('button')
+    save.className = 'out-file-save'
+    save.textContent = 'Сохранить'
+    save.title = 'Сохранить файл'
+    save.addEventListener('click', () => void this.saveFile(file))
+    const show = document.createElement('button')
+    show.className = 'out-file-show'
+    show.textContent = 'Показать в папке'
+    show.title = 'Открыть папку с копией файла'
+    show.addEventListener('click', () => void this.showFile(file))
+    actions.append(save, show)
+
+    card.append(icon, text, actions)
+    return card
+  }
+
+  /** Карточки ещё не показанных файлов; null — все уже нарисованы. */
+  private outCards(files: OutFileInfo[]): HTMLElement | null {
+    const fresh = files.filter((file) => file && file.id && !this.shownFiles.has(file.id))
+    if (fresh.length === 0) return null
+    const box = document.createElement('div')
+    box.className = 'out-files'
+    for (const file of fresh) {
+      this.shownFiles.add(file.id)
+      box.append(this.outCard(file))
+    }
+    return box
+  }
+
+  /** Карточки под сообщением Дипи; если пузыря нет — отдельной строкой. */
+  private attachOut(row: HTMLElement | null, files: OutFileInfo[] | null): void {
+    if (!files || files.length === 0) return
+    const box = this.outCards(files)
+    if (!box) return
+    if (row) row.append(box)
+    else this.append(box)
+  }
+
+  /** Ход закончился раньше итогового ответа: файлы не теряются, показываем отдельной строкой. */
+  private flushPendingFiles(): void {
+    if (this.pendingFiles.length === 0) return
+    const files = this.pendingFiles
+    this.pendingFiles = []
+    const box = this.outCards(files)
+    if (box) this.append(box)
+  }
+
+  private async saveFile(file: OutFileInfo): Promise<void> {
+    try {
+      const result = await window.deepe.chatSaveFile(file.id)
+      // отмена диалога — тихо; ошибку копирования показываем в ленте
+      if (!result.ok) this.addError(result.error ?? 'Не удалось сохранить файл.')
+    } catch (err) {
+      this.addError(`Не удалось сохранить файл: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  private async showFile(file: OutFileInfo): Promise<void> {
+    try {
+      const result = await window.deepe.chatShowFile(file.id)
+      if (!result.ok) this.addError(result.error ?? 'Не удалось открыть папку с файлом.')
+    } catch (err) {
+      this.addError(`Не удалось открыть папку с файлом: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   private systemBubble(cls: string, text: string): void {
@@ -175,23 +282,25 @@ export class ChatLog {
     return bubble
   }
 
-  private finalize(content: string, hasTools: boolean): void {
-    if (!this.streamingBubble) {
-      this.addAssistant(content)
-      return
-    }
+  private finalize(content: string, hasTools: boolean): HTMLDivElement | null {
+    if (!this.streamingBubble) return this.addAssistant(content)
     const bubble = this.streamingBubble
     this.streamingBubble = null
     const text = content.trim() ? content : this.streamingText
     this.streamingText = ''
+    const row = bubble.parentElement as HTMLDivElement | null
     if (text.trim()) {
       bubble.innerHTML = mdToHtml(text)
       bubble.classList.remove('streaming')
-    } else if (hasTools) {
-      bubble.parentElement?.remove()
-    } else {
-      bubble.classList.remove('streaming')
+      return row
     }
+    if (hasTools) {
+      // промежуточный шаг с инструментами: пустой пузырь в ленте не нужен
+      row?.remove()
+      return null
+    }
+    bubble.classList.remove('streaming')
+    return row
   }
 
   /**
@@ -405,6 +514,8 @@ export class ChatLog {
     this.el.innerHTML = ''
     this.chips.clear()
     this.cards.clear()
+    this.shownFiles.clear()
+    this.pendingFiles = []
     this.streamingBubble = null
     this.streamingText = ''
     this.thinkingEl = null
@@ -426,13 +537,14 @@ export class ChatLog {
       }
       if (m.role === 'user') this.addUser(m.content, Boolean(m.image), true, m.files ?? [])
       else if (m.role === 'assistant') {
-        this.addAssistant(m.content)
+        const row = this.addAssistant(m.content)
         for (const call of m.tool_calls ?? []) {
           const result = results.get(call.id)
           const status: ChipStatus =
             result === undefined ? (busy ? 'start' : 'denied') : /^Пользователь (отклонил|вернул)|прервано/.test(result) ? 'denied' : 'done'
           this.chip(call.id, call.function.name, call.function.arguments, status, result?.slice(0, 600))
         }
+        this.attachOut(row, m.out ?? null)
       }
     }
     if (busy) this.showThinking()
@@ -458,6 +570,7 @@ export class ChatLog {
         if (foreign) return
         this.hideThinking()
         if (this.streamingBubble) this.finalize(this.streamingText, false)
+        this.flushPendingFiles()
         for (const { resolve } of this.cards.values()) resolve(false, 'aborted')
         return
       case 'error':
@@ -465,6 +578,7 @@ export class ChatLog {
         if (foreign) return
         this.hideThinking()
         if (this.streamingBubble) this.finalize(this.streamingText, false)
+        this.flushPendingFiles()
         this.addError(String(payload.message ?? 'Ошибка'))
         return
       case 'confirmResolved': {
@@ -513,7 +627,16 @@ export class ChatLog {
       case 'assistant': {
         this.hideThinking()
         const message = payload.message as StoredChatMessage
-        this.finalize(message.content ?? '', Boolean(message.tool_calls?.length))
+        const row = this.finalize(message.content ?? '', Boolean(message.tool_calls?.length))
+        // файлы — у итогового ответа; если событие file пришло раньше, карточка встанет под ним
+        const files = message.role === 'assistant' ? message.out ?? null : null
+        this.attachOut(row, files)
+        if (files && files.length > 0) this.pendingFiles = []
+        break
+      }
+      case 'file': {
+        const file = payload.file as OutFileInfo | undefined
+        if (file && file.id) this.pendingFiles.push(file)
         break
       }
       case 'tool': {

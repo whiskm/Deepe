@@ -21,7 +21,8 @@ import { MOODS } from '../shared/animations'
 import { memoryEnabled, memoryPrompt } from './memory'
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
-import type { ConfirmChoice, SettingDuration, SettingRequest } from '../shared/api'
+import { resetOutTurn, takeTurnFiles } from './outFiles'
+import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest } from '../shared/api'
 
 /** Вложение в истории: подпись, миниатюра картинки, текст файла (модель видит его в каждом следующем шаге). */
 export interface StoredFile extends AttachmentInfo {
@@ -29,8 +30,7 @@ export interface StoredFile extends AttachmentInfo {
   truncated?: boolean
 }
 
-export interface StoredMessage {
-  role: 'user' | 'assistant' | 'tool'
+interface StoredMessageBase {
   content: string
   reasoning?: string
   tool_calls?: ToolCall[]
@@ -51,6 +51,14 @@ export interface StoredMessage {
   notice?: boolean
   ts: number
 }
+
+/**
+ * Сообщение истории. У ответа Дипи `out` — всегда null или непустой массив: одно значение не кодирует
+ * два состояния. Поле отсутствует только в старых записях и нормализуется в null на границе чтения
+ * (`chat:load` / `chat:current`). Файлы Дипи в запрос к API не попадают: `toApiMessage` их не читает.
+ */
+export type StoredMessage = StoredMessageBase &
+  ({ role: 'assistant'; out: OutFileInfo[] | null } | { role: 'user' | 'tool' })
 
 /** Пометка для модели у итоговых ответов «Погружения» в обычном чате (ТЗ, раздел 3). */
 export const IMMERSION_FINAL_NOTE = '(ответ дан в режиме «Погружение» после консультации с участниками)'
@@ -95,7 +103,7 @@ export function emitChat(channel: string, payload: unknown): void {
 export function postAssistantMessage(content: string): string | null {
   if (busy) return null
   const session = ensureSession()
-  const message: StoredMessage = { role: 'assistant', content, ts: Date.now() }
+  const message: StoredMessage = { role: 'assistant', content, out: null, ts: Date.now() }
   appendMessage(session.id, message)
   emit('chat:assistant', { sessionId: session.id, message })
   return session.id
@@ -191,6 +199,8 @@ export function resolveConfirmation(id: string, approved: boolean, choice?: Conf
  * скачивание, запуск программ, удаление и изменение системы спрашиваются.
  */
 function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): string | null {
+  // исходящий файл в чат систему не меняет: подтверждение не нужно ни при какой политике
+  if (name === 'send_file') return null
   const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
   if (name === 'app_control') {
     const tier = appControlTier(rawArgs)
@@ -377,10 +387,21 @@ export function initChat(emitter: Emitter, busyHandler: BusyHandler): void {
   onBusyChange = busyHandler
 }
 
+/**
+ * Граница чтения истории: у ответа Дипи `out` всегда null или непустой массив. В старых записях поля
+ * нет — здесь оно становится null; пустой массив не хранится и тоже становится null.
+ */
+function normalizeOut(messages: StoredMessage[]): StoredMessage[] {
+  return messages.map((message) =>
+    message.role === 'assistant' ? { ...message, out: Array.isArray(message.out) && message.out.length > 0 ? message.out : null } : message
+  )
+}
+
 /** Вид чата для окна: посреди задачи этого чата — история до её начала и журнал её событий. */
 function viewOf(meta: SessionMeta, messages: StoredMessage[]): { meta: SessionMeta; messages: StoredMessage[]; busy: boolean; live?: LiveEvent[] } {
-  if (!live || live.sessionId !== meta.id) return { meta, messages, busy }
-  return { meta, messages: beforeTurn(messages, live), busy, live: live.events.map((e) => ({ type: e.type, payload: { ...e.payload } })) }
+  const normalized = normalizeOut(messages)
+  if (!live || live.sessionId !== meta.id) return { meta, messages: normalized, busy }
+  return { meta, messages: beforeTurn(normalized, live), busy, live: live.events.map((e) => ({ type: e.type, payload: { ...e.payload } })) }
 }
 
 export function isBusy(): boolean {
@@ -927,6 +948,8 @@ export interface ToolRunOptions {
   /** перед действием и после него (маскот «Погружения» возвращается в позу этапа) */
   onAction?: (name: string) => void
   onActionDone?: (name: string) => void
+  /** файлы, которые Дипи отправила в чат этим вызовом (send_file) */
+  onFiles?: (file: OutFileInfo) => void
 }
 
 /**
@@ -1056,6 +1079,11 @@ export async function executeToolCalls(
       args: callArgs
     })
     let output = await runTool(toolName, callArgs)
+    // исходящие файлы (send_file): событие чата и привязка к ответу Дипи в этом ходе
+    for (const file of takeTurnFiles()) {
+      emit('chat:file', { sessionId, file })
+      opts.onFiles?.(file)
+    }
     // чужой текст помечаем: модель видит, где кончается просьба пользователя и начинаются данные
     const external = EXTERNAL_TOOLS[toolName]
     if (external) output = wrapExternal(external(toolArgs(callArgs)), output)
@@ -1103,6 +1131,10 @@ async function runLoop(
     extra.push(imageMessage(shot, `${what} пользователь приложил к сообщению (${shot.width}×${shot.height}).`))
   }
   let lastUsage: Usage = {}
+  /** файлы, отправленные пользователю в этом ответе (send_file): в историю — у итогового сообщения */
+  const turnOut: OutFileInfo[] = []
+  // счётчик «файлов в одном сообщении» начинается заново с каждым ходом
+  resetOutTurn()
 
   try {
     await compactIfNeeded(sessionId, apiKey, baseUrl, model, signal)
@@ -1221,6 +1253,8 @@ async function runLoop(
     const assistant: StoredMessage = {
       role: 'assistant',
       content: parsed.text,
+      // файлы — только у итогового ответа хода; у промежуточных шагов out = null
+      out: result.toolCalls.length === 0 && turnOut.length > 0 ? [...turnOut] : null,
       ts: Date.now()
     }
     const moodName = mood?.mood ?? parsed.mood
@@ -1242,7 +1276,8 @@ async function runLoop(
 
     const outcome = await executeToolCalls(turn, result.toolCalls, signal, extra, {
       store: (message) => appendMessage(sessionId, message),
-      sources: () => externalSources(sessionId)
+      sources: () => externalSources(sessionId),
+      onFiles: (file) => turnOut.push(file)
     })
     if (outcome === 'aborted') return
   }
@@ -1256,7 +1291,7 @@ export function sendLocalExchange(text: string, reply: string): { sessionId: str
   const userMessage: StoredMessage = { role: 'user', content: text, ts: Date.now() }
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
-  const assistantMessage: StoredMessage = { role: 'assistant', content: reply, ts: Date.now() }
+  const assistantMessage: StoredMessage = { role: 'assistant', content: reply, out: null, ts: Date.now() }
   appendMessage(session.id, assistantMessage)
   emit('chat:assistant', { sessionId: session.id, message: assistantMessage })
   // local: быстрая команда, без тоста «Задача выполнена» и без праздничной анимации
@@ -1267,7 +1302,7 @@ export function sendLocalExchange(text: string, reply: string): { sessionId: str
 /** Сообщение от Deepe без запроса к модели (приветствие при первом запуске). */
 export function sendLocalAssistant(reply: string): { sessionId: string } {
   const session = ensureSession()
-  const assistantMessage: StoredMessage = { role: 'assistant', content: reply, ts: Date.now() }
+  const assistantMessage: StoredMessage = { role: 'assistant', content: reply, out: null, ts: Date.now() }
   appendMessage(session.id, assistantMessage)
   emit('chat:assistant', { sessionId: session.id, message: assistantMessage })
   emit('chat:done', { sessionId: session.id, local: true })

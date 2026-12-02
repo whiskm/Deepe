@@ -350,6 +350,10 @@ const server = http.createServer((req, res) => {
         reply(['Файл прочитан: ', String(last.content).slice(0, 200)], 'none')
         return
       }
+      if (last.name === 'send_file') {
+        reply(['Готово. ', String(last.content).slice(0, 300)], 'none')
+        return
+      }
       if (last.name === 'shell_run') {
         answer(res, ['Команда', ' выполнена', '. ', 'Вывод', ' получила', ' и', ' передаю', ' его', ' тебе.'])
         return
@@ -419,6 +423,13 @@ const server = http.createServer((req, res) => {
     const readMatch = /прочитай файл\s+(\S+)/i.exec(userText)
     if (readMatch) {
       toolCalls(res, [['read_file', JSON.stringify({ path: readMatch[1] })]], thinking)
+      return
+    }
+
+    // «пришли файл C:\путь\файл.txt»: исходящий файл карточкой в чате (send_file)
+    const sendMatch = /пришли файл\s+(.+)$/i.exec(userText.trim())
+    if (sendMatch) {
+      toolCalls(res, [['send_file', JSON.stringify({ path: sendMatch[1].trim() })]], thinking)
       return
     }
 

@@ -1,0 +1,116 @@
+# Плагины Deepe
+
+Плагины расширяют Дипи: добавляют инструменты модели, реакции на события чата и настройки.
+Управление — на вкладке **«Плагины»** панели: установка из каталога или файла, обновление,
+включение/выключение, настройки, сброс и удаление.
+
+> ⚠️ Плагины исполняются в главном процессе **с правами Deepe** (доступ к файлам и сети).
+> Ставь только те, которым доверяешь.
+
+## Устройство плагина
+
+Плагин — папка с `manifest.json` и CommonJS-модулем (по умолчанию `index.js`).
+Модуль экспортирует функцию активации:
+
+```js
+module.exports = function (host) {
+  // активация: регистрируем инструменты, подписываемся на события
+  return {
+    deactivate: function () {
+      // очистка при выключении/удалении плагина
+    }
+  }
+}
+```
+
+### manifest.json
+
+```json
+{
+  "api": 1,
+  "id": "example.hello",
+  "name": "Привет-плагин",
+  "version": "1.0.0",
+  "description": "Что делает плагин",
+  "author": "whiskm",
+  "homepage": "https://github.com/whiskm/deepe",
+  "minApp": "0.19.0",
+  "main": "index.js",
+  "settings": [
+    { "key": "greeting", "label": "Приветствие", "type": "text", "default": "Привет!" }
+  ]
+}
+```
+
+- `api` — версия API хоста (сейчас `1`; плагин с другим значением не загрузится);
+- `id` — уникальный: латиница, цифры, точка, дефис, подчёркивание;
+- `settings` — настройки плагина. Типы: `text`, `textarea`, `password`, `number`, `range`,
+  `boolean`, `select` (с `options: [{value, label}]`), `color`. Для number/range — `min`, `max`,
+  `step`, `unit`.
+
+## API хоста (api 1)
+
+```js
+host.appVersion                 // версия Deepe
+host.id                         // id плагина
+host.log('...')                 // лог в консоль приложения
+
+host.settings.get(key)          // значение настройки
+host.settings.set(key, value)   // сохранить (значения проверяются по схеме)
+host.settings.all()             // все значения
+host.settings.reset()           // сбросить к умолчаниям
+
+host.tools.register({           // инструмент для модели (tool calling)
+  name: 'plugin_hello',         // имя: не может совпадать с инструментами Deepe
+  description: '...',           // что делает и когда звать
+  parameters: { type: 'object', properties: {...} }, // JSON Schema
+  dangerous: false              // true — с подтверждением пользователя
+}, async (args) => 'ответ модели')
+
+host.tools.unregister(name)
+
+host.events.on('chat:event', (ev) => {})     // любое событие чата: {type, payload}
+host.events.on('chat:user', (payload) => {}) // только сообщения пользователя
+host.events.on('settings:changed', (bundle) => {}) // настройки Deepe изменились
+host.events.on('presence:changed', (p) => {})      // awake | asleep | hidden
+host.events.on('plugin:settings', (ev) => {})      // свои настройки: {id, key, values}
+host.events.off(event, handler)
+
+host.chat.canAsk()              // можно ли сейчас написать от лица Дипи
+host.chat.send('текст')         // сообщение Дипи в текущий чат + маленький диалог
+
+host.screen.capture()           // снимок экрана: {data: Buffer, mime} или null
+host.app.getSetting(key)        // прочитать настройку Deepe
+host.app.setSetting(key, value) // изменить настройку Deepe
+host.notify('текст')            // уведомление Windows
+```
+
+События чата: `chat:event` приходит на всё (`user`, `start`, `done`, `error`, `tool`, `mood`,
+`attachment`, `confirm`…), `chat:<тип>` — на конкретный тип.
+
+## Установка
+
+- **Каталог**: вкладка «Плагины» → «Установить» у записи. Каталог берётся из
+  `plugins/catalog.json` (поставляется с Deepe) и дополняется удалённым каталогом
+  (настройка «Плагины → Адрес каталога плагинов», по умолчанию — GitHub-репозиторий Deepe).
+- **Из файла**: «Установить из файла…» — zip-архив (с `manifest.json` в корне или в единственной
+  папке) или папка плагина (удобно при разработке: правки подхватываются переустановкой папки).
+- Установленные плагины лежат в `%APPDATA%\Deepe\plugins\<id>\`.
+
+## Публикация в каталоге
+
+1. Положи исходник в `plugins/example/<id>/` (см. `plugins/example/hello`).
+2. `node scripts/pack-plugin.js` — соберёт `plugins/packages/<id>-<version>.zip` и запишет
+   `sha256` в `plugins/catalog.json`.
+3. Добавь запись в `plugins/catalog.json`: `url` — прямой адрес zip (например,
+   `https://raw.githubusercontent.com/<repo>/main/plugins/packages/<id>-<version>.zip`),
+   `sha256` — контрольная сумма (проверяется перед распаковкой).
+4. Запушь каталог и zip в репозиторий — плагин появится на вкладке «Плагины» у всех.
+
+## Встроенные плагины
+
+Для переноса функций Deepe в систему плагинов есть механизм встроенных плагинов:
+регистрация в коде через `registerBuiltinPlugin(manifest, factory)` (см. `src/main/plugins.ts`).
+Встроенный плагин появляется в списке установленных и каталоге с меткой «встроенный»: его нельзя
+удалить, только выключить и сбросить; обновляется он вместе с Deepe. Какие функции переносить —
+решается отдельно; сейчас встроенных плагинов нет.

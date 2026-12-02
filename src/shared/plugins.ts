@@ -1,0 +1,132 @@
+/**
+ * Плагины Deepe (shared-типы).
+ *
+ * Плагин — папка `plugins/<id>/` в userData с `manifest.json` и CommonJS-модулем `index.js`
+ * (или встроенный плагин, зарегистрированный в коде). Плагины исполняются в главном процессе
+ * с правами Node — как расширения VS Code; интерфейс предупреждает об этом пользователя.
+ *
+ * Всё управление — через IPC `plugins:*` (src/preload/index.ts, src/main/index.ts).
+ */
+
+/** Типы полей настроек плагина (подмножество полей приложения). */
+export type PluginFieldType = 'text' | 'textarea' | 'password' | 'number' | 'range' | 'boolean' | 'select' | 'color'
+
+export type PluginValue = string | number | boolean
+
+export interface PluginFieldDef {
+  key: string
+  label: string
+  type: PluginFieldType
+  min?: number
+  max?: number
+  step?: number
+  unit?: string
+  options?: Array<{ value: string; label: string }>
+  help?: string
+  placeholder?: string
+  default: PluginValue
+}
+
+/** Манифест плагина: `manifest.json` в корне папки плагина. */
+export interface PluginManifest {
+  /** версия API хоста; плагин с другим api не загружается */
+  api: 1
+  /** уникальный id: строчные буквы, цифры, точка, дефис, подчёркивание */
+  id: string
+  name: string
+  /** semver, например 1.2.0 */
+  version: string
+  description?: string
+  author?: string
+  homepage?: string
+  /** минимальная версия Deepe; пустая — любая */
+  minApp?: string
+  /** файл точки входа относительно папки плагина; по умолчанию index.js */
+  main?: string
+  /** встроенный плагин: поставляется с приложением, не удаляется (только выключается) */
+  builtin?: boolean
+  /** настройки плагина; без массива настройки не нужны */
+  settings?: PluginFieldDef[]
+}
+
+export type PluginOp = 'install' | 'update' | 'uninstall' | 'enable' | 'disable' | 'refresh'
+
+/** Запись каталога: откуда ставить и обновлять плагин. */
+export interface CatalogEntry {
+  id: string
+  name: string
+  version: string
+  description?: string
+  author?: string
+  homepage?: string
+  /** прямой адрес zip-архива */
+  url?: string
+  /** sha256 архива, base64 — проверяется перед распаковкой */
+  sha256?: string
+  minApp?: string
+  /** встроенный плагин: «переустановить» восстанавливает версию из приложения */
+  builtin?: boolean
+  /** откуда запись: локальный каталог приложения, удалённый или встроенный */
+  source: 'builtin' | 'local' | 'remote'
+}
+
+export interface PluginSettingsBundle {
+  schema: PluginFieldDef[]
+  values: Record<string, PluginValue>
+  /** true — значения отличаются от умолчаний */
+  modified: boolean
+}
+
+export interface InstalledPluginInfo {
+  id: string
+  name: string
+  version: string
+  description: string
+  author: string
+  homepage: string
+  builtin: boolean
+  enabled: boolean
+  /** в каталоге есть более новая версия */
+  hasUpdate: boolean
+  latestVersion: string | null
+  /** ошибка загрузки плагина (напр. несовместимый api) */
+  error: string
+  settings: PluginSettingsBundle
+  source: 'builtin' | 'catalog' | 'file'
+  installedAt: number
+  updatedAt: number
+}
+
+export interface PluginsView {
+  installed: InstalledPluginInfo[]
+  catalog: CatalogEntry[]
+  /** идёт операция над плагином */
+  busy: { id: string; op: PluginOp } | null
+  /** адрес удалённого каталога (пустая строка — только локальный) */
+  catalogUrl: string
+  /** ошибка обновления каталога */
+  catalogError: string
+  /** папка плагинов (для справки) */
+  dir: string
+}
+
+export interface PluginOpResult {
+  ok: boolean
+  error?: string
+  view: PluginsView
+}
+
+/** Разрешённые id плагинов: латиница, цифры, точка, дефис, подчёркивание. */
+export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i
+
+/** Сравнение semver: -1 a<b, 0 равны, 1 a>b. Нестрогие версии типа «1.0» дополняются нулями. */
+export function compareVersions(a: string, b: string): number {
+  const pa = String(a).trim().split('.').map((n) => Number.parseInt(n, 10) || 0)
+  const pb = String(b).trim().split('.').map((n) => Number.parseInt(n, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? 0
+    const y = pb[i] ?? 0
+    if (x !== y) return x < y ? -1 : 1
+  }
+  return 0
+}

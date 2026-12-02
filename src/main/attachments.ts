@@ -34,7 +34,8 @@ export function maxFiles(): number {
   return Math.max(1, Math.min(20, Math.round(Number(get<number>('files.maxCount') ?? 5)) || 5))
 }
 
-function maxBytes(): number {
+/** Предел размера файла из «Файлы в чате» (байты): один для входящих и исходящих файлов. */
+export function maxBytes(): number {
   return Math.max(1, Number(get<number>('files.maxFileMb') ?? 20) || 20) * 1024 * 1024
 }
 

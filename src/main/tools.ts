@@ -3,6 +3,8 @@ import { exec, execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
+import { maxBytes, maxFiles } from './attachments'
+import { copyOutFile, formatBytes, outTurnCount } from './outFiles'
 import { appControlDescription, appControlParameters, runAbility } from '../shared/abilities'
 import { helperPath, input, inputLogPath, type InputOutcome, type WindowDiag } from './input'
 import { withShieldHidden } from './pilot'
@@ -13,6 +15,7 @@ import { sourceTool, REPO_URL } from './source'
 import { curiosityTool } from './curiosity'
 import { closeAppWindow, knownWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
+import { pluginRunTool, pluginTools, reserveToolNames } from './plugins'
 
 export interface ToolDef {
   name: string
@@ -694,6 +697,57 @@ export const TOOLS: ToolDef[] = [
     }
   },
   {
+    name: 'send_file',
+    description:
+      'Отправить пользователю файл: он появится в чате карточкой, и пользователь сохранит его кнопкой. ' +
+      'Файл должен быть в разрешённых папках или в папке данных Дипи; не больше предела «Файл больше этого не прикрепится» и «Файлов в одном сообщении».',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Абсолютный путь к файлу' },
+        caption: { type: 'string', description: 'Короткая подпись к файлу (необязательно)' }
+      },
+      required: ['path'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const path = String(args.path ?? '').trim()
+      const caption = String(args.caption ?? '').trim()
+      if (!path) return 'Ошибка: нужен путь к файлу.'
+      if (!isAbsolute(path)) return `Ошибка: нужен абсолютный путь к файлу: ${path}`
+      // исходник — только из разрешённых папок и папки данных Дипи; путь показываем в ошибке
+      const real = await realPath(path)
+      const dirs = await allowedDirs()
+      const dataDir = await realPath(app.getPath('userData'))
+      const allowed = dirs.some((dir) => startsWithPath(real, dir)) || startsWithPath(real, dataDir)
+      if (!allowed) {
+        return [
+          `Ошибка: файл вне разрешённых папок: ${path}`,
+          `Разрешённые папки: ${dirs.length > 0 ? dirs.join('; ') : 'не настроены (Настройки → Агент → Разрешённые папки)'}`,
+          `Папка данных Дипи: ${app.getPath('userData')}`
+        ].join('\n')
+      }
+      let stat
+      try {
+        stat = await fs.stat(path)
+      } catch {
+        return `Ошибка: файл не найден: ${path}`
+      }
+      if (stat.isDirectory()) return `Ошибка: это папка, отправить можно только файл: ${path}`
+      const limit = maxBytes()
+      if (stat.size > limit) {
+        return `«${basename(path)}»: ${formatBytes(stat.size)}, больше предела ${formatBytes(limit)} (Настройки → Файлы в чате).`
+      }
+      if (outTurnCount() >= maxFiles()) {
+        return `«${basename(path)}»: не больше ${maxFiles()} файлов в одном сообщении (Настройки → Файлы в чате).`
+      }
+      const copied = await copyOutFile(path)
+      if (!copied.ok) return copied.error
+      const note = `«${copied.file.name}» (${formatBytes(copied.file.size)}) отправлен в чат`
+      return caption ? `${note}. Подпись: ${caption}` : `${note}.`
+    }
+  },
+  {
     name: 'write_file',
     description:
       'Создать или перезаписать текстовый файл. Новый текстовый файл пишется сразу; перезапись существующего файла и запускаемые файлы (.bat, .ps1, .exe…) требуют подтверждения.',
@@ -1083,22 +1137,22 @@ export async function captureScreenNow(): Promise<Screenshot | null> {
 
 export function toolsSchema(): unknown[] {
   // выключенная память: модель и не видит инструмента
-  return TOOLS.filter((tool) => tool.name !== 'memory' || memoryEnabled()).map((tool) => ({
-    type: 'function',
-    function: { name: tool.name, description: tool.description, parameters: tool.parameters }
-  }))
+  return [...TOOLS, ...pluginTools()]
+    .filter((tool) => tool.name !== 'memory' || memoryEnabled())
+    .map((tool) => ({
+      type: 'function',
+      function: { name: tool.name, description: tool.description, parameters: tool.parameters }
+    }))
 }
 
 export function toolIsDangerous(name: string): boolean {
-  return Boolean(TOOLS.find((t) => t.name === name)?.dangerous)
+  return Boolean([...TOOLS, ...pluginTools()].find((t) => t.name === name)?.dangerous)
 }
 
 /** Действия, после которых может открыться окно программы. */
 const OPENS_WINDOWS = new Set(['shell_run', 'ui_click', 'ui_key', 'ui_type'])
 
 export async function runTool(name: string, rawArgs: string): Promise<string> {
-  const tool = TOOLS.find((t) => t.name === name)
-  if (!tool) return `Неизвестный инструмент: ${name}`
   let args: Record<string, unknown> = {}
   try {
     const parsed = rawArgs.trim() ? (JSON.parse(rawArgs) as unknown) : {}
@@ -1106,6 +1160,17 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
   } catch {
     return `Не удалось разобрать аргументы: ${rawArgs.slice(0, 300)}`
   }
+  // инструмент плагина: плагины не могут переопределить имена ядра (reserveToolNames)
+  const plugin = pluginTools().find((t) => t.name === name)
+  if (plugin) {
+    try {
+      return truncate(await pluginRunTool(name, args) ?? '')
+    } catch (err) {
+      return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+  const tool = TOOLS.find((t) => t.name === name)
+  if (!tool) return `Неизвестный инструмент: ${name}`
   // после команды, клика или клавиш могут открыться окна: их Дипи потом закрывает без вопроса
   const opens = OPENS_WINDOWS.has(name)
   if (opens) noteDeepeAction()
@@ -1118,3 +1183,6 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
     if (opens) noteDeepeAction()
   }
 }
+
+// плагины не могут переопределить инструменты ядра
+reserveToolNames(TOOLS.map((t) => t.name))

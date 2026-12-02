@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "id": "example.hello",
+      "name": "Привет-плагин",
+      "version": "1.0.0",
+      "description": "Пример плагина Deepe: инструмент для модели, свои настройки и реакция на события чата.",
+      "author": "whiskm",
+      "homepage": "https://github.com/whiskm/deepe",
+      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/example.hello-1.0.0.zip",
+      "sha256": "iZCtcmL8yPH9qBWS7EcaiB5I0/q/Q9vL+6i1GkVyV7s="
+    }
+  ]
+}

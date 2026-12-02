@@ -24,6 +24,8 @@ extraResources:
       - '**/*.exe'
   - from: build/app-update.yml
     to: app-update.yml
+  - from: plugins/catalog.json
+    to: plugins
 win:
   target:
     - target: nsis

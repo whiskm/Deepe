@@ -2,8 +2,10 @@ import type { LimitId, LimitInfo } from './limits'
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
 import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult } from './immersion'
+import type { PluginOpResult, PluginsView, PluginValue } from './plugins'
 
 export type { ShowcaseItem }
+export type { PluginsView, PluginOpResult } from './plugins'
 
 /** На сколько Дипи меняет настройку: выбирает пользователь в карточке. */
 export type SettingDuration = 'permanent' | 'task' | 'minutes' | 'restart'
@@ -67,7 +69,7 @@ export interface WalkState {
 export type Presence = 'awake' | 'asleep' | 'hidden'
 
 /** Пункт меню правого клика по модельке (окно menu в стиле диалогов). */
-export type ChibiMenuIcon = 'chat' | 'window' | 'settings' | 'stats' | 'sleep' | 'wake' | 'hide' | 'stop'
+export type ChibiMenuIcon = 'chat' | 'window' | 'settings' | 'stats' | 'plugins' | 'sleep' | 'wake' | 'hide' | 'stop'
 export type ChibiMenuEntry = { id: string; label: string; icon: ChibiMenuIcon; danger?: boolean } | { separator: true }
 
 export interface SettingsBundle {
@@ -98,7 +100,7 @@ export interface ChatView {
   live?: ChatEvent[]
 }
 
-export type PanelView = 'chat' | 'settings' | 'stats'
+export type PanelView = 'chat' | 'settings' | 'stats' | 'plugins'
 
 export interface ChatSessionMeta {
   id: string
@@ -116,8 +118,18 @@ export interface ChatAttachmentInfo {
   thumb?: string
 }
 
-export interface StoredChatMessage {
-  role: 'user' | 'assistant' | 'tool'
+/**
+ * Файл, который Дипи отправила в чат: только id, имя, размер и вид.
+ * Абсолютного пути здесь нет и быть не может — файл открывается кнопкой через IPC по id.
+ */
+export interface OutFileInfo {
+  id: string
+  name: string
+  size: number
+  kind: 'image' | 'text' | 'binary'
+}
+
+interface StoredChatMessageBase {
   content: string
   reasoning?: string
   tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>
@@ -130,6 +142,13 @@ export interface StoredChatMessage {
   notice?: boolean
   ts: number
 }
+
+/**
+ * Сообщение истории. У ответа Дипи `out` — всегда null или непустой массив: одно значение не кодирует
+ * два состояния. `out` отсутствует только в старых записях и нормализуется в null на границе чтения.
+ */
+export type StoredChatMessage = StoredChatMessageBase &
+  ({ role: 'assistant'; out: OutFileInfo[] | null } | { role: 'user' | 'tool' })
 
 export interface ChatEvent {
   type: string
@@ -264,6 +283,10 @@ export interface DeepeApi {
   chatStop(): void
   chatDelete(id: string): Promise<void>
   chatCurrent(): Promise<ChatView>
+  /** «Сохранить» на карточке файла Дипи: диалог выбора места и копирование. Отмена — ok и canceled */
+  chatSaveFile(id: string): Promise<{ ok: boolean; canceled?: boolean; error?: string }>
+  /** «Показать в папке» на карточке файла Дипи */
+  chatShowFile(id: string): Promise<{ ok: boolean; error?: string }>
   /** choice — для карточки настройки: навсегда или на время */
   chatConfirm(id: string, approved: boolean, choice?: ConfirmChoice): void
   /** действующие изменения настроек, сделанные Дипи */
@@ -333,4 +356,24 @@ export interface DeepeApi {
   immersionStatus(): Promise<ImmersionStatus | null>
   immersionPlain(): Promise<{ ok: boolean; error?: string }>
   onImmersion(cb: (config: ImmersionConfig) => void): void
+  /** «Плагины»: список установленных и каталога */
+  pluginsList(): Promise<PluginsView>
+  /** установить плагин из каталога (id записи; у встроенных — переустановить из приложения) */
+  pluginsInstall(id: string): Promise<PluginOpResult>
+  /** установить из zip-архива или папки (диалог выбора) */
+  pluginsInstallFile(): Promise<PluginOpResult>
+  /** обновить плагин из каталога */
+  pluginsUpdate(id: string): Promise<PluginOpResult>
+  /** удалить плагин; keepData — сохранить его настройки на случай переустановки */
+  pluginsUninstall(id: string, keepData: boolean): Promise<PluginOpResult>
+  /** включить/выключить плагин без удаления */
+  pluginsSetEnabled(id: string, enabled: boolean): Promise<PluginOpResult>
+  pluginsSetSetting(id: string, key: string, value: PluginValue): Promise<PluginOpResult>
+  pluginsResetSettings(id: string): Promise<PluginOpResult>
+  /** открыть папку плагина в проводнике */
+  pluginsOpenFolder(id: string): void
+  /** перечитать удалённый каталог */
+  pluginsRefresh(): Promise<PluginsView>
+  /** любое изменение в плагинах: установка, обновление, настройки, каталог */
+  onPluginsChanged(cb: (view: PluginsView) => void): void
 }

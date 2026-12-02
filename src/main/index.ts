@@ -58,7 +58,24 @@ import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotCha
 import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
 import { imageAttachment, maxFiles, readAttachment } from './attachments'
+import { cleanupOutFiles, saveOutFile, showOutFile } from './outFiles'
 import { curiositySettingsChanged, initCuriosity, noteContact, stopCuriosity } from './curiosity'
+import {
+  emitPluginEvent,
+  initPlugins,
+  installFromCatalog,
+  installFromPath,
+  openPluginFolder,
+  pluginsView,
+  refreshPluginCatalog,
+  resetPluginSettings,
+  setPluginEnabled,
+  setPluginSetting,
+  setPluginsChangeListener,
+  stopPlugins,
+  uninstallPlugin,
+  updatePlugin
+} from './plugins'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase } from '../shared/animations'
@@ -139,7 +156,9 @@ function broadcast(channel: string, ...args: unknown[]): void {
 }
 
 function broadcastSettings(): void {
-  broadcast('settings:changed', bundle())
+  const b = bundle()
+  broadcast('settings:changed', b)
+  emitPluginEvent('settings:changed', b)
 }
 
 let pendingConfirm: { type: string; payload: unknown } | null = null
@@ -202,6 +221,9 @@ function sendChatEvent(channel: string, payload: unknown): void {
   for (const win of [panel, popup]) {
     if (win && !win.isDestroyed()) win.webContents.send('chat:event', event)
   }
+  // плагины слышат события чата: chat:event (общее) и chat:<тип>
+  emitPluginEvent('chat:event', event)
+  if (type) emitPluginEvent(`chat:${type}`, payload)
   if (type === 'tool') {
     if (String(data.status) === 'start') chibiMode(toolToState(String(data.name ?? '')))
     else chibiMode('working')
@@ -244,6 +266,7 @@ function broadcastLimits(state: LimitState): void {
 
 function broadcastPresence(): void {
   broadcast('presence:changed', presence)
+  emitPluginEvent('presence:changed', presence)
 }
 
 function createChibi(): BrowserWindow {
@@ -1426,6 +1449,7 @@ function chibiMenuActions(): Array<MenuAction | null> {
     },
     { id: 'panel', label: 'Открыть большой чат', icon: 'window', run: () => openPanel('chat') },
     null,
+    { id: 'plugins', label: 'Плагины', icon: 'plugins', run: () => openPanel('plugins') },
     { id: 'settings', label: 'Настройки', icon: 'settings', run: () => openPanel('settings') },
     { id: 'stats', label: 'Статистика', icon: 'stats', run: () => openPanel('stats') },
     null,
@@ -1556,6 +1580,7 @@ function rebuildTray(): void {
     { type: 'separator' },
     { label: presence === 'awake' ? 'Открыть диалог' : 'Разбудить', click: () => (presence === 'awake' ? openPopup() : wake()) },
     { label: 'Показать панель', click: () => openPanel('chat') },
+    { label: 'Плагины', click: () => openPanel('plugins') },
     { label: 'Настройки', click: () => openPanel('settings') },
     { label: 'Статистика', click: () => openPanel('stats') },
     { label: name, submenu: trayActions() }
@@ -1629,28 +1654,49 @@ function registerHotkeys(): void {
 /** «Любопытство» (src/main/curiosity.ts): давно не обращались, Дипи спрашивает сама и открывает маленький диалог. */
 function startCuriosity(): void {
   initCuriosity({
-    canAsk: () =>
-      !working &&
-      !isPilotActive() &&
-      !dragOffset &&
-      !capturing &&
-      !(presence === 'hidden' && hiddenOnPurpose) &&
-      !(popup && !popup.isDestroyed() && popup.isVisible()) &&
-      // пользователь пишет в большом окне: вопрос подождёт
-      !(panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused()),
+    canAsk: () => canApproach(),
     apiKey: () => getApiKey() || null,
     capture: () => captureScreenNow(),
-    deliver: (question) => {
-      if (isBusy()) return false
-      // спала или пряталась: сначала просыпается (анимация пробуждения), потом машет
-      const wasAwake = presence === 'awake'
-      if (!wasAwake) wake()
-      if (!postAssistantMessage(question)) return false
-      openPopup()
-      // вопрос, а не реакция на сообщение: машет, как при приветствии
-      setTimeout(() => chibiMode('greet'), wasAwake ? 0 : 1400)
-      return true
-    }
+    deliver: (question) => deliverMessage(question)
+  })
+}
+
+/** Можно ли сейчас подойти с вопросом/сообщением от лица Дипи. */
+function canApproach(): boolean {
+  return (
+    !working &&
+    !isPilotActive() &&
+    !dragOffset &&
+    !capturing &&
+    !(presence === 'hidden' && hiddenOnPurpose) &&
+    !(popup && !popup.isDestroyed() && popup.isVisible()) &&
+    // пользователь пишет в большом окне: вопрос подождёт
+    !(panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused())
+  )
+}
+
+/** Сообщение от лица Дипи в текущий чат + маленький диалог; false — не вышло (началась задача). */
+function deliverMessage(text: string): boolean {
+  if (isBusy()) return false
+  // спала или пряталась: сначала просыпается (анимация пробуждения), потом машет
+  const wasAwake = presence === 'awake'
+  if (!wasAwake) wake()
+  if (!postAssistantMessage(text)) return false
+  openPopup()
+  // вопрос, а не реакция на сообщение: машет, как при приветствии
+  setTimeout(() => chibiMode('greet'), wasAwake ? 0 : 1400)
+  return true
+}
+
+/** Система плагинов: каталог, установка, настройки; изменения рассылаются окнам. */
+function startPlugins(): void {
+  setPluginsChangeListener((view) => broadcast('plugins:changed', view))
+  void initPlugins({
+    canAsk: () => canApproach(),
+    send: (text) => deliverMessage(text),
+    capture: () => captureScreenNow(),
+    getSetting: (key) => get(key),
+    setSetting: (key, value) => setValue(key, value)
   })
 }
 
@@ -2131,6 +2177,9 @@ function registerIpc(): void {
     }
   })
   ipcMain.handle('chat:current', () => currentView())
+  // карточка файла Дипи: «Сохранить» и «Показать в папке» — только по id, путь в окно не отдаётся
+  ipcMain.handle('chat:saveFile', (e, id: string) => saveOutFile(BrowserWindow.fromWebContents(e.sender), String(id ?? '')))
+  ipcMain.handle('chat:showFile', (_e, id: string) => showOutFile(String(id ?? '')))
   ipcMain.handle('immersion:get', () => getImmersionConfig())
   ipcMain.handle('immersion:profile', (_e, raw: unknown) => {
     const op = parseProfileOp(raw)
@@ -2278,6 +2327,37 @@ function registerIpc(): void {
   ipcMain.handle('pilot:state', () => ({ active: isPilotActive() }))
   ipcMain.on('pilot:toggle', () => togglePilot())
 
+  /* ---------- плагины ---------- */
+  const pluginResult = (r: { ok: boolean; error?: string }) => ({ ok: r.ok, error: r.error, view: pluginsView() })
+  ipcMain.handle('plugins:list', () => pluginsView())
+  ipcMain.handle('plugins:install', (_e, id: string) => installFromCatalog(String(id ?? '')).then(pluginResult))
+  ipcMain.handle('plugins:installFile', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: 'Установить плагин',
+      properties: ['openFile', 'openDirectory'],
+      filters: [
+        { name: 'Плагин Deepe', extensions: ['zip'] },
+        { name: 'Все файлы', extensions: ['*'] }
+      ]
+    }
+    const picked = panel && !panel.isDestroyed() ? await dialog.showOpenDialog(panel, options) : await dialog.showOpenDialog(options)
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: true, canceled: true, view: pluginsView() }
+    return installFromPath(picked.filePaths[0]).then(pluginResult)
+  })
+  ipcMain.handle('plugins:update', (_e, id: string) => updatePlugin(String(id ?? '')).then(pluginResult))
+  ipcMain.handle('plugins:uninstall', (_e, id: string, keepData: boolean) => uninstallPlugin(String(id ?? ''), Boolean(keepData)).then(pluginResult))
+  ipcMain.handle('plugins:setEnabled', (_e, id: string, enabled: boolean) => setPluginEnabled(String(id ?? ''), Boolean(enabled)).then(pluginResult))
+  ipcMain.handle('plugins:setSetting', (_e, id: string, key: string, value: string | number | boolean) => {
+    const r = setPluginSetting(String(id ?? ''), String(key ?? ''), value)
+    return { ok: r.ok, error: r.error, view: pluginsView() }
+  })
+  ipcMain.handle('plugins:resetSettings', (_e, id: string) => {
+    const r = resetPluginSettings(String(id ?? ''))
+    return { ok: r.ok, error: r.error, view: pluginsView() }
+  })
+  ipcMain.on('plugins:openFolder', (_e, id: string) => openPluginFolder(String(id ?? '')))
+  ipcMain.handle('plugins:refresh', () => refreshPluginCatalog())
+
   ipcMain.on('presence:activity', () => touchActivity())
   ipcMain.on('presence:wake', () => wake())
   ipcMain.on('presence:sleep', () => goSleep())
@@ -2343,6 +2423,8 @@ if (!gotLock) {
     initLimits()
     loadState()
     initChat(sendChatEvent, (busy) => setWorking(busy))
+    // старые копии исходящих файлов (send_file) — в фон, чтобы не задерживать запуск
+    void cleanupOutFiles()
     // «Погружение»: настройки режима, задача вместо обычного цикла чата, слой китов у маскота
     loadImmersionConfig()
     const interrupted = recoverInterruptedTasks()
@@ -2442,6 +2524,7 @@ if (!gotLock) {
     startCover()
     startKeepAway()
     startCuriosity()
+    startPlugins()
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа
     screen.on('display-removed', () => applySettings())
@@ -2469,6 +2552,7 @@ if (!gotLock) {
     stopCover()
     stopKeepAway()
     stopCuriosity()
+    void stopPlugins()
     clearSleepTimer()
     clearHideTimer()
     if (wanderTimer) clearTimeout(wanderTimer)

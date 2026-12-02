@@ -6,11 +6,12 @@ import { UNIT_LABEL, UNIT_SECONDS, bestUnit, readSpan, writeSpan, type TimeUnit 
 import { ImmersionBar } from '../shared/immersion-bar'
 import { IMMERSION_SETTINGS_CSS, buildImmersionSettings } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
+import { PLUGINS_VIEW_CSS, applyPluginsChange, renderPlugins } from './plugins-view'
 import { LIMIT_LABELS, limitText, resetText } from '../../shared/limits'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName } from '../shared/ui'
@@ -1081,6 +1082,7 @@ function render(): void {
   if (currentView !== 'settings') updateRenderer = null
   if (currentView === 'settings') renderSettings()
   else if (currentView === 'stats') void renderStats().catch((err) => console.error('[panel] stats failed', err))
+  else if (currentView === 'plugins') void renderPlugins(content, () => currentView !== 'plugins').catch((err) => console.error('[panel] plugins failed', err))
   else renderChat()
 }
 
@@ -1126,6 +1128,9 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('blur', () => flushCommits())
 
 window.deepe.onPanelView((view) => setView(view))
+
+/** Изменения в плагинах (установка, настройки, каталог): вкладка «Плагины» перерисовывается сразу. */
+window.deepe.onPluginsChanged((next) => applyPluginsChange(next))
 
 /** «Открой настройки памяти»: прокрутить к разделу и подсветить его. Настройки рисуются асинхронно, поэтому ждём карточку. */
 window.deepe.onPanelSection((id) => {

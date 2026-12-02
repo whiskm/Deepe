@@ -308,6 +308,14 @@ export const SCHEMA: SectionDef[] = [
       { key: 'system.autoUpdate', label: 'Автоматически обновляться с GitHub', type: 'boolean', default: true, agent: 'ask' },
       { key: 'system.updateIntervalHours', label: 'Проверять обновления, ч', type: 'number', min: 1, max: 72, step: 1, default: 6, agent: 'ask' }
     ]
+  },
+  {
+    id: 'plugins',
+    title: 'Плагины',
+    description: 'Каталог плагинов на вкладке «Плагины». Плагины исполняются с правами Deepe — ставь только те, которым доверяешь.',
+    fields: [
+      { key: 'plugins.catalogUrl', label: 'Адрес каталога плагинов', type: 'text', default: 'https://raw.githubusercontent.com/whiskm/deepe/main/plugins/catalog.json', help: 'Пусто — только каталог, встроенный в Deepe. Обычный каталог лежит в репозитории Deepe' }
+    ]
   }
 ]
 
