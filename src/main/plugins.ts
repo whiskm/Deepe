@@ -375,6 +375,16 @@ export function pluginTools(): Array<{ name: string; description: string; parame
   return out
 }
 
+/** Инструменты плагинов с привязкой к плагину — для инструмента plugins (info). */
+export function pluginToolCatalog(): Array<{ plugin: string; name: string; description: string; dangerous?: boolean }> {
+  const out: Array<{ plugin: string; name: string; description: string; dangerous?: boolean }> = []
+  for (const p of plugins.values()) {
+    if (!p.enabled || !p.loaded) continue
+    for (const t of p.tools.values()) out.push({ plugin: p.manifest.id, name: t.spec.name, description: t.spec.description, dangerous: t.spec.dangerous })
+  }
+  return out
+}
+
 /** Выполнить инструмент плагина; null — такого инструмента у плагинов нет. */
 export async function pluginRunTool(name: string, args: Record<string, unknown>): Promise<string | null> {
   for (const p of plugins.values()) {
@@ -467,6 +477,7 @@ function catalogEntries(): CatalogEntry[] {
       name: b.manifest.name,
       version: b.manifest.version,
       description: b.manifest.description,
+      aiDescription: b.manifest.aiDescription || b.manifest.description,
       author: b.manifest.author,
       homepage: b.manifest.homepage,
       minApp: b.manifest.minApp,
@@ -495,6 +506,7 @@ function toInfo(p: PluginInstance): InstalledPluginInfo {
     name: p.manifest.name,
     version: p.manifest.version,
     description: p.manifest.description ?? '',
+    aiDescription: p.manifest.aiDescription || p.manifest.description || '',
     author: p.manifest.author ?? '',
     homepage: p.manifest.homepage ?? '',
     builtin: p.builtin,

@@ -37,6 +37,11 @@ export interface PluginManifest {
   /** semver, например 1.2.0 */
   version: string
   description?: string
+  /**
+   * Подробное описание для Дипи: что плагин делает, когда и как пользоваться его инструментами.
+   * Показывается инструментом plugins (list/catalog/info). Если нет — берётся description.
+   */
+  aiDescription?: string
   author?: string
   homepage?: string
   /** минимальная версия Deepe; пустая — любая */
@@ -57,6 +62,8 @@ export interface CatalogEntry {
   name: string
   version: string
   description?: string
+  /** подробное описание для Дипи (как в манифесте) */
+  aiDescription?: string
   author?: string
   homepage?: string
   /** прямой адрес zip-архива */
@@ -82,6 +89,8 @@ export interface InstalledPluginInfo {
   name: string
   version: string
   description: string
+  /** подробное описание для Дипи (манифест aiDescription, иначе description) */
+  aiDescription: string
   author: string
   homepage: string
   builtin: boolean

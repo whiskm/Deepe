@@ -32,6 +32,7 @@ module.exports = function (host) {
   "name": "Привет-плагин",
   "version": "1.0.0",
   "description": "Что делает плагин",
+  "aiDescription": "Подробное описание для Дипи: что делает, когда и как пользоваться инструментами (показывается инструментом plugins list/catalog/info)",
   "author": "whiskm",
   "homepage": "https://github.com/whiskm/deepe",
   "minApp": "0.19.0",
@@ -44,6 +45,8 @@ module.exports = function (host) {
 
 - `api` — версия API хоста (сейчас `1`; плагин с другим значением не загрузится);
 - `id` — уникальный: латиница, цифры, точка, дефис, подчёркивание;
+- `aiDescription` — подробное описание **для Дипи**: она читает его инструментом `plugins`
+  (list/catalog/info) и понимает, что плагин умеет и когда им пользоваться;
 - `settings` — настройки плагина. Типы: `text`, `textarea`, `password`, `number`, `range`,
   `boolean`, `select` (с `options: [{value, label}]`), `color`. Для number/range — `min`, `max`,
   `step`, `unit`.

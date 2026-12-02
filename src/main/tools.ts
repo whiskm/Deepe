@@ -15,7 +15,7 @@ import { sourceTool, REPO_URL } from './source'
 import { curiosityTool } from './curiosity'
 import { closeAppWindow, knownWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
-import { pluginRunTool, pluginTools, reserveToolNames } from './plugins'
+import { pluginRunTool, pluginToolCatalog, pluginTools, pluginsView, reserveToolNames } from './plugins'
 
 export interface ToolDef {
   name: string
@@ -635,6 +635,71 @@ async function captureMonitor(target: Electron.Display): Promise<Screenshot> {
   return shot
 }
 
+/** Инструмент plugins: обзор системы плагинов — установленные, каталог, подробности о плагине. */
+function pluginsTool(action: string, id: string): string {
+  const view = pluginsView()
+  const maskValue = (f: { type: string; key: string }, v: string | number | boolean): string => {
+    if (f.type === 'password') return '•••'
+    return String(v)
+  }
+  const settingsLine = (p: { settings: { schema: Array<{ type: string; key: string; label: string }>; values: Record<string, string | number | boolean>; modified: boolean } }): string => {
+    if (p.settings.schema.length === 0) return 'настроек нет'
+    const parts = p.settings.schema.map((f) => `${f.key}=${maskValue(f, p.settings.values[f.key])}`)
+    return `${parts.join(', ')}${p.settings.modified ? ' (изменены)' : ''}`
+  }
+  if (action === 'list') {
+    if (view.installed.length === 0) return 'Плагины не установлены. Что доступно: plugins catalog.'
+    const lines = view.installed.map((p) => {
+      const state = p.enabled ? (p.error ? 'включён, но не загрузился' : 'включён') : 'выключен'
+      const upd = p.hasUpdate ? `, есть обновление до v${p.latestVersion}` : ''
+      return `- ${p.name} (${p.id}) v${p.version}: ${state}${upd}. ${p.aiDescription} Настройки: ${settingsLine(p)}`
+    })
+    return `Установленные плагины (${view.installed.length}):\n${lines.join('\n')}\nПодробно об одном — plugins info <id>. Каталог (включая неустановленные) — plugins catalog.`
+  }
+  if (action === 'catalog') {
+    if (view.catalog.length === 0) return 'Каталог пуст.'
+    const lines = view.catalog.map((c) => {
+      const inst = view.installed.find((p) => p.id === c.id)
+      const state = inst
+        ? (inst.enabled ? 'установлен, включён' : 'установлен, выключен') + (inst.hasUpdate ? `, есть обновление до v${inst.latestVersion}` : '')
+        : 'не установлен'
+      return `- ${c.name} (${c.id}) v${c.version} — ${state}. ${c.aiDescription || c.description || ''}`
+    })
+    return `Каталог плагинов (${view.catalog.length}):\n${lines.join('\n')}\nУстанавливает пользователь на вкладке «Плагины»; подробно — plugins info <id>.`
+  }
+  if (action === 'info') {
+    const q = id.trim().toLowerCase()
+    if (!q) return 'Нужен id плагина: plugins info <id>. Список id — в plugins list или plugins catalog.'
+    const p = view.installed.find((x) => x.id.toLowerCase() === q) ?? view.installed.find((x) => x.name.toLowerCase().includes(q))
+    if (p) {
+      const lines = [`${p.name} (${p.id}) v${p.version}${p.builtin ? ', встроенный' : ''}`]
+      lines.push(`Состояние: ${p.enabled ? (p.error ? `включён, но не загрузился: ${p.error}` : 'включён') : 'выключен — его инструменты тебе недоступны, пока плагин не включит пользователь'}`)
+      if (p.hasUpdate && p.latestVersion) lines.push(`Доступно обновление: v${p.latestVersion}`)
+      if (p.aiDescription) lines.push(`Что делает: ${p.aiDescription}`)
+      if (p.enabled && !p.error) {
+        const tools = pluginToolCatalog().filter((t) => t.plugin === p.id)
+        if (tools.length > 0) lines.push(`Инструменты этого плагина, которые тебе доступны: ${tools.map((t) => t.name).join(', ')}. Используй их по назначению.`)
+        else lines.push('Инструментов модели плагин не добавляет.')
+      }
+      lines.push(`Настройки: ${settingsLine(p)}`)
+      if (p.homepage) lines.push(`Подробнее: ${p.homepage}`)
+      return lines.join('\n')
+    }
+    const c = view.catalog.find((x) => x.id.toLowerCase() === q) ?? view.catalog.find((x) => x.name.toLowerCase().includes(q))
+    if (c) {
+      return [
+        `${c.name} (${c.id}) v${c.version} — не установлен`,
+        c.aiDescription || c.description ? `Что делает: ${c.aiDescription || c.description}` : '',
+        c.author ? `Автор: ${c.author}` : '',
+        c.homepage ? `Подробнее: ${c.homepage}` : '',
+        'Установить может пользователь на вкладке «Плагины».'
+      ].filter(Boolean).join('\n')
+    }
+    return `Плагин «${id}» не найден ни в установленных, ни в каталоге.`
+  }
+  return 'action: list (установленные), catalog (каталог с неустановленными) или info (подробно о плагине, plugins info <id>).'
+}
+
 export const TOOLS: ToolDef[] = [
   {
     name: 'app_control',
@@ -997,6 +1062,22 @@ export const TOOLS: ToolDef[] = [
       additionalProperties: false
     },
     run: async (args) => curiosityTool(String(args.action ?? ''), String(args.text ?? ''))
+  },
+  {
+    name: 'plugins',
+    description:
+      'Система плагинов Дипи: узнать, какие плагины установлены и что умеют, какие есть в каталоге (включая неустановленные), и подробности о конкретном плагине. ' +
+      'Инструменты включённых плагинов видны тебе как обычные инструменты (например window_focus/window_click/window_elements/window_click_element от «Пилот+») — сначала смотри plugins list/info, чтобы знать, что доступно и как этим пользоваться.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'catalog', 'info'], description: 'list — установленные с состоянием и настройками; catalog — весь каталог с неустановленными; info — подробно об одном плагине' },
+        id: { type: 'string', description: 'Для info: id или имя плагина (из list/catalog)' }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    run: async (args) => pluginsTool(String(args.action ?? ''), String(args.id ?? ''))
   },
   {
     name: 'window_list',
