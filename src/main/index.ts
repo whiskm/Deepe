@@ -60,6 +60,7 @@ import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keep
 import { imageAttachment, maxFiles, readAttachment } from './attachments'
 import { cleanupOutFiles, saveOutFile, showOutFile } from './outFiles'
 import { curiositySettingsChanged, initCuriosity, noteContact, stopCuriosity } from './curiosity'
+import { registerPilotPlusPlugin } from './builtin/pilotPlus'
 import {
   emitPluginEvent,
   initPlugins,
@@ -2533,6 +2534,8 @@ if (!gotLock) {
     startCover()
     startKeepAway()
     startCuriosity()
+    // «Пилот+» — встроенный плагин: окна как якорь и UI Automation (src/main/builtin/pilotPlus.ts)
+    registerPilotPlusPlugin()
     startPlugins()
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа

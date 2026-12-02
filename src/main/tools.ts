@@ -174,6 +174,17 @@ function loopGuard(x: number, y: number): string | null {
   )
 }
 
+/** Для плагинов («Пилот+»): проверить клик по экранным координатам перед выполнением. */
+export function clickLoopGuard(x: number, y: number): string | null {
+  return loopGuard(x, y)
+}
+
+/** Для плагинов («Пилот+»): запомнить клик по экранным координатам с признаком видимой реакции. */
+export function clickRemember(x: number, y: number, changed: boolean | undefined): void {
+  clickMemory.push({ x, y, at: Date.now(), changed: changed !== false })
+  if (clickMemory.length > 24) clickMemory.splice(0, clickMemory.length - 24)
+}
+
 export function takeScreenshot(): Screenshot | null {
   const shot = lastScreenshot
   lastScreenshot = null
@@ -397,7 +408,7 @@ const INPUT_REASONS: Record<string, string> = {
 }
 
 /** Текст для модели: доставлено ли действие и что было под курсором. Без «готово», если ввод не прошёл. */
-function describeInput(action: string, outcome: InputOutcome): string {
+export function describeInput(action: string, outcome: InputOutcome): string {
   if (outcome.missing) return HELPER_MISSING
   const r = outcome.result ?? { event: 'result' }
   const parts: string[] = []

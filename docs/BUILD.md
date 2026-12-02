@@ -72,6 +72,9 @@ pnpm exec electron-builder --win portable --prepackaged release/win-unpacked `
 ```powershell
 C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
   /nologo /target:exe /platform:x64 /r:System.Drawing.dll `
+  /r:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationClient.dll `
+  /r:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationTypes.dll `
+  /r:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll `
   /out:build\helper\deepe-input.exe build\helper\InputHelper.cs
 ```
 
@@ -83,6 +86,14 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
 Протокол v2 добавил команду `panic <VK> <ctrl> <alt> <shift>` и событие `{"event":"panic"}`:
 во время блокировки ввода глобальные хоткеи Windows не срабатывают, поэтому аварийную комбинацию
 ловит сам helper. Без нового helper TAB продолжает работать, а аварийная комбинация — только вне pilot.
+
+Протокол v5 (0.19.0, плагин «Пилот+»):
+- `focus <title b64>` — найти видимое окно по заголовку (или классу), вывести на передний план, вернуть
+  `rect`/`client` (клиентская область в физических пикселях экрана). `rect <title b64>` — без фокуса.
+- `uia <title b64> [depth]` — дерево элементов окна (UI Automation, ContentViewWalker): тип, имя и
+  прямоугольник в пикселях экрана, до 200 элементов.
+- `uia_click <title b64> <kind b64> <needle b64> [left|right] [force]` — найти элемент по kind=name|type
+  (подстрока) и кликнуть в центр его прямоугольника — с хэшем до/после, как обычный click.
 
 Протокол v4 (0.19.0):
 - После `click`/`key`/`type` helper снимает хэш области 96×96 вокруг точки до действия и через ~300 мс

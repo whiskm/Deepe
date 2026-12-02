@@ -15,7 +15,15 @@ let reclaimed = false
 const emit = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`)
 const window = { cls: 'FakeWindow', rootCls: 'FakeWindow', title: 'Fake window', pid: 1, exe: 'fake', il: 'medium' }
 
-emit({ event: 'ready', version: 4, keyboard: true, mouse: true, pid: process.pid, dpiMode: 'fake', il: 'medium' })
+emit({ event: 'ready', version: 5, keyboard: true, mouse: true, pid: process.pid, dpiMode: 'fake', il: 'medium' })
+
+const b64d = (s) => {
+  try {
+    return Buffer.from(s ?? '', 'base64').toString('utf8')
+  } catch {
+    return ''
+  }
+}
 
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (log) appendFileSync(log, `${line}\n`)
@@ -54,6 +62,48 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         emit({ ...result, sent: 2, expected: 2, method: 'sendinput', under: window, blocking, ...extra })
       }
       break
+    case 'focus':
+    case 'rect': {
+      const query = b64d(args[0])
+      emit({ ...result, cmd, query, ok: true, window, rect: [10, 10, 400, 300], client: [10, 40, 400, 270] })
+      break
+    }
+    case 'uia':
+      emit({
+        ...result,
+        cmd: 'uia',
+        ok: true,
+        count: 3,
+        elements: [
+          { type: 'ControlType.Window', name: 'Fake window', x: 10, y: 10, w: 400, h: 300 },
+          { type: 'ControlType.Button', name: 'Сохранить', x: 110, y: 100, w: 80, h: 24 },
+          { type: 'ControlType.Edit', name: '', x: 20, y: 60, w: 360, h: 30 }
+        ]
+      })
+      break
+    case 'uia_click': {
+      const kind = b64d(args[1])
+      const needle = b64d(args[2])
+      emit({
+        ...result,
+        cmd: 'uia_click',
+        kind,
+        needle,
+        ok: true,
+        element: needle || 'Сохранить',
+        elementType: 'ControlType.Button',
+        elementRect: [110, 100, 80, 24],
+        sent: 2,
+        expected: 2,
+        method: 'sendinput',
+        under: window,
+        fgAfter: window,
+        hashBefore: 'aaaaaaaaaaaaaaaa',
+        hashAfter: clickChanged ? 'bbbbbbbbbbbbbbbb' : 'aaaaaaaaaaaaaaaa',
+        changed: clickChanged
+      })
+      break
+    }
     case 'where':
       emit({ event: 'pos', id, x: 10, y: 10 })
       break

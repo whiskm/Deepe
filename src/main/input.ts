@@ -49,6 +49,20 @@ export interface HelperResult extends HelperEvent {
   hashAfter?: string
   /** v4: изменился ли экран в точке (false — видимой реакции нет) */
   changed?: boolean
+  /** v5: окно как якорь (focus/rect) */
+  query?: string
+  window?: WindowDiag
+  /** v5: прямоугольник окна и его клиентской области, физические пиксели экрана [x, y, w, h] */
+  rect?: [number, number, number, number]
+  client?: [number, number, number, number]
+  /** v5: UI Automation */
+  count?: number
+  elements?: Array<{ type: string; name: string; x: number; y: number; w: number; h: number }>
+  kind?: string
+  needle?: string
+  element?: string
+  elementType?: string
+  elementRect?: [number, number, number, number]
 }
 
 /** Итог команды ввода для инструмента: доставлено ли и почему нет. */
@@ -328,6 +342,35 @@ class InputHelper {
   async click(x: number, y: number, button: 'left' | 'right' = 'left', count = 1, force = false): Promise<InputOutcome> {
     const p = toPhysical(x, y)
     return this.request(`click ${p.x} ${p.y} ${button} ${count}${force ? ' force' : ''}`)
+  }
+
+  /** Клик в физических пикселях экрана (без пересчёта DIP→physical): для «Пилот+» — координаты от клиентской области окна. */
+  async clickPhysical(x: number, y: number, button: 'left' | 'right' = 'left', count = 1, force = false): Promise<InputOutcome> {
+    return this.request(`click ${Math.round(x)} ${Math.round(y)} ${button} ${count}${force ? ' force' : ''}`)
+  }
+
+  /** v5: найти видимое окно по заголовку/классу и вывести на передний план. */
+  async focusWindow(query: string): Promise<InputOutcome> {
+    return this.request(`focus ${Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')}`, 8000)
+  }
+
+  /** v5: прямоугольники окна без вывода на передний план. */
+  async windowRect(query: string): Promise<InputOutcome> {
+    return this.request(`rect ${Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')}`, 8000)
+  }
+
+  /** v5: дерево элементов окна (UI Automation). */
+  async uiaElements(query: string, maxDepth = 8): Promise<InputOutcome> {
+    const depth = Math.max(1, Math.min(10, Math.round(Number(maxDepth) || 8)))
+    return this.request(`uia ${Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')} ${depth}`, 15000)
+  }
+
+  /** v5: найти элемент окна (kind=name|type, needle — подстрока) и кликнуть в его центр. */
+  async uiaClick(query: string, kind: 'name' | 'type', needle: string, button: 'left' | 'right' = 'left', force = false): Promise<InputOutcome> {
+    const q = Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')
+    const k = Buffer.from(String(kind).slice(0, 20), 'utf8').toString('base64')
+    const n = Buffer.from(String(needle).slice(0, 200), 'utf8').toString('base64')
+    return this.request(`uia_click ${q} ${k} ${n} ${button}${force ? ' force' : ''}`, 15000)
   }
 
   async type(text: string): Promise<InputOutcome> {
