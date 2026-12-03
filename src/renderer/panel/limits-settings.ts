@@ -72,6 +72,32 @@ function wire(): void {
   window.deepe.onLimits((state) => current?.(state))
 }
 
+/** «Погружение» в лимитах — только когда включён его плагин: выключенный режим не тратит. */
+let immersionLimitsOn = true
+let immersionKnown = false
+/** перерисовать живую карточку лимитов (её render ставится при построении) */
+let currentRender: (() => void) | null = null
+let pluginWire = false
+
+function pluginState(view: { installed: Array<{ id: string; enabled: boolean }> }): boolean {
+  return view.installed.some((p) => p.id === 'deepe.immersion' && p.enabled)
+}
+
+function wirePlugins(): void {
+  if (pluginWire) return
+  pluginWire = true
+  window.deepe.onPluginsChanged((view) => {
+    immersionKnown = true
+    immersionLimitsOn = pluginState(view)
+    currentRender?.()
+  })
+  void window.deepe.pluginsList().then((view) => {
+    immersionKnown = true
+    immersionLimitsOn = pluginState(view)
+    currentRender?.()
+  })
+}
+
 /**
  * Раздел «Лимиты». getValues — текущие значения панели, setValue — сохранить ключ (через commit панели),
  * onValues — main прислал новые значения (сброс, разблокировка).
@@ -80,11 +106,11 @@ export function buildLimitsSettings(getValues: () => Values, setValue: (key: str
   const card = el('div', 'section limits-settings')
   card.dataset.section = 'limits'
   let state: LimitState | null = null
-  /** открыт ввод пароля для сброса: какой лимит или все */
   let resetting: LimitId | 'all' | null = null
   let note: { text: string; error: boolean } | null = null
   let lockTimer = 0
   wire()
+  wirePlugins()
 
   const editable = (): boolean => !state || !state.hasPassword || state.unlockedUntil > Date.now()
 
@@ -386,11 +412,14 @@ export function buildLimitsSettings(getValues: () => Values, setValue: (key: str
     head.append(el('div', 'section-title', 'Лимиты'))
     if (state?.hasPassword) head.append(el('div', 'badge', editable() ? 'открыты' : 'под паролем'))
     card.append(head)
+    const showImmersion = !immersionKnown || immersionLimitsOn
     card.append(
       el(
         'div',
         'section-desc',
-        'Обычный запрос проверяет лимит обычного чата и недельный, запрос «Погружения» — недельный и лимит «Погружения». Стоимость считается по тарифу DeepSeek.'
+        showImmersion
+          ? 'Обычный запрос проверяет лимит обычного чата и недельный, запрос «Погружения» — недельный и лимит «Погружения». Стоимость считается по тарифу DeepSeek.'
+          : 'Обычный запрос проверяет лимит обычного чата и недельный. Стоимость считается по тарифу DeepSeek. Лимит «Погружения» появится, когда включишь его плагин.'
       )
     )
     const lock = lockBar()
@@ -410,7 +439,11 @@ export function buildLimitsSettings(getValues: () => Values, setValue: (key: str
     card.append(master)
     if (on && state) {
       const list = el('div', 'lim-list')
-      for (const info of state.limits) list.append(limitCard(info))
+      for (const info of state.limits) {
+        // лимит «Погружения» не имеет смысла, пока не включён его плагин
+        if (info.id === 'immersion' && immersionKnown && !immersionLimitsOn) continue
+        list.append(limitCard(info))
+      }
       card.append(list)
     } else if (!on) {
       card.append(el('div', 'help lim-off', 'Лимиты выключены: траты только учитываются в статистике.'))
@@ -427,6 +460,8 @@ export function buildLimitsSettings(getValues: () => Values, setValue: (key: str
       lockTimer = window.setTimeout(() => void refresh(), state.unlockedUntil - Date.now() + 200)
     }
   }
+  // смена плагина «Погружения» перерисовывает эту карточку (лимит появляется/исчезает)
+  currentRender = render
 
   const refresh = async (): Promise<void> => {
     state = await window.deepe.limitsState()
