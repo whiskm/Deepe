@@ -690,6 +690,35 @@ class InputHelper
         r.Str("hashBefore", before).Str("hashAfter", after).Bool("changed", changed);
     }
 
+    /// Грубый отпечаток всего виртуального экрана (32×32): замечает крупные изменения
+    /// («сообщение ушло из поля ввода»), игнорирует мелочь вроде мигающего курсора.
+    static string HashScreenCoarse()
+    {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        try
+        {
+            using (Bitmap full = new Bitmap(vw, vh, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(full)) g.CopyFromScreen(vx, vy, 0, 0, new Size(vw, vh));
+                using (Bitmap small = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
+                {
+                    using (Graphics sg = Graphics.FromImage(small)) sg.DrawImage(full, 0, 0, 32, 32);
+                    BitmapData data = small.LockBits(new Rectangle(0, 0, 32, 32), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        int len = data.Stride * 32;
+                        byte[] buf = new byte[len];
+                        Marshal.Copy(data.Scan0, buf, 0, len);
+                        return Fnv(buf).ToString("x16");
+                    }
+                    finally { small.UnlockBits(data); }
+                }
+            }
+        }
+        catch { return ""; }
+    }
+
     // Общая часть «клик в точку»: движение, проверки, клик, хэш до/после. Заполняет r.
     // Возвращает null — ввод доставлен; иначе причину отказа: desktop/owner/uipi.
     static string ClickCore(Json r, int x, int y, string button, int count, bool force, string hashBefore, out int sent, out int expected)
@@ -700,6 +729,7 @@ class InputHelper
         expected = count * 2;
         if (!deskOk) return "desktop";
         _lastError = 0;
+        string screenBefore = HashScreenCoarse();
         POINT after;
         bool reached;
         string move = MoveTo(x, y, out after, out reached);
@@ -756,6 +786,8 @@ class InputHelper
         // видимая реакция: хэш области после действия (суммарная пауза HASH_WAIT_MS)
         Thread.Sleep(HASH_WAIT_MS - 60);
         AddRegionChange(r, hashBefore, HashRegion(x, y));
+        // изменился ли экран в целом (например, сообщение ушло из поля ввода — точка могла не измениться)
+        r.Bool("changedScreen", screenBefore.Length > 0 && HashScreenCoarse() != screenBefore);
         r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method).Raw("fgAfter", fgAfter.json);
         return null;
     }
@@ -850,7 +882,7 @@ class InputHelper
         return fg;
     }
 
-    static void HandleType(int id, string text)
+    static void HandleType(int id, string text, string query)
     {
         if (RefuseReclaimed(id, "type")) return;
         Json r = Result(id, "type");
@@ -862,7 +894,24 @@ class InputHelper
             Emit(r.Bool("ok", false).Str("reason", "desktop").ToString());
             return;
         }
-        if (Uipi(fg))
+        // явная цель: найти окно, вывести на передний план и печатать именно в него,
+        // а не «куда фокус занесёт» между вызовами
+        IntPtr target = IntPtr.Zero;
+        WindowInfo ti = null;
+        if (!String.IsNullOrEmpty(query))
+        {
+            target = FindWindowByTitle(query);
+            if (target == IntPtr.Zero) { Emit(r.Bool("ok", false).Str("reason", "no-window").ToString()); return; }
+            ti = Describe(target);
+            r.Raw("fg", ti.json);
+            if (Uipi(ti)) { Emit(r.Bool("ok", false).Str("reason", "uipi").ToString()); return; }
+            if (GetForegroundWindow() != ti.root)
+            {
+                if (!ForceForeground(ti.root)) { Emit(r.Bool("ok", false).Str("reason", "no-focus").ToString()); return; }
+                Thread.Sleep(80);
+            }
+        }
+        else if (Uipi(fg))
         {
             Emit(r.Bool("ok", false).Str("reason", "uipi").ToString());
             return;
@@ -872,13 +921,13 @@ class InputHelper
         GetCursorPos(out cursor);
         string hashBefore = HashRegion(cursor.x, cursor.y);
         // фокус «уехал» посреди ввода: текст уходил бы в чужое окно — прерываем и сообщаем честно
-        IntPtr startFg = GetForegroundWindow();
+        IntPtr wantFg = ti != null ? ti.root : GetForegroundWindow();
         bool focusLost = false;
         int sent = 0, expected = 0, posted = 0;
         IntPtr focus = IntPtr.Zero;
         for (int i = 0; i < text.Length; i++)
         {
-            if (GetForegroundWindow() != startFg) { focusLost = true; break; }
+            if (GetForegroundWindow() != wantFg) { focusLost = true; break; }
             char ch = text[i];
             if (ch == '\r') continue;
             expected += 2;
@@ -1265,7 +1314,7 @@ class InputHelper
                     HandleClick(id, ParseInt(a[0]), ParseInt(a[1]), "left", 2, Array.IndexOf(a, "force") >= 0);
                     break;
                 case "type":
-                    HandleType(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")));
+                    HandleType(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")), a.Length > 1 ? Encoding.UTF8.GetString(Convert.FromBase64String(a[1])) : "");
                     break;
                 case "key":
                     HandleKey(id, (ushort)ParseInt(a[0]), a.Length > 1 ? a[1] : "");

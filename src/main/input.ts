@@ -49,6 +49,8 @@ export interface HelperResult extends HelperEvent {
   hashAfter?: string
   /** v4: изменился ли экран в точке (false — видимой реакции нет) */
   changed?: boolean
+  /** v5: изменился ли экран в целом (грубый отпечаток 32×32) — крупные изменения в другой части экрана */
+  changedScreen?: boolean
   /** v5: окно как якорь (focus/rect) */
   query?: string
   window?: WindowDiag
@@ -373,8 +375,10 @@ class InputHelper {
     return this.request(`uia_click ${q} ${k} ${n} ${button}${force ? ' force' : ''}${wake ? '' : ' nowake'}`, 15000)
   }
 
-  async type(text: string): Promise<InputOutcome> {
-    return this.request(`type ${Buffer.from(text, 'utf8').toString('base64')}`, 15000 + text.length * 40)
+  /** window: заголовок/класс окна — helper найдёт его, выведет на передний план и будет печатать в него. */
+  async type(text: string, window?: string): Promise<InputOutcome> {
+    const win = window && String(window).trim() ? ` ${Buffer.from(String(window).trim().slice(0, 200), 'utf8').toString('base64')}` : ''
+    return this.request(`type ${Buffer.from(text, 'utf8').toString('base64')}${win}`, 15000 + text.length * 40)
   }
 
   /** vk: виртуальный код; modifiers: ctrl, alt, shift, win. */

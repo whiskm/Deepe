@@ -404,12 +404,19 @@ const INPUT_REASONS: Record<string, string> = {
   hooks: 'не удалось заблокировать мышь и клавиатуру пользователя.',
   timeout: 'helper не ответил вовремя.',
   'old-helper': 'старая версия helper, нужна v3 (пересобери build/helper/deepe-input.exe).',
-  'focus-changed': 'фокус окна переключился во время ввода — часть текста могла уйти не туда. Вставь текст через буфер обмена (paste: true) или проверь, какое окно активно.',
+  'focus-changed': 'фокус окна переключился во время ввода — часть текста могла уйти не туда. Вставь текст через буфер обмена (paste: true) или укажи окно параметром window.',
+  'no-window': 'окно не найдено по заголовку или классу.',
+  'no-focus': 'не удалось вывести окно на передний план.',
   exception: 'ошибка внутри helper.'
 }
 
 /** Вставка текста через буфер обмена: надёжнее посимвольного ввода (Shift-символы, длинный текст). */
-async function pasteText(text: string): Promise<string> {
+async function pasteText(text: string, window?: string): Promise<string> {
+  if (window) {
+    const f = await input.focusWindow(window)
+    if (f.missing) return 'Управление ПК недоступно: helper не запущен.'
+    if (!f.result?.ok) return `Окно «${window}» не найдено или не удалось вывести его на передний план.`
+  }
   const previous = await clipboard.readText()
   await clipboard.writeText(text)
   const outcome = await input.key(0x56, ['ctrl'])
@@ -440,13 +447,25 @@ export function describeInput(action: string, outcome: InputOutcome): string {
   if (r.reached === false && r.target && r.after) {
     parts.push(`Курсор встал в (${r.after.join(', ')}) вместо (${r.target.join(', ')}) в физических пикселях.`)
   }
-  if (r.under) parts.push(`Под курсором: ${windowLabel(r.under)}.`)
-  if (r.fgAfter && r.fgAfter.title !== r.fg?.title) parts.push(`Активное окно теперь: ${windowLabel(r.fgAfter)}.`)
-  else if (r.fg) parts.push(`Активное окно: ${windowLabel(r.fg)}.`)
+  if (r.fgAfter && r.fgAfter.title !== r.fg?.title) {
+    parts.push(`Активное окно теперь: ${windowLabel(r.fgAfter)} — ввод уйдёт сюда.`)
+  } else if (r.fg) {
+    const sameAsUnder = Boolean(r.under && r.under.title === r.fg.title && r.under.cls === r.fg.cls)
+    parts.push(
+      `Ввод доставляется в активное окно: ${windowLabel(r.fg)}.` +
+        (sameAsUnder || !r.under ? '' : ` Окно под курсором другое: ${windowLabel(r.under)}.`)
+    )
+  } else if (r.under) {
+    parts.push(`Под курсором: ${windowLabel(r.under)}.`)
+  }
   if (r.changed === true) {
     parts.push('Видимая реакция в точке есть.')
   } else if (r.changed === false) {
-    parts.push('Видимой реакции нет: не повторяй действие в ту же точку, сделай screen_capture и посмотри.')
+    if (r.changedScreen) {
+      parts.push('Видимой реакции в точке нет, но экран в целом изменился — похоже, действие сработало в другой части (например, сообщение ушло из поля ввода). Проверь screen_capture.')
+    } else {
+      parts.push('Видимой реакции нет: не повторяй действие в ту же точку, сделай screen_capture и посмотри.')
+    }
   } else {
     parts.push(
       outcome.ok
@@ -1268,13 +1287,14 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'ui_type',
     description:
-      'Ввести текст с клавиатуры в активное окно. Длинный текст и символы с Shift (: ; + @ и т.п.) вводи через paste: true — ' +
-      'вставка через буфер обмена не теряет символы при смене фокуса. Работает в режиме управления ПК.',
+      'Ввести текст с клавиатуры в окно. С параметром window окно будет найдено по заголовку и выведено на передний план — фокус не «съедет» между вызовами. ' +
+      'Длинный текст и символы с Shift (: ; + @ и т.п.) вводи через paste: true — вставка через буфер обмена не теряет символы. Работает в режиме управления ПК.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
         text: { type: 'string', description: 'Текст для ввода' },
+        window: { type: 'string', description: 'Заголовок окна (или его часть): вводить именно в него, а не в текущее активное' },
         paste: { type: 'boolean', description: 'Вставить через буфер обмена (Ctrl+V): надёжнее для длинного текста; буфер вернётся как был' }
       },
       required: ['text'],
@@ -1284,8 +1304,9 @@ export const TOOLS: ToolDef[] = [
       const text = String(args.text ?? '')
       if (!text) return 'Пустой текст.'
       if (text.length > 2000) return 'Слишком длинный текст для ввода (максимум 2000 символов).'
-      if (args.paste === true) return pasteText(text)
-      return describeInput(`Ввод ${text.length} символов`, await input.type(text))
+      const win = args.window ? String(args.window) : undefined
+      if (args.paste === true) return pasteText(text, win)
+      return describeInput(`Ввод ${text.length} символов`, await input.type(text, win))
     }
   },
   {
