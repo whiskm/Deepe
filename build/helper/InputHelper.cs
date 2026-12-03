@@ -1083,13 +1083,13 @@ class InputHelper
         return sb.ToString();
     }
 
-    static void HandleUia(int id, string query, int maxDepth)
+    static void HandleUia(int id, string query, int maxDepth, bool wake)
     {
         if (RefuseReclaimed(id, "uia")) return;
         Json r = Result(id, "uia").Str("query", query);
         IntPtr hwnd = FindWindowByTitle(query);
         if (hwnd == IntPtr.Zero) { Emit(r.Bool("ok", false).Str("reason", "no-window").ToString()); return; }
-        WakeAccessibility(hwnd);
+        if (wake) WakeAccessibility(hwnd);
         try
         {
             AutomationElement root = AutomationElement.FromHandle(hwnd);
@@ -1154,7 +1154,7 @@ class InputHelper
         }
     }
 
-    static void HandleUiaClick(int id, string query, string kind, string needle, string button, bool force)
+    static void HandleUiaClick(int id, string query, string kind, string needle, string button, bool force, bool wake)
     {
         if (RefuseReclaimed(id, "uia_click")) return;
         Json r = Result(id, "uia_click").Str("query", query).Str("kind", kind).Str("needle", needle).Str("button", button);
@@ -1164,7 +1164,7 @@ class InputHelper
         fu_needle = needle;
         fu_best = null;
         fu_bestScore = int.MaxValue;
-        WakeAccessibility(hwnd);
+        if (wake) WakeAccessibility(hwnd);
         try { FuWalk(AutomationElement.FromHandle(hwnd), 0); }
         catch { }
         if (fu_best == null) { Emit(r.Bool("ok", false).Str("reason", "no-element").ToString()); return; }
@@ -1275,7 +1275,7 @@ class InputHelper
                     HandleRect(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")));
                     break;
                 case "uia":
-                    HandleUia(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")), a.Length > 1 ? ParseInt(a[1]) : 8);
+                    HandleUia(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")), a.Length > 1 ? ParseInt(a[1]) : 8, Array.IndexOf(a, "nowake") < 0);
                     break;
                 case "uia_click":
                 {
@@ -1283,7 +1283,7 @@ class InputHelper
                     string uk = a.Length > 1 ? Encoding.UTF8.GetString(Convert.FromBase64String(a[1])) : "";
                     string un = a.Length > 2 ? Encoding.UTF8.GetString(Convert.FromBase64String(a[2])) : "";
                     string ub = a.Length > 3 && a[3].ToLowerInvariant() == "right" ? "right" : "left";
-                    HandleUiaClick(id, uq, uk, un, ub, Array.IndexOf(a, "force") >= 0);
+                    HandleUiaClick(id, uq, uk, un, ub, Array.IndexOf(a, "force") >= 0, Array.IndexOf(a, "nowake") < 0);
                     break;
                 }
                 case "panic":

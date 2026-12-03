@@ -86,6 +86,19 @@ host.screen.capture()           // снимок экрана: {data: Buffer, mim
 host.app.getSetting(key)        // прочитать настройку Deepe
 host.app.setSetting(key, value) // изменить настройку Deepe
 host.notify('текст')            // уведомление Windows
+
+// окна и UI Automation (хелпер v5) — управление окнами без снимков экрана
+host.windows.focus(query)                 // найти окно, вывести на передний план → {ok, name, rect, client}
+host.windows.rect(query)                  // прямоугольники окна без фокуса
+host.windows.elements(query, {depth, wake}) // дерево UIA: {ok, count, elements:[{type,name,x,y,w,h}]}
+host.windows.click(query, x, y, {button, double, force})   // клик в координатах окна → {ok, changed, text}
+host.windows.clickElement(query, 'name'|'type', needle, {button, force, wake}) // клик по элементу
+
+// режим управления ПК и общая с ядром память кликов
+host.pilot.active()             // включён ли режим управления ПК
+host.pilot.ensure()             // включить его (щит и блокировка ввода, как у ui_*)
+host.input.guard(x, y)          // защита от циклов: null — можно, иначе текст отказа
+host.input.remember(x, y, changed) // запомнить клик в общей памяти (для guard)
 ```
 
 События чата: `chat:event` приходит на всё (`user`, `start`, `done`, `error`, `tool`, `mood`,
@@ -102,7 +115,7 @@ host.notify('текст')            // уведомление Windows
 
 ## Публикация в каталоге
 
-1. Положи исходник в `plugins/example/<id>/` (см. `plugins/example/hello`).
+1. Положи исходник в `plugins/src/<id>/` (см. `plugins/src/pilot.plus`).
 2. `node scripts/pack-plugin.js` — соберёт `plugins/packages/<id>-<version>.zip` и запишет
    `sha256` в `plugins/catalog.json`.
 3. Добавь запись в `plugins/catalog.json`: `url` — прямой адрес zip (например,
@@ -115,8 +128,10 @@ host.notify('текст')            // уведомление Windows
 Для переноса функций Deepe в систему плагинов есть механизм встроенных плагинов:
 регистрация в коде через `registerBuiltinPlugin(manifest, factory)` (см. `src/main/plugins.ts`).
 Встроенный плагин появляется в списке установленных и каталоге с меткой «встроенный»: его нельзя
-удалить, только выключить и сбросить; обновляется он вместе с Deepe.
+удалить, только выключить и сбросить; обновляется он вместе с Deepe. Сейчас встроенных плагинов
+нет — по умолчанию у нового пользователя не установлено ничего, доступен только каталог.
 
-Первый встроенный плагин — **«Пилот+»** (`src/main/builtin/pilotPlus.ts`): инструменты
-`window_focus`, `window_click` (координаты относительно окна), `window_elements` и
-`window_click_element` (UI Automation) — управление окнами без снимков экрана.
+«Пилот+» (`plugins/src/pilot.plus`, id `pilot.plus`) — обычный внешний плагин каталога: управление
+окнами (`window_focus`, `window_click`, `window_elements`, `window_click_element`) с настройками
+`maxDepth`, `maxElements`, `wakeAccessibility`. Для него host API расширен разделами `windows`,
+`pilot` и `input`.

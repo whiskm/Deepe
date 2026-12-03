@@ -2,15 +2,16 @@
   "version": 1,
   "plugins": [
     {
-      "id": "example.hello",
-      "name": "Привет-плагин",
+      "id": "pilot.plus",
+      "name": "Пилот+",
       "version": "1.0.0",
-      "description": "Пример плагина Deepe: инструмент для модели, свои настройки и реакция на события чата.",
-      "aiDescription": "Пример плагина: показывает, как устроены плагины Deepe. Инструмент plugin_hello возвращает приветствие из настройки «Приветствие» — вызывай его, чтобы проверить, что плагин включён и работает. Для пользователя ничего полезного не делает.",
+      "description": "Уверенное управление окнами Windows: фокус окна по заголовку, клики в координатах относительно окна и клики по элементам интерфейса (UI Automation) — без снимков экрана.",
+      "aiDescription": "Уверенное управление окнами Windows без снимков экрана. Для чего: пользователь просит что-то сделать в программе (нажать кнопку, открыть меню) — действуй через это окно, а не вслепую по снимку. Как пользоваться: 1) window_focus — найди окно по заголовку и выведи на передний план (ответит размерами клиентской области); 2) window_elements — посмотри элементы окна (кнопки, поля, пункты меню) с координатами от левого верхнего угла окна; 3) window_click_element — кликни по элементу по имени или типу (Button, Edit, MenuItem…); либо window_click — клик по координатам от угла окна. Окно можно двигать и менять размер — координаты остаются верными. Когда не работает: если window_elements не видит элементов (часть веб-интерфейсов) — используй window_click по координатам или обычный ui_click по снимку screen_capture.",
       "author": "whiskm",
       "homepage": "https://github.com/whiskm/deepe",
-      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/example.hello-1.0.0.zip",
-      "sha256": "5l7z1vrO6CkK+f6K78wVwNNDuSx+udNPFVmoxR2ww0E="
+      "minApp": "0.19.0",
+      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/pilot.plus-1.0.0.zip",
+      "sha256": "TYSTb8zI7ZMVaysA8K6TGgPlkqGXm0T4bq/eCYr6oDw="
     }
   ]
 }

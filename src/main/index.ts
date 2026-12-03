@@ -55,12 +55,12 @@ import { computeState, hasPassword as hasLimitsPassword, initLimits, limitsEdita
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
+import { input } from './input'
 import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
 import { imageAttachment, maxFiles, readAttachment } from './attachments'
 import { cleanupOutFiles, saveOutFile, showOutFile } from './outFiles'
 import { curiositySettingsChanged, initCuriosity, noteContact, stopCuriosity } from './curiosity'
-import { registerPilotPlusPlugin } from './builtin/pilotPlus'
 import {
   emitPluginEvent,
   initPlugins,
@@ -78,7 +78,7 @@ import {
   updatePlugin
 } from './plugins'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, inputDiagnosticsReport, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
+import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase } from '../shared/animations'
 import { memoryFacts, onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
@@ -1697,7 +1697,61 @@ function startPlugins(): void {
     send: (text) => deliverMessage(text),
     capture: () => captureScreenNow(),
     getSetting: (key) => get(key),
-    setSetting: (key, value) => setValue(key, value)
+    setSetting: (key, value) => setValue(key, value),
+    /* окна и UIA (хелпер v5) — для внешних плагинов управления окнами, например «Пилот+» */
+    windowFocus: async (query) => {
+      const out = await input.focusWindow(query)
+      return {
+        ok: out.ok,
+        name: out.result?.window?.title || '',
+        rect: out.result?.rect,
+        client: out.result?.client,
+        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason
+      }
+    },
+    windowRect: async (query) => {
+      const out = await input.windowRect(query)
+      return {
+        ok: out.ok,
+        name: out.result?.window?.title || '',
+        rect: out.result?.rect,
+        client: out.result?.client,
+        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason
+      }
+    },
+    windowElements: async (query, depth, wake) => {
+      const out = await input.uiaElements(query, depth, wake)
+      return {
+        ok: out.ok,
+        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason === 'uia-failed' ? 'Не удалось прочитать элементы окна (UI Automation).' : undefined,
+        count: out.result?.count ?? 0,
+        elements: out.result?.elements ?? []
+      }
+    },
+    windowClickElement: async (query, kind, needle, button, force, wake) => {
+      const out = await input.uiaClick(query, kind, needle, button, force, wake)
+      const r = out.result
+      let text: string
+      if (out.missing) text = 'Управление ПК недоступно: helper не запущен.'
+      else if (r?.reason === 'no-window') text = `Окно «${query}» не найдено.`
+      else if (r?.reason === 'no-element') text = `В окне «${query}» нет элемента ${kind === 'name' ? `с именем «${needle}»` : `типа «${needle}»`}. Посмотри список window_elements.`
+      else text = describeInput(`Клик по элементу ${r?.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}»`, out)
+      return { ok: out.ok, error: r?.reason, changed: r?.changed, element: r?.element, elementType: r?.elementType, elementRect: r?.elementRect, text }
+    },
+    windowClick: async (query, x, y, button, count, force) => {
+      const rc = await input.windowRect(query)
+      if (rc.missing) return { ok: false, error: 'helper', text: 'Управление ПК недоступно: helper не запущен.' }
+      if (!rc.result?.ok || !rc.result.client) return { ok: false, error: 'no-window', text: `Окно «${query}» не найдено (поиск по заголовку или классу).` }
+      const [cx, cy] = rc.result.client
+      const out = await input.clickPhysical(cx + Math.round(x), cy + Math.round(y), button, count, force)
+      const name = rc.result.window?.title || query
+      return { ok: out.ok, error: out.result?.reason, changed: out.result?.changed, text: describeInput(`Клик (${Math.round(x)}, ${Math.round(y)}) в окне «${name}»`, out) }
+    },
+    /* режим управления ПК и общая память кликов */
+    pilotActive: () => isPilotActive(),
+    pilotEnsure: () => enterPilot('agent'),
+    clickGuard: (x, y) => clickLoopGuard(x, y),
+    clickRemember: (x, y, changed) => clickRemember(x, y, changed)
   })
 }
 
@@ -2534,8 +2588,6 @@ if (!gotLock) {
     startCover()
     startKeepAway()
     startCuriosity()
-    // «Пилот+» — встроенный плагин: окна как якорь и UI Automation (src/main/builtin/pilotPlus.ts)
-    registerPilotPlusPlugin()
     startPlugins()
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа

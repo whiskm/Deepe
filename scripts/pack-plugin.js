@@ -1,5 +1,5 @@
 /**
- * Упаковка плагинов каталога: plugins/example/<id>/ → plugins/packages/<id>-<version>.zip
+ * Упаковка плагинов каталога: plugins/src/<id>/ → plugins/packages/<id>-<version>.zip
  * и запись sha256 в plugins/catalog.json (поле sha256 по id).
  *
  * Использование: node scripts/pack-plugin.js
@@ -10,7 +10,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const root = path.join(__dirname, '..')
-const exampleDir = path.join(root, 'plugins', 'example')
+const srcDir = path.join(root, 'plugins', 'src')
 const distDir = path.join(root, 'plugins', 'packages')
 const catalogPath = path.join(root, 'plugins', 'catalog.json')
 
@@ -18,7 +18,8 @@ const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'))
 fs.mkdirSync(distDir, { recursive: true })
 
 for (const entry of catalog.plugins) {
-  const source = path.join(exampleDir, entry.id.split('.').pop() ?? entry.id)
+  if (entry.builtin) continue
+  const source = path.join(srcDir, entry.id)
   const manifestPath = path.join(source, 'manifest.json')
   if (!fs.existsSync(manifestPath)) {
     console.error(`нет исходника плагина: ${source}`)

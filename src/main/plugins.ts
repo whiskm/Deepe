@@ -42,6 +42,45 @@ export interface PluginHostAdapters {
   /** получить/изменить настройку приложения (для встроенных плагинов) */
   getSetting(key: string): PluginValue | undefined
   setSetting(key: string, value: PluginValue): void
+  /* ---- окна и UIA (хелпер v5) — для внешних плагинов управления окнами, например «Пилот+» ---- */
+  windowFocus?(query: string): Promise<PluginWindowResult>
+  windowRect?(query: string): Promise<PluginWindowResult>
+  windowElements?(query: string, depth: number, wake: boolean): Promise<PluginElementsResult>
+  windowClickElement?(query: string, kind: 'name' | 'type', needle: string, button: 'left' | 'right', force: boolean, wake: boolean): Promise<PluginClickResult>
+  windowClick?(query: string, x: number, y: number, button: 'left' | 'right', count: number, force: boolean): Promise<PluginClickResult>
+  /* ---- режим управления ПК и память кликов ---- */
+  pilotActive?(): boolean
+  pilotEnsure?(): Promise<boolean>
+  clickGuard?(x: number, y: number): string | null
+  clickRemember?(x: number, y: number, changed: boolean | undefined): void
+}
+
+/** Окно: поиск по заголовку/классу, прямоугольники в физических пикселях экрана. */
+export interface PluginWindowResult {
+  ok: boolean
+  name: string
+  rect?: [number, number, number, number]
+  client?: [number, number, number, number]
+  error?: string
+}
+
+/** Дерево элементов окна (UI Automation). */
+export interface PluginElementsResult {
+  ok: boolean
+  error?: string
+  count: number
+  elements: Array<{ type: string; name: string; x: number; y: number; w: number; h: number }>
+}
+
+/** Клик: доставлен ли, была ли видимая реакция, готовый текст для модели. */
+export interface PluginClickResult {
+  ok: boolean
+  error?: string
+  changed?: boolean
+  element?: string
+  elementType?: string
+  elementRect?: [number, number, number, number]
+  text: string
 }
 
 /** API, которое получает плагин (хост v1). */
@@ -75,6 +114,24 @@ export interface PluginHost {
     setSetting(key: string, value: PluginValue): void
   }
   notify(text: string): void
+  /** окна и UI Automation (хелпер v5): focus/rect/elements/click/clickElement */
+  windows: {
+    focus(query: string): Promise<PluginWindowResult>
+    rect(query: string): Promise<PluginWindowResult>
+    elements(query: string, opts?: { depth?: number; wake?: boolean }): Promise<PluginElementsResult>
+    clickElement(query: string, kind: 'name' | 'type', needle: string, opts?: { button?: 'left' | 'right'; force?: boolean; wake?: boolean }): Promise<PluginClickResult>
+    click(query: string, x: number, y: number, opts?: { button?: 'left' | 'right'; double?: boolean; force?: boolean }): Promise<PluginClickResult>
+  }
+  /** режим управления ПК: щит и блокировка ввода, как у ui_* инструментов */
+  pilot: {
+    active(): boolean
+    ensure(): Promise<boolean>
+  }
+  /** общая с ядром память кликов: защита от циклов */
+  input: {
+    guard(x: number, y: number): string | null
+    remember(x: number, y: number, changed?: boolean): void
+  }
 }
 
 interface BuiltinPlugin {
@@ -343,8 +400,27 @@ function makeHost(p: PluginInstance): PluginHost {
       } catch {
         console.log(`[plugin:${p.manifest.id}]`, body)
       }
+    },
+    windows: {
+      focus: async (query) => (adapters?.windowFocus ? adapters.windowFocus(String(query)) : windowUnavailable('окна недоступны в этой сборке')),
+      rect: async (query) => (adapters?.windowRect ? adapters.windowRect(String(query)) : windowUnavailable('окна недоступны в этой сборке')),
+      elements: async (query, opts) => (adapters?.windowElements ? adapters.windowElements(String(query), Number(opts?.depth ?? 8), opts?.wake !== false) : { ok: false, error: 'окна недоступны в этой сборке', count: 0, elements: [] }),
+      clickElement: async (query, kind, needle, opts) => (adapters?.windowClickElement ? adapters.windowClickElement(String(query), kind, String(needle), opts?.button === 'right' ? 'right' : 'left', opts?.force === true, opts?.wake !== false) : { ok: false, error: 'окна недоступны в этой сборке', text: 'окна недоступны в этой сборке' }),
+      click: async (query, x, y, opts) => (adapters?.windowClick ? adapters.windowClick(String(query), Math.round(x), Math.round(y), opts?.button === 'right' ? 'right' : 'left', opts?.double ? 2 : 1, opts?.force === true) : { ok: false, error: 'окна недоступны в этой сборке', text: 'окна недоступны в этой сборке' })
+    },
+    pilot: {
+      active: () => adapters?.pilotActive?.() ?? false,
+      ensure: async () => (adapters?.pilotEnsure ? adapters.pilotEnsure() : false)
+    },
+    input: {
+      guard: (x, y) => adapters?.clickGuard?.(x, y) ?? null,
+      remember: (x, y, changed) => adapters?.clickRemember?.(x, y, changed)
     }
   }
+}
+
+function windowUnavailable(message: string): PluginWindowResult {
+  return { ok: false, name: '', error: message }
 }
 
 /* ------------------------------ инструменты модели ------------------------------ */

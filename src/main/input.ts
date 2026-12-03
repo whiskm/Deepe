@@ -359,18 +359,18 @@ class InputHelper {
     return this.request(`rect ${Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')}`, 8000)
   }
 
-  /** v5: дерево элементов окна (UI Automation). */
-  async uiaElements(query: string, maxDepth = 8): Promise<InputOutcome> {
+  /** v5: дерево элементов окна (UI Automation). wake=false — не будить accessibility-дерево Chromium. */
+  async uiaElements(query: string, maxDepth = 8, wake = true): Promise<InputOutcome> {
     const depth = Math.max(1, Math.min(10, Math.round(Number(maxDepth) || 8)))
-    return this.request(`uia ${Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')} ${depth}`, 15000)
+    return this.request(`uia ${Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')} ${depth}${wake ? '' : ' nowake'}`, 15000)
   }
 
   /** v5: найти элемент окна (kind=name|type, needle — подстрока) и кликнуть в его центр. */
-  async uiaClick(query: string, kind: 'name' | 'type', needle: string, button: 'left' | 'right' = 'left', force = false): Promise<InputOutcome> {
+  async uiaClick(query: string, kind: 'name' | 'type', needle: string, button: 'left' | 'right' = 'left', force = false, wake = true): Promise<InputOutcome> {
     const q = Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')
     const k = Buffer.from(String(kind).slice(0, 20), 'utf8').toString('base64')
     const n = Buffer.from(String(needle).slice(0, 200), 'utf8').toString('base64')
-    return this.request(`uia_click ${q} ${k} ${n} ${button}${force ? ' force' : ''}`, 15000)
+    return this.request(`uia_click ${q} ${k} ${n} ${button}${force ? ' force' : ''}${wake ? '' : ' nowake'}`, 15000)
   }
 
   async type(text: string): Promise<InputOutcome> {
