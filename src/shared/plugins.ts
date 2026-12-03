@@ -24,6 +24,8 @@ export interface PluginFieldDef {
   options?: Array<{ value: string; label: string }>
   help?: string
   placeholder?: string
+  /** служебное поле: не показывается в диалоге настроек (миграции, внутренние флаги) */
+  hidden?: boolean
   default: PluginValue
 }
 

@@ -42,6 +42,10 @@ export interface PluginHostAdapters {
   /** получить/изменить настройку приложения (для встроенных плагинов) */
   getSetting(key: string): PluginValue | undefined
   setSetting(key: string, value: PluginValue): void
+  /** сырое значение из файла настроек, даже если ключа уже нет в схеме — миграция старых настроек */
+  getStoredSetting?(key: string): PluginValue | undefined
+  /** факты долговременной памяти пользователя (до n штук) */
+  memoryFacts?(n: number): string[]
   /* ---- окна и UIA (хелпер v5) — для внешних плагинов управления окнами, например «Пилот+» ---- */
   windowFocus?(query: string): Promise<PluginWindowResult>
   windowRect?(query: string): Promise<PluginWindowResult>
@@ -53,6 +57,30 @@ export interface PluginHostAdapters {
   pilotEnsure?(): Promise<boolean>
   clickGuard?(x: number, y: number): string | null
   clickRemember?(x: number, y: number, changed: boolean | undefined): void
+  /* ---- разговор, экран и модель — для плагинов вроде «Любопытства» ---- */
+  /** последние сообщения текущего чата: роль и текст, обрезанный */
+  chatRecent?(n: number): Array<{ role: string; text: string }>
+  /** активное окно другой программы (заголовок и полноэкранность) — для стоп-слов и вопросов по экрану */
+  windowForeground?(): { title: string; fullscreen?: boolean } | null
+  /** один запрос к модели как у ядра: бюджет, журнал трат, честный null, если нельзя */
+  llmComplete?(opts: PluginLlmRequest): Promise<string | null>
+}
+
+/** Запрос к модели для плагина (host.llm.complete). */
+export interface PluginLlmRequest {
+  system: string
+  user: string
+  /** картинка для модели зрения (base64) */
+  image?: { data: string; mime: string }
+  /** по умолчанию model.chatModel */
+  model?: string
+  maxTokens?: number
+  temperature?: number
+  thinking?: boolean
+  /** подпись в журнале трат */
+  label?: string
+  /** вид траты: обычный чат или зрение */
+  kind?: 'chat' | 'vision'
 }
 
 /** Окно: поиск по заголовку/классу, прямоугольники в физических пикселях экрана. */
@@ -112,6 +140,12 @@ export interface PluginHost {
   chat: {
     canAsk(): boolean
     send(text: string): boolean
+    /** последние сообщения текущего чата (роль и текст, обрезанный до 200 символов) */
+    recent(n: number): Array<{ role: string; text: string }>
+  }
+  /** один запрос к модели как у ядра: бюджет и журнал трат — на стороне приложения */
+  llm: {
+    complete(opts: PluginLlmRequest): Promise<string | null>
   }
   screen: {
     capture(): Promise<{ data: Buffer; mime: string; width?: number; height?: number } | null>
@@ -119,6 +153,12 @@ export interface PluginHost {
   app: {
     getSetting(key: string): PluginValue | undefined
     setSetting(key: string, value: PluginValue): void
+    /** сырое значение из файла настроек (ключи старых версий) — для миграции */
+    getStoredSetting(key: string): PluginValue | undefined
+  }
+  /** долговременная память пользователя: факты для контекста плагина */
+  memory: {
+    facts(n: number): string[]
   }
   notify(text: string): void
   /** окна и UI Automation (хелпер v5): focus/rect/elements/click/clickElement */
@@ -128,6 +168,8 @@ export interface PluginHost {
     elements(query: string, opts?: { depth?: number; wake?: boolean }): Promise<PluginElementsResult>
     clickElement(query: string, kind: 'name' | 'type', needle: string, opts?: { button?: 'left' | 'right'; force?: boolean; wake?: boolean }): Promise<PluginClickResult>
     click(query: string, x: number, y: number, opts?: { button?: 'left' | 'right'; double?: boolean; force?: boolean }): Promise<PluginClickResult>
+    /** активное окно другой программы (для стоп-слов и вопросов по экрану) */
+    foreground(): { title: string; fullscreen?: boolean } | null
   }
   /** режим управления ПК: щит и блокировка ввода, как у ui_* инструментов */
   pilot: {
@@ -390,14 +432,22 @@ function makeHost(p: PluginInstance): PluginHost {
     },
     chat: {
       canAsk: () => adapters?.canAsk() ?? false,
-      send: (text) => adapters?.send(String(text)) ?? false
+      send: (text) => adapters?.send(String(text)) ?? false,
+      recent: (n) => (adapters?.chatRecent ? adapters.chatRecent(Math.max(1, Math.round(n))) : [])
+    },
+    llm: {
+      complete: async (opts) => (adapters?.llmComplete ? adapters.llmComplete(opts) : null)
     },
     screen: {
       capture: async () => (adapters ? adapters.capture() : null)
     },
     app: {
       getSetting: (key) => adapters?.getSetting(String(key)),
-      setSetting: (key, value) => adapters?.setSetting(String(key), value)
+      setSetting: (key, value) => adapters?.setSetting(String(key), value),
+      getStoredSetting: (key) => adapters?.getStoredSetting?.(String(key))
+    },
+    memory: {
+      facts: (n) => (adapters?.memoryFacts ? adapters.memoryFacts(Math.max(1, Math.round(n))) : [])
     },
     notify: (text) => {
       const body = String(text).slice(0, 200)
@@ -413,7 +463,8 @@ function makeHost(p: PluginInstance): PluginHost {
       rect: async (query) => (adapters?.windowRect ? adapters.windowRect(String(query)) : windowUnavailable('окна недоступны в этой сборке')),
       elements: async (query, opts) => (adapters?.windowElements ? adapters.windowElements(String(query), Number(opts?.depth ?? 8), opts?.wake !== false) : { ok: false, error: 'окна недоступны в этой сборке', count: 0, elements: [] }),
       clickElement: async (query, kind, needle, opts) => (adapters?.windowClickElement ? adapters.windowClickElement(String(query), kind, String(needle), opts?.button === 'right' ? 'right' : 'left', opts?.force === true, opts?.wake !== false) : { ok: false, error: 'окна недоступны в этой сборке', text: 'окна недоступны в этой сборке' }),
-      click: async (query, x, y, opts) => (adapters?.windowClick ? adapters.windowClick(String(query), Math.round(x), Math.round(y), opts?.button === 'right' ? 'right' : 'left', opts?.double ? 2 : 1, opts?.force === true) : { ok: false, error: 'окна недоступны в этой сборке', text: 'окна недоступны в этой сборке' })
+      click: async (query, x, y, opts) => (adapters?.windowClick ? adapters.windowClick(String(query), Math.round(x), Math.round(y), opts?.button === 'right' ? 'right' : 'left', opts?.double ? 2 : 1, opts?.force === true) : { ok: false, error: 'окна недоступны в этой сборке', text: 'окна недоступны в этой сборке' }),
+      foreground: () => (adapters?.windowForeground ? adapters.windowForeground() : null)
     },
     pilot: {
       active: () => adapters?.pilotActive?.() ?? false,

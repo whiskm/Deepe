@@ -85,11 +85,21 @@ host.chat.send('текст')         // сообщение Дипи в теку�
 host.screen.capture()           // снимок экрана: {data: Buffer, mime} или null
 host.app.getSetting(key)        // прочитать настройку Deepe
 host.app.setSetting(key, value) // изменить настройку Deepe
+host.app.getStoredSetting(key)  // сырое значение из файла настроек (даже ключей старых версий) — для миграции
+host.memory.facts(n)            // факты долговременной памяти пользователя (до n штук)
 host.notify('текст')            // уведомление Windows
+
+// разговор и модель: контекст чата и запрос к модели как у ядра (бюджет, журнал трат)
+host.chat.recent(n)             // последние сообщения текущего чата: [{role, text}]
+host.llm.complete({ system, user, image?, model?, maxTokens, temperature, thinking, label, kind })
+                                // один запрос к модели; null — нет ключа, лимит или ошибка
+host.events.on('contact', ...)  // пользователь написал или кликнул Дипи (payload.text)
+host.events.on('plugin:settings', ...) // свои настройки изменились
 
 // окна и UI Automation (хелпер v5) — управление окнами без снимков экрана
 host.windows.focus(query)                 // найти окно, вывести на передний план → {ok, name, rect, client}
 host.windows.rect(query)                  // прямоугольники окна без фокуса
+host.windows.foreground()                 // активное окно: {title, fullscreen} или null
 host.windows.elements(query, {depth, wake}) // дерево UIA: {ok, count, elements:[{type,name,x,y,w,h}]}
 host.windows.click(query, x, y, {button, double, force})   // клик в координатах окна → {ok, changed, text}
 host.windows.clickElement(query, 'name'|'type', needle, {button, force, wake}) // клик по элементу

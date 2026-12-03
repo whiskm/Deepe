@@ -12,10 +12,10 @@ import { clearMemory, forget, listMemory, memoryEnabled, remember } from './memo
 import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
 import { sourceTool, REPO_URL } from './source'
-import { curiosityTool } from './curiosity'
 import { closeAppWindow, knownWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
 import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
-import { installFromCatalog, pluginRunTool, pluginToolCatalog, pluginTools, pluginsView, reserveToolNames, setPluginEnabled } from './plugins'
+import { installFromCatalog, pluginRunTool, pluginToolCatalog, pluginTools, pluginsView, reserveToolNames, setPluginEnabled, setPluginSetting, uninstallPlugin } from './plugins'
+import type { PluginValue } from '../shared/plugins'
 
 export interface ToolDef {
   name: string
@@ -753,13 +753,22 @@ export function pluginControlConfirmText(rawArgs: string): string {
   const name = (p ?? c)?.name ?? String(args.id ?? '')
   const ver = (p ?? c) ? ` v${(p ?? c)!.version}` : ''
   if (action === 'install') return `Установить плагин «${name}»${ver} из каталога? Его код будет выполняться с правами Deepe.`
+  if (action === 'uninstall') return `Удалить плагин «${name}»? Его файлы и настройки будут стёрты безвозвратно.`
   if (action === 'disable') return `Выключить плагин «${name}»? Его инструменты станут недоступны.`
   if (action === 'enable') return `Включить плагин «${name}»? У Дипи появятся его инструменты.`
+  if (action === 'set') {
+    const key = String(args.key ?? '')
+    const value = String(args.value ?? '')
+    const field = p?.settings.schema.find((f) => f.key === key)
+    const label = field?.label || key
+    const before = field ? String(p!.settings.values[key] ?? field.default) : '?'
+    return `Изменить настройку «${label}» плагина «${name}»: было «${before}», станет «${value}»?`
+  }
   return 'Изменить плагины?'
 }
 
-/** Действия с плагинами: включить, выключить, установить из каталога. Подтверждается карточкой. */
-async function pluginControlTool(action: string, id: string): Promise<string> {
+/** Действия с плагинами: включить, выключить, установить из каталога, изменить настройку. Подтверждается карточкой. */
+async function pluginControlTool(action: string, id: string, key = '', value = ''): Promise<string> {
   const q = id.trim().toLowerCase()
   if (!q) return 'Нужен id плагина (его можно взять из plugins list или plugins catalog).'
   const view = pluginsView()
@@ -784,7 +793,31 @@ async function pluginControlTool(action: string, id: string): Promise<string> {
     const r = await installFromCatalog(c.id, true)
     return r.ok ? `Плагин «${c.name}» v${c.version} установлен и включён. Его возможности — в plugins info ${c.id}.` : `Не удалось установить «${c.name}»: ${r.error ?? 'неизвестная ошибка'}`
   }
-  return 'action: enable (включить), disable (выключить) или install (установить из каталога).'
+  if (action === 'uninstall') {
+    if (!p) return `Плагин «${id}» не установлен.`
+    if (p.builtin) return `«${p.name}» — встроенный плагин, удалить нельзя (только выключить).`
+    const r = await uninstallPlugin(p.id, false, true)
+    return r.ok ? `Плагин «${p.name}» удалён: файлы и настройки стёрты, инструменты недоступны.` : `Не удалось удалить «${p.name}»: ${r.error ?? 'неизвестная ошибка'}`
+  }
+  if (action === 'set') {
+    if (!p) return `Плагин «${id}» не установлен.`
+    if (!key) return 'Нужен key: имя настройки (из plugins info или plugins list).'
+    const field = p.settings.schema.find((f) => f.key === key)
+    if (!field) return `Настройки «${key}» у плагина «${p.name}» нет. Доступные: ${p.settings.schema.map((f) => f.key).join(', ') || 'нет'}.`
+    // значение из аргументов приходит строкой — приводим к типу поля (Boolean('false') === true!)
+    let coerced: PluginValue = value
+    if (field.type === 'number' || field.type === 'range') {
+      coerced = Number(String(value).replace(',', '.'))
+      if (!Number.isFinite(coerced)) return `«${value}» не похоже на число для настройки «${field.label}».`
+    } else if (field.type === 'boolean') {
+      coerced = String(value).toLowerCase() === 'true' || String(value) === '1' || String(value).toLowerCase() === 'да'
+    }
+    const r = setPluginSetting(p.id, key, coerced)
+    const fresh = pluginsView().installed.find((x) => x.id === p.id)
+    const now = fresh ? String(fresh.settings.values[key] ?? '') : ''
+    return r.ok ? `Настройка «${field.label}» плагина «${p.name}» изменена на «${now}».` : `Не удалось изменить настройку: ${r.error ?? 'неизвестная ошибка'}`
+  }
+  return 'action: enable (включить), disable (выключить), install (установить), uninstall (удалить) или set (изменить настройку).'
 }
 
 export const TOOLS: ToolDef[] = [
@@ -1135,22 +1168,6 @@ export const TOOLS: ToolDef[] = [
       sourceTool({ action: String(args.action ?? ''), path: String(args.path ?? ''), query: String(args.query ?? ''), ref: String(args.ref ?? 'installed') })
   },
   {
-    name: 'curiosity',
-    description:
-      'Список вопросов «Любопытства»: их ты задаёшь сама, когда с тобой давно не говорили (если пользователь включил «Любопытство»). ' +
-      'list — показать, add — добавить вопрос text, remove — убрать вопросы, где есть text. Меняй список, когда пользователь просит или рассказал, о чём его спрашивать.',
-    parameters: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['list', 'add', 'remove'] },
-        text: { type: 'string', description: 'add: вопрос; remove: вопрос или его часть' }
-      },
-      required: ['action'],
-      additionalProperties: false
-    },
-    run: async (args) => curiosityTool(String(args.action ?? ''), String(args.text ?? ''))
-  },
-  {
     name: 'plugins',
     description:
       'Система плагинов Дипи: узнать, какие плагины установлены и что умеют, какие есть в каталоге (включая неустановленные), и подробности о конкретном плагине. ' +
@@ -1170,19 +1187,21 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'plugin_control',
     description:
-      'Включить или выключить плагин, установить плагин из каталога. Каждое действие пользователь подтверждает карточкой — выполняй его, только когда он явно попросил про плагины, или предложи и дождись разрешения. ' +
-      'Сначала смотри plugins list/catalog/info, чтобы взять правильный id.',
+      'Включить или выключить плагин, установить плагин из каталога, изменить настройку плагина. Каждое действие пользователь подтверждает карточкой — выполняй его, только когда он явно попросил про плагины, или предложи и дождись разрешения. ' +
+      'Сначала смотри plugins list/catalog/info, чтобы взять правильный id и имена настроек.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['enable', 'disable', 'install'], description: 'enable — включить установленный, disable — выключить, install — установить из каталога' },
-        id: { type: 'string', description: 'id или имя плагина (из plugins list/catalog)' }
+        action: { type: 'string', enum: ['enable', 'disable', 'install', 'uninstall', 'set'], description: 'enable — включить установленный, disable — выключить, install — установить из каталога, uninstall — удалить с настройками, set — изменить настройку плагина' },
+        id: { type: 'string', description: 'id или имя плагина (из plugins list/catalog)' },
+        key: { type: 'string', description: 'Для set: имя настройки (из plugins info)' },
+        value: { type: 'string', description: 'Для set: новое значение настройки (число или строка по типу поля)' }
       },
       required: ['action', 'id'],
       additionalProperties: false
     },
-    run: async (args) => pluginControlTool(String(args.action ?? ''), String(args.id ?? ''))
+    run: async (args) => pluginControlTool(String(args.action ?? ''), String(args.id ?? ''), String(args.key ?? ''), String(args.value ?? ''))
   },
   {
     name: 'window_list',

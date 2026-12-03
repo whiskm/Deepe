@@ -115,6 +115,13 @@ plugins\state.json              — состояние: включён ли, з�
   (DPI/рамки) и сообщается поправка; элементы без прямоугольника кликаются UIA-паттернами
   (invoke/toggle/select/expand) «изнутри»; `window_elements` запоминает слепок окна, и `window_click`
   предупреждает «окно изменилось — перечитай список», если окно сдвинули после чтения.
+- «Любопытство» — тоже внешний плагин каталога (`plugins/src/deepe.curiosity`, id `deepe.curiosity`):
+  ядро `src/main/curiosity.ts` удалено, настройки переехали в манифест плагина (старые `curiosity.*`
+  переносятся при первом запуске через `host.app.getStoredSetting` и скрытое поле `_migrated`).
+  Для таких плагинов host API дополнен: `host.chat.recent` (контекст разговора), `host.llm.complete`
+  (запрос к модели с бюджетом и журналом трат), `host.windows.foreground` (стоп-слова, полноэкранность),
+  `host.memory.facts` (память), событие `contact` (сообщение/клик пользователя), а `plugin_control`
+  умеет `set` (настройки) и `uninstall` (удаление).
 
 ## Модель и стоимость
 

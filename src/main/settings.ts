@@ -194,6 +194,16 @@ export function getValues(): Values {
   return { ...values }
 }
 
+/** Сырое значение из файла настроек, даже если ключа уже нет в схеме — для миграции старых ключей (плагины). */
+export function rawStored(key: string): unknown {
+  try {
+    const parsed = JSON.parse(readFileSync(settingsPath(), 'utf8').replace(/^\uFEFF/, '')) as { values?: Record<string, unknown> }
+    return parsed?.values?.[key]
+  } catch {
+    return undefined
+  }
+}
+
 export function get<K extends Value>(key: string): K {
   return values[key] as K
 }

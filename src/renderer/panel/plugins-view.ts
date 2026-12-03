@@ -418,10 +418,11 @@ function openDialog(id: string): void {
   close.addEventListener('click', closeDialog)
   head.append(close)
   const body = el('div', 'pl-dialog-body')
-  if (info.settings.schema.length === 0) {
+  const visible = info.settings.schema.filter((f) => !f.hidden)
+  if (visible.length === 0) {
     body.append(el('div', 'pl-desc', 'У плагина нет настроек.'))
   } else {
-    for (const field of info.settings.schema) {
+    for (const field of visible) {
       body.append(fieldControl(field, info.settings.values[field.key] ?? field.default, id))
     }
   }

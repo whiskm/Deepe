@@ -6,7 +6,7 @@ import { extname, join, normalize } from 'node:path'
 protocol.registerSchemesAsPrivileged([
   { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ])
-import { get, getValues, importValues, loadSettings, resetAll, setValue, bundle, spanSeconds } from './settings'
+import { get, getValues, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
 import { getState, loadState, saveState } from './state'
 import {
   createSession,
@@ -53,16 +53,17 @@ import { coversPoint, initCover, restack, stopCover } from './cover'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
 import { dropUpdateToken, getApiKey, hasApiKey, saveApiKey } from './secrets'
-import { computeState, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
+import { computeState, checkBudget, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
-import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, summary } from './ledger'
+import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, recordSpend, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
 import { input } from './input'
-import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
+import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
 import { imageAttachment, maxFiles, readAttachment } from './attachments'
 import { cleanupOutFiles, saveOutFile, showOutFile } from './outFiles'
-import { curiositySettingsChanged, initCuriosity, noteContact, stopCuriosity } from './curiosity'
+import { streamCompletion } from './llm'
+import { estimateCost } from './pricing'
 import {
   emitPluginEvent,
   initPlugins,
@@ -215,7 +216,7 @@ function sendChatEvent(channel: string, payload: unknown): void {
   // пользователь написал: пауза «Любопытства» начинается заново (короткий ответ — пауза вдвое)
   if (type === 'user') {
     const msg = (payload as { message?: { content?: unknown } } | null)?.message
-    noteContact(typeof msg?.content === 'string' ? msg.content : undefined)
+    emitPluginEvent('contact', { text: typeof msg?.content === 'string' ? msg.content : '' })
   }
   const event = { type, payload }
   const data = (payload ?? {}) as Record<string, unknown>
@@ -1664,24 +1665,6 @@ function registerHotkeys(): void {
   if (hotkeyErrors.length > 0) console.error('[hotkey]', hotkeyErrors.join('; '))
 }
 
-/** «Любопытство» (src/main/curiosity.ts): давно не обращались, Дипи спрашивает сама и открывает маленький диалог. */
-function startCuriosity(): void {
-  initCuriosity({
-    canAsk: () => canApproach(),
-    apiKey: () => getApiKey() || null,
-    capture: () => captureScreenNow(),
-    deliver: (question) => deliverMessage(question),
-    recentChat: (n) => {
-      const id = activeSession()
-      if (!id) return []
-      return readSession(id)
-        .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.notice)
-        .slice(-Math.max(1, n))
-        .map((m) => ({ role: m.role, text: String(m.content ?? '').slice(0, 200) }))
-    }
-  })
-}
-
 /** Можно ли сейчас подойти с вопросом/сообщением от лица Дипи. */
 function canApproach(): boolean {
   return (
@@ -1720,6 +1703,11 @@ function startPlugins(): void {
     capture: () => captureScreenNow(),
     getSetting: (key) => get(key),
     setSetting: (key, value) => setValue(key, value),
+    getStoredSetting: (key) => {
+      const v = rawStored(key)
+      return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? v : undefined
+    },
+    memoryFacts: (n) => memoryFacts().slice(0, n),
     /* окна и UIA (хелпер v5) — для внешних плагинов управления окнами, например «Пилот+» */
     windowFocus: async (query) => {
       const out = await input.focusWindow(query)
@@ -1778,12 +1766,64 @@ function startPlugins(): void {
     pilotActive: () => isPilotActive(),
     pilotEnsure: () => enterPilot('agent'),
     clickGuard: (x, y) => clickLoopGuard(x, y),
-    clickRemember: (x, y, changed) => clickRemember(x, y, changed)
+    clickRemember: (x, y, changed) => clickRemember(x, y, changed),
+    /* разговор, экран и модель — для плагинов вроде «Любопытства» */
+    chatRecent: (n) => {
+      const id = activeSession()
+      if (!id) return []
+      return readSession(id)
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.notice)
+        .slice(-Math.max(1, n))
+        .map((m) => ({ role: m.role, text: String(m.content ?? '').slice(0, 200) }))
+    },
+    windowForeground: () => {
+      const fg = lastForeground()
+      return fg ? { title: fg.title, fullscreen: fg.fullscreen } : null
+    },
+    llmComplete: async (opts) => {
+      const apiKey = getApiKey()
+      if (!apiKey) return null
+      const budget = checkBudget('chat')
+      if (!budget.allowed || budget.needsApproval) return null
+      const model = String(opts.model ?? get('model.chatModel') ?? 'deepseek-flash')
+      const content = opts.image
+        ? [
+            { type: 'text', text: String(opts.user ?? '') },
+            { type: 'image_url', image_url: { url: `data:${opts.image.mime};base64,${opts.image.data}` } }
+          ]
+        : String(opts.user ?? '')
+      const result = await streamCompletion({
+        baseUrl: String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com'),
+        apiKey,
+        model,
+        messages: [
+          { role: 'system', content: String(opts.system ?? '') },
+          { role: 'user', content: content as never }
+        ],
+        temperature: Number(opts.temperature ?? 0.9),
+        maxTokens: Number(opts.maxTokens ?? 120),
+        thinking: Boolean(opts.thinking),
+        signal: AbortSignal.timeout(60_000)
+      })
+      recordSpend({
+        ts: Date.now(),
+        model,
+        kind: opts.kind === 'vision' ? 'vision' : 'chat',
+        tokensIn: Number(result.usage.prompt_tokens ?? 0),
+        tokensOut: Number(result.usage.completion_tokens ?? 0),
+        cacheHit: Number(result.usage.prompt_cache_hit_tokens ?? 0),
+        costUsd: estimateCost(model, result.usage),
+        label: String(opts.label ?? 'plugin'),
+        mode: 'chat',
+        effort: 'none'
+      })
+      const text = result.content.replace(/\[\[mood:[^\]]*\]\]/g, '').trim().replace(/^["«]|["»]$/g, '')
+      return text ? text.slice(0, 300) : null
+    }
   })
 }
 
 function applySettings(): void {
-  curiositySettingsChanged()
   if (chibi && !chibi.isDestroyed()) {
     restack()
     const b = chibi.getBounds()
@@ -2465,7 +2505,7 @@ function registerIpc(): void {
 
   ipcMain.on('chibi:click', () => {
     touchActivity()
-    noteContact()
+    emitPluginEvent('contact', { text: '' })
     if (presence !== 'awake') wake()
     togglePopup()
   })
@@ -2615,7 +2655,6 @@ if (!gotLock) {
     startCursorLoop()
     startCover()
     startKeepAway()
-    startCuriosity()
     startPlugins()
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа
@@ -2643,7 +2682,6 @@ if (!gotLock) {
     if (topmostTimer) clearInterval(topmostTimer)
     stopCover()
     stopKeepAway()
-    stopCuriosity()
     void stopPlugins()
     clearSleepTimer()
     clearHideTimer()
