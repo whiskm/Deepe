@@ -2043,9 +2043,9 @@ function runDevHooks(): void {
               }
               if (step.main) {
                 // прямой вызов инструментов из главного процесса — для смоук-тестов.
-                // Коду доступны: runTool, screen, get (настройки), pluginsView. Результат — в [dev] main.
-                const fn = Function('runTool', 'screen', 'get', 'pluginsView', `"use strict"; return (${step.main})`)
-                const value = await fn(runTool, screen, get, pluginsView)
+                // Коду доступны: runTool, screen, get (настройки), pluginsView, clipboard. Результат — в [dev] main.
+                const fn = Function('runTool', 'screen', 'get', 'pluginsView', 'clipboard', `"use strict"; return (${step.main})`)
+                const value = await fn(runTool, screen, get, pluginsView, clipboard)
                 console.log('[dev] main:', String(value).slice(0, 4000))
               }
               if (step.capture) {

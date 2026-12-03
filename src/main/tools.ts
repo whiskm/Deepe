@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, nativeImage, screen } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, nativeImage, screen } from 'electron'
 import { exec, execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
@@ -404,7 +404,24 @@ const INPUT_REASONS: Record<string, string> = {
   hooks: 'не удалось заблокировать мышь и клавиатуру пользователя.',
   timeout: 'helper не ответил вовремя.',
   'old-helper': 'старая версия helper, нужна v3 (пересобери build/helper/deepe-input.exe).',
+  'focus-changed': 'фокус окна переключился во время ввода — часть текста могла уйти не туда. Вставь текст через буфер обмена (paste: true) или проверь, какое окно активно.',
   exception: 'ошибка внутри helper.'
+}
+
+/** Вставка текста через буфер обмена: надёжнее посимвольного ввода (Shift-символы, длинный текст). */
+async function pasteText(text: string): Promise<string> {
+  const previous = await clipboard.readText()
+  await clipboard.writeText(text)
+  const outcome = await input.key(0x56, ['ctrl'])
+  // буфер обмена возвращаем после вставки: приложение читает его после Ctrl+V не мгновенно
+  setTimeout(async () => {
+    try {
+      if ((await clipboard.readText()) === text) await clipboard.writeText(previous)
+    } catch {
+      /* ignore */
+    }
+  }, 1200)
+  return describeInput(`Вставка ${text.length} символов через буфер обмена`, outcome)
 }
 
 /** Текст для модели: доставлено ли действие и что было под курсором. Без «готово», если ввод не прошёл. */
@@ -1250,12 +1267,15 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'ui_type',
-    description: 'Ввести текст с клавиатуры в активное окно. Работает в режиме управления ПК.',
+    description:
+      'Ввести текст с клавиатуры в активное окно. Длинный текст и символы с Shift (: ; + @ и т.п.) вводи через paste: true — ' +
+      'вставка через буфер обмена не теряет символы при смене фокуса. Работает в режиме управления ПК.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: 'Текст для ввода' }
+        text: { type: 'string', description: 'Текст для ввода' },
+        paste: { type: 'boolean', description: 'Вставить через буфер обмена (Ctrl+V): надёжнее для длинного текста; буфер вернётся как был' }
       },
       required: ['text'],
       additionalProperties: false
@@ -1264,6 +1284,7 @@ export const TOOLS: ToolDef[] = [
       const text = String(args.text ?? '')
       if (!text) return 'Пустой текст.'
       if (text.length > 2000) return 'Слишком длинный текст для ввода (максимум 2000 символов).'
+      if (args.paste === true) return pasteText(text)
       return describeInput(`Ввод ${text.length} символов`, await input.type(text))
     }
   },

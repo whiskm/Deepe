@@ -871,10 +871,14 @@ class InputHelper
         POINT cursor;
         GetCursorPos(out cursor);
         string hashBefore = HashRegion(cursor.x, cursor.y);
+        // фокус «уехал» посреди ввода: текст уходил бы в чужое окно — прерываем и сообщаем честно
+        IntPtr startFg = GetForegroundWindow();
+        bool focusLost = false;
         int sent = 0, expected = 0, posted = 0;
         IntPtr focus = IntPtr.Zero;
         for (int i = 0; i < text.Length; i++)
         {
+            if (GetForegroundWindow() != startFg) { focusLost = true; break; }
             char ch = text[i];
             if (ch == '\r') continue;
             expected += 2;
@@ -895,7 +899,8 @@ class InputHelper
         AddRegionChange(r, hashBefore, HashRegion(cursor.x, cursor.y));
         r.Int("sent", sent).Int("expected", expected).Int("posted", posted).Int("err", _lastError)
             .Str("method", posted > 0 ? "sendinput+wm_char" : "sendinput");
-        Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
+        Emit(r.Bool("ok", !focusLost && sent == expected)
+            .Str("reason", focusLost ? "focus-changed" : sent == expected ? "" : "sendinput").ToString());
     }
 
     static void HandleScroll(int id, int delta)
