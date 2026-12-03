@@ -109,6 +109,21 @@ export function postAssistantMessage(content: string): string | null {
   return session.id
 }
 
+/** Статусы системы (плагины выключены/включены и т.п.), которые модель должна узнать к следующему шагу. */
+const pendingNotices: string[] = []
+
+/**
+ * Служебная заметка в ленту чата («Плагин «X» выключен…») и в контекст модели на следующем шаге.
+ * Дипи не должна оставаться в неведении, когда её возможности изменились.
+ */
+export function postSystemNotice(text: string): void {
+  pendingNotices.push(text)
+  const session = ensureSession()
+  const message: StoredMessage = { role: 'assistant', content: text, out: null, notice: true, ts: Date.now() }
+  appendMessage(session.id, message)
+  emit('chat:assistant', { sessionId: session.id, message })
+}
+
 /** Окна чата показывают вложения следующего сообщения (миниатюры и подписи). */
 function emitAttachments(): void {
   const shot = pendingAttachments.find((a) => a.kind === 'image')
@@ -815,7 +830,9 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
   const sliced = conversation(all)
   const firstUser = sliced.findIndex((m) => m.role === 'user')
   const trimmed = firstUser > 0 ? sliced.slice(firstUser) : sliced
-  const system = summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()
+  const notices = pendingNotices.splice(0)
+  const noticeLine = notices.length > 0 ? `\n\nЧто изменилось в системе с твоего прошлого ответа:\n${notices.map((n) => `- ${n}`).join('\n')}` : ''
+  const system = `${summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()}${noticeLine}`
   const withReasoning = thinkingEnabled()
   const withMood = moodsEnabled()
   return [

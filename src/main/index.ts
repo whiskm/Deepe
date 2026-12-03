@@ -16,6 +16,8 @@ import {
   hasAttachment,
   addAttachments,
   postAssistantMessage,
+  postSystemNotice,
+  buildContext,
   attachmentRoom,
   removeAttachment,
   initChat,
@@ -73,6 +75,7 @@ import {
   setPluginEnabled,
   setPluginSetting,
   setPluginsChangeListener,
+  setPluginsNoteListener,
   stopPlugins,
   uninstallPlugin,
   updatePlugin
@@ -1689,9 +1692,11 @@ function deliverMessage(text: string): boolean {
   return true
 }
 
-/** Система плагинов: каталог, установка, настройки; изменения рассылаются окнам. */
+/** Система плагинов: каталог, установка, настройки; изменения рассылаются окнам и заметками в чат. */
 function startPlugins(): void {
   setPluginsChangeListener((view) => broadcast('plugins:changed', view))
+  // Дипи не остаётся в неведении: смена состояния плагинов приходит заметкой в чат и в контекст
+  setPluginsNoteListener((text) => postSystemNotice(text))
   void initPlugins({
     canAsk: () => canApproach(),
     send: (text) => deliverMessage(text),
@@ -2048,9 +2053,10 @@ function runDevHooks(): void {
               }
               if (step.main) {
                 // прямой вызов инструментов из главного процесса — для смоук-тестов.
-                // Коду доступны: runTool, screen, get (настройки), pluginsView, clipboard. Результат — в [dev] main.
-                const fn = Function('runTool', 'screen', 'get', 'pluginsView', 'clipboard', `"use strict"; return (${step.main})`)
-                const value = await fn(runTool, screen, get, pluginsView, clipboard)
+                // Коду доступны: runTool, screen, get (настройки), pluginsView, clipboard,
+                // postSystemNotice, buildContext. Результат — в [dev] main.
+                const fn = Function('runTool', 'screen', 'get', 'pluginsView', 'clipboard', 'postSystemNotice', 'buildContext', `"use strict"; return (${step.main})`)
+                const value = await fn(runTool, screen, get, pluginsView, clipboard, postSystemNotice, buildContext)
                 console.log('[dev] main:', String(value).slice(0, 4000))
               }
               if (step.capture) {

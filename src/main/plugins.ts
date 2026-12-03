@@ -619,6 +619,18 @@ export function setPluginsChangeListener(fn: ((view: PluginsView) => void) | nul
   onViewChange = fn
 }
 
+/** Статусы операций с плагинами («выключен», «установлен»…): заметка в чат для модели и пользователя. */
+let onNote: ((text: string) => void) | null = null
+
+export function setPluginsNoteListener(fn: ((text: string) => void) | null): void {
+  onNote = fn
+}
+
+/** Заметка о смене состояния плагина, если изменение шло не от модели (у неё есть текст результата инструмента). */
+function statusNote(silent: boolean | undefined, text: string): void {
+  if (!silent && onNote) onNote(text)
+}
+
 /* ---------------------------------- операции ---------------------------------- */
 
 /** Одна операция за раз; параллельные отклоняются с понятной ошибкой. */
@@ -768,7 +780,7 @@ async function installDir(sourceDir: string, source: 'catalog' | 'file'): Promis
   return manifest.id
 }
 
-export async function installFromCatalog(id: string): Promise<{ ok: boolean; error?: string }> {
+export async function installFromCatalog(id: string, silent?: boolean): Promise<{ ok: boolean; error?: string }> {
   const entry = catalogEntries().find((c) => c.id === id)
   if (!entry) return { ok: false, error: 'Плагина нет в каталоге' }
   if (entry.builtin) {
@@ -776,6 +788,7 @@ export async function installFromCatalog(id: string): Promise<{ ok: boolean; err
     if (!builtin) return { ok: false, error: 'Встроенный плагин недоступен' }
     return runOp(id, 'install', async () => {
       await installBuiltinInstance(builtin)
+      statusNote(silent, `Установлен встроенный плагин «${entry.name}».`)
     })
   }
   return runOp(id, 'install', async () => {
@@ -786,6 +799,7 @@ export async function installFromCatalog(id: string): Promise<{ ok: boolean; err
     try {
       const dir = await zipToDir(zipPath)
       await installDir(dir, 'catalog')
+      statusNote(silent, `Установлен плагин «${entry.name}» v${entry.version}${toolsNote(plugins.get(id))}.`)
     } finally {
       await fs.rm(zipPath, { force: true }).catch(() => undefined)
       await fs.rm(join(pluginsDir(), '.tmp'), { recursive: true, force: true }).catch(() => undefined)
@@ -836,10 +850,17 @@ export async function updatePlugin(id: string): Promise<{ ok: boolean; error?: s
   })
 }
 
-export async function uninstallPlugin(id: string, keepData: boolean): Promise<{ ok: boolean; error?: string }> {
+/** Инструменты плагина для заметки: «инструменты window_focus, window_click…». */
+function toolsNote(p: PluginInstance | undefined): string {
+  if (!p || p.tools.size === 0) return ''
+  return `: инструменты ${[...p.tools.keys()].join(', ')}`
+}
+
+export async function uninstallPlugin(id: string, keepData: boolean, silent?: boolean): Promise<{ ok: boolean; error?: string }> {
   const p = plugins.get(id)
   if (!p) return { ok: false, error: 'Плагин не установлен' }
   if (p.builtin) return { ok: false, error: 'Встроенный плагин удалить нельзя — его можно выключить' }
+  const name = p.manifest.name
   return runOp(id, 'uninstall', async () => {
     await deactivate(p)
     if (p.dir && existsSync(p.dir)) await fs.rm(p.dir, { recursive: true, force: true })
@@ -848,18 +869,26 @@ export async function uninstallPlugin(id: string, keepData: boolean): Promise<{ 
     if (keepData) state.removed[id] = { settings: { ...p.settings }, ts: Date.now() }
     else delete state.removed[id]
     await saveState()
+    statusNote(silent, `Плагин «${name}» удалён — его инструменты больше недоступны.`)
   })
 }
 
-export async function setPluginEnabled(id: string, enabled: boolean): Promise<{ ok: boolean; error?: string }> {
+export async function setPluginEnabled(id: string, enabled: boolean, silent?: boolean): Promise<{ ok: boolean; error?: string }> {
   const p = plugins.get(id)
   if (!p) return { ok: false, error: 'Плагин не установлен' }
   if (p.enabled === enabled) return { ok: true }
   return runOp(id, enabled ? 'enable' : 'disable', async () => {
     p.enabled = enabled
     persistEntry(id)
+    const wasTools = [...p.tools.keys()]
     if (enabled) await instantiate(p)
     else await deactivate(p)
+    statusNote(
+      silent,
+      enabled
+        ? `Плагин «${p.manifest.name}» включён${toolsNote(p)} — ${p.tools.size > 0 ? 'снова доступны' : 'готов к работе'}.`
+        : `Плагин «${p.manifest.name}» выключен${wasTools.length > 0 ? `: инструменты ${wasTools.join(', ')} больше недоступны` : ''}.`
+    )
   })
 }
 

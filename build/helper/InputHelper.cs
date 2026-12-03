@@ -936,6 +936,7 @@ class InputHelper
             int got;
             if (ch == '\n') got = (int)SendOne(Key(0x0D, false)) + (int)SendOne(Key(0x0D, true));
             else if (ch == '\t') got = (int)SendOne(Key(0x09, false)) + (int)SendOne(Key(0x09, true));
+            else if (ch == ' ') got = (int)SendOne(Key(0x20, false)) + (int)SendOne(Key(0x20, true));
             else got = (int)SendOne(Unicode(ch, false)) + (int)SendOne(Unicode(ch, true));
             sent += got;
             if (got < 2)
@@ -944,7 +945,8 @@ class InputHelper
                 if (focus == IntPtr.Zero) focus = FocusedControl(GetForegroundWindow());
                 if (PostMessage(focus, WM_CHAR, new IntPtr(ch == '\n' ? '\r' : ch), new IntPtr(1))) posted += 1;
             }
-            Thread.Sleep(8);
+            // пауза между символами: быстрые события у занятых приложений (Chromium) иногда теряются
+            Thread.Sleep(15);
         }
         Thread.Sleep(HASH_WAIT_MS);
         AddRegionChange(r, hashBefore, HashRegion(cursor.x, cursor.y));

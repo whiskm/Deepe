@@ -768,20 +768,20 @@ async function pluginControlTool(action: string, id: string): Promise<string> {
   if (action === 'enable') {
     if (!p) return `Плагин «${id}» не установлен. Установить можно действием install (пользователь подтвердит карточкой).`
     if (p.enabled) return `Плагин «${p.name}» уже включён.`
-    const r = await setPluginEnabled(p.id, true)
+    const r = await setPluginEnabled(p.id, true, true)
     return r.ok ? `Плагин «${p.name}» включён: его инструменты снова доступны.` : `Не удалось включить «${p.name}»: ${r.error ?? 'неизвестная ошибка'}`
   }
   if (action === 'disable') {
     if (!p) return `Плагин «${id}» не установлен.`
     if (!p.enabled) return `Плагин «${p.name}» уже выключен.`
-    const r = await setPluginEnabled(p.id, false)
+    const r = await setPluginEnabled(p.id, false, true)
     return r.ok ? `Плагин «${p.name}» выключен: его инструменты больше недоступны.` : `Не удалось выключить «${p.name}»: ${r.error ?? 'неизвестная ошибка'}`
   }
   if (action === 'install') {
     if (p) return `Плагин «${p.name}» уже установлен (v${p.version}). Обновление делает пользователь на вкладке «Плагины».`
     if (!c) return `Плагина «${id}» нет в каталоге. Что доступно: plugins catalog.`
     if (c.builtin) return `«${c.name}» — встроенный плагин, он всегда установлен.`
-    const r = await installFromCatalog(c.id)
+    const r = await installFromCatalog(c.id, true)
     return r.ok ? `Плагин «${c.name}» v${c.version} установлен и включён. Его возможности — в plugins info ${c.id}.` : `Не удалось установить «${c.name}»: ${r.error ?? 'неизвестная ошибка'}`
   }
   return 'action: enable (включить), disable (выключить) или install (установить из каталога).'
@@ -1288,14 +1288,15 @@ export const TOOLS: ToolDef[] = [
     name: 'ui_type',
     description:
       'Ввести текст с клавиатуры в окно. С параметром window окно будет найдено по заголовку и выведено на передний план — фокус не «съедет» между вызовами. ' +
-      'Длинный текст и символы с Shift (: ; + @ и т.п.) вводи через paste: true — вставка через буфер обмена не теряет символы. Работает в режиме управления ПК.',
+      'Длинный текст, символы с Shift (: ; + @ и т.п.) и любой текст для чужого приложения (браузер, чат) вводи через paste: true — ' +
+      'посимвольный ввод иногда теряет символы на границе раскладок, вставка через буфер обмена не теряет ничего. Работает в режиме управления ПК.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
         text: { type: 'string', description: 'Текст для ввода' },
         window: { type: 'string', description: 'Заголовок окна (или его часть): вводить именно в него, а не в текущее активное' },
-        paste: { type: 'boolean', description: 'Вставить через буфер обмена (Ctrl+V): надёжнее для длинного текста; буфер вернётся как был' }
+        paste: { type: 'boolean', description: 'Вставить через буфер обмена (Ctrl+V): надёжно для любого текста; буфер вернётся как был' }
       },
       required: ['text'],
       additionalProperties: false
