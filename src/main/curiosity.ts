@@ -25,6 +25,8 @@ export interface CuriosityHost {
   capture(): Promise<Screenshot | null>
   /** вопрос готов: записать в текущий чат и открыть маленький диалог; false — не вышло (началась задача) */
   deliver(question: string, how: 'list' | 'own' | 'screen'): boolean
+  /** последние сообщения текущего чата (роль и текст, обрезанный) — чтобы вопрос был по теме разговора */
+  recentChat(n: number): Array<{ role: string; text: string }>
 }
 
 
@@ -110,7 +112,9 @@ function reasonNotToAsk(): string | null {
 
 const ASK_RULES =
   'Ты Дипи, дружелюбный персонаж-помощник на экране пользователя. Задай пользователю один короткий живой вопрос (до 15 слов), ' +
-  'как друг, которому интересно, как у него дела. Без советов, оценок и приветствий. Только сам вопрос, по-русски, без кавычек.'
+  'как друг, которому интересно, как у него дела. Без советов, оценок и приветствий. Только сам вопрос, по-русски, без кавычек. ' +
+  'Если в контексте есть недавние сообщения разговора — вопрос должен быть по их теме, а не общий «чем занят». ' +
+  'Не задавай вопрос, похожий на тот, на который в разговоре только что отвечали.'
 
 /** Один короткий запрос к модели: свой вопрос или вопрос по снимку. Расход пишется в журнал как обычный чат. */
 async function askModel(messages: ChatMessage[], model: string, label: string): Promise<string | null> {
@@ -149,9 +153,19 @@ async function askModel(messages: ChatMessage[], model: string, label: string): 
 
 async function ownQuestion(): Promise<string | null> {
   const facts = memoryEnabled() ? memoryFacts().slice(0, 12) : []
+  const chat = host?.recentChat(4) ?? []
   const now = new Date().toLocaleString('ru-RU', { weekday: 'long', hour: '2-digit', minute: '2-digit' })
-  const context = `Сейчас ${now}.${facts.length ? ` Что ты знаешь о пользователе: ${facts.join(' ')}` : ''}`
-  return askModel([{ role: 'system', content: ASK_RULES }, { role: 'user', content: context }], String(get<string>('model.chatModel') ?? 'deepseek-flash'), 'curiosity')
+  const lines: string[] = [`Сейчас ${now}.`]
+  if (chat.length > 0) {
+    lines.push('Недавние сообщения текущего разговора (роль: текст):')
+    for (const m of chat) lines.push(`- ${m.role}: ${m.text.slice(0, 200)}`)
+    lines.push('Разговор только что шёл — спроси по его теме.')
+  }
+  if (facts.length) {
+    lines.push(`Что ты знаешь о пользователе (давние факты из памяти, текущий разговор может быть о другом): ${facts.join(' ')}`)
+  }
+  debug('own: recent=' + chat.length + ' facts=' + facts.length)
+  return askModel([{ role: 'system', content: ASK_RULES }, { role: 'user', content: lines.join('\n') }], String(get<string>('model.chatModel') ?? 'deepseek-flash'), 'curiosity')
 }
 
 async function screenQuestion(): Promise<string | null> {
@@ -214,22 +228,32 @@ async function ask(): Promise<void> {
   }
 }
 
+/** прошлый ответ пользователя был очень коротким («да», «норм»): следующую паузу удваиваем */
+let doublePause = false
+
 /** Следующий вопрос: через «Паузу без общения» после последнего обращения (случайное время из диапазона). */
 function schedule(minDelay = 5_000): void {
   if (timer) clearTimeout(timer)
   timer = null
   if (!curiosityEnabled() || waitingReply) return
-  const dev = Number(process.env['DEEPE_CURIOSITY_SEC'])
-  const wait = dev > 0 ? dev * 1000 : spanSeconds('curiosity.after') * 1000
+  const dev = Number(process.env['DEEPE_CURIOSITY_SEC']) || 0
+  let wait = dev > 0 ? dev * 1000 : spanSeconds('curiosity.after') * 1000
+  // короткий ответ пользователя — не частить: пауза вдвое (в отладочном режиме не мешаем)
+  if (doublePause && dev <= 0) wait *= 2
+  debug('wait=', Math.round(wait / 1000), 'с dev=', dev, 'double=', doublePause)
+  doublePause = false
   const due = Math.max(dev > 0 ? 5_000 : minDelay, lastContact + wait - Date.now())
   timer = setTimeout(() => void ask(), due)
   debug('следующий вопрос через', Math.round(due / 1000), 'с')
 }
 
-/** К Дипи обратились: пауза начинается заново. */
-export function noteContact(): void {
+/** К Дипи обратились: пауза начинается заново. userText — текст сообщения пользователя (если есть). */
+export function noteContact(userText?: string): void {
   lastContact = Date.now()
   waitingReply = false
+  const t = typeof userText === 'string' ? userText.trim() : ''
+  doublePause = t.length > 0 && t.length < 15
+  debug('контакт', JSON.stringify(t).slice(0, 40), 'double=', doublePause)
   schedule()
 }
 

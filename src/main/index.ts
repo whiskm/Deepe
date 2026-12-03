@@ -212,8 +212,11 @@ function notifyDone(): void {
 
 function sendChatEvent(channel: string, payload: unknown): void {
   const type = channel.startsWith('chat:') ? channel.slice(5) : channel
-  // пользователь написал: пауза «Любопытства» начинается заново
-  if (type === 'user') noteContact()
+  // пользователь написал: пауза «Любопытства» начинается заново (короткий ответ — пауза вдвое)
+  if (type === 'user') {
+    const msg = (payload as { message?: { content?: unknown } } | null)?.message
+    noteContact(typeof msg?.content === 'string' ? msg.content : undefined)
+  }
   const event = { type, payload }
   const data = (payload ?? {}) as Record<string, unknown>
   if (type === 'confirm') pendingConfirm = event
@@ -1661,7 +1664,15 @@ function startCuriosity(): void {
     canAsk: () => canApproach(),
     apiKey: () => getApiKey() || null,
     capture: () => captureScreenNow(),
-    deliver: (question) => deliverMessage(question)
+    deliver: (question) => deliverMessage(question),
+    recentChat: (n) => {
+      const id = activeSession()
+      if (!id) return []
+      return readSession(id)
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.notice)
+        .slice(-Math.max(1, n))
+        .map((m) => ({ role: m.role, text: String(m.content ?? '').slice(0, 200) }))
+    }
   })
 }
 
