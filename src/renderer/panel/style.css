@@ -23,7 +23,9 @@ body {
   border-radius: 18px;
   background: linear-gradient(170deg, rgba(30, 23, 54, 0.98), rgba(18, 14, 34, 0.98));
   border: 1px solid rgba(139, 92, 246, 0.3);
-  box-shadow: 0 24px 60px rgba(8, 3, 24, 0.6);
+  /* окно ровно по размеру панели: большая тень обрезается краем окна и заливает
+     полупрозрачные уголки тёмным «квадратом» — оставляем только лёгкое затемнение внизу */
+  box-shadow: 0 10px 24px rgba(8, 3, 24, 0.28);
   overflow: hidden;
 }
 

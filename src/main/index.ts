@@ -398,6 +398,10 @@ function createPanel(): BrowserWindow {
     height: 660,
     frame: false,
     transparent: true,
+    // скругление делает только CSS (18px): Windows 11 иначе скругляет окно само (~8px)
+    // и обрезает угол; прямоугольная тень окна вокруг уголков даёт тёмные «квадраты»
+    roundedCorners: false,
+    hasShadow: false,
     resizable: true,
     minWidth: 380,
     minHeight: 520,
@@ -432,6 +436,7 @@ function createPopup(): BrowserWindow {
     height: POPUP_H,
     frame: false,
     transparent: true,
+    roundedCorners: false,
     resizable: false,
     minimizable: false,
     maximizable: false,
@@ -1475,6 +1480,7 @@ function createMenuWindow(): BrowserWindow {
     height: 260,
     frame: false,
     transparent: true,
+    roundedCorners: false,
     resizable: false,
     movable: false,
     minimizable: false,
