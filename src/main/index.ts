@@ -15,9 +15,12 @@ import {
   deleteSession,
   hasAttachment,
   addAttachments,
+  addSystemExtension,
   postAssistantMessage,
   postSystemNotice,
   buildContext,
+  removeSystemExtension,
+  setUserInterceptor,
   attachmentRoom,
   removeAttachment,
   initChat,
@@ -70,6 +73,10 @@ import {
   installFromCatalog,
   installFromPath,
   openPluginFolder,
+  pluginMenuEntries,
+  pluginMenuRun,
+  pluginUiCall,
+  pluginsUiView,
   pluginsView,
   refreshPluginCatalog,
   resetPluginSettings,
@@ -166,6 +173,11 @@ function broadcastSettings(): void {
   emitPluginEvent('settings:changed', b)
 }
 
+/** Настройки поменялись (одно значение): событие плагинам с ключом. */
+function emitSettingChange(key: string, value: unknown): void {
+  emitPluginEvent('setting-changed', { key: String(key), value })
+}
+
 let pendingConfirm: { type: string; payload: unknown } | null = null
 
 function toolToState(name: string): string {
@@ -217,6 +229,11 @@ function sendChatEvent(channel: string, payload: unknown): void {
   if (type === 'user') {
     const msg = (payload as { message?: { content?: unknown } } | null)?.message
     emitPluginEvent('contact', { text: typeof msg?.content === 'string' ? msg.content : '' })
+    emitPluginEvent('chat-message', { role: 'user', content: typeof msg?.content === 'string' ? msg.content : '', sessionId: (payload as { sessionId?: string } | null)?.sessionId ?? '' })
+  }
+  if (type === 'assistant') {
+    const msg = (payload as { message?: { content?: unknown } } | null)?.message
+    emitPluginEvent('chat-message', { role: 'assistant', content: typeof msg?.content === 'string' ? msg.content : '', sessionId: (payload as { sessionId?: string } | null)?.sessionId ?? '' })
   }
   const event = { type, payload }
   const data = (payload ?? {}) as Record<string, unknown>
@@ -1466,6 +1483,9 @@ function chibiMenuActions(): Array<MenuAction | null> {
     { id: 'settings', label: 'Настройки', icon: 'settings', run: () => openPanel('settings') },
     { id: 'stats', label: 'Статистика', icon: 'stats', run: () => openPanel('stats') },
     null,
+    // пункты плагинов (host.ui.menuItem)
+    ...pluginMenuEntries().map((e) => ({ ...e, icon: (e.icon as ChibiMenuIcon | undefined) ?? 'plugins' })),
+    null,
     asleep
       ? { id: 'wake', label: 'Разбудить', icon: 'wake', run: () => wake() }
       : { id: 'sleep', label: 'Усыпить', icon: 'sleep', run: () => void runAbility('sleep', {}, 'tray') },
@@ -1853,7 +1873,14 @@ function startPlugins(): void {
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
-    }
+    },
+    /* универсальные возможности плагинов */
+    setUserInterceptor: (next) => setUserInterceptor(next),
+    addSystemExtension: (id, text) => addSystemExtension(id, text),
+    removeSystemExtension: (id) => removeSystemExtension(id),
+    runTool: (name, args) => runTool(name, JSON.stringify(args ?? {})),
+    runAbility: (action, args) => runAbility(action, (args ?? {}) as Args, 'agent'),
+    pluginsUiChanged: () => broadcast('plugins:ui-changed')
   })
 }
 
@@ -2254,6 +2281,7 @@ function registerIpc(): void {
     if (isLimitKey(String(key)) && !limitsEditable()) return bundle()
     setValue(key, value)
     applySettings()
+    emitSettingChange(key, value)
     if (isLimitKey(String(key))) broadcastLimits(computeState())
     return bundle()
   })
@@ -2523,6 +2551,12 @@ function registerIpc(): void {
   })
   ipcMain.on('plugins:openFolder', (_e, id: string) => openPluginFolder(String(id ?? '')))
   ipcMain.handle('plugins:refresh', () => refreshPluginCatalog())
+  // декларативный интерфейс плагинов: виджеты, секции настроек, пункты меню
+  ipcMain.handle('plugins:ui', () => pluginsUiView())
+  ipcMain.handle('plugins:ui-call', (_e, pluginId: string, controlId: string, op: 'set' | 'run', value?: string | number | boolean) =>
+    pluginUiCall(String(pluginId ?? ''), String(controlId ?? ''), op === 'run' ? 'run' : 'set', value)
+  )
+  ipcMain.handle('plugins:menu-run', (_e, pluginId: string, id: string) => pluginMenuRun(String(pluginId ?? ''), String(id ?? '')))
 
   ipcMain.on('presence:activity', () => touchActivity())
   ipcMain.on('presence:wake', () => wake())

@@ -2,7 +2,7 @@ import type { LimitId, LimitInfo } from './limits'
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
 import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult } from './immersion'
-import type { PluginOpResult, PluginsView, PluginValue } from './plugins'
+import type { PluginOpResult, PluginUiView, PluginsView, PluginValue } from './plugins'
 
 export type { ShowcaseItem }
 export type { PluginsView, PluginOpResult } from './plugins'
@@ -358,6 +358,14 @@ export interface DeepeApi {
   onImmersion(cb: (config: ImmersionConfig) => void): void
   /** «Плагины»: список установленных и каталога */
   pluginsList(): Promise<PluginsView>
+  /** декларативный интерфейс активных плагинов (виджеты, секции, пункты меню) */
+  pluginsUi(): Promise<PluginUiView>
+  /** вызвать контрол плагина: op set (значение) или run (кнопка) */
+  pluginsUiCall(pluginId: string, controlId: string, op: 'set' | 'run', value?: string | number | boolean): Promise<{ ok: boolean; error?: string; value?: string | number | boolean }>
+  /** пункт меню Дипи от плагина */
+  pluginsMenuRun(pluginId: string, id: string): Promise<{ ok: boolean; error?: string; value?: string }>
+  /** плагин обновил свой интерфейс (host.ui.refresh) */
+  onPluginsUiChanged(cb: () => void): void
   /** установить плагин из каталога (id записи; у встроенных — переустановить из приложения) */
   pluginsInstall(id: string): Promise<PluginOpResult>
   /** установить из zip-архива или папки (диалог выбора) */

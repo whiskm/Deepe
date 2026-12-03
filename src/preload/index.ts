@@ -21,6 +21,7 @@ import type {
   UpdateState
 } from '../shared/api'
 import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult } from '../shared/immersion'
+import type { PluginUiView } from '../shared/plugins'
 
 const api: DeepeApi = {
   getSettings: () => ipcRenderer.invoke('settings:get') as Promise<SettingsBundle>,
@@ -179,6 +180,14 @@ const api: DeepeApi = {
     ipcRenderer.on('immersion:changed', (_e, config: ImmersionConfig) => cb(config))
   },
   pluginsList: () => ipcRenderer.invoke('plugins:list') as Promise<PluginsView>,
+  pluginsUi: () => ipcRenderer.invoke('plugins:ui') as Promise<PluginUiView>,
+  pluginsUiCall: (pluginId: string, controlId: string, op: 'set' | 'run', value?: string | number | boolean) =>
+    ipcRenderer.invoke('plugins:ui-call', String(pluginId), String(controlId), op, value) as Promise<{ ok: boolean; error?: string; value?: string | number | boolean }>,
+  pluginsMenuRun: (pluginId: string, id: string) =>
+    ipcRenderer.invoke('plugins:menu-run', String(pluginId), String(id)) as Promise<{ ok: boolean; error?: string; value?: string }>,
+  onPluginsUiChanged: (cb: () => void) => {
+    ipcRenderer.on('plugins:ui-changed', () => cb())
+  },
   pluginsInstall: (id) => ipcRenderer.invoke('plugins:install', String(id)) as Promise<PluginOpResult>,
   pluginsInstallFile: () => ipcRenderer.invoke('plugins:installFile') as Promise<PluginOpResult>,
   pluginsUpdate: (id) => ipcRenderer.invoke('plugins:update', String(id)) as Promise<PluginOpResult>,

@@ -776,6 +776,19 @@ function selfFilesPrompt(): string {
 }
 
 /** Системная инструкция Дипи. withMoods=false — без тегов эмоций (в «Погружении» реакцию показывает слой китов). */
+/** Дополнения системного промпта от плагинов (host.context.system): снимаются вместе с плагином. */
+const systemExtensions = new Map<string, string>()
+
+export function addSystemExtension(id: string, text: string): void {
+  const value = String(text).trim()
+  if (value) systemExtensions.set(String(id), value)
+  else systemExtensions.delete(String(id))
+}
+
+export function removeSystemExtension(id: string): void {
+  systemExtensions.delete(String(id))
+}
+
 export function systemPrompt(withMoods = moodsEnabled()): string {
   const base = String(get<string>('model.systemPrompt') ?? '')
   const now = new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })
@@ -819,6 +832,11 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     )
   }
   if (memoryEnabled()) parts.push(memoryPrompt(get<boolean>('memory.auto') !== false))
+  if (systemExtensions.size > 0) {
+    parts.push(
+      `Дополнительные правила от плагинов (действуют, пока плагины включены):\n${[...systemExtensions.values()].join('\n')}`
+    )
+  }
   return parts.join('\n')
 }
 
@@ -1360,6 +1378,15 @@ export function setTurnDelegate(next: TurnDelegate | null): void {
   delegate = next
 }
 
+/** Перехват сообщений пользователя плагином (host.chat.intercept): вернёт текст — Дипи ответит им; null — обычный цикл. */
+export type UserInterceptor = (ctx: { sessionId: string; text: string; attachment: Screenshot | null }) => Promise<string | null>
+
+let userInterceptor: UserInterceptor | null = null
+
+export function setUserInterceptor(next: UserInterceptor | null): void {
+  userInterceptor = next
+}
+
 export function activeSession(): string | null {
   return activeSessionId
 }
@@ -1393,8 +1420,52 @@ export function sendMessage(text: string): { sessionId: string } {
   if (delegated?.tag) userMessage.immersion = delegated.tag
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
-  startTurn(session.id, apiKey, images, trimmed, delegated)
+  if (!delegated && userInterceptor) {
+    // плагин перехватил сообщение: ответит сам; null — обычный цикл
+    startInterceptedTurn(session.id, apiKey, images, trimmed)
+  } else {
+    startTurn(session.id, apiKey, images, trimmed, delegated)
+  }
   return { sessionId: session.id }
+}
+
+/** Ход, который выполняет плагин-перехватчик (host.chat.intercept). null — обычный цикл чата. */
+function startInterceptedTurn(sessionId: string, apiKey: string, images: Screenshot[], trimmed: string): void {
+  resetInputMemory()
+  emit('chat:start', { sessionId, immersion: false })
+  busy = true
+  onBusyChange(true)
+  const controller = new AbortController()
+  abortController = controller
+  const turn: TurnState = { sessionId, startedAt: Date.now(), closed: false, budgetApproved: false, notices: new Set() }
+  const baseUrl = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com')
+  const model = String(get<string>('model.chatModel') ?? 'deepseek-flash')
+  let failure: string | undefined
+  const running = (async () => {
+    const reply = await userInterceptor!({ sessionId, text: trimmed, attachment: images[0] ?? null })
+    if (reply == null) {
+      await runLoop(turn, model, apiKey, baseUrl, controller.signal, images)
+      return
+    }
+    if (controller.signal.aborted) return
+    const message: StoredMessage = { role: 'assistant', content: String(reply).slice(0, 8000), out: null, ts: Date.now() }
+    appendMessage(sessionId, message)
+    emit('chat:assistant', { sessionId, message })
+  })()
+  void running
+    .catch((err) => {
+      if (controller.signal.aborted) return
+      console.error('[chat] intercepted turn failed', err)
+      failure = friendlyError(err)
+      closeTurn(turn, 'chat:error', { message: failure })
+    })
+    .finally(() => {
+      busy = false
+      if (abortController === controller) abortController = null
+      exitPilot('turn-end')
+      closeTurn(turn, 'chat:done', { aborted: controller.signal.aborted })
+      onBusyChange(false)
+    })
 }
 
 /**

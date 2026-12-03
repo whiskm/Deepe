@@ -7,12 +7,13 @@ import { ImmersionBar } from '../shared/immersion-bar'
 import { IMMERSION_SETTINGS_CSS, buildImmersionSettings } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, renderPlugins } from './plugins-view'
+import { PLUGIN_UI_CSS, renderPluginSection, renderPluginWidget } from '../shared/plugin-ui'
 import type { PluginsView } from '../../shared/plugins'
 import { LIMIT_LABELS, limitText, resetText } from '../../shared/limits'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + PLUGIN_UI_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName } from '../shared/ui'
@@ -33,6 +34,16 @@ let currentView: PanelView = 'chat'
 let pluginsViewData: PluginsView | null = null
 /** чат, открытый сейчас: для тумблера «Погружения», когда он появляется после включения плагина */
 let currentSessionId: string | null = null
+/** слот виджетов плагинов под полем ввода (host.ui.widget) */
+let pluginWidgetsSlot: HTMLDivElement | null = null
+
+async function renderPluginWidgets(): Promise<void> {
+  if (!pluginWidgetsSlot || !pluginWidgetsSlot.isConnected) return
+  pluginWidgetsSlot.innerHTML = ''
+  const ui = await window.deepe.pluginsUi()
+  if (!pluginWidgetsSlot || !pluginWidgetsSlot.isConnected) return
+  for (const widget of ui.widgets) pluginWidgetsSlot.append(renderPluginWidget(widget))
+}
 
 function immersionPluginOn(): boolean {
   return Boolean(pluginsViewData?.installed.some((p) => p.id === 'deepe.immersion' && p.enabled))
@@ -635,7 +646,14 @@ function renderSettings(): void {
 
   search.addEventListener('input', () => rebuild(search.value))
   rebuild('')
-  content.append(list)
+  // секции плагинов (host.ui.settingsSection) — после основных разделов
+  const pluginSections = el('div', 'plugin-sections')
+  void window.deepe.pluginsUi().then((ui) => {
+    if (!pluginSections.isConnected) return
+    pluginSections.innerHTML = ''
+    for (const section of ui.sections) pluginSections.append(renderPluginSection(section))
+  })
+  content.append(list, pluginSections)
   void showHotkeyErrors()
 }
 
@@ -789,6 +807,10 @@ function renderChat(): void {
     immersionBar = null
     view.append(toolbar, msgs, attachmentBar, composer)
   }
+  // виджеты плагинов (host.ui.widget) — под тумблером «Погружения»
+  pluginWidgetsSlot = el('div', 'plugin-widgets')
+  view.append(pluginWidgetsSlot)
+  void renderPluginWidgets()
   content.append(view)
   applyBusyUi()
   void loadSession()
@@ -1172,6 +1194,13 @@ window.deepe.onPluginsChanged((next) => {
   applyPluginsChange(next)
   // «Погружение» как плагин: тумблер под полем ввода и секция настроек появляются/исчезают с плагином
   if (currentView === 'chat') syncImmersionBar()
+  else if (currentView === 'settings') renderSettings()
+  void renderPluginWidgets()
+})
+
+/** Плагин сам обновил свой интерфейс (host.ui.refresh или вызов контрола). */
+window.deepe.onPluginsUiChanged(() => {
+  if (currentView === 'chat') void renderPluginWidgets()
   else if (currentView === 'settings') renderSettings()
 })
 

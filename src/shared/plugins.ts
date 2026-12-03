@@ -29,6 +29,25 @@ export interface PluginFieldDef {
   default: PluginValue
 }
 
+/** Интерфейс плагина для рендера: значения и списки уже раскрыты в главном процессе. */
+export interface PluginUiView {
+  widgets: Array<{
+    pluginId: string
+    pluginName: string
+    id: string
+    title: string
+    controls: Array<{ id: string; kind: string; label: string; hint?: string; value: string | boolean; options?: Array<{ value: string; label: string }> }>
+  }>
+  sections: Array<{
+    pluginId: string
+    pluginName: string
+    id: string
+    title: string
+    controls: Array<{ id: string; kind: string; label: string; hint?: string; value: string | boolean; options?: Array<{ value: string; label: string }> }>
+  }>
+  menuItems: Array<{ pluginId: string; id: string; label: string; icon?: string }>
+}
+
 /** Манифест плагина: `manifest.json` в корне папки плагина. */
 export interface PluginManifest {
   /** версия API хоста; плагин с другим api не загружается */

@@ -3,8 +3,15 @@ import type { PluginsView } from '../../shared/plugins'
 import { ChatLog } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { ImmersionBar } from '../shared/immersion-bar'
+import { PLUGIN_UI_CSS, renderPluginWidget } from '../shared/plugin-ui'
 import { applyTheme, characterName } from '../shared/ui'
 import { API_KEYS_URL } from '../../shared/keys'
+
+{
+  const style = document.createElement('style')
+  style.textContent = PLUGIN_UI_CSS
+  document.head.append(style)
+}
 
 const messagesEl = document.getElementById('messages') as HTMLDivElement
 const input = document.getElementById('input') as HTMLTextAreaElement
@@ -52,11 +59,29 @@ function syncImmersion(): void {
 window.deepe.onPluginsChanged((next) => {
   pluginsData = next
   syncImmersion()
+  void renderWidgets()
 })
 void window.deepe.pluginsList().then((v) => {
   pluginsData = v
   syncImmersion()
+  void renderWidgets()
 })
+
+/** Виджеты плагинов (host.ui.widget) под полем ввода. */
+const widgetsSlot = document.createElement('div')
+widgetsSlot.className = 'plugin-widgets'
+document.querySelector('.composer')?.after(widgetsSlot)
+
+async function renderWidgets(): Promise<void> {
+  if (!widgetsSlot.isConnected) return
+  widgetsSlot.innerHTML = ''
+  const ui = await window.deepe.pluginsUi()
+  if (!widgetsSlot.isConnected) return
+  for (const widget of ui.widgets) widgetsSlot.append(renderPluginWidget(widget))
+}
+
+window.deepe.onPluginsUiChanged(() => void renderWidgets())
+void renderWidgets()
 
 function statusText(): string {
   if (!hasKey) return 'Ждёт API-ключ'

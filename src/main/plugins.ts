@@ -18,7 +18,7 @@ import { execFile } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { existsSync, promises as fs } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { compareVersions, PLUGIN_ID_RE, type CatalogEntry, type InstalledPluginInfo, type PluginFieldDef, type PluginManifest, type PluginOp, type PluginsView, type PluginValue } from '../shared/plugins'
+import { compareVersions, PLUGIN_ID_RE, type CatalogEntry, type InstalledPluginInfo, type PluginFieldDef, type PluginManifest, type PluginOp, type PluginUiView, type PluginsView, type PluginValue } from '../shared/plugins'
 
 /* ---------------------------------- типы ---------------------------------- */
 
@@ -75,6 +75,41 @@ export interface PluginHostAdapters {
   immersionStatusText?(): string
   immersionRecover?(): number
   immersionPlain?(): { ok: boolean; error?: string }
+  /* ---- универсальные возможности: любой плагин, вплоть до меняющего ядро ---- */
+  /** перехват сообщений пользователя: вернёт текст — Дипи ответит им; null — обычный цикл */
+  setUserInterceptor?(next: ((ctx: { sessionId: string; text: string; attachment: unknown }) => Promise<string | null>) | null): void
+  /** дополнение системного промпта (снимается при деактивации плагина) */
+  addSystemExtension?(id: string, text: string): void
+  removeSystemExtension?(id: string): void
+  /** выполнить инструмент ядра или плагина (та же функция, что у модели) */
+  runTool?(name: string, args: Record<string, unknown>): Promise<string>
+  /** выполнить способность приложения (walk, sleep, wake, hide, set_setting…) */
+  runAbility?(action: string, args: Record<string, unknown>): Promise<string>
+  /** интерфейс плагина изменился (host.ui.refresh): перерисовать */
+  pluginsUiChanged?(): void
+}
+
+/* ------------------------------ декларативный интерфейс ------------------------------ */
+
+/** Элемент интерфейса плагина: тумблер, выбор, статус, кнопка или строка. Рисует ядро, логика — у плагина. */
+export type PluginUiControl =
+  | { kind: 'toggle'; label: string; hint?: string; get(): PluginValue; set(v: PluginValue): void | Promise<void> }
+  | { kind: 'select'; label: string; options(): Array<{ value: string; label: string }>; get(): string; set(v: string): void | Promise<void> }
+  | { kind: 'status'; label?: string; text(): string }
+  | { kind: 'button'; label: string; run(): void | Promise<string> }
+  | { kind: 'text'; label?: string; text(): string }
+
+/** Зарегистрированный элемент интерфейса (виджет композера или секция настроек). */
+export interface PluginUiBlock {
+  title: string
+  controls: Map<string, PluginUiControl>
+}
+
+/** Пункт меню Дипи (правый клик по персонажу). */
+export interface PluginMenuItem {
+  label: string
+  icon?: string
+  run(): void | Promise<string>
 }
 
 /** Запрос к модели для плагина (host.llm.complete). */
@@ -148,28 +183,12 @@ export interface PluginHost {
     on(event: string, handler: (payload: unknown) => void): void
     off(event: string, handler: (payload: unknown) => void): void
   }
-  chat: {
-    canAsk(): boolean
-    send(text: string): boolean
-    /** последние сообщения текущего чата (роль и текст, обрезанный до 200 символов) */
-    recent(n: number): Array<{ role: string; text: string }>
-  }
   /** один запрос к модели как у ядра: бюджет и журнал трат — на стороне приложения */
   llm: {
     complete(opts: PluginLlmRequest): Promise<string | null>
   }
   screen: {
     capture(): Promise<{ data: Buffer; mime: string; width?: number; height?: number } | null>
-  }
-  app: {
-    getSetting(key: string): PluginValue | undefined
-    setSetting(key: string, value: PluginValue): void
-    /** сырое значение из файла настроек (ключи старых версий) — для миграции */
-    getStoredSetting(key: string): PluginValue | undefined
-  }
-  /** долговременная память пользователя: факты для контекста плагина */
-  memory: {
-    facts(n: number): string[]
   }
   notify(text: string): void
   /** окна и UI Automation (хелпер v5): focus/rect/elements/click/clickElement */
@@ -212,6 +231,54 @@ export interface PluginHost {
     /** «Ответить в обычном режиме» для задачи на паузе */
     plain(): { ok: boolean; error?: string }
   }
+  /** универсальные возможности: от простых плагинов до меняющих ядро */
+  core: {
+    /** выполнить инструмент ядра или плагина (как модель) — для собственных агентных циклов */
+    runTool(name: string, args: Record<string, unknown>): Promise<string>
+  }
+  /** управление приложением из плагина (способности app_control) */
+  app: {
+    getSetting(key: string): PluginValue | undefined
+    setSetting(key: string, value: PluginValue): void
+    /** сырое значение из файла настроек (ключи старых версий) — для миграции */
+    getStoredSetting(key: string): PluginValue | undefined
+    /** способность приложения: walk, sleep, wake, hide, show, set_setting и др. (как app_control) */
+    run(action: string, args: Record<string, unknown>): Promise<string>
+  }
+  /** долговременная память пользователя: факты для контекста плагина */
+  memory: {
+    facts(n: number): string[]
+  }
+  /** дополнение системного промпта: влияет на все ответы модели, пока плагин включён */
+  context: {
+    /** заменить своё дополнение (пустая строка — убрать); снимается при деактивации */
+    system(text: string): void
+  }
+  /** перехват сообщений пользователя: плагин отвечает сам */
+  chat: {
+    canAsk(): boolean
+    send(text: string): boolean
+    /** последние сообщения текущего чата (роль и текст, обрезанный до 200 символов) */
+    recent(n: number): Array<{ role: string; text: string }>
+    /**
+     * Перехватить сообщения пользователя: handler возвращает текст ответа Дипи или null —
+     * тогда сообщение пойдёт в обычный цикл. Один владелец на приложение (с «Погружением» — общий слот).
+     */
+    intercept(handler: (ctx: { sessionId: string; text: string; attachment: { mime: string; data: Buffer } | null }) => Promise<string | null>): boolean
+    /** снять свой перехват */
+    releaseIntercept(): void
+  }
+  /** декларативный интерфейс: ядро рисует, логика — у плагина. Снимается при деактивации. */
+  ui: {
+    /** блок под полем ввода (панель и мини-чат) */
+    widget(block: { id: string; title: string; controls: PluginUiControl[] }): void
+    /** секция во вкладке «Настройки» */
+    settingsSection(block: { id: string; title: string; controls: PluginUiControl[] }): void
+    /** пункт в меню по правому клику на Дипи */
+    menuItem(item: { id: string; label: string; icon?: string; run(): void | Promise<string> }): void
+    /** перерисовать свой интерфейс (после смены состояния вне вызовов контролов) */
+    refresh(): void
+  }
 }
 
 interface BuiltinPlugin {
@@ -233,6 +300,8 @@ interface PluginInstance {
   lifecycle: { deactivate?: () => void | Promise<void> } | null
   tools: Map<string, { spec: PluginToolSpec; run: ToolHandler }>
   handlers: Map<string, Set<(payload: unknown) => void>>
+  /** декларативный интерфейс: виджеты композера, секции настроек, пункты меню */
+  ui: { widgets: Map<string, PluginUiBlock>; sections: Map<string, PluginUiBlock>; menuItems: Map<string, PluginMenuItem> }
 }
 
 interface PluginStateFile {
@@ -439,6 +508,15 @@ function unregisterAll(p: PluginInstance): void {
     debug('инструмент плагина снят', name)
   }
   p.handlers.clear()
+  p.ui.widgets.clear()
+  p.ui.sections.clear()
+  p.ui.menuItems.clear()
+  // дополнение системного промпта снимается вместе с плагином
+  try {
+    adapters?.removeSystemExtension?.(`plugin:${p.manifest.id}`)
+  } catch (err) {
+    console.error('[plugins] removeSystemExtension failed', err)
+  }
 }
 
 /* ---------------------------------- хост API ---------------------------------- */
@@ -476,21 +554,60 @@ function makeHost(p: PluginInstance): PluginHost {
     chat: {
       canAsk: () => adapters?.canAsk() ?? false,
       send: (text) => adapters?.send(String(text)) ?? false,
-      recent: (n) => (adapters?.chatRecent ? adapters.chatRecent(Math.max(1, Math.round(n))) : [])
+      recent: (n) => (adapters?.chatRecent ? adapters.chatRecent(Math.max(1, Math.round(n))) : []),
+      intercept: (handler) => {
+        if (turnOwner && turnOwner !== p) return false
+        turnOwner = p
+        adapters?.setUserInterceptor?.(async (ctx) => {
+          try {
+            return await handler({ sessionId: ctx.sessionId, text: ctx.text, attachment: ctx.attachment as { mime: string; data: Buffer } | null })
+          } catch (err) {
+            console.error(`[plugins] ${p.manifest.id}: перехватчик упал`, err)
+            return null
+          }
+        })
+        return true
+      },
+      releaseIntercept: () => {
+        if (turnOwner !== p) return
+        turnOwner = null
+        adapters?.setUserInterceptor?.(null)
+      }
+    },
+    core: {
+      runTool: async (name, args) => {
+        if (!adapters?.runTool) return 'Инструменты из плагина недоступны в этой сборке.'
+        try {
+          return String(await adapters.runTool(String(name), args ?? {}))
+        } catch (err) {
+          return `Инструмент ${String(name)} не выполнился: ${err instanceof Error ? err.message : String(err)}`
+        }
+      }
+    },
+    app: {
+      getSetting: (key) => adapters?.getSetting(String(key)),
+      setSetting: (key, value) => adapters?.setSetting(String(key), value),
+      getStoredSetting: (key) => adapters?.getStoredSetting?.(String(key)),
+      run: async (action, args) => {
+        if (!adapters?.runAbility) return 'Способности приложения из плагина недоступны.'
+        try {
+          return String(await adapters.runAbility(String(action), args ?? {}))
+        } catch (err) {
+          return `Способность ${String(action)} не выполнилась: ${err instanceof Error ? err.message : String(err)}`
+        }
+      }
+    },
+    memory: {
+      facts: (n) => (adapters?.memoryFacts ? adapters.memoryFacts(Math.max(1, Math.round(n))) : [])
+    },
+    context: {
+      system: (text) => adapters?.addSystemExtension?.(`plugin:${p.manifest.id}`, String(text))
     },
     llm: {
       complete: async (opts) => (adapters?.llmComplete ? adapters.llmComplete(opts) : null)
     },
     screen: {
       capture: async () => (adapters ? adapters.capture() : null)
-    },
-    app: {
-      getSetting: (key) => adapters?.getSetting(String(key)),
-      setSetting: (key, value) => adapters?.setSetting(String(key), value),
-      getStoredSetting: (key) => adapters?.getStoredSetting?.(String(key))
-    },
-    memory: {
-      facts: (n) => (adapters?.memoryFacts ? adapters.memoryFacts(Math.max(1, Math.round(n))) : [])
     },
     notify: (text) => {
       const body = String(text).slice(0, 200)
@@ -537,12 +654,134 @@ function makeHost(p: PluginInstance): PluginHost {
       statusText: () => adapters?.immersionStatusText?.() ?? '«Погружение» недоступно.',
       recover: () => adapters?.immersionRecover?.() ?? 0,
       plain: () => adapters?.immersionPlain?.() ?? { ok: false, error: 'недоступно' }
+    },
+    ui: {
+      widget: (block) => {
+        p.ui.widgets.set(String(block?.id ?? ''), {
+          title: String(block?.title ?? ''),
+          controls: new Map((block?.controls ?? []).map((c, i) => [`c${i}`, c]))
+        })
+        notifyViewChange()
+      },
+      settingsSection: (block) => {
+        p.ui.sections.set(String(block?.id ?? ''), {
+          title: String(block?.title ?? ''),
+          controls: new Map((block?.controls ?? []).map((c, i) => [`c${i}`, c]))
+        })
+        notifyViewChange()
+      },
+      menuItem: (item) => {
+        p.ui.menuItems.set(String(item?.id ?? ''), { label: String(item?.label ?? ''), icon: item?.icon ? String(item.icon) : undefined, run: item?.run ?? (() => undefined) })
+        notifyViewChange()
+      },
+      refresh: () => {
+        adapters?.pluginsUiChanged?.()
+        notifyViewChange()
+      }
     }
   }
 }
 
 function windowUnavailable(message: string): PluginWindowResult {
   return { ok: false, name: '', error: message }
+}
+
+/* ------------------------------ декларативный интерфейс ------------------------------ */
+
+function serializeControl(control: PluginUiControl): { kind: string; label: string; hint?: string; value: string | boolean; options?: Array<{ value: string; label: string }> } {
+  const safe = <T>(fn: () => T): T | undefined => {
+    try {
+      return fn()
+    } catch {
+      return undefined
+    }
+  }
+  switch (control.kind) {
+    case 'toggle':
+      return { kind: 'toggle', label: control.label, hint: control.hint, value: Boolean(safe(control.get)) }
+    case 'select':
+      return { kind: 'select', label: control.label, options: safe(control.options) ?? [], value: safe(control.get) ?? '' }
+    case 'status':
+      return { kind: 'status', label: control.label ?? '', value: String(safe(control.text) ?? '') }
+    case 'button':
+      return { kind: 'button', label: control.label, value: '' }
+    case 'text':
+      return { kind: 'text', label: control.label ?? '', value: String(safe(control.text) ?? '') }
+  }
+}
+
+/** Весь интерфейс активных плагинов для рендера: значения раскрыты в главном процессе. */
+export function pluginsUiView(): PluginUiView {
+  const widgets: PluginUiView['widgets'] = []
+  const sections: PluginUiView['sections'] = []
+  const menuItems: PluginUiView['menuItems'] = []
+  for (const p of plugins.values()) {
+    if (!p.enabled || !p.loaded) continue
+    for (const [id, block] of p.ui.widgets) {
+      widgets.push({ pluginId: p.manifest.id, pluginName: p.manifest.name, id, title: block.title, controls: [...block.controls].map(([cid, c]) => ({ ...serializeControl(c), id: cid })) })
+    }
+    for (const [id, block] of p.ui.sections) {
+      sections.push({ pluginId: p.manifest.id, pluginName: p.manifest.name, id, title: block.title, controls: [...block.controls].map(([cid, c]) => ({ ...serializeControl(c), id: cid })) })
+    }
+    for (const [id, item] of p.ui.menuItems) {
+      menuItems.push({ pluginId: p.manifest.id, id, label: item.label, icon: item.icon })
+    }
+  }
+  return { widgets, sections, menuItems }
+}
+
+/** Вызов контрола плагина из окна: set — значение, run — кнопка. */
+export async function pluginUiCall(pluginId: string, controlId: string, op: 'set' | 'run', value?: PluginValue): Promise<{ ok: boolean; error?: string; value?: PluginValue }> {
+  const p = plugins.get(String(pluginId))
+  if (!p || !p.enabled || !p.loaded) return { ok: false, error: 'Плагин не активен' }
+  for (const block of [...p.ui.widgets.values(), ...p.ui.sections.values()]) {
+    const control = block.controls.get(String(controlId))
+    if (!control) continue
+    try {
+      if (op === 'set') {
+        if (control.kind === 'toggle') await Promise.resolve(control.set(Boolean(value)))
+        else if (control.kind === 'select') await Promise.resolve(control.set(String(value ?? '')))
+        else return { ok: false, error: 'У контрола нет значения' }
+        adapters?.pluginsUiChanged?.()
+        return { ok: true, value }
+      }
+      if (op === 'run' && control.kind === 'button') {
+        const result = await Promise.resolve(control.run())
+        adapters?.pluginsUiChanged?.()
+        return { ok: true, value: typeof result === 'string' ? result : '' }
+      }
+      return { ok: false, error: 'Операция не подходит контролу' }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+  return { ok: false, error: 'Контрол не найден' }
+}
+
+/** Пункт меню Дипи от плагина. */
+export async function pluginMenuRun(pluginId: string, id: string): Promise<{ ok: boolean; error?: string; value?: string }> {
+  const p = plugins.get(String(pluginId))
+  if (!p || !p.enabled || !p.loaded) return { ok: false, error: 'Плагин не активен' }
+  const item = p.ui.menuItems.get(String(id))
+  if (!item) return { ok: false, error: 'Пункт не найден' }
+  try {
+    const result = await Promise.resolve(item.run())
+    return { ok: true, value: typeof result === 'string' ? result : '' }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/** Пункты меню Дипи от плагинов: {id: «plugin:<pluginId>:<id>»}. */
+export function pluginMenuEntries(): Array<{ id: string; label: string; icon?: string; run: () => void }> {
+  const out: Array<{ id: string; label: string; icon?: string; run: () => void }> = []
+  for (const p of plugins.values()) {
+    if (!p.enabled || !p.loaded) continue
+    for (const [id, item] of p.ui.menuItems) {
+      out.push({ id: `plugin:${p.manifest.id}:${id}`, label: item.label, icon: item.icon, run: () => void pluginMenuRun(p.manifest.id, id) })
+    }
+  }
+  return out
 }
 
 /* ------------------------------ инструменты модели ------------------------------ */
@@ -887,7 +1126,8 @@ async function installDir(sourceDir: string, source: 'catalog' | 'file'): Promis
     loaded: false,
     lifecycle: null,
     tools: new Map(),
-    handlers: new Map()
+    handlers: new Map(),
+    ui: { widgets: new Map(), sections: new Map(), menuItems: new Map() }
   }
   plugins.set(manifest.id, instance)
   persistEntry(manifest.id)
@@ -1073,7 +1313,8 @@ async function installBuiltinInstance(builtin: BuiltinPlugin): Promise<void> {
     loaded: false,
     lifecycle: null,
     tools: new Map(),
-    handlers: new Map()
+    handlers: new Map(),
+    ui: { widgets: new Map(), sections: new Map(), menuItems: new Map() }
   }
   plugins.set(manifest.id, instance)
   persistEntry(manifest.id)
@@ -1113,7 +1354,8 @@ export async function initPlugins(hostAdapters: PluginHostAdapters): Promise<voi
       loaded: false,
       lifecycle: null,
       tools: new Map(),
-      handlers: new Map()
+      handlers: new Map(),
+      ui: { widgets: new Map(), sections: new Map(), menuItems: new Map() }
     }
     plugins.set(manifest.id, instance)
     persistEntry(manifest.id)
