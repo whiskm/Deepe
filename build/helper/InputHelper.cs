@@ -147,6 +147,7 @@ class InputHelper
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hWnd, uint dwObjectID, ref Guid riid, out IntPtr ppvObject);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
@@ -1134,16 +1135,28 @@ class InputHelper
 
     const uint WM_GETOBJECT = 0x003D;
     const uint SMTO_ABORTIFHUNG = 0x0002;
-    static readonly IntPtr OBJID_CLIENT = unchecked((IntPtr)0xFFFFFFFC);
+    const uint OBJID_CLIENT = 0xFFFFFFFC;
+    static readonly Guid IID_IAccessible = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
 
     /// «Разбудить» accessibility-дерево (Chromium/Electron: Chrome, VS Code, окна Deepe и т.п.):
-    /// WM_GETOBJECT, как делает скринридер. Без этого такие окна отдают UIA только пустые панели.
+    /// официальный запрос MSAA (AccessibleObjectFromWindow) — Chromium включает дерево именно на него,
+    /// плюс WM_GETOBJECT, как делает скринридер. Без этого такие окна отдают UIA только пустые панели.
     static void WakeAccessibility(IntPtr hwnd)
     {
         try
         {
+            Guid iid = IID_IAccessible;
+            IntPtr acc;
+            if (AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, ref iid, out acc) == 0 && acc != IntPtr.Zero)
+            {
+                Marshal.Release(acc);
+            }
+        }
+        catch { }
+        try
+        {
             IntPtr ignored;
-            SendMessageTimeout(hwnd, WM_GETOBJECT, IntPtr.Zero, OBJID_CLIENT, SMTO_ABORTIFHUNG, 800, out ignored);
+            SendMessageTimeout(hwnd, WM_GETOBJECT, IntPtr.Zero, new IntPtr(unchecked((int)OBJID_CLIENT)), SMTO_ABORTIFHUNG, 800, out ignored);
             Thread.Sleep(250); // дерево строится асинхронно
         }
         catch { }
@@ -1212,14 +1225,23 @@ class InputHelper
             }
             if (dx != 0 || dy != 0) { r.Int("calibDx", dx).Int("calibDy", dy); }
             int count = 0;
-            string json = UiaWalk(TreeWalker.ContentViewWalker, root, 0, depth, ref count, dx, dy);
+            TreeWalker wk = TreeWalker.ContentViewWalker;
+            string json = UiaWalk(wk, root, 0, depth, ref count, dx, dy);
             // дерево почти пустое (Chromium/веб без «пробуждённого» accessibility): пробуем RawView —
             // он видит элементы, которые Content-вид скрывает
             if (count <= 2)
             {
                 count = 0;
                 string raw = UiaWalk(TreeWalker.RawViewWalker, root, 0, depth, ref count, dx, dy);
-                if (raw.Length > json.Length) json = raw;
+                if (raw.Length > json.Length) { json = raw; wk = TreeWalker.RawViewWalker; }
+            }
+            // дерево достраивается асинхронно (Chromium): ещё пара проходов, берём самый полный результат
+            for (int pass = 0; pass < 2 && count < UIA_MAX; pass++)
+            {
+                Thread.Sleep(350);
+                int c2 = 0;
+                string again = UiaWalk(wk, root, 0, depth, ref c2, dx, dy);
+                if (c2 > count) { json = again; count = c2; }
             }
             Emit(r.Bool("ok", true).Int("count", count).Raw("elements", "[" + json + "]").ToString());
         }
@@ -1284,6 +1306,13 @@ class InputHelper
         if (wake) WakeAccessibility(hwnd);
         try { FuWalk(AutomationElement.FromHandle(hwnd), 0); }
         catch { }
+        // Chromium достраивает дерево асинхронно: если элемент не нашли сразу — подождать и повторить
+        if (fu_best == null && wake)
+        {
+            Thread.Sleep(400);
+            try { FuWalk(AutomationElement.FromHandle(hwnd), 0); }
+            catch { }
+        }
         if (fu_best == null) { Emit(r.Bool("ok", false).Str("reason", "no-element").ToString()); return; }
         // калибровка координат: смещение UIA-дерева относительно реального окна
         int dx = 0, dy = 0;
