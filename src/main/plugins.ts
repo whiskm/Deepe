@@ -64,6 +64,17 @@ export interface PluginHostAdapters {
   windowForeground?(): { title: string; fullscreen?: boolean } | null
   /** один запрос к модели как у ядра: бюджет, журнал трат, честный null, если нельзя */
   llmComplete?(opts: PluginLlmRequest): Promise<string | null>
+  /* ---- режим «Погружение» (движок в приложении, активирует и управляет плагин) ---- */
+  /** перехват хода чата: armed — задача вместо обычного цикла, false — вернуть обычный цикл */
+  turnDelegate?(armed: boolean): void
+  immersionConfig?(): { enabled: boolean; profiles: Array<{ id: string; name: string }> }
+  immersionSetEnabled?(enabled: boolean): Promise<{ enabled: boolean; profiles: Array<{ id: string; name: string }> }>
+  immersionChatProfile?(): Promise<string>
+  immersionSetChatProfile?(profileId: string): Promise<string>
+  immersionStatus?(): unknown
+  immersionStatusText?(): string
+  immersionRecover?(): number
+  immersionPlain?(): { ok: boolean; error?: string }
 }
 
 /** Запрос к модели для плагина (host.llm.complete). */
@@ -180,6 +191,26 @@ export interface PluginHost {
   input: {
     guard(x: number, y: number): string | null
     remember(x: number, y: number, changed?: boolean): void
+  }
+  /** режим «Погружение»: движок живёт в приложении, но включается и управляется только плагином */
+  immersion: {
+    /** захватить ход чата (сообщения пользователя пойдут в задачи); false — ход занят другим плагином */
+    arm(): boolean
+    /** вернуть ход обычному циклу чата */
+    disarm(): void
+    config(): { enabled: boolean; profiles: Array<{ id: string; name: string }> }
+    setEnabled(enabled: boolean): Promise<{ enabled: boolean; profiles: Array<{ id: string; name: string }> }>
+    /** профиль текущего чата */
+    chatProfile(): Promise<string>
+    setChatProfile(profileId: string): Promise<string>
+    /** задача текущего чата или null */
+    status(): unknown
+    /** строка для настроек: состояние режима и профиль чата */
+    statusText(): string
+    /** задачи, прерванные прошлым завершением приложения: закрыть */
+    recover(): number
+    /** «Ответить в обычном режиме» для задачи на паузе */
+    plain(): { ok: boolean; error?: string }
   }
 }
 
@@ -388,6 +419,15 @@ async function deactivate(p: PluginInstance): Promise<void> {
   } catch (err) {
     console.error(`[plugins] ${p.manifest.id}: deactivate failed`, err)
   }
+  // плагин владел ходом чата («Погружение»): ход возвращается обычному циклу
+  if (turnOwner === p) {
+    turnOwner = null
+    try {
+      adapters?.turnDelegate?.(false)
+    } catch (err) {
+      console.error('[plugins] turn delegate release failed', err)
+    }
+  }
   unregisterAll(p)
   p.lifecycle = null
   p.loaded = false
@@ -402,6 +442,9 @@ function unregisterAll(p: PluginInstance): void {
 }
 
 /* ---------------------------------- хост API ---------------------------------- */
+
+/** Плагин, владеющий перехватом хода чата («Погружение»): один на всё приложение. */
+let turnOwner: PluginInstance | null = null
 
 function makeHost(p: PluginInstance): PluginHost {
   return {
@@ -473,6 +516,27 @@ function makeHost(p: PluginInstance): PluginHost {
     input: {
       guard: (x, y) => adapters?.clickGuard?.(x, y) ?? null,
       remember: (x, y, changed) => adapters?.clickRemember?.(x, y, changed)
+    },
+    immersion: {
+      arm: () => {
+        if (turnOwner && turnOwner !== p) return false
+        turnOwner = p
+        adapters?.turnDelegate?.(true)
+        return true
+      },
+      disarm: () => {
+        if (turnOwner !== p) return
+        turnOwner = null
+        adapters?.turnDelegate?.(false)
+      },
+      config: () => (adapters?.immersionConfig ? adapters.immersionConfig() : { enabled: false, profiles: [] }),
+      setEnabled: async (enabled) => (adapters?.immersionSetEnabled ? adapters.immersionSetEnabled(Boolean(enabled)) : { enabled: false, profiles: [] }),
+      chatProfile: async () => (adapters?.immersionChatProfile ? adapters.immersionChatProfile() : ''),
+      setChatProfile: async (profileId) => (adapters?.immersionSetChatProfile ? adapters.immersionSetChatProfile(String(profileId)) : ''),
+      status: () => adapters?.immersionStatus?.() ?? null,
+      statusText: () => adapters?.immersionStatusText?.() ?? '«Погружение» недоступно.',
+      recover: () => adapters?.immersionRecover?.() ?? 0,
+      plain: () => adapters?.immersionPlain?.() ?? { ok: false, error: 'недоступно' }
     }
   }
 }

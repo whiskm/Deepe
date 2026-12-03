@@ -7,6 +7,7 @@ import { ImmersionBar } from '../shared/immersion-bar'
 import { IMMERSION_SETTINGS_CSS, buildImmersionSettings } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, renderPlugins } from './plugins-view'
+import type { PluginsView } from '../../shared/plugins'
 import { LIMIT_LABELS, limitText, resetText } from '../../shared/limits'
 
 {
@@ -28,6 +29,31 @@ const compactBtn = document.getElementById('compactBtn') as HTMLButtonElement
 let sections: SectionDef[] = []
 let values: Record<string, string | number | boolean> = {}
 let currentView: PanelView = 'chat'
+/** последний снимок состояния плагинов: «Погружение» показывает тумблер и секцию настроек только когда плагин включён */
+let pluginsViewData: PluginsView | null = null
+/** чат, открытый сейчас: для тумблера «Погружения», когда он появляется после включения плагина */
+let currentSessionId: string | null = null
+
+function immersionPluginOn(): boolean {
+  return Boolean(pluginsViewData?.installed.some((p) => p.id === 'deepe.immersion' && p.enabled))
+}
+
+/** Добавить или убрать тумблер «Погружения» под полем ввода — по состоянию плагина, без перестройки чата. */
+function syncImmersionBar(): void {
+  const chatView = content.querySelector('.chat-view')
+  if (!chatView) return
+  const want = immersionPluginOn()
+  if (want && !immersionBar) {
+    immersionBar = new ImmersionBar()
+    immersionBar.root.classList.add('panel-immersion')
+    immersionBar.setBusy(busy)
+    chatView.querySelector('.composer')?.insertAdjacentElement('afterend', immersionBar.root)
+    immersionBar.setSession(currentSessionId)
+  } else if (!want && immersionBar) {
+    immersionBar.root.remove()
+    immersionBar = null
+  }
+}
 let presence: Presence = 'asleep'
 let pilotActive = false
 document.addEventListener('keydown', () => window.deepe.activity())
@@ -542,13 +568,13 @@ function renderSettings(): void {
       }
       for (const field of fields) card.append(makeField(field))
       list.append(card)
-      // «Погружение» — сразу после модели: состав, карточки, лимиты режима
-      if (section.id === 'model' && (!q || /погруж|аналит|провер|консульт|профил|immers/.test(q) || sectionMatches)) {
+      // «Погружение» — сразу после модели: состав, карточки, лимиты режима (только когда плагин включён)
+      if (immersionPluginOn() && section.id === 'model' && (!q || /погруж|аналит|провер|консульт|профил|immers/.test(q) || sectionMatches)) {
         list.append(buildImmersionSettings(() => values))
         shown += 1
       }
     }
-    if (q && /погруж|аналит|провер|консульт|профил|immers/.test(q) && !list.querySelector('[data-section="immersion"]')) {
+    if (immersionPluginOn() && q && /погруж|аналит|провер|консульт|профил|immers/.test(q) && !list.querySelector('[data-section="immersion"]')) {
       list.append(buildImmersionSettings(() => values))
       shown += 1
     }
@@ -669,6 +695,7 @@ async function loadSession(id?: string): Promise<void> {
   const view = id ? await window.deepe.chatLoad(id) : await window.deepe.chatCurrent()
   if (token !== renderToken || !log) return
   busy = Boolean(view.busy)
+  currentSessionId = view.meta?.id ?? null
   log.render(view.messages ?? [], busy, view.meta?.id ?? null)
   immersionBar?.setSession(view.meta?.id ?? null)
   // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
@@ -752,14 +779,24 @@ function renderChat(): void {
 
   composer.append(attachButton('eye-btn'), eye, input, stop, send)
   wireFileInput(view, input)
-  // тумблер «Погружение» и строка статуса задачи — сразу под полем ввода
-  immersionBar = new ImmersionBar()
-  immersionBar.root.classList.add('panel-immersion')
-  immersionBar.setBusy(busy)
-  view.append(toolbar, msgs, attachmentBar, composer, immersionBar.root)
+  // тумблер «Погружение» и строка статуса задачи — сразу под полем ввода, только когда плагин включён
+  if (immersionPluginOn()) {
+    immersionBar = new ImmersionBar()
+    immersionBar.root.classList.add('panel-immersion')
+    immersionBar.setBusy(busy)
+    view.append(toolbar, msgs, attachmentBar, composer, immersionBar.root)
+  } else {
+    immersionBar = null
+    view.append(toolbar, msgs, attachmentBar, composer)
+  }
   content.append(view)
   applyBusyUi()
   void loadSession()
+  // состояние плагинов могло ещё не прийти: добавим тумблер, когда придёт
+  void window.deepe.pluginsList().then((v) => {
+    pluginsViewData = v
+    if (currentView === 'chat') syncImmersionBar()
+  })
 }
 
 async function toggleHistory(anchor: HTMLElement): Promise<void> {
@@ -1130,7 +1167,13 @@ window.addEventListener('blur', () => flushCommits())
 window.deepe.onPanelView((view) => setView(view))
 
 /** Изменения в плагинах (установка, настройки, каталог): вкладка «Плагины» перерисовывается сразу. */
-window.deepe.onPluginsChanged((next) => applyPluginsChange(next))
+window.deepe.onPluginsChanged((next) => {
+  pluginsViewData = next
+  applyPluginsChange(next)
+  // «Погружение» как плагин: тумблер под полем ввода и секция настроек появляются/исчезают с плагином
+  if (currentView === 'chat') syncImmersionBar()
+  else if (currentView === 'settings') renderSettings()
+})
 
 /** «Открой настройки памяти»: прокрутить к разделу и подсветить его. Настройки рисуются асинхронно, поэтому ждём карточку. */
 window.deepe.onPanelSection((id) => {

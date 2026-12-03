@@ -1356,7 +1356,7 @@ export interface TurnDelegate {
 
 let delegate: TurnDelegate | null = null
 
-export function setTurnDelegate(next: TurnDelegate): void {
+export function setTurnDelegate(next: TurnDelegate | null): void {
   delegate = next
 }
 

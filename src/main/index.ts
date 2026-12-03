@@ -1819,6 +1819,40 @@ function startPlugins(): void {
       })
       const text = result.content.replace(/\[\[mood:[^\]]*\]\]/g, '').trim().replace(/^["«]|["»]$/g, '')
       return text ? text.slice(0, 300) : null
+    },
+    /* режим «Погружение»: движок в приложении, включает и управляет только плагин */
+    turnDelegate: (armed) => setTurnDelegate(armed ? { prepare: immersionDelegate, stopIdle: stopIdleImmersion } : null),
+    immersionConfig: () => {
+      loadImmersionConfig()
+      const cfg = getImmersionConfig()
+      return { enabled: cfg.enabled, profiles: cfg.profiles.map((p) => ({ id: p.id, name: p.name })) }
+    },
+    immersionSetEnabled: async (enabled) => {
+      loadImmersionConfig()
+      const cfg = await setImmersionEnabled(Boolean(enabled))
+      onImmersionToggled(cfg.enabled)
+      return { enabled: cfg.enabled, profiles: cfg.profiles.map((p) => ({ id: p.id, name: p.name })) }
+    },
+    immersionChatProfile: async () => {
+      loadImmersionConfig()
+      return sessionProfileId(activeSession() ?? ensureSession().id)
+    },
+    immersionSetChatProfile: async (profileId) => {
+      loadImmersionConfig()
+      return setChatProfile(activeSession() ?? ensureSession().id, profileId).profileId
+    },
+    immersionStatus: () => immersionStatus(),
+    immersionStatusText: () => immersionSettingsText(),
+    immersionRecover: () => recoverInterruptedTasks(),
+    immersionPlain: () => {
+      const sessionId = takePlainAnswer()
+      if (!sessionId) return { ok: false, error: 'Нет задачи, которой нужен обычный ответ' }
+      try {
+        answerLastPlainly(sessionId)
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
     }
   })
 }
@@ -2557,11 +2591,8 @@ if (!gotLock) {
     initChat(sendChatEvent, (busy) => setWorking(busy))
     // старые копии исходящих файлов (send_file) — в фон, чтобы не задерживать запуск
     void cleanupOutFiles()
-    // «Погружение»: настройки режима, задача вместо обычного цикла чата, слой китов у маскота
-    loadImmersionConfig()
-    const interrupted = recoverInterruptedTasks()
-    if (interrupted > 0) console.log(`[immersion] прервано задач при прошлом запуске: ${interrupted}`)
-    setTurnDelegate({ prepare: immersionDelegate, stopIdle: stopIdleImmersion })
+    // «Погружение»: движок живёт здесь, но активирует его только плагин deepe.immersion
+    // (host.immersion.arm/recover — в адаптерах startPlugins); конфиг грузится лениво при первом обращении
     initImmerseMascot((op) => broadcast('chibi:immerse', op))
     let immersionOn = getImmersionConfig().enabled
     onImmersionConfig((cfg) => {

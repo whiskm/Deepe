@@ -1,4 +1,5 @@
 import type { ChatAttachmentInfo, Presence, SettingsBundle } from '../../shared/api'
+import type { PluginsView } from '../../shared/plugins'
 import { ChatLog } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { ImmersionBar } from '../shared/immersion-bar'
@@ -28,10 +29,34 @@ let hasKey = true
 
 const KEY_PLACEHOLDER = 'Вставь сюда API-ключ DeepSeek (sk-…)'
 
-/** Тумблер «Погружение» и строка статуса задачи — сразу под полем ввода. */
-const immersion = new ImmersionBar()
-immersion.root.classList.add('popup-immersion')
-document.querySelector('.composer')?.after(immersion.root)
+/** Тумблер «Погружение» и строка статуса задачи — сразу под полем ввода, только когда включён плагин deepe.immersion. */
+let pluginsData: PluginsView | null = null
+let immersion: ImmersionBar | null = null
+
+function immersionPluginOn(): boolean {
+  return Boolean(pluginsData?.installed.some((p) => p.id === 'deepe.immersion' && p.enabled))
+}
+
+function syncImmersion(): void {
+  const want = immersionPluginOn()
+  if (want && !immersion) {
+    immersion = new ImmersionBar()
+    immersion.root.classList.add('popup-immersion')
+    document.querySelector('.composer')?.after(immersion.root)
+  } else if (!want && immersion) {
+    immersion.root.remove()
+    immersion = null
+  }
+}
+
+window.deepe.onPluginsChanged((next) => {
+  pluginsData = next
+  syncImmersion()
+})
+void window.deepe.pluginsList().then((v) => {
+  pluginsData = v
+  syncImmersion()
+})
 
 function statusText(): string {
   if (!hasKey) return 'Ждёт API-ключ'
@@ -70,7 +95,7 @@ const log = new ChatLog({
   compact: true,
   emptyState,
   onBusy: (busy) => {
-    immersion.setBusy(busy)
+    immersion?.setBusy(busy)
     sendBtn.disabled = busy
     stopBtn.hidden = !busy
     input.disabled = busy
@@ -95,10 +120,10 @@ async function loadCurrent(): Promise<void> {
   try {
     const current = await window.deepe.chatCurrent()
     log.render(current.messages ?? [], Boolean(current.busy), current.meta?.id ?? null)
-    immersion.setSession(current.meta?.id ?? null)
+    immersion?.setSession(current.meta?.id ?? null)
     // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
     for (const e of current.live ?? []) {
-      immersion.handle(e.type, e.payload)
+      immersion?.handle(e.type, e.payload)
       log.handle(e.type, e.payload)
     }
   } catch {
@@ -185,7 +210,7 @@ window.deepe.onChatEvent((event) => {
     }
     return
   }
-  immersion.handle(event.type, payload)
+  immersion?.handle(event.type, payload)
   log.handle(event.type, payload)
   refreshStatus()
 })

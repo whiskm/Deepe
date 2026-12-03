@@ -109,6 +109,18 @@ host.pilot.active()             // включён ли режим управле
 host.pilot.ensure()             // включить его (щит и блокировка ввода, как у ui_*)
 host.input.guard(x, y)          // защита от циклов: null — можно, иначе текст отказа
 host.input.remember(x, y, changed) // запомнить клик в общей памяти (для guard)
+
+// «Погружение»: движок живёт в приложении, включает и управляет им только плагин
+host.immersion.arm()            // захватить ход чата (сообщения запускают задачи); false — занят другим плагином
+host.immersion.disarm()         // вернуть обычный цикл чата (вызывается и при деактивации автоматически)
+host.immersion.config()         // { enabled, profiles:[{id,name}] }
+host.immersion.setEnabled(v)    // вкл/выкл режим (тумблер)
+host.immersion.chatProfile()    // профиль текущего чата
+host.immersion.setChatProfile(id)
+host.immersion.status()         // задача текущего чата или null
+host.immersion.statusText()     // строка для get_settings
+host.immersion.recover()        // закрыть задачи, прерванные прошлым завершением
+host.immersion.plain()          // «Ответить в обычном режиме» для задачи на паузе
 ```
 
 События чата: `chat:event` приходит на всё (`user`, `start`, `done`, `error`, `tool`, `mood`,
