@@ -4,10 +4,10 @@ import { ChatLog } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { UNIT_LABEL, UNIT_SECONDS, bestUnit, readSpan, writeSpan, type TimeUnit } from '../../shared/duration'
 import { ImmersionBar } from '../shared/immersion-bar'
-import { IMMERSION_SETTINGS_CSS, buildImmersionSettings } from './immersion-settings'
+import { IMMERSION_SETTINGS_CSS } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, renderPlugins } from './plugins-view'
-import { PLUGIN_UI_CSS, renderPluginSection, renderPluginWidget } from '../shared/plugin-ui'
+import { PLUGIN_UI_CSS, renderPluginWidget } from '../shared/plugin-ui'
 import type { PluginsView } from '../../shared/plugins'
 import { LIMIT_LABELS, limitText, resetText } from '../../shared/limits'
 
@@ -579,15 +579,6 @@ function renderSettings(): void {
       }
       for (const field of fields) card.append(makeField(field))
       list.append(card)
-      // «Погружение» — сразу после модели: состав, карточки, лимиты режима (только когда плагин включён)
-      if (immersionPluginOn() && section.id === 'model' && (!q || /погруж|аналит|провер|консульт|профил|immers/.test(q) || sectionMatches)) {
-        list.append(buildImmersionSettings(() => values))
-        shown += 1
-      }
-    }
-    if (immersionPluginOn() && q && /погруж|аналит|провер|консульт|профил|immers/.test(q) && !list.querySelector('[data-section="immersion"]')) {
-      list.append(buildImmersionSettings(() => values))
-      shown += 1
     }
 
     if (shown === 0) list.append(el('div', 'empty-note', 'Ничего не найдено.'))
@@ -646,14 +637,7 @@ function renderSettings(): void {
 
   search.addEventListener('input', () => rebuild(search.value))
   rebuild('')
-  // секции плагинов (host.ui.settingsSection) — после основных разделов
-  const pluginSections = el('div', 'plugin-sections')
-  void window.deepe.pluginsUi().then((ui) => {
-    if (!pluginSections.isConnected) return
-    pluginSections.innerHTML = ''
-    for (const section of ui.sections) pluginSections.append(renderPluginSection(section))
-  })
-  content.append(list, pluginSections)
+  content.append(list)
   void showHotkeyErrors()
 }
 
@@ -1201,7 +1185,6 @@ window.deepe.onPluginsChanged((next) => {
 /** Плагин сам обновил свой интерфейс (host.ui.refresh или вызов контрола). */
 window.deepe.onPluginsUiChanged(() => {
   if (currentView === 'chat') void renderPluginWidgets()
-  else if (currentView === 'settings') renderSettings()
 })
 
 /** «Открой настройки памяти»: прокрутить к разделу и подсветить его. Настройки рисуются асинхронно, поэтому ждём карточку. */

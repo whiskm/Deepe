@@ -73,6 +73,12 @@ export interface PluginManifest {
   builtin?: boolean
   /** настройки плагина; без массива настройки не нужны */
   settings?: PluginFieldDef[]
+  /**
+   * Встроенный расширенный редактор настроек плагина (для настроек сложнее полей манифеста —
+   * например «Погружение» с профилями и лимитами). Рендер живёт в приложении, но показывается
+   * только на карточке этого плагина. Сейчас поддерживается: "immersion".
+   */
+  customSettings?: string
 }
 
 export type PluginOp = 'install' | 'update' | 'uninstall' | 'enable' | 'disable' | 'refresh'
@@ -125,6 +131,8 @@ export interface InstalledPluginInfo {
   source: 'builtin' | 'catalog' | 'file'
   installedAt: number
   updatedAt: number
+  /** встроенный расширенный редактор настроек (см. PluginManifest.customSettings) */
+  customSettings: string
 }
 
 export interface PluginsView {

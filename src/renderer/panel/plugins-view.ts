@@ -4,6 +4,9 @@
  * Данные и операции — через IPC `plugins:*`; любое изменение приходит событием `plugins:changed`.
  */
 import type { CatalogEntry, InstalledPluginInfo, PluginFieldDef, PluginOp, PluginValue, PluginsView } from '../../shared/plugins'
+import { renderPluginSection } from '../shared/plugin-ui'
+import { buildImmersionSettings } from './immersion-settings'
+import { buildImmersionLimitCard } from './limits-settings'
 
 export const PLUGINS_VIEW_CSS = `
 :root {
@@ -66,6 +69,7 @@ export const PLUGINS_VIEW_CSS = `
 .pl-dialog { width:min(520px, calc(100vw - 40px)); max-height:min(560px, calc(100vh - 80px)); display:flex; flex-direction:column;
   background:var(--pl-panel); border:1px solid var(--pl-line); border-radius:16px; overflow:hidden;
   box-shadow:0 24px 64px rgba(4,2,12,.65); }
+.pl-dialog.pl-wide { width:min(680px, calc(100vw - 40px)); max-height:calc(100vh - 60px); }
 .pl-dialog-head { display:flex; align-items:center; gap:8px; padding:12px 16px; border-bottom:1px solid var(--pl-line); }
 .pl-dialog-head .pl-name { flex:1; }
 .pl-dialog-body { padding:12px 16px; overflow-y:auto; display:grid; gap:10px; }
@@ -426,6 +430,20 @@ function openDialog(id: string): void {
       body.append(fieldControl(field, info.settings.values[field.key] ?? field.default, id))
     }
   }
+  // секции интерфейса плагина (host.ui.settingsSection) — здесь же, в диалоге самого плагина
+  void window.deepe.pluginsUi().then((ui) => {
+    if (dialogId !== id) return
+    const mine = ui.sections.filter((s) => s.pluginId === info.id)
+    if (mine.length > 0) body.append(el('div', 'pl-desc', 'Ещё от плагина:'))
+    for (const section of mine) body.append(renderPluginSection(section))
+  })
+  // встроенный расширенный редактор настроек (манифест customSettings)
+  if (info.customSettings === 'immersion') {
+    body.append(
+      el('div', 'pl-desc', 'Профили аналитиков и проверяющих, лимит трат режима — отдельным окном:'),
+      toolBtn('Настроить погружение', () => openImmersionEditor())
+    )
+  }
   const actions = el('div', 'pl-dialog-actions')
   actions.append(el('span', 'pl-state grow', 'Enter — сохранить и закрыть, Esc — отмена'))
   actions.append(toolBtn('Сбросить всё', () =>
@@ -451,6 +469,33 @@ function closeDialog(): void {
   document.removeEventListener('keydown', dialogKeydown, true)
   dialogId = null
   root?.querySelector('.pl-overlay')?.remove()
+}
+
+/**
+ * Встроенный расширенный редактор настроек плагина (манифест customSettings):
+ * «Погружение» — профили аналитиков/проверяющих и лимит трат режима. Открывается
+ * только с карточки плагина — в обычных настройках приложения этой секции нет.
+ */
+async function openImmersionEditor(): Promise<void> {
+  const bundle = await window.deepe.getSettings()
+  const values = bundle.values as Record<string, string | number | boolean>
+  closeDialog()
+  const overlay = el('div', 'pl-overlay')
+  const box = el('div', 'pl-dialog pl-wide')
+  const head = el('div', 'pl-dialog-head')
+  head.append(el('span', 'pl-name', '«Погружение»: профили и лимит трат'))
+  const close = el('button', 'icon-btn', '✕')
+  close.title = 'Закрыть'
+  close.addEventListener('click', () => overlay.remove())
+  head.append(close)
+  const body = el('div', 'pl-dialog-body')
+  body.append(buildImmersionSettings(() => values), buildImmersionLimitCard(() => values))
+  box.append(head, body)
+  overlay.append(box)
+  overlay.addEventListener('mousedown', (e) => {
+    if (e.target === overlay) overlay.remove()
+  })
+  root?.append(overlay)
 }
 
 function showError(result: { ok: boolean; error?: string } | PluginsView | void): void {

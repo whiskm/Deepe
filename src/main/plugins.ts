@@ -954,7 +954,8 @@ function toInfo(p: PluginInstance): InstalledPluginInfo {
     settings: { schema: p.manifest.settings ?? [], values, modified },
     source: p.source,
     installedAt: p.installedAt,
-    updatedAt: p.updatedAt
+    updatedAt: p.updatedAt,
+    customSettings: p.manifest.customSettings ?? ''
   }
 }
 

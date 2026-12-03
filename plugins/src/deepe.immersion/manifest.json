@@ -8,6 +8,7 @@
   "author": "whiskm",
   "homepage": "https://github.com/whiskm/deepe",
   "minApp": "0.19.0",
+  "customSettings": "immersion",
   "settings": [
     { "key": "enabled", "label": "Погружение включено", "type": "boolean", "default": false, "help": "Сообщения в чате запускают задачи с аналитиками и проверяющими. Тумблер под полем ввода делает то же самое" },
     { "key": "_synced", "label": "", "type": "boolean", "default": false, "hidden": true }
