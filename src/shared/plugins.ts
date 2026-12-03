@@ -46,6 +46,14 @@ export interface PluginUiView {
     controls: Array<{ id: string; kind: string; label: string; hint?: string; value: string | boolean; options?: Array<{ value: string; label: string }> }>
   }>
   menuItems: Array<{ pluginId: string; id: string; label: string; icon?: string }>
+  /** вкладки панели от плагинов (host.ui.panelTab) */
+  tabs: Array<{
+    pluginId: string
+    pluginName: string
+    id: string
+    title: string
+    controls: Array<{ id: string; kind: string; label: string; hint?: string; value: string | boolean; options?: Array<{ value: string; label: string }> }>
+  }>
 }
 
 /** Манифест плагина: `manifest.json` в корне папки плагина. */

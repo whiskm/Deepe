@@ -227,8 +227,61 @@ function stopShowcase(): void {
   showcasing = false
 }
 
+/* ------------------------------ анимации плагинов ------------------------------ */
+
+/** CSS-оверлеи анимаций плагинов (host.chibi.addAnimation): имя → css, класс `.pafx-<name>`. */
+const pluginAnims = new Map<string, string>()
+const pluginAnimStyles = new Map<string, HTMLStyleElement>()
+let fxLayer: HTMLDivElement | null = null
+let fxTimer = 0
+
+function fx(): HTMLDivElement {
+  if (!fxLayer) {
+    fxLayer = document.createElement('div')
+    fxLayer.id = 'pluginfx'
+    fxLayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:40;overflow:hidden;'
+    document.body.append(fxLayer)
+  }
+  return fxLayer
+}
+
+/** Проиграть анимацию плагина: оверлей с классом `pafx-<name>` на ms миллисекунд. */
+function playPluginAnim(name: string, ms: number): void {
+  const css = pluginAnims.get(name)
+  if (!css) return
+  const overlay = document.createElement('div')
+  overlay.className = `pafx-${name}`
+  overlay.style.cssText = 'position:absolute;inset:0;'
+  fx().append(overlay)
+  window.clearTimeout(fxTimer)
+  fxTimer = window.setTimeout(() => overlay.remove(), Math.max(300, ms))
+}
+
+window.deepe.onPluginAnim((msg) => {
+  for (const item of msg.remove ?? []) {
+    pluginAnims.delete(item)
+    pluginAnimStyles.get(item)?.remove()
+    pluginAnimStyles.delete(item)
+  }
+  for (const item of msg.add ?? []) {
+    if (!item.name) continue
+    pluginAnimStyles.get(item.name)?.remove()
+    pluginAnims.set(item.name, String(item.css ?? ''))
+    if (item.css) {
+      const style = document.createElement('style')
+      style.textContent = item.css
+      document.head.append(style)
+      pluginAnimStyles.set(item.name, style)
+    }
+  }
+})
+
 /** Проиграть одну анимацию из очереди. Возвращает время до следующей, мс. */
 function playShowcaseItem(item: ShowcaseItem): number {
+  if (item.css !== undefined && pluginAnims.has(item.name)) {
+    playPluginAnim(item.name, item.ms)
+    return item.ms
+  }
   if (!mascot) return 0
   // по прямой просьбе показываем всё, даже при низкой интенсивности эмоций
   const calm = mascot.o.calm
@@ -500,6 +553,11 @@ window.deepe.onPresence((presence) => {
 
 window.deepe.onMode((mode) => {
   receivedMode = true
+  // анимация плагина как режим (своя эмоция/реакция): играем оверлеем
+  if (pluginAnims.has(mode)) {
+    playPluginAnim(mode, 2200)
+    return
+  }
   // «Погружение»: позы этапов задаёт main; «думает», покой и грусть после ошибки покажет слой китов (immerseEnd)
   if (immersed && ['working', 'thinking', 'awake', 'idle', 'done', 'error'].includes(mode)) return
   if (mode === 'done') {

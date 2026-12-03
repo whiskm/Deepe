@@ -409,13 +409,32 @@ export const ABILITIES: AbilityDef[] = [
   }
 ]
 
+/** Действия плагинов (host.app.register): видны модели и быстрым командам наравне со встроенными. */
+const pluginAbilities: AbilityDef[] = []
+
+export function registerPluginAbility(def: AbilityDef): boolean {
+  if (abilityByName(def.name)) return false
+  pluginAbilities.push(def)
+  return true
+}
+
+export function unregisterPluginAbility(name: string): void {
+  const i = pluginAbilities.findIndex((a) => a.name === name)
+  if (i >= 0) pluginAbilities.splice(i, 1)
+  handlers.delete(name)
+}
+
+function allAbilities(): AbilityDef[] {
+  return [...ABILITIES, ...pluginAbilities]
+}
+
 /** Действия, видимые модели. */
 export function agentAbilities(): AbilityDef[] {
-  return ABILITIES.filter((a) => a.description)
+  return allAbilities().filter((a) => a.description)
 }
 
 export function abilityByName(name: string): AbilityDef | undefined {
-  return ABILITIES.find((a) => a.name === name)
+  return allAbilities().find((a) => a.name === name)
 }
 
 export function tierOf(name: string, args: Args = {}): Tier | null {
@@ -433,7 +452,7 @@ export interface AbilityCall {
 
 /** Ищет возможность по фразе. text уже нормализован (см. parseAppCommand). */
 export function matchAbility(text: string): AbilityCall | null {
-  for (const def of ABILITIES) {
+  for (const def of allAbilities()) {
     for (const phrase of def.phrases ?? []) {
       const m = text.match(phrase.re)
       if (m) return { name: def.name, args: phrase.args ? phrase.args(m) : {} }
@@ -545,6 +564,11 @@ const handlers = new Map<string, AbilityHandler>()
 export function implementAbilities(map: Record<string, AbilityHandler>): string[] {
   for (const [name, fn] of Object.entries(map)) handlers.set(name, fn)
   return ABILITIES.filter((a) => !handlers.has(a.name)).map((a) => a.name)
+}
+
+/** Подключить обработчик действия плагина (host.app.register). */
+export function setAbilityHandler(name: string, handler: AbilityHandler): void {
+  handlers.set(String(name), handler)
 }
 
 function checkParam(name: string, value: unknown): string | null {

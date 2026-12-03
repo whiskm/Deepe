@@ -19,6 +19,8 @@ import { createRequire } from 'node:module'
 import { existsSync, promises as fs } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { compareVersions, PLUGIN_ID_RE, type CatalogEntry, type InstalledPluginInfo, type PluginFieldDef, type PluginManifest, type PluginOp, type PluginUiView, type PluginsView, type PluginValue } from '../shared/plugins'
+import { registerPluginAbility, setAbilityHandler, unregisterPluginAbility, type AbilityDef, type Args, type Tier } from '../shared/abilities'
+import { registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 
 /* ---------------------------------- типы ---------------------------------- */
 
@@ -87,6 +89,15 @@ export interface PluginHostAdapters {
   runAbility?(action: string, args: Record<string, unknown>): Promise<string>
   /** интерфейс плагина изменился (host.ui.refresh): перерисовать */
   pluginsUiChanged?(): void
+  /* ---- персонаж, эмоции, способности — плагин меняет модельку и поведение ---- */
+  chibiMode?(mode: string): void
+  chibiShowcase?(names: string[], seconds: number): string
+  chibiAnimAdd?(info: { name: string; kind: 'reaction' | 'loop' | 'effect'; dur?: number; ru: string; css?: string }): boolean
+  chibiAnimRemove?(name: string): void
+  moodRegister?(mood: { name: string; ru: string; reaction: string }): boolean
+  moodUnregister?(name: string): void
+  abilityRegister?(def: { name: string; title: string; description: string; tier?: string; params?: string[]; phrases?: Array<{ re: string; args?: (m: string[]) => Record<string, unknown> }> }): boolean
+  abilityUnregister?(name: string): void
 }
 
 /* ------------------------------ декларативный интерфейс ------------------------------ */
@@ -244,6 +255,13 @@ export interface PluginHost {
     getStoredSetting(key: string): PluginValue | undefined
     /** способность приложения: walk, sleep, wake, hide, show, set_setting и др. (как app_control) */
     run(action: string, args: Record<string, unknown>): Promise<string>
+    /**
+     * Добавить своё действие app_control: Дипи увидит его в списке действий и сможет вызывать
+     * (с карточкой подтверждения, если tier не free). run(args) — что делать; верни текст для Дипи.
+     */
+    register(ability: { name: string; title: string; description: string; tier?: 'free' | 'confirm' | 'guarded'; params?: string[]; run(args: Record<string, unknown>): string | Promise<string> }): boolean
+    /** снять своё действие */
+    unregister(name: string): void
   }
   /** долговременная память пользователя: факты для контекста плагина */
   memory: {
@@ -272,12 +290,33 @@ export interface PluginHost {
   ui: {
     /** блок под полем ввода (панель и мини-чат) */
     widget(block: { id: string; title: string; controls: PluginUiControl[] }): void
-    /** секция во вкладке «Настройки» */
+    /** секция в диалоге настроек плагина (карточка → «Настройки») */
     settingsSection(block: { id: string; title: string; controls: PluginUiControl[] }): void
     /** пункт в меню по правому клику на Дипи */
     menuItem(item: { id: string; label: string; icon?: string; run(): void | Promise<string> }): void
+    /** новая вкладка в панели (рядом с Чат/Плагины/Настройки/Статистика) с контролами плагина */
+    panelTab(block: { id: string; title: string; controls: PluginUiControl[] }): void
     /** перерисовать свой интерфейс (после смены состояния вне вызовов контролов) */
     refresh(): void
+  }
+  /** персонаж: режимы, показ анимаций и свои анимации (CSS-оверлеи) */
+  chibi: {
+    /** поза/реакция персонажа: greet, relieved, thinking, working, sleep… или имя своей анимации */
+    mode(name: string): void
+    /** показать анимации по именам (или «all»); вернёт текст результата, как у show_animation */
+    play(names: string[] | string, seconds?: number): string
+    /**
+     * Добавить свою анимацию: name — уникальное имя, kind — reaction/loop/effect,
+     * dur — длительность мс, ru — описание для модели, css — CSS-анимация для оверлея
+     * класса `pafx-<name>` в окне персонажа. false — имя занято.
+     */
+    addAnimation(info: { name: string; kind: 'reaction' | 'loop' | 'effect'; dur?: number; ru: string; css?: string }): boolean
+    removeAnimation(name: string): void
+  }
+  /** эмоции тегов [[mood:X]]: свои эмоции со своей реакцией */
+  moods: {
+    register(mood: { name: string; ru: string; reaction: string }): boolean
+    unregister(name: string): void
   }
 }
 
@@ -300,8 +339,10 @@ interface PluginInstance {
   lifecycle: { deactivate?: () => void | Promise<void> } | null
   tools: Map<string, { spec: PluginToolSpec; run: ToolHandler }>
   handlers: Map<string, Set<(payload: unknown) => void>>
-  /** декларативный интерфейс: виджеты композера, секции настроек, пункты меню */
-  ui: { widgets: Map<string, PluginUiBlock>; sections: Map<string, PluginUiBlock>; menuItems: Map<string, PluginMenuItem> }
+  /** декларативный интерфейс: виджеты композера, секции настроек, пункты меню, вкладки панели */
+  ui: { widgets: Map<string, PluginUiBlock>; sections: Map<string, PluginUiBlock>; menuItems: Map<string, PluginMenuItem>; tabs: Map<string, PluginUiBlock> }
+  /** что плагин зарегистрировал в ядре: снимается при деактивации */
+  extras: { animations: Set<string>; moods: Set<string>; abilities: Set<string> }
 }
 
 interface PluginStateFile {
@@ -511,12 +552,38 @@ function unregisterAll(p: PluginInstance): void {
   p.ui.widgets.clear()
   p.ui.sections.clear()
   p.ui.menuItems.clear()
+  p.ui.tabs.clear()
   // дополнение системного промпта снимается вместе с плагином
   try {
     adapters?.removeSystemExtension?.(`plugin:${p.manifest.id}`)
   } catch (err) {
     console.error('[plugins] removeSystemExtension failed', err)
   }
+  // анимации, эмоции и действия — тоже снимаются
+  for (const name of [...p.extras.animations]) {
+    try {
+      adapters?.chibiAnimRemove?.(name)
+    } catch {
+      /* ignore */
+    }
+  }
+  p.extras.animations.clear()
+  for (const name of [...p.extras.moods]) {
+    try {
+      adapters?.moodUnregister?.(name)
+    } catch {
+      /* ignore */
+    }
+  }
+  p.extras.moods.clear()
+  for (const name of [...p.extras.abilities]) {
+    try {
+      adapters?.abilityUnregister?.(name)
+    } catch {
+      /* ignore */
+    }
+  }
+  p.extras.abilities.clear()
 }
 
 /* ---------------------------------- хост API ---------------------------------- */
@@ -595,6 +662,43 @@ function makeHost(p: PluginInstance): PluginHost {
         } catch (err) {
           return `Способность ${String(action)} не выполнилась: ${err instanceof Error ? err.message : String(err)}`
         }
+      },
+      register: (ability) => {
+        const name = String(ability?.name ?? '').trim().toLowerCase()
+        if (!name || !adapters?.abilityRegister) return false
+        const tier: Tier = ability?.tier === 'free' || ability?.tier === 'guarded' ? ability.tier : 'confirm'
+        const def: AbilityDef = {
+          name,
+          group: 'system',
+          title: String(ability?.title ?? name),
+          description: String(ability?.description ?? ''),
+          tier,
+          params: (ability?.params ?? []).map(String),
+          phrases: []
+        }
+        const ok = adapters.abilityRegister({
+          name: def.name,
+          title: def.title,
+          description: def.description,
+          tier,
+          params: def.params,
+          phrases: []
+        })
+        if (ok) {
+          setAbilityHandler(name, async (args: Args) => {
+            try {
+              return String(await Promise.resolve((ability as { run(args: Record<string, unknown>): string | Promise<string> }).run(args ?? {})))
+            } catch (err) {
+              return `Действие ${name} не выполнилось: ${err instanceof Error ? err.message : String(err)}`
+            }
+          })
+          p.extras.abilities.add(name)
+        }
+        return ok
+      },
+      unregister: (name) => {
+        adapters?.abilityUnregister?.(String(name))
+        p.extras.abilities.delete(String(name))
       }
     },
     memory: {
@@ -674,9 +778,41 @@ function makeHost(p: PluginInstance): PluginHost {
         p.ui.menuItems.set(String(item?.id ?? ''), { label: String(item?.label ?? ''), icon: item?.icon ? String(item.icon) : undefined, run: item?.run ?? (() => undefined) })
         notifyViewChange()
       },
+      panelTab: (block) => {
+        p.ui.tabs.set(String(block?.id ?? ''), {
+          title: String(block?.title ?? ''),
+          controls: new Map((block?.controls ?? []).map((c, i) => [`c${i}`, c]))
+        })
+        notifyViewChange()
+      },
       refresh: () => {
         adapters?.pluginsUiChanged?.()
         notifyViewChange()
+      }
+    },
+    chibi: {
+      mode: (name) => adapters?.chibiMode?.(String(name)),
+      play: (names, seconds) => (adapters?.chibiShowcase ? adapters.chibiShowcase(Array.isArray(names) ? names.map(String) : [String(names)], Number(seconds) || 0) : 'Персонаж недоступен.'),
+      addAnimation: (info) => {
+        const name = String(info?.name ?? '').trim().toLowerCase()
+        const ok = adapters?.chibiAnimAdd ? adapters.chibiAnimAdd({ name, kind: info?.kind ?? 'reaction', dur: Number(info?.dur) || undefined, ru: String(info?.ru ?? ''), css: info?.css ? String(info.css) : undefined }) : false
+        if (ok) p.extras.animations.add(name)
+        return ok
+      },
+      removeAnimation: (name) => {
+        adapters?.chibiAnimRemove?.(String(name))
+        p.extras.animations.delete(String(name))
+      }
+    },
+    moods: {
+      register: (mood) => {
+        const ok = adapters?.moodRegister ? adapters.moodRegister({ name: String(mood?.name ?? '').trim().toLowerCase(), ru: String(mood?.ru ?? ''), reaction: String(mood?.reaction ?? '') }) : false
+        if (ok) p.extras.moods.add(String(mood?.name ?? '').trim().toLowerCase())
+        return ok
+      },
+      unregister: (name) => {
+        adapters?.moodUnregister?.(String(name))
+        p.extras.moods.delete(String(name))
       }
     }
   }
@@ -715,6 +851,7 @@ export function pluginsUiView(): PluginUiView {
   const widgets: PluginUiView['widgets'] = []
   const sections: PluginUiView['sections'] = []
   const menuItems: PluginUiView['menuItems'] = []
+  const tabs: PluginUiView['tabs'] = []
   for (const p of plugins.values()) {
     if (!p.enabled || !p.loaded) continue
     for (const [id, block] of p.ui.widgets) {
@@ -726,15 +863,18 @@ export function pluginsUiView(): PluginUiView {
     for (const [id, item] of p.ui.menuItems) {
       menuItems.push({ pluginId: p.manifest.id, id, label: item.label, icon: item.icon })
     }
+    for (const [id, block] of p.ui.tabs) {
+      tabs.push({ pluginId: p.manifest.id, pluginName: p.manifest.name, id, title: block.title, controls: [...block.controls].map(([cid, c]) => ({ ...serializeControl(c), id: cid })) })
+    }
   }
-  return { widgets, sections, menuItems }
+  return { widgets, sections, menuItems, tabs }
 }
 
 /** Вызов контрола плагина из окна: set — значение, run — кнопка. */
 export async function pluginUiCall(pluginId: string, controlId: string, op: 'set' | 'run', value?: PluginValue): Promise<{ ok: boolean; error?: string; value?: PluginValue }> {
   const p = plugins.get(String(pluginId))
   if (!p || !p.enabled || !p.loaded) return { ok: false, error: 'Плагин не активен' }
-  for (const block of [...p.ui.widgets.values(), ...p.ui.sections.values()]) {
+  for (const block of [...p.ui.widgets.values(), ...p.ui.sections.values(), ...p.ui.tabs.values()]) {
     const control = block.controls.get(String(controlId))
     if (!control) continue
     try {
@@ -1128,7 +1268,8 @@ async function installDir(sourceDir: string, source: 'catalog' | 'file'): Promis
     lifecycle: null,
     tools: new Map(),
     handlers: new Map(),
-    ui: { widgets: new Map(), sections: new Map(), menuItems: new Map() }
+    ui: { widgets: new Map(), sections: new Map(), menuItems: new Map(), tabs: new Map() },
+    extras: { animations: new Set(), moods: new Set(), abilities: new Set() }
   }
   plugins.set(manifest.id, instance)
   persistEntry(manifest.id)
@@ -1315,7 +1456,8 @@ async function installBuiltinInstance(builtin: BuiltinPlugin): Promise<void> {
     lifecycle: null,
     tools: new Map(),
     handlers: new Map(),
-    ui: { widgets: new Map(), sections: new Map(), menuItems: new Map() }
+    ui: { widgets: new Map(), sections: new Map(), menuItems: new Map(), tabs: new Map() },
+    extras: { animations: new Set(), moods: new Set(), abilities: new Set() }
   }
   plugins.set(manifest.id, instance)
   persistEntry(manifest.id)
@@ -1356,7 +1498,8 @@ export async function initPlugins(hostAdapters: PluginHostAdapters): Promise<voi
       lifecycle: null,
       tools: new Map(),
       handlers: new Map(),
-      ui: { widgets: new Map(), sections: new Map(), menuItems: new Map() }
+      ui: { widgets: new Map(), sections: new Map(), menuItems: new Map(), tabs: new Map() },
+      extras: { animations: new Set(), moods: new Set(), abilities: new Set() }
     }
     plugins.set(manifest.id, instance)
     persistEntry(manifest.id)

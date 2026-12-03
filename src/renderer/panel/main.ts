@@ -7,7 +7,7 @@ import { ImmersionBar } from '../shared/immersion-bar'
 import { IMMERSION_SETTINGS_CSS } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, renderPlugins } from './plugins-view'
-import { PLUGIN_UI_CSS, renderPluginWidget } from '../shared/plugin-ui'
+import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
 import type { PluginsView } from '../../shared/plugins'
 import { LIMIT_LABELS, limitText, resetText } from '../../shared/limits'
 
@@ -1126,6 +1126,7 @@ function render(): void {
   if (currentView === 'settings') renderSettings()
   else if (currentView === 'stats') void renderStats().catch((err) => console.error('[panel] stats failed', err))
   else if (currentView === 'plugins') void renderPlugins(content, () => currentView !== 'plugins').catch((err) => console.error('[panel] plugins failed', err))
+  else if (String(currentView).startsWith('plugin:')) void renderPluginTab(String(currentView))
   else renderChat()
 }
 
@@ -1180,12 +1181,57 @@ window.deepe.onPluginsChanged((next) => {
   if (currentView === 'chat') syncImmersionBar()
   else if (currentView === 'settings') renderSettings()
   void renderPluginWidgets()
+  syncPluginTabs()
 })
 
 /** Плагин сам обновил свой интерфейс (host.ui.refresh или вызов контрола). */
 window.deepe.onPluginsUiChanged(() => {
   if (currentView === 'chat') void renderPluginWidgets()
+  else if (String(currentView).startsWith('plugin:')) void renderPluginTab(String(currentView))
+  syncPluginTabs()
 })
+syncPluginTabs()
+
+/** Вкладки панели от плагинов (host.ui.panelTab): рядом с Чат/Плагины/Настройки/Статистика. */
+function syncPluginTabs(): void {
+  const bar = tabs[0]?.parentElement
+  if (!bar) return
+  for (const old of bar.querySelectorAll('.tab[data-plugin]')) old.remove()
+  void window.deepe.pluginsUi().then((ui) => {
+    for (const tab of ui.tabs) {
+      const btn = el('button', 'tab')
+      btn.dataset.view = `plugin:${tab.pluginId}:${tab.id}`
+      btn.dataset.plugin = tab.pluginId
+      btn.textContent = tab.title
+      btn.classList.toggle('active', currentView === btn.dataset.view)
+      btn.addEventListener('click', () => setView(btn.dataset.view as PanelView))
+      bar.append(btn)
+    }
+    // открытая вкладка исчезла вместе с плагином — возвращаемся в чат
+    if (String(currentView).startsWith('plugin:')) {
+      const [, pluginId, tabId] = String(currentView).split(':')
+      if (!ui.tabs.some((t) => t.pluginId === pluginId && t.id === tabId)) setView('chat')
+    }
+  })
+}
+
+/** Содержимое вкладки плагина: заголовок и его контролы. */
+async function renderPluginTab(view: string): Promise<void> {
+  const [, pluginId, tabId] = view.split(':')
+  const ui = await window.deepe.pluginsUi()
+  const tab = ui.tabs.find((t) => t.pluginId === pluginId && t.id === tabId)
+  content.innerHTML = ''
+  if (!tab) {
+    setView('chat')
+    return
+  }
+  const box = el('div', 'plugin-tab-view')
+  const head = el('div', 'section-head')
+  head.append(el('div', 'section-title', tab.title))
+  box.append(head)
+  box.append(renderPluginControls(tab.controls, (id, op, value) => window.deepe.pluginsUiCall(tab.pluginId, id, op, value), () => undefined))
+  content.append(box)
+}
 
 /** «Открой настройки памяти»: прокрутить к разделу и подсветить его. Настройки рисуются асинхронно, поэтому ждём карточку. */
 window.deepe.onPanelSection((id) => {

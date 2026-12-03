@@ -17,7 +17,7 @@ import { chatEffortTag } from './immersionBudget'
 import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore'
 import { enterPilot, exitPilot, isPilotActive, reclaimedSince, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
-import { MOODS } from '../shared/animations'
+import { moodsCatalog } from '../shared/animations'
 import { memoryEnabled, memoryPrompt } from './memory'
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
@@ -826,7 +826,7 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     parts.push(
       [
         'Эмоции. Начинай каждый ответ пользователю с тега [[mood:X]]: это твоя эмоциональная реакция на его последнее сообщение. Тег пользователь не видит, по нему персонаж играет анимацию.',
-        ...MOODS.map((m) => `- ${m.name}: ${m.ru}`),
+        ...moodsCatalog().map((m) => `- ${m.name}: ${m.ru}`),
         'Не выдумывай эмоцию: если сомневаешься, ставь none. После успешно выполненной задачи можно happy. Тег один, в самом начале ответа, без пояснений.'
       ].join('\n')
     )

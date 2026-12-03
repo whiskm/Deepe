@@ -247,6 +247,8 @@ export interface DeepeApi {
   onMode(cb: (m: string) => void): void
   /** очередь анимаций, которые попросили показать из чата */
   onShowcase(cb: (items: ShowcaseItem[]) => void): void
+  /** анимации плагинов (host.chibi.addAnimation): добавить/убрать CSS-оверлеи */
+  onPluginAnim(cb: (msg: { add?: Array<{ name: string; css: string }>; remove?: string[] }) => void): void
   /** окно персонажа идёт или бежит по экрану: играть walk/run лицом в сторону dir */
   onWalk(cb: (state: WalkState) => void): void
   /** слой «Погружения» у маскота: киты, пузырьки, позы этапов (src/main/immerseMascot.ts) */

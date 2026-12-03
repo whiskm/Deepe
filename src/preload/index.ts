@@ -56,6 +56,9 @@ const api: DeepeApi = {
   onShowcase: (cb) => {
     ipcRenderer.on('chibi:showcase', (_e, items: ShowcaseItem[]) => cb(Array.isArray(items) ? items : []))
   },
+  onPluginAnim: (cb) => {
+    ipcRenderer.on('chibi:plugin-anim', (_e, msg: { add?: Array<{ name: string; css: string }>; remove?: string[] }) => cb(msg ?? {}))
+  },
   onWalk: (cb) => {
     ipcRenderer.on('chibi:walk', (_e, state: WalkState) => cb(state))
   },

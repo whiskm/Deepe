@@ -13,7 +13,7 @@ import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
 import { sourceTool, REPO_URL } from './source'
 import { closeAppWindow, knownWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
-import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
+import { animationCatalog } from '../shared/animations'
 import { installFromCatalog, pluginRunTool, pluginToolCatalog, pluginTools, pluginsView, reserveToolNames, setPluginEnabled, setPluginSetting, uninstallPlugin } from './plugins'
 import type { PluginValue } from '../shared/plugins'
 
@@ -367,8 +367,6 @@ let animationHandler: ((names: string[], seconds: number) => string) | null = nu
 export function setAnimationHandler(handler: (names: string[], seconds: number) => string): void {
   animationHandler = handler
 }
-
-const ANIMATION_CATALOG = ANIMATIONS.map((a) => `${a.name} (${a.ru})`).join('; ')
 
 /** Координаты снимка → логические координаты экрана (DIP); в физические пиксели их переводит input.ts. */
 function toScreen(x: number, y: number): { x: number; y: number; error?: string } {
@@ -857,17 +855,14 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'show_animation',
-    description:
-      'Показать на экране свою анимацию (ты анимированный персонаж). Используй, когда просят показать эмоцию, позу, движение, эффект или все анимации. ' +
-      'Подбирай имя по смыслу, даже если описание примерное: «покажи как ты плачешь» → cry, «изобрази испуг» → scared, «покажи как ищешь» → search. ' +
-      'Несколько имён проиграются по очереди; all — все анимации подряд. Анимация играет на месте: чтобы правда пройтись или пробежаться по экрану, вызови app_control walk. Доступные: ' +
-      ANIMATION_CATALOG,
+    // описание и схема пересобираются в toolsSchema(): каталог включает анимации плагинов
+    description: '',
     parameters: {
       type: 'object',
       properties: {
         names: {
           type: 'array',
-          items: { type: 'string', enum: ['all', ...ANIMATION_NAMES] },
+          items: { type: 'string' },
           minItems: 1,
           maxItems: 60,
           description: 'Имена анимаций по порядку показа, или ["all"]'
@@ -1451,10 +1446,28 @@ export function toolsSchema(): unknown[] {
   // выключенная память: модель и не видит инструмента
   return [...TOOLS, ...pluginTools()]
     .filter((tool) => tool.name !== 'memory' || memoryEnabled())
-    .map((tool) => ({
-      type: 'function',
-      function: { name: tool.name, description: tool.description, parameters: tool.parameters }
-    }))
+    .map((tool) => {
+      let description = tool.description
+      let parameters = tool.parameters
+      if (tool.name === 'app_control') {
+        // действия плагинов (host.app.register) попадают в схему сразу
+        description = appControlDescription()
+        parameters = appControlParameters()
+      } else if (tool.name === 'show_animation') {
+        // каталог анимаций включает анимации плагинов (host.chibi.addAnimation)
+        description =
+          'Показать на экране свою анимацию (ты анимированный персонаж). Используй, когда просят показать эмоцию, позу, движение, эффект или все анимации. ' +
+          'Подбирай имя по смыслу, даже если описание примерное: «покажи как ты плачешь» → cry, «изобрази испуг» → scared, «покажи как ищешь» → search. ' +
+          'Несколько имён проиграются по очереди; all — все анимации подряд. Анимация играет на месте: чтобы правда пройтись или пробежаться по экрану, вызови app_control walk. Доступные: ' +
+          animationCatalog()
+            .map((a) => `${a.name} (${a.ru})`)
+            .join('; ')
+      }
+      return {
+        type: 'function',
+        function: { name: tool.name, description, parameters }
+      }
+    })
 }
 
 export function toolIsDangerous(name: string): boolean {

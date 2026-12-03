@@ -49,7 +49,7 @@ import { applyProfileOp, deepeModelFor, getImmersionConfig, getProfile, listMode
 import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
 import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
-import { implementAbilities, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
+import { implementAbilities, registerPluginAbility, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, unregisterPluginAbility, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA } from '../shared/schema'
 import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { coversPoint, initCover, restack, stopCover } from './cover'
@@ -90,7 +90,7 @@ import {
 } from './plugins'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
-import { buildShowcase } from '../shared/animations'
+import { buildShowcase, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 import { memoryFacts, onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
@@ -1880,7 +1880,23 @@ function startPlugins(): void {
     removeSystemExtension: (id) => removeSystemExtension(id),
     runTool: (name, args) => runTool(name, JSON.stringify(args ?? {})),
     runAbility: (action, args) => runAbility(action, (args ?? {}) as Args, 'agent'),
-    pluginsUiChanged: () => broadcast('plugins:ui-changed')
+    pluginsUiChanged: () => broadcast('plugins:ui-changed'),
+    /* персонаж, эмоции, действия плагинов */
+    chibiMode: (mode) => chibiMode(mode),
+    chibiShowcase: (names, seconds) => showAnimations(names, seconds),
+    chibiAnimAdd: (info) => {
+      const ok = registerPluginAnimation(info as never)
+      if (ok && chibi && !chibi.isDestroyed()) chibi.webContents.send('chibi:plugin-anim', { add: [{ name: info.name, css: info.css ?? '' }] })
+      return ok
+    },
+    chibiAnimRemove: (name) => {
+      unregisterPluginAnimation(String(name))
+      if (chibi && !chibi.isDestroyed()) chibi.webContents.send('chibi:plugin-anim', { remove: [String(name)] })
+    },
+    moodRegister: (mood) => registerPluginMood(mood),
+    moodUnregister: (name) => unregisterPluginMood(String(name)),
+    abilityRegister: (def) => registerPluginAbility(def as never),
+    abilityUnregister: (name) => unregisterPluginAbility(String(name))
   })
 }
 
