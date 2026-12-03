@@ -145,6 +145,8 @@ class InputHelper
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
@@ -1047,8 +1049,33 @@ class InputHelper
         WindowInfo info = Describe(hwnd);
         r.Raw("window", info.json);
         bool hasClient = WindowRects(hwnd, r);
+        // свёрнутое окно сначала разворачиваем — иначе фокус не даёт видимого результата
+        if (IsIconic(info.root)) { ShowWindow(info.root, SW_RESTORE); Thread.Sleep(150); }
         bool focused = ForceForeground(info.root);
+        if (!focused) focused = GetForegroundWindow() == info.root;
+        // запасной ход: клик по заголовку — так активируют окно, когда Windows не даёт SetForegroundWindow
+        if (!focused) focused = ClickTitleBar(info.root);
+        if (focused) Thread.Sleep(80);
+        r.Bool("focused", focused);
         Emit(r.Bool("ok", focused && hasClient).Str("reason", focused && hasClient ? "" : !hasClient ? "no-rect" : "no-focus").ToString());
+    }
+
+    /// Клик по центру заголовка окна: активирует окно, когда SetForegroundWindow не дали.
+    static bool ClickTitleBar(IntPtr hwnd)
+    {
+        try
+        {
+            RECT rc;
+            if (!GetWindowRect(hwnd, out rc)) return false;
+            int cap = GetSystemMetrics(SM_CYCAPTION);
+            if (cap <= 0) cap = 28;
+            int x = rc.left + (rc.right - rc.left) / 2;
+            int y = rc.top + Math.Min(cap, (rc.bottom - rc.top) / 2);
+            int sent, expected;
+            string why = ClickCore(new Json(), x, y, "left", 1, true, "", out sent, out expected);
+            return why == null;
+        }
+        catch { return false; }
     }
 
     static void HandleRect(int id, string query)
@@ -1085,7 +1112,23 @@ class InputHelper
         catch { return System.Windows.Rect.Empty; }
     }
 
+    /// Паттерн, которым элемент можно «кликнуть изнутри» (без мыши и координат).
+    static string UiaPattern(AutomationElement el)
+    {
+        try
+        {
+            if (el.GetCurrentPattern(InvokePattern.Pattern) != null) return "invoke";
+            if (el.GetCurrentPattern(TogglePattern.Pattern) != null) return "toggle";
+            if (el.GetCurrentPattern(SelectionItemPattern.Pattern) != null) return "select";
+            if (el.GetCurrentPattern(ExpandCollapsePattern.Pattern) != null) return "expand";
+        }
+        catch { }
+        return "";
+    }
+
     const int UIA_MAX = 200;
+    const int SW_RESTORE = 9;
+    const int SM_CYCAPTION = 4;
 
     const uint WM_GETOBJECT = 0x003D;
     const uint SMTO_ABORTIFHUNG = 0x0002;
@@ -1104,35 +1147,42 @@ class InputHelper
         catch { }
     }
 
-    static string UiaCollect(AutomationElement el, int depth, int maxDepth, ref int count)
-    {
-        return UiaWalk(TreeWalker.ContentViewWalker, el, depth, maxDepth, ref count);
-    }
-
-    static string UiaWalk(TreeWalker walker, AutomationElement el, int depth, int maxDepth, ref int count)
+    static string UiaWalk(TreeWalker walker, AutomationElement el, int depth, int maxDepth, ref int count, int dx, int dy)
     {
         StringBuilder sb = new StringBuilder();
         if (el == null || depth > maxDepth || count >= UIA_MAX) return "";
         System.Windows.Rect b = UiaBounds(el);
-        if (b != System.Windows.Rect.Empty)
+        string type = UiaTypeName(el);
+        string name = UiaName(el);
+        bool hasRect = b != System.Windows.Rect.Empty && (int)b.Width > 0 && (int)b.Height > 0;
+        // пустые панели/группы не несут информации — пропускаем (корень окна всегда включаем)
+        bool silentPane = depth > 0 && type == "Pane" && name.Length == 0;
+        if (hasRect && !silentPane)
         {
-            string type = UiaTypeName(el);
-            string name = UiaName(el);
-            // пустые панели/группы не несут информации — пропускаем (корень окна всегда включаем)
-            if (depth == 0 || !(type == "Pane" && name.Length == 0))
+            if (count > 0) sb.Append(',');
+            count++;
+            sb.Append("{\"type\":\"").Append(Escape(type)).Append("\",\"name\":\"").Append(Escape(name))
+                .Append("\",\"x\":").Append((int)Math.Round(b.X) + dx).Append(",\"y\":").Append((int)Math.Round(b.Y) + dy)
+                .Append(",\"w\":").Append((int)Math.Round(b.Width)).Append(",\"h\":").Append((int)Math.Round(b.Height)).Append('}');
+        }
+        else if (!hasRect && depth > 0)
+        {
+            // прямоугольника нет, но элемент кликается «изнутри» — показываем с меткой паттерна
+            string p = UiaPattern(el);
+            if (p.Length > 0 && !silentPane)
             {
                 if (count > 0) sb.Append(',');
                 count++;
                 sb.Append("{\"type\":\"").Append(Escape(type)).Append("\",\"name\":\"").Append(Escape(name))
-                    .Append("\",\"x\":").Append((int)Math.Round(b.X)).Append(",\"y\":").Append((int)Math.Round(b.Y))
-                    .Append(",\"w\":").Append((int)Math.Round(b.Width)).Append(",\"h\":").Append((int)Math.Round(b.Height)).Append('}');
+                    .Append("\",\"x\":0,\"y\":0,\"w\":0,\"h\":0,\"p\":\"").Append(p).Append("\"}");
             }
-            AutomationElement child = walker.GetFirstChild(el);
-            while (child != null && count < UIA_MAX)
-            {
-                sb.Append(UiaWalk(walker, child, depth + 1, maxDepth, ref count));
-                child = walker.GetNextSibling(child);
-            }
+        }
+        // поддерево обходим всегда: у контейнеров без прямоугольника бывают дети с прямоугольниками
+        AutomationElement child = walker.GetFirstChild(el);
+        while (child != null && count < UIA_MAX)
+        {
+            sb.Append(UiaWalk(walker, child, depth + 1, maxDepth, ref count, dx, dy));
+            child = walker.GetNextSibling(child);
         }
         return sb.ToString();
     }
@@ -1148,14 +1198,25 @@ class InputHelper
         {
             AutomationElement root = AutomationElement.FromHandle(hwnd);
             int depth = Math.Max(1, Math.Min(10, maxDepth));
+            // калибровка: UIA-прямоугольник корня может быть смещён относительно реального окна (DPI, рамки)
+            int dx = 0, dy = 0;
+            System.Windows.Rect rb = UiaBounds(root);
+            RECT wr;
+            if (rb != System.Windows.Rect.Empty && GetWindowRect(hwnd, out wr))
+            {
+                int ox = (int)Math.Round(rb.Left) - wr.left;
+                int oy = (int)Math.Round(rb.Top) - wr.top;
+                if (Math.Abs(ox) <= 300 && Math.Abs(oy) <= 300) { dx = -ox; dy = -oy; }
+            }
+            if (dx != 0 || dy != 0) { r.Int("calibDx", dx).Int("calibDy", dy); }
             int count = 0;
-            string json = UiaWalk(TreeWalker.ContentViewWalker, root, 0, depth, ref count);
+            string json = UiaWalk(TreeWalker.ContentViewWalker, root, 0, depth, ref count, dx, dy);
             // дерево почти пустое (Chromium/веб без «пробуждённого» accessibility): пробуем RawView —
             // он видит элементы, которые Content-вид скрывает
             if (count <= 2)
             {
                 count = 0;
-                string raw = UiaWalk(TreeWalker.RawViewWalker, root, 0, depth, ref count);
+                string raw = UiaWalk(TreeWalker.RawViewWalker, root, 0, depth, ref count, dx, dy);
                 if (raw.Length > json.Length) json = raw;
             }
             Emit(r.Bool("ok", true).Int("count", count).Raw("elements", "[" + json + "]").ToString());
@@ -1195,7 +1256,7 @@ class InputHelper
             else if (type.Length > 0 && type.IndexOf(fu_needle, StringComparison.OrdinalIgnoreCase) >= 0) score = 3;
         }
         System.Windows.Rect b = UiaBounds(el);
-        if (score < fu_bestScore && b != System.Windows.Rect.Empty && (int)b.Width > 0 && (int)b.Height > 0)
+        if (score < fu_bestScore)
         {
             fu_bestScore = score;
             fu_best = el;
@@ -1222,11 +1283,53 @@ class InputHelper
         try { FuWalk(AutomationElement.FromHandle(hwnd), 0); }
         catch { }
         if (fu_best == null) { Emit(r.Bool("ok", false).Str("reason", "no-element").ToString()); return; }
+        // калибровка координат: смещение UIA-дерева относительно реального окна
+        int dx = 0, dy = 0;
+        try
+        {
+            AutomationElement root = AutomationElement.FromHandle(hwnd);
+            System.Windows.Rect rb = UiaBounds(root);
+            RECT wr;
+            if (rb != System.Windows.Rect.Empty && GetWindowRect(hwnd, out wr))
+            {
+                int ox = (int)Math.Round(rb.Left) - wr.left;
+                int oy = (int)Math.Round(rb.Top) - wr.top;
+                if (Math.Abs(ox) <= 300 && Math.Abs(oy) <= 300) { dx = -ox; dy = -oy; }
+            }
+        }
+        catch { }
         System.Windows.Rect b = UiaBounds(fu_best);
-        int cx = (int)Math.Round(b.X + b.Width / 2);
-        int cy = (int)Math.Round(b.Y + b.Height / 2);
-        r.Str("element", UiaName(fu_best)).Str("elementType", UiaTypeName(fu_best))
-            .Raw("elementRect", RectJson((int)Math.Round(b.X), (int)Math.Round(b.Y), (int)Math.Round(b.Width), (int)Math.Round(b.Height)));
+        bool hasRect = b != System.Windows.Rect.Empty && (int)b.Width > 0 && (int)b.Height > 0;
+        r.Str("element", UiaName(fu_best)).Str("elementType", UiaTypeName(fu_best));
+        if (!hasRect)
+        {
+            // «клик изнутри»: Invoke/Toggle/Select/Expand — координаты не нужны
+            string p = UiaPattern(fu_best);
+            if (p.Length == 0)
+            {
+                Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString());
+                return;
+            }
+            try
+            {
+                object pat = fu_best.GetCurrentPattern(InvokePattern.Pattern);
+                if (pat is InvokePattern) ((InvokePattern)pat).Invoke();
+                else if (pat is TogglePattern) ((TogglePattern)pat).Toggle();
+                else if (pat is SelectionItemPattern) ((SelectionItemPattern)pat).Select();
+                else if (pat is ExpandCollapsePattern) ((ExpandCollapsePattern)pat).Expand();
+                else { Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString()); return; }
+                Emit(r.Bool("ok", true).Bool("invoked", true).Str("method", p).ToString());
+                return;
+            }
+            catch (Exception ex)
+            {
+                Emit(r.Bool("ok", false).Str("reason", "invoke-failed").Str("message", ex.GetType().Name).ToString());
+                return;
+            }
+        }
+        int cx = (int)Math.Round(b.X + b.Width / 2) + dx;
+        int cy = (int)Math.Round(b.Y + b.Height / 2) + dy;
+        r.Raw("elementRect", RectJson((int)Math.Round(b.X) + dx, (int)Math.Round(b.Y) + dy, (int)Math.Round(b.Width), (int)Math.Round(b.Height)));
         string hashBefore = HashRegion(cx, cy);
         int sent, expected;
         string why = ClickCore(r, cx, cy, button, 1, force, hashBefore, out sent, out expected);

@@ -1706,7 +1706,8 @@ function startPlugins(): void {
         name: out.result?.window?.title || '',
         rect: out.result?.rect,
         client: out.result?.client,
-        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason
+        focused: out.result?.focused,
+        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason === 'no-focus' ? `Окно «${query}» найдено, но Windows не дала фокус — кликни по его заголовку сам.` : out.result?.reason
       }
     },
     windowRect: async (query) => {
@@ -1725,7 +1726,8 @@ function startPlugins(): void {
         ok: out.ok,
         error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason === 'uia-failed' ? 'Не удалось прочитать элементы окна (UI Automation).' : undefined,
         count: out.result?.count ?? 0,
-        elements: out.result?.elements ?? []
+        elements: out.result?.elements ?? [],
+        calib: out.result?.calibDx !== undefined && out.result?.calibDy !== undefined ? [out.result.calibDx, out.result.calibDy] : undefined
       }
     },
     windowClickElement: async (query, kind, needle, button, force, wake) => {
@@ -1733,10 +1735,13 @@ function startPlugins(): void {
       const r = out.result
       let text: string
       if (out.missing) text = 'Управление ПК недоступно: helper не запущен.'
+      else if (r?.invoked) text = `Клик по элементу ${r.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}» выполнен через UIA-паттерн (${r.method ?? 'invoke'}) — «изнутри», без мыши. Проверь результат screen_capture.`
       else if (r?.reason === 'no-window') text = `Окно «${query}» не найдено.`
       else if (r?.reason === 'no-element') text = `В окне «${query}» нет элемента ${kind === 'name' ? `с именем «${needle}»` : `типа «${needle}»`}. Посмотри список window_elements.`
+      else if (r?.reason === 'no-rect') text = `Элемент ${kind === 'name' ? `«${needle}»` : `типа «${needle}»`} не имеет ни прямоугольника, ни UIA-паттерна — кликнуть нечем. Попробуй window_click по координатам.`
+      else if (r?.reason === 'invoke-failed') text = `UIA-паттерн элемента ${kind === 'name' ? `«${needle}»` : `типа «${needle}»`} не сработал (${String(r.message ?? '')}). Попробуй window_click по координатам.`
       else text = describeInput(`Клик по элементу ${r?.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}»`, out)
-      return { ok: out.ok, error: r?.reason, changed: r?.changed, element: r?.element, elementType: r?.elementType, elementRect: r?.elementRect, text }
+      return { ok: out.ok, error: r?.reason, changed: r?.changed, element: r?.element, elementType: r?.elementType, elementRect: r?.elementRect, invoked: r?.invoked, method: r?.method, text }
     },
     windowClick: async (query, x, y, button, count, force) => {
       const rc = await input.windowRect(query)

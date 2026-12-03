@@ -51,6 +51,13 @@ export interface HelperResult extends HelperEvent {
   changed?: boolean
   /** v5: изменился ли экран в целом (грубый отпечаток 32×32) — крупные изменения в другой части экрана */
   changedScreen?: boolean
+  /** v5: focus — удалось ли реально вывести окно на передний план (по факту, а не по намерению) */
+  focused?: boolean
+  /** v5: uia — поправка координат UIA-дерева к реальному окну (DPI/рамки) */
+  calibDx?: number
+  calibDy?: number
+  /** v5: uia_click — клик выполнен «изнутри» через UIA-паттерн (invoke/toggle/select/expand), без мыши */
+  invoked?: boolean
   /** v5: окно как якорь (focus/rect) */
   query?: string
   window?: WindowDiag
@@ -59,7 +66,8 @@ export interface HelperResult extends HelperEvent {
   client?: [number, number, number, number]
   /** v5: UI Automation */
   count?: number
-  elements?: Array<{ type: string; name: string; x: number; y: number; w: number; h: number }>
+  /** v5: элементы окна (uia); p — кликается UIA-паттерном (прямоугольника нет) */
+  elements?: Array<{ type: string; name: string; x: number; y: number; w: number; h: number; p?: string }>
   kind?: string
   needle?: string
   element?: string

@@ -61,6 +61,8 @@ export interface PluginWindowResult {
   name: string
   rect?: [number, number, number, number]
   client?: [number, number, number, number]
+  /** v5: фокус действительно на этом окне (по факту, а не по намерению) */
+  focused?: boolean
   error?: string
 }
 
@@ -69,7 +71,9 @@ export interface PluginElementsResult {
   ok: boolean
   error?: string
   count: number
-  elements: Array<{ type: string; name: string; x: number; y: number; w: number; h: number }>
+  elements: Array<{ type: string; name: string; x: number; y: number; w: number; h: number; p?: string }>
+  /** v5: поправка координат UIA к реальному окну (если была) */
+  calib?: [number, number]
 }
 
 /** Клик: доставлен ли, была ли видимая реакция, готовый текст для модели. */
@@ -80,6 +84,9 @@ export interface PluginClickResult {
   element?: string
   elementType?: string
   elementRect?: [number, number, number, number]
+  /** v5: клик выполнен «изнутри» через UIA-паттерн, без мыши */
+  invoked?: boolean
+  method?: string
   text: string
 }
 

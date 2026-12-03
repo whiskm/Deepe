@@ -12,6 +12,8 @@ module.exports = function (host) {
 
   /** окно, с которым работали последним: для window_click/window_elements без window */
   let lastWindow = null
+  /** слепок: положение окна на момент window_elements — против устаревших координат */
+  let snapshot = null
 
   const setting = {
     maxDepth: () => Math.max(1, Math.min(10, Math.round(Number(host.settings.get('maxDepth')) || 8))),
@@ -94,6 +96,13 @@ module.exports = function (host) {
       if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
       const win = await clientOf(args.window)
       if (win.error) return win.error
+      // координаты из window_elements устарели, если окно сдвинули/изменили после чтения
+      if (snapshot && Date.now() - snapshot.at < 15 * 60 * 1000 && args.force !== true) {
+        const moved = Math.abs(win.client[0] - snapshot.rect[0]) + Math.abs(win.client[1] - snapshot.rect[1]) > 8
+        if (moved) {
+          return 'Окно изменилось после window_elements (сдвинуто или изменено) — координаты из списка устарели. Перечитай window_elements или кликни с force: true, если уверен в координатах.'
+        }
+      }
       const sx = Math.round(win.client[0] + x)
       const sy = Math.round(win.client[1] + y)
       if (args.force !== true) {
@@ -134,20 +143,27 @@ module.exports = function (host) {
       const r = await host.windows.elements(win.query, { depth: setting.maxDepth(), wake: setting.wake() })
       if (!r.ok) return r.error || 'Не удалось прочитать элементы окна (UI Automation).'
       const elements = r.elements || []
-      const named = elements.filter((e) => e.name && e.name.trim().length > 0)
-      const rest = elements.filter((e) => !(e.name && e.name.trim().length > 0))
-      const picked = named.concat(rest).slice(0, setting.maxElements())
+      // слепок для защиты от устаревших координат
+      snapshot = { at: Date.now(), rect: win.client }
+      const named = elements.filter((e) => e.name && e.name.trim().length > 0 && !e.p)
+      const rest = elements.filter((e) => !(e.name && e.name.trim().length > 0) && !e.p)
+      const patterned = elements.filter((e) => e.p)
+      const picked = named.concat(rest).slice(0, setting.maxElements() - patterned.length)
       const cx = win.client[0]
       const cy = win.client[1]
       const lines = picked.map((e, i) => {
         const rel = `(${Math.round(e.x - cx)}, ${Math.round(e.y - cy)}, ${Math.round(e.w)}×${Math.round(e.h)})`
         return `${i + 1}. ${e.type.replace('ControlType.', '')}${e.name ? ` «${e.name}»` : ''} ${rel}`
       })
+      for (const e of patterned) {
+        lines.push(`${lines.length + 1}. ${e.type.replace('ControlType.', '')}${e.name ? ` «${e.name}»` : ''} — кликается UIA-паттерном (${e.p}, без координат)`)
+      }
+      const calibNote = r.calib && (r.calib[0] !== 0 || r.calib[1] !== 0) ? ` Координаты скорректированы на (${r.calib[0]}, ${r.calib[1]}).` : ''
       if (lines.length === 0) {
         return `В окне ${win.name ? `«${win.name}»` : ''} не видно элементов UI Automation (бывает у современных приложений) — кликай window_click по координатам.`
       }
       return (
-        `Элементы окна ${win.name ? `«${win.name}»` : ''} (${lines.length}${elements.length > picked.length ? ` из ${elements.length}` : ''}, координаты — от левого верхнего угла клиентской области):\n` +
+        `Элементы окна ${win.name ? `«${win.name}»` : ''} (${lines.length}${elements.length > picked.length + patterned.length ? ` из ${elements.length}` : ''}, координаты — от левого верхнего угла клиентской области).${calibNote}\n` +
         lines.join('\n') +
         '\nКликнуть: window_click_element с name или type элемента.'
       )
@@ -204,6 +220,7 @@ module.exports = function (host) {
   return {
     deactivate: () => {
       lastWindow = null
+      snapshot = null
       host.log('«Пилот+» выключен')
     }
   }
