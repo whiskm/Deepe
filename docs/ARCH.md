@@ -62,7 +62,7 @@ main (Node)
 
 **Файлы от Дипи.** Инструмент `send_file` (`tools.ts`) отдаёт пользователю файл: он копируется в
 `userData/chat-files/out/<id>-<санитизированное имя>` (`main/outFiles.ts`) и появляется в чате карточкой.
-Исходник читается только из разрешённых папок и `userData/chat-files`; действуют пределы `files.maxFileMb` и
+Исходник читается только из разрешённых папок, `userData/chat-files` и `userData/screenshots`; действуют пределы `files.maxFileMb` и
 `files.maxCount`. В окно и историю уходит только `OutFileInfo` (`id`, `name`, `size`, `kind`) — абсолютный
 путь наружу не попадает. У ответа Дипи в истории поле `out`: `null` или непустой массив (старые записи без
 поля нормализуются в `null` при `chat:load` / `chat:current`). «Сохранить» и «Показать в папке» — IPC

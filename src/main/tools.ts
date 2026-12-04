@@ -968,7 +968,7 @@ export const TOOLS: ToolDef[] = [
     name: 'send_file',
     description:
       'Отправить пользователю файл: он появится в чате карточкой, и пользователь сохранит его кнопкой. ' +
-      'Файл должен быть в разрешённых папках или в папке файлов чата Дипи; не больше предела «Файл больше этого не прикрепится» и «Файлов в одном сообщении».',
+      'Файл должен быть в разрешённых папках, файлах чата или папке снимков Дипи; не больше предела «Файл больше этого не прикрепится» и «Файлов в одном сообщении».',
     parameters: {
       type: 'object',
       properties: {
@@ -987,17 +987,18 @@ export const TOOLS: ToolDef[] = [
       const real = await realPath(path)
       const dirs = await allowedDirs()
       const dataDir = await realPath(app.getPath('userData'))
-      const allowed = dirs.some((dir) => startsWithPath(real, dir)) || startsWithPath(real, join(dataDir, 'chat-files'))
+      const generatedDirs = ['chat-files', 'screenshots'].map(dir => join(dataDir, dir))
+      const allowed = [...dirs, ...generatedDirs].some(dir => startsWithPath(real, dir))
       if (!allowed) {
         return [
           `Ошибка: файл вне разрешённых папок: ${path}`,
           `Разрешённые папки: ${dirs.length > 0 ? dirs.join('; ') : 'не настроены (Настройки → Агент → Разрешённые папки)'}`,
-          `Папка файлов чата: ${join(dataDir, 'chat-files')}`
+          `Файлы чата и снимки: ${generatedDirs.join('; ')}`
         ].join('\n')
       }
       let stat
       try {
-        stat = await fs.stat(path)
+        stat = await fs.stat(real)
       } catch {
         return `Ошибка: файл не найден: ${path}`
       }
@@ -1009,7 +1010,7 @@ export const TOOLS: ToolDef[] = [
       if (outTurnCount() >= maxFiles()) {
         return `«${basename(path)}»: не больше ${maxFiles()} файлов в одном сообщении (Настройки → Файлы в чате).`
       }
-      const copied = await copyOutFile(path)
+      const copied = await copyOutFile(real)
       if (!copied.ok) return copied.error
       const note = `«${copied.file.name}» (${formatBytes(copied.file.size)}) отправлен в чат`
       return caption ? `${note}. Подпись: ${caption}` : `${note}.`
