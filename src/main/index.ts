@@ -2036,7 +2036,8 @@ function startCursorLoop(): void {
 }
 
 function runDevHooks(): void {
-  if (app.isPackaged) return
+  // в упакованной сборке хуки выключены, кроме явной отладки: DEEPE_DEBUG_SCRIPT=1
+  if (app.isPackaged && !process.env['DEEPE_DEBUG_SCRIPT']) return
   if (process.env['DEEPE_WAKE']) wake()
   const panelView = process.env['DEEPE_PANEL']
   if (panelView) openPanel(panelView as PanelView)

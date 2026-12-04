@@ -60,11 +60,14 @@ function plural(n: number, one: string, few: string, many: string): string {
 
 /** Короткая сводка профиля для строки списка. */
 function profileSummary(p: ImmersionProfile): string {
-  const rounds = p.rounds.length
+  // защита от старых/битых профилей: профиль без участников или без deepe не должен ломать список
+  const analysts = Array.isArray(p.analysts) ? p.analysts : []
+  const rounds = Array.isArray(p.rounds) ? p.rounds : []
+  const deepe = p.deepe ?? { model: '', effort: '—' }
   return [
-    plural(p.analysts.length, 'аналитик', 'аналитика', 'аналитиков'),
-    rounds > 0 ? plural(rounds, 'раунд проверки', 'раунда проверки', 'раундов проверки') : 'без проверки',
-    `Дипи: ${p.deepe.model || 'как в чате'}, ${p.deepe.effort}`
+    plural(analysts.length, 'аналитик', 'аналитика', 'аналитиков'),
+    rounds.length > 0 ? plural(rounds.length, 'раунд проверки', 'раунда проверки', 'раундов проверки') : 'без проверки',
+    `Дипи: ${deepe.model || 'как в чате'}, ${deepe.effort || '—'}`
   ].join(' · ')
 }
 
@@ -375,6 +378,7 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     list.setAttribute('aria-label', 'Профили погружения')
     const profiles = all?.profiles ?? []
     for (const p of profiles) {
+      try {
       const selected = p.id === cfg?.id
       const row = el('div', `imm-prof${selected ? ' selected' : ''}`)
       row.setAttribute('role', 'option')
@@ -408,6 +412,16 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
         })
       }
       list.append(row)
+      } catch (err) {
+        // один битый профиль не должен скрывать весь список
+        console.error('[immersion] profile row failed', err)
+        const bad = el('div', 'imm-prof')
+        bad.append(
+          el('div', 'imm-prof-title'),
+          el('div', 'imm-prof-meta imm-prof-error', `Профиль «${String(p?.name ?? p?.id ?? '?')}» не отрисовался: ${err instanceof Error ? err.message : String(err)}`)
+        )
+        list.append(bad)
+      }
       if (confirmDelete?.id === p.id) {
         const ask = el('div', 'imm-prof-confirm')
         ask.setAttribute('role', 'alertdialog')
