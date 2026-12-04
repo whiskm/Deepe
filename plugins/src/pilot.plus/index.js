@@ -40,6 +40,7 @@ module.exports = function (host) {
   host.tools.register(
     {
       name: 'window_focus',
+      controlsComputer: true,
       description:
         'Найти окно программы по заголовку (например «Блокнот», «проводник», «Главная») и вывести его на передний план. ' +
         'Возвращает положение и размер клиентской области окна на экране — дальше кликай window_click в координатах от её левого верхнего угла, без снимков экрана.',
@@ -71,6 +72,7 @@ module.exports = function (host) {
   host.tools.register(
     {
       name: 'window_click',
+      controlsComputer: true,
       description:
         'Кликнуть мышью в координатах относительно клиентской области окна: (0,0) — левый верхний угол содержимого окна. ' +
         'Окно ищется по заголовку и выводится на передний план, снимок экрана не нужен; окно можно передвигать — координаты остаются верными. ' +
@@ -174,6 +176,7 @@ module.exports = function (host) {
   host.tools.register(
     {
       name: 'window_click_element',
+      controlsComputer: true,
       description:
         'Кликнуть по элементу окна (кнопке, полю, пункту меню) через UI Automation — по имени или типу. ' +
         'Имя — подстрока имени элемента (например «Сохранить»), тип — тип элемента (Button, Edit, MenuItem, TabItem, ListItem…). ' +

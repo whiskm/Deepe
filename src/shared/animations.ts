@@ -75,7 +75,7 @@ const pluginAnimations = new Map<string, AnimationInfo & { css?: string }>()
 /** Зарегистрировать анимацию плагина. false — имя занято или неверно. */
 export function registerPluginAnimation(info: AnimationInfo & { css?: string }): boolean {
   const name = String(info?.name ?? '').trim().toLowerCase()
-  if (!name || ANIMATIONS.some((a) => a.name === name) || pluginAnimations.has(name)) return false
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || ANIMATIONS.some((a) => a.name === name) || pluginAnimations.has(name)) return false
   pluginAnimations.set(name, { ...info, name })
   return true
 }
@@ -185,7 +185,7 @@ const pluginMoods = new Map<string, { name: string; ru: string; reaction: string
 
 export function registerPluginMood(mood: { name: string; ru: string; reaction: string }): boolean {
   const name = String(mood?.name ?? '').trim().toLowerCase()
-  if (!name || MOODS.some((m) => m.name === name) || pluginMoods.has(name)) return false
+  if (!/^[a-z][a-z0-9_.-]{0,63}$/.test(name) || MOODS.some((m) => m.name === name) || pluginMoods.has(name)) return false
   pluginMoods.set(name, { ...mood, name })
   return true
 }

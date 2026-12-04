@@ -390,9 +390,10 @@ class InputHelper {
   }
 
   /** vk: виртуальный код; modifiers: ctrl, alt, shift, win. */
-  async key(vk: number, modifiers: string[] = []): Promise<InputOutcome> {
+  async key(vk: number, modifiers: string[] = [], target?: string): Promise<InputOutcome> {
     const mods = modifiers.map((m) => m.toLowerCase().trim()).filter((m) => ['ctrl', 'alt', 'shift', 'win'].includes(m))
-    return this.request(`key ${Math.round(vk)}${mods.length > 0 ? ` ${mods.join('+')}` : ''}`)
+    const query = target ? ' ' + Buffer.from(target.slice(0, 200), 'utf8').toString('base64') : ''
+    return this.request(`key ${Math.round(vk)} ${mods.join('+') || '-'}${query}`)
   }
 
   async scroll(delta: number): Promise<InputOutcome> {

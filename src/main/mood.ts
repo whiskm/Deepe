@@ -1,11 +1,11 @@
 import { moodToReaction } from '../shared/animations'
 
 /** Тег эмоции в начале ответа: [[mood:cry]] */
-const HEAD = /^\s*\[\[\s*mood\s*[:=]\s*([a-z_-]+)\s*\]\]\s*/i
+const HEAD = /^\s*\[\[\s*mood\s*[:=]\s*([a-z0-9_.-]+)\s*\]\]\s*/i
 /** Тег в любом месте текста (модель иногда ставит его в конец). */
-const ANY = /[ \t]*\[\[\s*mood\s*[:=]\s*([a-z_-]*)\s*\]\][ \t]*\n?/gi
+const ANY = /[ \t]*\[\[\s*mood\s*[:=]\s*([a-z0-9_.-]*)\s*\]\][ \t]*\n?/gi
 /** Начало, которое ещё может дорасти до тега: «[», «[[mo», «[[mood:sa», «[[mood:sad]». */
-const PARTIAL = /^\[(\[\s*(m(o(o(d\s*([:=]\s*[a-z_-]*\s*\]?)?)?)?)?)?)?$/i
+const PARTIAL = /^\[(\[\s*(m(o(o(d\s*([:=]\s*[a-z0-9_.-]*\s*\]?)?)?)?)?)?)?$/i
 
 /** Убирает все теги эмоций из текста. mood: реакция первого распознанного тега. */
 export function extractMood(text: string): { text: string; mood: string | null } {
@@ -69,7 +69,7 @@ export class MoodStream {
         this.mood = mood
         this.onMood(mood)
       }
-      const rest = this.head.replace(/^\s+/, '').slice(match[0].length)
+      const rest = this.head.slice(match[0].length)
       if (rest) this.onText(rest)
       return
     }

@@ -277,11 +277,15 @@ function renewCardIds(params: ImmersionParams): ImmersionParams {
 }
 
 /** Тумблер в чате. При первом включении выбирается модель Дипи «Стандартного» (deepseek-v4-pro, если доступна). */
+let toggleRevision = 0
 export async function setImmersionEnabled(enabled: boolean): Promise<ImmersionConfig> {
   const current = getImmersionConfig()
+  const revision = ++toggleRevision
   let next: ImmersionConfig = { ...current, enabled }
   if (enabled && !current.initialized) {
     const models = await listModels().catch(() => KNOWN_MODELS)
+    if (revision !== toggleRevision) return getImmersionConfig()
+    next = { ...getImmersionConfig(), enabled }
     const model = pickDeepeModel(models)
     next = { ...withProfile(next, STANDARD_PROFILE_ID, (p) => ({ ...p, deepe: { ...p.deepe, model } })), initialized: true }
   }

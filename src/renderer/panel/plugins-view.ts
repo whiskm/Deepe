@@ -168,7 +168,7 @@ function installedCard(info: InstalledPluginInfo): HTMLElement {
   meta.append(formatVersionDate(info))
   card.append(meta)
   const actions = el('div', 'pl-actions')
-  if (info.settings.schema.length > 0) actions.append(toolBtn('Настройки', () => openDialog(info.id)))
+  if (info.settings.schema.some(f => !f.hidden) || info.hasSettingsSection || info.customSettings) actions.append(toolBtn('Настройки', () => openDialog(info.id)))
   if (info.hasUpdate) actions.append(toolBtn('Обновить', () => void window.deepe.pluginsUpdate(info.id).then(showError)))
   if (!info.builtin) {
     actions.append(toolBtn('Папка', () => window.deepe.pluginsOpenFolder(info.id)))
@@ -423,7 +423,7 @@ function openDialog(id: string): void {
   head.append(close)
   const body = el('div', 'pl-dialog-body')
   const visible = info.settings.schema.filter((f) => !f.hidden)
-  if (visible.length === 0) {
+  if (visible.length === 0 && !info.hasSettingsSection && !info.customSettings) {
     body.append(el('div', 'pl-desc', 'У плагина нет настроек.'))
   } else {
     for (const field of visible) {
@@ -431,12 +431,16 @@ function openDialog(id: string): void {
     }
   }
   // секции интерфейса плагина (host.ui.settingsSection) — здесь же, в диалоге самого плагина
-  void window.deepe.pluginsUi().then((ui) => {
-    if (dialogId !== id) return
+  const sectionSlot = el('div')
+  body.append(sectionSlot)
+  refreshDialogSections = () => { void window.deepe.pluginsUi().then((ui) => {
+    if (dialogId !== id || !body.isConnected) return
+    sectionSlot.replaceChildren()
     const mine = ui.sections.filter((s) => s.pluginId === info.id)
-    if (mine.length > 0) body.append(el('div', 'pl-desc', 'Ещё от плагина:'))
-    for (const section of mine) body.append(renderPluginSection(section))
-  })
+    if (mine.length > 0) sectionSlot.append(el('div', 'pl-desc', 'Ещё от плагина:'))
+    for (const section of mine) sectionSlot.append(renderPluginSection(section))
+  }) }
+  refreshDialogSections()
   // встроенный расширенный редактор настроек (манифест customSettings)
   if (info.customSettings === 'immersion') {
     body.append(
@@ -445,7 +449,7 @@ function openDialog(id: string): void {
     )
   }
   const actions = el('div', 'pl-dialog-actions')
-  actions.append(el('span', 'pl-state grow', 'Enter — сохранить и закрыть, Esc — отмена'))
+  actions.append(el('span', 'pl-state grow', 'Настройки сохраняются сразу'))
   actions.append(toolBtn('Сбросить всё', () =>
     openConfirm({
       title: `Сбросить настройки «${info.name}»?`,
@@ -465,7 +469,11 @@ function openDialog(id: string): void {
   root?.append(overlay)
 }
 
+let refreshDialogSections: (() => void) | null = null
+window.deepe.onPluginsUiChanged(() => { if (dialogId && !isStale()) refreshDialogSections?.() })
+
 function closeDialog(): void {
+  refreshDialogSections = null
   document.removeEventListener('keydown', dialogKeydown, true)
   dialogId = null
   root?.querySelector('.pl-overlay')?.remove()

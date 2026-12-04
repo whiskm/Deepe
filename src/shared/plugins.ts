@@ -140,6 +140,7 @@ export interface InstalledPluginInfo {
   installedAt: number
   updatedAt: number
   /** встроенный расширенный редактор настроек (см. PluginManifest.customSettings) */
+  hasSettingsSection: boolean
   customSettings: string
 }
 
@@ -167,12 +168,23 @@ export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i
 
 /** Сравнение semver: -1 a<b, 0 равны, 1 a>b. Нестрогие версии типа «1.0» дополняются нулями. */
 export function compareVersions(a: string, b: string): number {
-  const pa = String(a).trim().split('.').map((n) => Number.parseInt(n, 10) || 0)
-  const pb = String(b).trim().split('.').map((n) => Number.parseInt(n, 10) || 0)
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] ?? 0
-    const y = pb[i] ?? 0
-    if (x !== y) return x < y ? -1 : 1
+  const split = (v: string) => {
+    const match = /^([0-9.]+)(?:-([0-9A-Za-z.-]+))?/.exec(String(v).trim())
+    return { core: (match?.[1] ?? '0').split('.').map(Number), pre: match?.[2]?.split('.') }
   }
-  return 0
+  const x = split(a), y = split(b)
+  for (let i = 0; i < Math.max(x.core.length, y.core.length); i++) {
+    const l = x.core[i] ?? 0, r = y.core[i] ?? 0
+    if (l !== r) return l < r ? -1 : 1
+  }
+  if (!x.pre || !y.pre) return x.pre ? -1 : y.pre ? 1 : 0
+  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i++) {
+    const l = x.pre[i], r = y.pre[i]
+    if (l === r) continue
+    const ln = /^\d+$/.test(l), rn = /^\d+$/.test(r)
+    if (ln && rn) return BigInt(l) < BigInt(r) ? -1 : 1
+    if (ln !== rn) return ln ? -1 : 1
+    return l < r ? -1 : 1
+  }
+  return Math.sign(x.pre.length - y.pre.length)
 }

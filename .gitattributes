@@ -1,0 +1,2 @@
+plugins/src/**/*.js text eol=lf
+plugins/src/**/*.json text eol=lf

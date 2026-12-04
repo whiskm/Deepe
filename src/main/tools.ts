@@ -415,18 +415,23 @@ async function pasteText(text: string, window?: string): Promise<string> {
     if (f.missing) return 'Управление ПК недоступно: helper не запущен.'
     if (!f.result?.ok) return `Окно «${window}» не найдено или не удалось вывести его на передний план.`
   }
+  const items = await clipboard.read()
+  if (items.some(item => item.types.some(type => type !== 'text/plain'))) {
+    return describeInput('Ввод без изменения содержимого буфера обмена', await input.type(text, window))
+  }
   const previous = await clipboard.readText()
   await clipboard.writeText(text)
-  const outcome = await input.key(0x56, ['ctrl'])
-  // буфер обмена возвращаем после вставки: приложение читает его после Ctrl+V не мгновенно
-  setTimeout(async () => {
-    try {
-      if ((await clipboard.readText()) === text) await clipboard.writeText(previous)
-    } catch {
-      /* ignore */
+  try {
+    const outcome = await input.key(0x56, ['ctrl'], window)
+    await new Promise(resolve => setTimeout(resolve, 1200))
+    return describeInput(`Вставка ${text.length} символов через буфер обмена`, outcome)
+  } finally {
+    const current = await clipboard.read()
+    if (current.every(item => item.types.every(type => type === 'text/plain')) && await clipboard.readText() === text) {
+      if (items.length) await clipboard.writeText(previous)
+      else clipboard.clear()
     }
-  }, 1200)
-  return describeInput(`Вставка ${text.length} символов через буфер обмена`, outcome)
+  }
 }
 
 /** Текст для модели: доставлено ли действие и что было под курсором. Без «готово», если ввод не прошёл. */
@@ -758,6 +763,7 @@ export function pluginControlConfirmText(rawArgs: string): string {
     const key = String(args.key ?? '')
     const value = String(args.value ?? '')
     const field = p?.settings.schema.find((f) => f.key === key)
+    if (field?.type === 'password') return 'Пароль задаётся пользователем в настройках плагина.'
     const label = field?.label || key
     const before = field ? String(p!.settings.values[key] ?? field.default) : '?'
     return `Изменить настройку «${label}» плагина «${name}»: было «${before}», станет «${value}»?`
@@ -774,7 +780,7 @@ async function pluginControlTool(action: string, id: string, key = '', value = '
   const c = view.catalog.find((x) => x.id.toLowerCase() === q) ?? view.catalog.find((x) => x.name.toLowerCase().includes(q))
   if (action === 'enable') {
     if (!p) return `Плагин «${id}» не установлен. Установить можно действием install (пользователь подтвердит карточкой).`
-    if (p.enabled) return `Плагин «${p.name}» уже включён.`
+    if (p.enabled && !p.error) return `Плагин «${p.name}» уже включён.`
     const r = await setPluginEnabled(p.id, true, true)
     return r.ok ? `Плагин «${p.name}» включён: его инструменты снова доступны.` : `Не удалось включить «${p.name}»: ${r.error ?? 'неизвестная ошибка'}`
   }
@@ -802,6 +808,7 @@ async function pluginControlTool(action: string, id: string, key = '', value = '
     if (!key) return 'Нужен key: имя настройки (из plugins info или plugins list).'
     const field = p.settings.schema.find((f) => f.key === key)
     if (!field) return `Настройки «${key}» у плагина «${p.name}» нет. Доступные: ${p.settings.schema.map((f) => f.key).join(', ') || 'нет'}.`
+    if (field.type === 'password' || field.hidden) return 'Эта настройка недоступна из чата.'
     // значение из аргументов приходит строкой — приводим к типу поля (Boolean('false') === true!)
     let coerced: PluginValue = value
     if (field.type === 'number' || field.type === 'range') {
@@ -961,7 +968,7 @@ export const TOOLS: ToolDef[] = [
     name: 'send_file',
     description:
       'Отправить пользователю файл: он появится в чате карточкой, и пользователь сохранит его кнопкой. ' +
-      'Файл должен быть в разрешённых папках или в папке данных Дипи; не больше предела «Файл больше этого не прикрепится» и «Файлов в одном сообщении».',
+      'Файл должен быть в разрешённых папках, файлах чата или папке снимков Дипи; не больше предела «Файл больше этого не прикрепится» и «Файлов в одном сообщении».',
     parameters: {
       type: 'object',
       properties: {
@@ -976,25 +983,26 @@ export const TOOLS: ToolDef[] = [
       const caption = String(args.caption ?? '').trim()
       if (!path) return 'Ошибка: нужен путь к файлу.'
       if (!isAbsolute(path)) return `Ошибка: нужен абсолютный путь к файлу: ${path}`
-      // исходник — только из разрешённых папок и папки данных Дипи; путь показываем в ошибке
+      // исходник — только из разрешённых папок и папки файлов чата Дипи; путь показываем в ошибке
       const real = await realPath(path)
       const dirs = await allowedDirs()
       const dataDir = await realPath(app.getPath('userData'))
-      const allowed = dirs.some((dir) => startsWithPath(real, dir)) || startsWithPath(real, dataDir)
+      const generatedDirs = ['chat-files', 'screenshots'].map(dir => join(dataDir, dir))
+      const allowed = [...dirs, ...generatedDirs].some(dir => startsWithPath(real, dir))
       if (!allowed) {
         return [
           `Ошибка: файл вне разрешённых папок: ${path}`,
           `Разрешённые папки: ${dirs.length > 0 ? dirs.join('; ') : 'не настроены (Настройки → Агент → Разрешённые папки)'}`,
-          `Папка данных Дипи: ${app.getPath('userData')}`
+          `Файлы чата и снимки: ${generatedDirs.join('; ')}`
         ].join('\n')
       }
       let stat
       try {
-        stat = await fs.stat(path)
+        stat = await fs.stat(real)
       } catch {
         return `Ошибка: файл не найден: ${path}`
       }
-      if (stat.isDirectory()) return `Ошибка: это папка, отправить можно только файл: ${path}`
+      if (!stat.isFile()) return `Ошибка: отправить можно только обычный файл: ${path}`
       const limit = maxBytes()
       if (stat.size > limit) {
         return `«${basename(path)}»: ${formatBytes(stat.size)}, больше предела ${formatBytes(limit)} (Настройки → Файлы в чате).`
@@ -1002,7 +1010,7 @@ export const TOOLS: ToolDef[] = [
       if (outTurnCount() >= maxFiles()) {
         return `«${basename(path)}»: не больше ${maxFiles()} файлов в одном сообщении (Настройки → Файлы в чате).`
       }
-      const copied = await copyOutFile(path)
+      const copied = await copyOutFile(real)
       if (!copied.ok) return copied.error
       const note = `«${copied.file.name}» (${formatBytes(copied.file.size)}) отправлен в чат`
       return caption ? `${note}. Подпись: ${caption}` : `${note}.`
@@ -1468,6 +1476,18 @@ export function toolsSchema(): unknown[] {
         function: { name: tool.name, description, parameters }
       }
     })
+}
+
+export function isPluginTool(name: string): boolean {
+  return pluginTools().some(t => t.name === name)
+}
+
+export function controlsComputer(name: string): boolean {
+  const tool = pluginTools().find(t => t.name === name)
+  if (!tool) return name.startsWith('ui_')
+  // Pilot+ 1.1 predates the controlsComputer flag.
+  return tool.controlsComputer === true || pluginToolCatalog().some(t =>
+    t.plugin === 'pilot.plus' && t.name === name && ['window_click', 'window_click_element', 'window_focus'].includes(name))
 }
 
 export function toolIsDangerous(name: string): boolean {

@@ -420,7 +420,8 @@ export function registerPluginAbility(def: AbilityDef): boolean {
 
 export function unregisterPluginAbility(name: string): void {
   const i = pluginAbilities.findIndex((a) => a.name === name)
-  if (i >= 0) pluginAbilities.splice(i, 1)
+  if (i < 0) return
+  pluginAbilities.splice(i, 1)
   handlers.delete(name)
 }
 

@@ -1,0 +1,21 @@
+name: Plugin and Windows checks
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@10.34.9
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test:plugins
+      - run: pnpm build
+      - run: pnpm exec electron scripts/check-sleep-wake.cjs
+      - run: .\build\helper\deepe-input.exe --diag
+      - run: pnpm exec electron-builder --win --x64 --dir --publish never

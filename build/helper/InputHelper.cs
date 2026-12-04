@@ -737,6 +737,7 @@ class InputHelper
         bool reached;
         string move = MoveTo(x, y, out after, out reached);
         r.Pt("after", after).Str("move", move).Bool("reached", reached);
+        if (!reached) return "position";
         WindowInfo under = Describe(WindowFromPoint(after));
         r.Raw("under", under.json);
         if (!force && _ownerPid != 0 && under.pid == _ownerPid) return "owner";
@@ -755,42 +756,21 @@ class InputHelper
         for (int k = 0; k < count; k++)
         {
             if (k > 0) Thread.Sleep(gap);
+            if (_reclaimed) return "reclaimed";
             sent += (int)SendOne(Mouse(downFlag, 0));
             Thread.Sleep(40);
             sent += (int)SendOne(Mouse(upFlag, 0));
         }
 
         string method = "sendinput";
-        if (sent < expected)
-        {
-            // SendInput отказал: запасные пути. mouse_event проверить нельзя, PostMessage — хотя бы доставка в очередь окна
-            for (int k = 0; k < count; k++)
-            {
-                if (k > 0) Thread.Sleep(gap);
-                mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
-                Thread.Sleep(40);
-                mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
-            }
-            POINT client = after;
-            ScreenToClient(under.hwnd, ref client);
-            IntPtr lp = MakeLParam(client.x, client.y);
-            uint mk = button == "right" ? MK_RBUTTON : MK_LBUTTON;
-            uint msgDown = button == "right" ? WM_RBUTTONDOWN : WM_LBUTTONDOWN;
-            uint msgUp = button == "right" ? WM_RBUTTONUP : WM_LBUTTONUP;
-            bool posted = PostMessage(under.hwnd, msgDown, new IntPtr(mk), lp) && PostMessage(under.hwnd, msgUp, IntPtr.Zero, lp);
-            if (count > 1 && button == "left")
-            {
-                posted = PostMessage(under.hwnd, WM_LBUTTONDBLCLK, new IntPtr(MK_LBUTTON), lp) && PostMessage(under.hwnd, WM_LBUTTONUP, IntPtr.Zero, lp) && posted;
-            }
-            method = posted ? "mouse_event+postmessage" : "mouse_event";
-        }
         Thread.Sleep(60);
         WindowInfo fgAfter = Describe(GetForegroundWindow());
         // видимая реакция: хэш области после действия (суммарная пауза HASH_WAIT_MS)
         Thread.Sleep(HASH_WAIT_MS - 60);
         AddRegionChange(r, hashBefore, HashRegion(x, y));
         // изменился ли экран в целом (например, сообщение ушло из поля ввода — точка могла не измениться)
-        r.Bool("changedScreen", screenBefore.Length > 0 && HashScreenCoarse() != screenBefore);
+        string screenAfter = HashScreenCoarse();
+        if (screenBefore.Length > 0 && screenAfter.Length > 0) r.Bool("changedScreen", screenAfter != screenBefore);
         r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method).Raw("fgAfter", fgAfter.json);
         return null;
     }
@@ -805,9 +785,7 @@ class InputHelper
         string hashBefore = HashRegion(x, y);
         int sent, expected;
         string why = ClickCore(r, x, y, button, count, force, hashBefore, out sent, out expected);
-        if (why == "desktop") { Emit(r.Bool("ok", false).Str("reason", "desktop").ToString()); return; }
-        if (why == "owner") { Emit(r.Bool("ok", false).Str("reason", "owner").ToString()); return; }
-        if (why == "uipi") { Emit(r.Bool("ok", false).Str("reason", "uipi").ToString()); return; }
+        if (why != null) { Emit(r.Bool("ok", false).Str("reason", why).ToString()); return; }
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
 
@@ -823,7 +801,7 @@ class InputHelper
         }
     }
 
-    static void HandleKey(int id, ushort vk, string mods)
+    static void HandleKey(int id, ushort vk, string mods, string targetQuery)
     {
         if (RefuseReclaimed(id, "key")) return;
         Json r = Result(id, "key");
@@ -840,6 +818,12 @@ class InputHelper
             Emit(r.Bool("ok", false).Str("reason", "uipi").ToString());
             return;
         }
+        IntPtr target = String.IsNullOrEmpty(targetQuery) ? fg.root : FindWindowByTitle(targetQuery);
+        if (target == IntPtr.Zero || GetForegroundWindow() != target)
+        {
+            Emit(r.Bool("ok", false).Str("reason", "focus-changed").ToString());
+            return;
+        }
         List<ushort> modifiers = new List<ushort>();
         foreach (string part in (mods ?? "").ToLowerInvariant().Split(new char[] { '+', ',' }, StringSplitOptions.RemoveEmptyEntries))
         {
@@ -853,22 +837,19 @@ class InputHelper
         int sent = 0;
         int expected = 2 + modifiers.Count * 2;
         foreach (ushort m in modifiers) { sent += (int)SendOne(Key(m, false)); Thread.Sleep(15); }
-        sent += (int)SendOne(Key(vk, false));
-        Thread.Sleep(35);
-        sent += (int)SendOne(Key(vk, true));
-        for (int i = modifiers.Count - 1; i >= 0; i--) { Thread.Sleep(15); sent += (int)SendOne(Key(modifiers[i], true)); }
-
-        string method = "sendinput";
-        if (sent < expected)
+        bool focusChanged = GetForegroundWindow() != target;
+        if (!_reclaimed && !focusChanged)
         {
-            foreach (ushort m in modifiers) keybd_event((byte)m, (byte)MapVirtualKey(m, 0), 0, UIntPtr.Zero);
-            uint ext = ExtendedKeys.Contains(vk) ? KEYEVENTF_EXTENDEDKEY : 0;
-            keybd_event((byte)vk, (byte)MapVirtualKey(vk, 0), ext, UIntPtr.Zero);
+            sent += (int)SendOne(Key(vk, false));
             Thread.Sleep(35);
-            keybd_event((byte)vk, (byte)MapVirtualKey(vk, 0), ext | KEYEVENTF_KEYUP, UIntPtr.Zero);
-            for (int i = modifiers.Count - 1; i >= 0; i--) keybd_event((byte)modifiers[i], (byte)MapVirtualKey(modifiers[i], 0), KEYEVENTF_KEYUP, UIntPtr.Zero);
-            method = "keybd_event";
+            sent += (int)SendOne(Key(vk, true));
         }
+        for (int i = modifiers.Count - 1; i >= 0; i--) sent += (int)SendOne(Key(modifiers[i], true));
+        if (_reclaimed || focusChanged) {
+            Emit(r.Bool("ok", false).Str("reason", _reclaimed ? "reclaimed" : "focus-changed").ToString());
+            return;
+        }
+        string method = "sendinput";
         Thread.Sleep(HASH_WAIT_MS);
         AddRegionChange(r, hashBefore, HashRegion(cursor.x, cursor.y));
         r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method);
@@ -930,7 +911,7 @@ class InputHelper
         IntPtr focus = IntPtr.Zero;
         for (int i = 0; i < text.Length; i++)
         {
-            if (GetForegroundWindow() != wantFg) { focusLost = true; break; }
+            if (_reclaimed || GetForegroundWindow() != wantFg) { focusLost = true; break; }
             char ch = text[i];
             if (ch == '\r') continue;
             expected += 2;
@@ -954,7 +935,7 @@ class InputHelper
         r.Int("sent", sent).Int("expected", expected).Int("posted", posted).Int("err", _lastError)
             .Str("method", posted > 0 ? "sendinput+wm_char" : "sendinput");
         Emit(r.Bool("ok", !focusLost && sent == expected)
-            .Str("reason", focusLost ? "focus-changed" : sent == expected ? "" : "sendinput").ToString());
+            .Str("reason", _reclaimed ? "reclaimed" : focusLost ? "focus-changed" : sent == expected ? "" : "sendinput").ToString());
     }
 
     static void HandleScroll(int id, int delta)
@@ -1120,15 +1101,17 @@ class InputHelper
     {
         try
         {
-            if (el.GetCurrentPattern(InvokePattern.Pattern) != null) return "invoke";
-            if (el.GetCurrentPattern(TogglePattern.Pattern) != null) return "toggle";
-            if (el.GetCurrentPattern(SelectionItemPattern.Pattern) != null) return "select";
-            if (el.GetCurrentPattern(ExpandCollapsePattern.Pattern) != null) return "expand";
+            object pattern;
+            if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) return "invoke";
+            if (el.TryGetCurrentPattern(TogglePattern.Pattern, out pattern)) return "toggle";
+            if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) return "select";
+            if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern)) return "expand";
         }
         catch { }
         return "";
     }
 
+    const uint GA_ROOT = 2;
     const int UIA_MAX = 200;
     const int SW_RESTORE = 9;
     const int SM_CYCAPTION = 4;
@@ -1332,8 +1315,10 @@ class InputHelper
         System.Windows.Rect b = UiaBounds(fu_best);
         bool hasRect = b != System.Windows.Rect.Empty && (int)b.Width > 0 && (int)b.Height > 0;
         r.Str("element", UiaName(fu_best)).Str("elementType", UiaTypeName(fu_best));
+        if (RefuseReclaimed(id, "uia_click")) return;
         if (!hasRect)
         {
+            if (button != "left") { Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString()); return; }
             // «клик изнутри»: Invoke/Toggle/Select/Expand — координаты не нужны
             string p = UiaPattern(fu_best);
             if (p.Length == 0)
@@ -1343,7 +1328,7 @@ class InputHelper
             }
             try
             {
-                object pat = fu_best.GetCurrentPattern(InvokePattern.Pattern);
+                object pat = fu_best.GetCurrentPattern(p == "invoke" ? InvokePattern.Pattern : p == "toggle" ? TogglePattern.Pattern : p == "select" ? SelectionItemPattern.Pattern : ExpandCollapsePattern.Pattern);
                 if (pat is InvokePattern) ((InvokePattern)pat).Invoke();
                 else if (pat is TogglePattern) ((TogglePattern)pat).Toggle();
                 else if (pat is SelectionItemPattern) ((SelectionItemPattern)pat).Select();
@@ -1360,13 +1345,15 @@ class InputHelper
         }
         int cx = (int)Math.Round(b.X + b.Width / 2) + dx;
         int cy = (int)Math.Round(b.Y + b.Height / 2) + dy;
+        if (GetAncestor(WindowFromPoint(new POINT { x = cx, y = cy }), GA_ROOT) != hwnd) {
+            Emit(r.Bool("ok", false).Str("reason", "focus-changed").ToString());
+            return;
+        }
         r.Raw("elementRect", RectJson((int)Math.Round(b.X) + dx, (int)Math.Round(b.Y) + dy, (int)Math.Round(b.Width), (int)Math.Round(b.Height)));
         string hashBefore = HashRegion(cx, cy);
         int sent, expected;
         string why = ClickCore(r, cx, cy, button, 1, force, hashBefore, out sent, out expected);
-        if (why == "desktop") { Emit(r.Bool("ok", false).Str("reason", "desktop").ToString()); return; }
-        if (why == "owner") { Emit(r.Bool("ok", false).Str("reason", "owner").ToString()); return; }
-        if (why == "uipi") { Emit(r.Bool("ok", false).Str("reason", "uipi").ToString()); return; }
+        if (why != null) { Emit(r.Bool("ok", false).Str("reason", why).ToString()); return; }
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
 
@@ -1451,7 +1438,7 @@ class InputHelper
                     HandleType(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")), a.Length > 1 ? Encoding.UTF8.GetString(Convert.FromBase64String(a[1])) : "");
                     break;
                 case "key":
-                    HandleKey(id, (ushort)ParseInt(a[0]), a.Length > 1 ? a[1] : "");
+                    HandleKey(id, (ushort)ParseInt(a[0]), a.Length > 1 ? a[1] : "", a.Length > 2 ? Encoding.UTF8.GetString(Convert.FromBase64String(a[2])) : "");
                     break;
                 case "scroll":
                     HandleScroll(id, ParseInt(a[0]));
