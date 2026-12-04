@@ -53,6 +53,7 @@ export const PLUGINS_VIEW_CSS = `
 .pl-desc { margin:6px 0 4px; font-size:12.5px; color:var(--pl-dim); line-height:1.45; }
 .pl-meta { font-size:11.5px; color:var(--pl-dim); opacity:.85; }
 .pl-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
+.pl-profiles { font-size:11px; color:var(--pl-dim); align-self:center; }
 .pl-actions .danger-btn { color:#ff9d9d; border-color:rgba(239,68,68,.45); }
 .pl-actions .danger-btn:hover { background:rgba(239,68,68,.12); }
 .pl-switch { display:flex; gap:7px; align-items:center; margin-left:auto; font-size:12px; color:var(--pl-dim); cursor:pointer; user-select:none; }
@@ -168,6 +169,14 @@ function installedCard(info: InstalledPluginInfo): HTMLElement {
   meta.append(formatVersionDate(info))
   card.append(meta)
   const actions = el('div', 'pl-actions')
+  if (info.customSettings === 'immersion') {
+    // «Погружение»: рядом с «Настройки» — подсказка про профили и их число
+    const count = el('span', 'pl-profiles', 'профилей: …')
+    actions.append(count)
+    void window.deepe.immersionGet().then((config) => {
+      count.textContent = `профилей: ${config.profiles.length}`
+    })
+  }
   if (info.settings.schema.some(f => !f.hidden) || info.hasSettingsSection || info.customSettings) actions.append(toolBtn('Настройки', () => openDialog(info.id)))
   if (info.hasUpdate) actions.append(toolBtn('Обновить', () => void window.deepe.pluginsUpdate(info.id).then(showError)))
   if (!info.builtin) {
@@ -444,8 +453,8 @@ function openDialog(id: string): void {
   // встроенный расширенный редактор настроек (манифест customSettings)
   if (info.customSettings === 'immersion') {
     body.append(
-      el('div', 'pl-desc', 'Профили аналитиков и проверяющих, лимит трат режима — отдельным окном:'),
-      toolBtn('Настроить погружение', () => openImmersionEditor())
+      el('div', 'pl-desc', 'Профили аналитиков и проверяющих (создать, переименовать, удалить) и лимит трат режима:'),
+      toolBtn('Профили и лимит «Погружения»', () => openImmersionEditor())
     )
   }
   const actions = el('div', 'pl-dialog-actions')

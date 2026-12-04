@@ -970,6 +970,14 @@ async function renderStats(): Promise<void> {
   const token = ++renderToken
   content.innerHTML = ''
   content.append(el('div', 'empty-note', 'Считаю…'))
+  // строки «Погружения» в статистике зависят от плагина: подтягиваем его состояние
+  if (!pluginsViewData) {
+    try {
+      pluginsViewData = await window.deepe.pluginsList()
+    } catch {
+      /* ignore */
+    }
+  }
 
   const [data, balance, activity, daily, heatmap] = await Promise.all([
     window.deepe.statsSummary(),
@@ -1027,7 +1035,7 @@ async function renderStats(): Promise<void> {
   chartCard.append(chart, labels, exportStatus)
   content.append(chartCard)
 
-  if (data.modes && data.modes.immersion.requests > 0) {
+  if (data.modes && data.modes.immersion.requests > 0 && immersionPluginOn()) {
     // каждая запись входит в общую сумму и ровно в один режим
     const { card: immCard } = sectionCard('Обычный чат и «Погружение»')
     const table = el('div', 'mode-table')
@@ -1040,6 +1048,8 @@ async function renderStats(): Promise<void> {
       ['immersion', '«Погружение»']
     ]
     for (const [key, label] of rows) {
+      // «Погружение» — только когда включён его плагин: выключенный режим не тратит
+      if (key === 'immersion' && !immersionPluginOn()) continue
       const r = data.modes[key]
       const row = el('div', 'mode-row')
       row.append(el('span', 'mode-label', label), el('span', undefined, formatUsd(r.today)), el('span', undefined, formatUsd(r.week)), el('span', undefined, formatUsd(r.total)))
@@ -1058,7 +1068,8 @@ async function renderStats(): Promise<void> {
   if (badge) head.append(badge)
   head.append(setup)
   const { card: limitsCard } = sectionCard('Лимиты', head)
-  const on = data.limits.limits.filter((l) => l.enabled)
+  // лимит «Погружения» — только когда включён его плагин (на карточке плагина)
+  const on = data.limits.limits.filter((l) => l.enabled && (l.id !== 'immersion' || immersionPluginOn()))
   if (!data.limits.enabled) {
     limitsCard.append(el('div', 'section-desc', 'Лимиты выключены. Включаются в Настройках → Лимиты.'))
   } else if (on.length === 0) {
@@ -1182,6 +1193,7 @@ window.deepe.onPluginsChanged((next) => {
   // «Погружение» как плагин: тумблер под полем ввода и секция настроек появляются/исчезают с плагином
   if (currentView === 'chat') syncImmersionBar()
   else if (currentView === 'settings') renderSettings()
+  else if (currentView === 'stats') void renderStats()
   void renderPluginWidgets()
   syncPluginTabs()
 })
