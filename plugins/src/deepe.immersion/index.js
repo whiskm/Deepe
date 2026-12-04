@@ -11,7 +11,7 @@
  * Настройка «Погружение включено» на карточке плагина синхронизирована с движком:
  * при первом включении плагина состояние берётся из движка (если режим был включён раньше — останется).
  */
-module.exports = function (host) {
+module.exports = async function (host) {
   /** синхронизация настройки плагина с движком: применить настройку, если пользователь её менял */
   function applyEnabled(want) {
     return host.immersion.setEnabled(Boolean(want))
@@ -26,19 +26,19 @@ module.exports = function (host) {
     }
     host.settings.set('_synced', true)
     // иначе настройка плагина — источник правды
-    void applyEnabled(host.settings.get('enabled') === true)
+    return applyEnabled(host.settings.get('enabled') === true)
   }
 
   function syncToEngine() {
-    void applyEnabled(host.settings.get('enabled') === true)
+    return applyEnabled(host.settings.get('enabled') === true)
   }
 
   // захват хода чата: один на приложение; если занят другим плагином — честно сообщаем
   if (!host.immersion.arm()) {
-    host.log('ход чата занят другим плагином — «Погружение» не перехватывает сообщения')
+    throw new Error('Ход чата занят другим плагином')
   }
 
-  syncFromEngine()
+  await syncFromEngine()
 
   // задача, прерванная прошлым завершением приложения: пометить, чтобы не висела
   const interrupted = host.immersion.recover()
@@ -46,7 +46,7 @@ module.exports = function (host) {
 
   // настройки плагина поменялись: enabled — в движок
   host.events.on('plugin:settings', (payload) => {
-    if (payload && payload.key === 'enabled') syncToEngine()
+    if (payload?.id === host.id && (payload.key === 'enabled' || payload.key === null)) return syncToEngine()
   })
 
   host.log('«Погружение» активно, режим ' + (host.immersion.config().enabled ? 'включён' : 'выключен'))
@@ -54,8 +54,7 @@ module.exports = function (host) {
   return {
     deactivate: () => {
       host.immersion.disarm()
-      void applyEnabled(false)
-      host.log('«Погружение» выключено')
+      return applyEnabled(false)
     }
   }
 }

@@ -7,7 +7,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
-import { installDir, pluginControlConfirmText, resetInputMemory, runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import { controlsComputer, isPluginTool, installDir, pluginControlConfirmText, resetInputMemory, runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import { REPO_URL } from './source'
 import { toolRisk } from '../shared/risk'
 import { auditOverride, checkBudget, computeState } from './limits'
@@ -216,6 +216,7 @@ export function resolveConfirmation(id: string, approved: boolean, choice?: Conf
 function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): string | null {
   // исходящий файл в чат систему не меняет: подтверждение не нужно ни при какой политике
   if (name === 'send_file') return null
+  if (isPluginTool(name) && toolIsDangerous(name)) return 'плагин запрашивает подтверждение этого действия'
   const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
   if (name === 'app_control') {
     const tier = appControlTier(rawArgs)
@@ -1019,7 +1020,7 @@ export async function executeToolCalls(
       return 'aborted'
     }
     const toolName = call.function.name
-    const isUiTool = toolName.startsWith('ui_')
+    const isUiTool = controlsComputer(toolName)
 
     // свои инструменты режима (consult, read_advice, ask_user в «Погружении»): без подтверждений и чипов ПК
     const internal = opts.internal ? await opts.internal(call) : null
@@ -1096,6 +1097,10 @@ export async function executeToolCalls(
       callArgs = JSON.stringify({ ...toolArgs(callArgs), duration: choice.duration, minutes: choice.minutes })
     }
 
+    if (isUiTool && reclaimedSince(turn.startedAt)) {
+      opts.store(toolMessage(call, 'Пользователь вернул управление. Действие отменено.'))
+      continue
+    }
     if (isUiTool && !isPilotActive()) {
       const entered = await enterPilot('agent')
       if (entered && reclaimedSince(turn.startedAt)) {
@@ -1132,7 +1137,7 @@ export async function executeToolCalls(
       opts.onFiles?.(file)
     }
     // чужой текст помечаем: модель видит, где кончается просьба пользователя и начинаются данные
-    const external = EXTERNAL_TOOLS[toolName]
+    const external = Object.hasOwn(EXTERNAL_TOOLS, toolName) ? EXTERNAL_TOOLS[toolName] : isPluginTool(toolName) ? () => 'данные плагина ' + toolName : undefined
     if (external) output = wrapExternal(external(toolArgs(callArgs)), output)
     if (isUiTool) touchWatchdog()
 
@@ -1379,7 +1384,7 @@ export function setTurnDelegate(next: TurnDelegate | null): void {
 }
 
 /** Перехват сообщений пользователя плагином (host.chat.intercept): вернёт текст — Дипи ответит им; null — обычный цикл. */
-export type UserInterceptor = (ctx: { sessionId: string; text: string; attachment: Screenshot | null }) => Promise<string | null>
+export type UserInterceptor = (ctx: { sessionId: string; text: string; attachment: Screenshot | null; signal: AbortSignal }) => Promise<string | null>
 
 let userInterceptor: UserInterceptor | null = null
 
@@ -1442,7 +1447,17 @@ function startInterceptedTurn(sessionId: string, apiKey: string, images: Screens
   const model = String(get<string>('model.chatModel') ?? 'deepseek-flash')
   let failure: string | undefined
   const running = (async () => {
-    const reply = await userInterceptor!({ sessionId, text: trimmed, attachment: images[0] ?? null })
+    const { signal } = controller
+    let cancel!: () => void
+    const aborted = new Promise<null>(resolve => { cancel = () => resolve(null) })
+    signal.addEventListener('abort', cancel, { once: true })
+    let reply
+    try {
+      reply = await Promise.race([userInterceptor!({ sessionId, text: trimmed, attachment: images[0] ?? null, signal }), aborted])
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+    if (signal.aborted) return
     if (reply == null) {
       await runLoop(turn, model, apiKey, baseUrl, controller.signal, images)
       return

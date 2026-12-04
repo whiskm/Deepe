@@ -13,6 +13,7 @@ module.exports = function (host) {
 
   const RETRY_MS = 60_000
 
+  let active = true
   let timer = null
   let asking = false
   /** вопрос задан, ответа ещё нет: следующий не задаём, пока пользователь не напишет или не кликнет */
@@ -159,7 +160,8 @@ module.exports = function (host) {
 
   /** Один запрос к модели: свой вопрос или вопрос по снимку. Бюджет и журнал трат — на стороне приложения. */
   async function askModel(system, user, image, model, label, kind) {
-    return host.llm.complete({ system, user, image, model, maxTokens: 120, temperature: 0.9, thinking: false, label, kind })
+    const answer = await host.llm.complete({ system, user, image, model, maxTokens: 120, temperature: 0.9, thinking: false, label, kind })
+    return answer?.replace(/\[\[mood:[^\]]*\]\]/g, '').trim().replace(/^["«]|["»]$/g, '').slice(0, 300) || null
   }
 
   async function ownQuestion() {
@@ -215,7 +217,7 @@ module.exports = function (host) {
         question = await screenQuestion().catch(() => null)
         how = 'screen'
       }
-      if (!question && c.compose) {
+      if (active && !question && c.compose) {
         question = await ownQuestion().catch(() => null)
         how = 'own'
       }
@@ -224,7 +226,7 @@ module.exports = function (host) {
         how = 'list'
       }
       // пока сочинялся вопрос, пользователь мог начать задачу: тогда вопрос не задан и не считается
-      if (!question || !host.chat.canAsk() || !host.chat.send(question)) return
+      if (!active || !question || !host.chat.canAsk() || !host.chat.send(question)) return
       recent.push(question)
       if (recent.length > 3) recent.shift()
       today.count += 1
@@ -241,7 +243,7 @@ module.exports = function (host) {
   function schedule(minDelay = 5000) {
     if (timer) clearTimeout(timer)
     timer = null
-    if (waitingReply) return
+    if (!active || waitingReply) return
     const dev = Number(process.env.DEEPE_CURIOSITY_SEC) || 0
     const c = cfg()
     let waitMs
@@ -271,7 +273,7 @@ module.exports = function (host) {
   }
   host.events.on('contact', onContact)
   // настройки плагина поменялись (вкладка «Плагины», инструмент или plugin_control): пересчитать паузу
-  host.events.on('plugin:settings', () => schedule())
+  host.events.on('plugin:settings', event => { if (event?.id === host.id) schedule() })
 
   /* ------------------------------ инструмент ------------------------------ */
 
@@ -329,6 +331,7 @@ module.exports = function (host) {
 
   return {
     deactivate: () => {
+      active = false
       if (timer) clearTimeout(timer)
       timer = null
       host.log('«Любопытство» выключено')

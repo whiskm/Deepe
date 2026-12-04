@@ -41,7 +41,7 @@ let pluginsData: PluginsView | null = null
 let immersion: ImmersionBar | null = null
 
 function immersionPluginOn(): boolean {
-  return Boolean(pluginsData?.installed.some((p) => p.id === 'deepe.immersion' && p.enabled))
+  return Boolean(pluginsData?.installed.some((p) => p.id === 'deepe.immersion' && p.enabled && !p.error))
 }
 
 function syncImmersion(): void {
@@ -72,12 +72,14 @@ const widgetsSlot = document.createElement('div')
 widgetsSlot.className = 'plugin-widgets'
 document.querySelector('.composer')?.after(widgetsSlot)
 
+let widgetRevision = 0
 async function renderWidgets(): Promise<void> {
-  if (!widgetsSlot.isConnected) return
-  widgetsSlot.innerHTML = ''
+  const slot = widgetsSlot
+  if (!slot?.isConnected) return
+  const revision = ++widgetRevision
   const ui = await window.deepe.pluginsUi()
-  if (!widgetsSlot.isConnected) return
-  for (const widget of ui.widgets) widgetsSlot.append(renderPluginWidget(widget))
+  if (revision !== widgetRevision || !slot.isConnected) return
+  slot.replaceChildren(...ui.widgets.map(renderPluginWidget))
 }
 
 window.deepe.onPluginsUiChanged(() => void renderWidgets())

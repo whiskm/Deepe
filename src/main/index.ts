@@ -90,7 +90,7 @@ import {
 } from './plugins'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
-import { buildShowcase, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
+import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 import { memoryFacts, onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
@@ -176,6 +176,7 @@ function broadcastSettings(): void {
 /** Настройки поменялись (одно значение): событие плагинам с ключом. */
 function emitSettingChange(key: string, value: unknown): void {
   emitPluginEvent('setting-changed', { key: String(key), value })
+  if (key === 'plugins.catalogUrl') void refreshPluginCatalog()
 }
 
 let pendingConfirm: { type: string; payload: unknown } | null = null
@@ -330,6 +331,10 @@ function createChibi(): BrowserWindow {
     stopDrag(true)
     chibi?.setIgnoreMouseEvents(false)
     ignoringChibi = false
+  })
+  const pet = chibi
+  pet.webContents.on('did-finish-load', () => {
+    pet.webContents.send('chibi:plugin-anim', { add: pluginAnimationsList().map(({ name, css }) => ({ name, css: css ?? '' })) })
   })
   loadPage(chibi, 'chibi')
   chibi.on('closed', () => {
@@ -1713,11 +1718,11 @@ function deliverMessage(text: string): boolean {
 }
 
 /** Система плагинов: каталог, установка, настройки; изменения рассылаются окнам и заметками в чат. */
-function startPlugins(): void {
+function startPlugins(): Promise<void> {
   setPluginsChangeListener((view) => broadcast('plugins:changed', view))
   // Дипи не остаётся в неведении: смена состояния плагинов приходит заметкой в чат и в контекст
   setPluginsNoteListener((text) => postSystemNotice(text))
-  void initPlugins({
+  return initPlugins({
     canAsk: () => canApproach(),
     send: (text) => deliverMessage(text),
     capture: () => captureScreenNow(),
@@ -1837,8 +1842,8 @@ function startPlugins(): void {
         mode: 'chat',
         effort: 'none'
       })
-      const text = result.content.replace(/\[\[mood:[^\]]*\]\]/g, '').trim().replace(/^["«]|["»]$/g, '')
-      return text ? text.slice(0, 300) : null
+      const text = result.content.trim()
+      return text || null
     },
     /* режим «Погружение»: движок в приложении, включает и управляет только плагин */
     turnDelegate: (armed) => setTurnDelegate(armed ? { prepare: immersionDelegate, stopIdle: stopIdleImmersion } : null),
@@ -2031,6 +2036,7 @@ function startCursorLoop(): void {
 }
 
 function runDevHooks(): void {
+  if (app.isPackaged) return
   if (process.env['DEEPE_WAKE']) wake()
   const panelView = process.env['DEEPE_PANEL']
   if (panelView) openPanel(panelView as PanelView)
@@ -2402,6 +2408,9 @@ function registerIpc(): void {
     setChatProfile(String(sessionId || activeSession() || ensureSession().id), String(profileId))
   )
   ipcMain.handle('immersion:toggle', async (_e, enabled: boolean) => {
+    const plugin = pluginsView().installed.find(p => p.id === 'deepe.immersion' && p.enabled && !p.error)
+    if (!plugin) return getImmersionConfig()
+    if (plugin.settings.values.enabled !== Boolean(enabled)) setPluginSetting(plugin.id, 'enabled', Boolean(enabled))
     const cfg = await setImmersionEnabled(Boolean(enabled))
     onImmersionToggled(cfg.enabled)
     return cfg
@@ -2736,7 +2745,7 @@ if (!gotLock) {
     startCursorLoop()
     startCover()
     startKeepAway()
-    startPlugins()
+    void startPlugins().catch(err => console.error('[plugins] startup failed', err))
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа
     screen.on('display-removed', () => applySettings())
@@ -2754,8 +2763,16 @@ if (!gotLock) {
     // tray app: keep running
   })
 
-  app.on('before-quit', () => {
+  let pluginsStopped = false
+  let stoppingPlugins: Promise<void> | undefined
+  app.on('before-quit', event => {
     quitting = true
+    if (pluginsStopped) return
+    event.preventDefault()
+    stoppingPlugins ??= stopPlugins().catch(err => console.error('[plugins] shutdown failed', err)).finally(() => {
+      pluginsStopped = true
+      app.quit()
+    })
   })
 
   app.on('will-quit', () => {
@@ -2763,7 +2780,6 @@ if (!gotLock) {
     if (topmostTimer) clearInterval(topmostTimer)
     stopCover()
     stopKeepAway()
-    void stopPlugins()
     clearSleepTimer()
     clearHideTimer()
     if (wanderTimer) clearTimeout(wanderTimer)

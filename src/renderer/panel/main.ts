@@ -37,16 +37,18 @@ let currentSessionId: string | null = null
 /** слот виджетов плагинов под полем ввода (host.ui.widget) */
 let pluginWidgetsSlot: HTMLDivElement | null = null
 
+let widgetRevision = 0
 async function renderPluginWidgets(): Promise<void> {
-  if (!pluginWidgetsSlot || !pluginWidgetsSlot.isConnected) return
-  pluginWidgetsSlot.innerHTML = ''
+  const slot = pluginWidgetsSlot
+  if (!slot?.isConnected) return
+  const revision = ++widgetRevision
   const ui = await window.deepe.pluginsUi()
-  if (!pluginWidgetsSlot || !pluginWidgetsSlot.isConnected) return
-  for (const widget of ui.widgets) pluginWidgetsSlot.append(renderPluginWidget(widget))
+  if (revision !== widgetRevision || !slot.isConnected) return
+  slot.replaceChildren(...ui.widgets.map(renderPluginWidget))
 }
 
 function immersionPluginOn(): boolean {
-  return Boolean(pluginsViewData?.installed.some((p) => p.id === 'deepe.immersion' && p.enabled))
+  return Boolean(pluginsViewData?.installed.some((p) => p.id === 'deepe.immersion' && p.enabled && !p.error))
 }
 
 /** Добавить или убрать тумблер «Погружения» под полем ввода — по состоянию плагина, без перестройки чата. */
@@ -1134,7 +1136,7 @@ function setView(view: PanelView): void {
   if (currentView === 'settings' && view !== 'settings') flushCommits()
   const same = view === currentView && content.childElementCount > 0
   currentView = view
-  for (const tab of tabs) tab.classList.toggle('active', tab.dataset.view === view)
+  for (const tab of document.querySelectorAll<HTMLElement>('.tab[data-view]')) tab.classList.toggle('active', tab.dataset.view === view)
   // повторный переход на ту же вкладку чата не сбрасывает набранный текст
   if (same && view === 'chat') return
   render()
@@ -1190,14 +1192,17 @@ window.deepe.onPluginsUiChanged(() => {
   else if (String(currentView).startsWith('plugin:')) void renderPluginTab(String(currentView))
   syncPluginTabs()
 })
+let tabListRevision = 0
 syncPluginTabs()
 
 /** Вкладки панели от плагинов (host.ui.panelTab): рядом с Чат/Плагины/Настройки/Статистика. */
 function syncPluginTabs(): void {
+  const revision = ++tabListRevision
   const bar = tabs[0]?.parentElement
   if (!bar) return
-  for (const old of bar.querySelectorAll('.tab[data-plugin]')) old.remove()
   void window.deepe.pluginsUi().then((ui) => {
+    if (revision !== tabListRevision) return
+    for (const old of bar.querySelectorAll('.tab[data-plugin]')) old.remove()
     for (const tab of ui.tabs) {
       const btn = el('button', 'tab')
       btn.dataset.view = `plugin:${tab.pluginId}:${tab.id}`
@@ -1209,17 +1214,17 @@ function syncPluginTabs(): void {
     }
     // открытая вкладка исчезла вместе с плагином — возвращаемся в чат
     if (String(currentView).startsWith('plugin:')) {
-      const [, pluginId, tabId] = String(currentView).split(':')
-      if (!ui.tabs.some((t) => t.pluginId === pluginId && t.id === tabId)) setView('chat')
+      if (!ui.tabs.some(t => 'plugin:' + t.pluginId + ':' + t.id === currentView)) setView('chat')
     }
   })
 }
 
 /** Содержимое вкладки плагина: заголовок и его контролы. */
 async function renderPluginTab(view: string): Promise<void> {
-  const [, pluginId, tabId] = view.split(':')
+  const revision = ++renderToken
   const ui = await window.deepe.pluginsUi()
-  const tab = ui.tabs.find((t) => t.pluginId === pluginId && t.id === tabId)
+  if (revision !== renderToken || currentView !== view) return
+  const tab = ui.tabs.find(t => 'plugin:' + t.pluginId + ':' + t.id === view)
   content.innerHTML = ''
   if (!tab) {
     setView('chat')

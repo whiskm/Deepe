@@ -4,38 +4,38 @@
     {
       "id": "pilot.plus",
       "name": "Пилот+",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "Уверенное управление окнами Windows: фокус окна по заголовку, клики в координатах относительно окна и клики по элементам интерфейса (UI Automation) — без снимков экрана.",
       "aiDescription": "Уверенное управление окнами Windows без снимков экрана. Для чего: пользователь просит что-то сделать в программе (нажать кнопку, открыть меню) — действуй через это окно, а не вслепую по снимку. Как пользоваться: 1) window_focus — найди окно по заголовку и выведи на передний план (ответит размерами клиентской области); 2) window_elements — посмотри элементы окна (кнопки, поля, пункты меню) с координатами от левого верхнего угла окна; 3) window_click_element — кликни по элементу по имени или типу (Button, Edit, MenuItem…); либо window_click — клик по координатам от угла окна. Окно можно двигать и менять размер — координаты остаются верными. Когда не работает: если window_elements не видит элементов (часть веб-интерфейсов) — используй window_click по координатам или обычный ui_click по снимку screen_capture.",
       "author": "whiskm",
       "homepage": "https://github.com/whiskm/deepe",
       "minApp": "0.19.0",
-      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/pilot.plus-1.1.0.zip",
-      "sha256": "TUUKAuF9p4uvTG7zN2j17+2R+Y11rXUhAcXUIfQaZcw="
+      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/pilot.plus-1.1.1.zip",
+      "sha256": "RYrr0ShliMC49hUfyMqD2MgtY9i7qOp8opQe/KQyEe4="
     },
     {
       "id": "deepe.curiosity",
       "name": "Любопытство",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Если к Дипи давно не обращались, она сама спрашивает, как дела и чем занят пользователь. Вопрос приходит в текущий чат, открывается маленький диалог.",
       "aiDescription": "Режим «Любопытство»: когда с Дипи давно не говорили, она сама задаёт вопрос в текущем чате (и открывает маленький диалог). Вопросы: из списка (бесплатно), свои (1 запрос модели) или по снимку экрана (1 запрос модели зрения — снимок не сохраняется, только если пользователь включил «Смотреть на экран»). Пока плагин включён, Дипи управляет паузами и вопросами сама; инструментом curiosity она правит список вопросов (list/add/remove). Не спрашивает в тихие часы, в полноэкранных программах, пока пользователь не за ПК, пока не ответят на прошлый вопрос и сверх дневного лимита.",
       "author": "whiskm",
       "homepage": "https://github.com/whiskm/deepe",
       "minApp": "0.19.0",
-      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/deepe.curiosity-1.0.0.zip",
-      "sha256": "ARKyC9h5xzlxR2oXQImfB3ji5QSPjUo0PSGIxsxb/+A="
+      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/deepe.curiosity-1.0.1.zip",
+      "sha256": "s8Y6EiBSm0RVxrrfSByWgFbX9tcM8JALWhh76ZFzxN8="
     },
     {
       "id": "deepe.immersion",
       "name": "Погружение",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Режим «Погружение»: пользователь задаёт вопрос один раз, аналитики независимо готовят варианты, проверяющие ищут ошибки по раундам, а ведущая Дипи работает обычными инструментами и сама решает, когда дать итоговый ответ.",
       "aiDescription": "Режим «Погружение» (когда плагин включён): сообщение пользователя в чате запускает задачу — аналитики (А1, А2…) независимо готовят варианты, проверяющие (П1.1…) по раундам ищут в них ошибки, Дипи видит вопрос, варианты и замечания с номерами (К0·А1), работает обычными инструментами и сама решает, когда дать итоговый ответ. Материалы задач хранятся в userData/immersion/tasks и доступны тебе через read_advice. Настройки режима и профили — в разделе «Погружение» настроек (появляется только при включённом плагине); тумблер и выбор профиля — под полем ввода в чате. Включается и выключается плагином целиком.",
       "author": "whiskm",
       "homepage": "https://github.com/whiskm/deepe",
       "minApp": "0.19.0",
-      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/deepe.immersion-1.0.0.zip",
-      "sha256": "H9gLwQpsel4NZa9Atns8fu23GwV7bpNrSKuU7NSlr2A="
+      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/deepe.immersion-1.0.1.zip",
+      "sha256": "4CmW6GZ7EnaWkzVzMNi71pcRpkGWFn1pqbh67qbLeD8="
     }
   ]
 }

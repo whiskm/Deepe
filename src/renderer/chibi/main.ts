@@ -233,7 +233,7 @@ function stopShowcase(): void {
 const pluginAnims = new Map<string, string>()
 const pluginAnimStyles = new Map<string, HTMLStyleElement>()
 let fxLayer: HTMLDivElement | null = null
-let fxTimer = 0
+
 
 function fx(): HTMLDivElement {
   if (!fxLayer) {
@@ -253,12 +253,14 @@ function playPluginAnim(name: string, ms: number): void {
   overlay.className = `pafx-${name}`
   overlay.style.cssText = 'position:absolute;inset:0;'
   fx().append(overlay)
-  window.clearTimeout(fxTimer)
-  fxTimer = window.setTimeout(() => overlay.remove(), Math.max(300, ms))
+  window.setTimeout(() => overlay.remove(), Math.max(300, ms))
 }
 
 window.deepe.onPluginAnim((msg) => {
   for (const item of msg.remove ?? []) {
+    for (const layer of Array.from(fxLayer?.children ?? [])) {
+      if (layer.className === 'pafx-' + item) layer.remove()
+    }
     pluginAnims.delete(item)
     pluginAnimStyles.get(item)?.remove()
     pluginAnimStyles.delete(item)

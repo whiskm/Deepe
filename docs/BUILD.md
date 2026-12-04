@@ -3,7 +3,7 @@
 ## Что нужно
 
 - Windows 10/11 x64
-- Node.js 20+ и pnpm
+- Node.js 22.13+ и pnpm 10.34.9
 - .NET Framework 4 (`csc.exe`) — только если пересобираешь helper ввода
 - Python + Pillow — только для генерации иконок
 
@@ -13,7 +13,7 @@
 pnpm install
 ```
 
-В `pnpm-workspace.yaml` уже разрешены build-скрипты для `electron` и `esbuild`.
+В `pnpm-workspace.yaml` уже разрешены build-скрипты для `electron`, `esbuild` и `koffi`.
 
 ## Разработка
 
