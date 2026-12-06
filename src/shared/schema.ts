@@ -10,20 +10,6 @@ export type FieldType =
   /** время: число с единицей (с, мин, ч) или диапазон «от … до»; хранится строкой в секундах (src/shared/duration.ts) */
   | 'duration'
 
-/** Вопросы «Любопытства» по умолчанию: их правят пользователь и Дипи (инструмент curiosity). */
-const DEFAULT_QUESTIONS = [
-  'Как дела?',
-  'Чем сейчас занимаешься?',
-  'Как прошёл день?',
-  'Что интересного было сегодня?',
-  'Не устал? Может, сделать перерыв?',
-  'Над чем сейчас работаешь?',
-  'Что слушаешь или смотришь в последнее время?',
-  'Есть что-нибудь, с чем я могу помочь?',
-  'Что планируешь на вечер?',
-  'Ты сегодня пил воду?'
-].join('\n')
-
 export interface FieldDef {
   key: string
   label: string
@@ -103,7 +89,7 @@ export const SCHEMA: SectionDef[] = [
       { key: 'walk.runChance', label: 'Бегом вместо шага', type: 'range', min: 0, max: 100, step: 5, default: 15, unit: '%', help: 'Как часто сама прогулка будет пробежкой', agent: 'ask' },
       { key: 'walk.speed', label: 'Скорость', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1, help: 'И для шага, и для бега', agent: 'ask' },
       { key: 'walk.avoidWindows', label: 'Выходить из-за окон', type: 'boolean', default: true, help: 'Большое окно и диалог закрывают Дипи. Если окно закрывает её дольше 5 с, она выходит на видное место. С выключенной ходьбой перепрыгивает', agent: 'ask' },
-      { key: 'walk.keepAway', label: 'Не мешать работе', type: 'boolean', default: false, help: 'Перешли в окно другой программы, а Дипи стоит на нём: она отходит к его краю снаружи, а если окно на весь экран, в нижний угол. Остаётся видна поверх всех окон и сама в это окно не гуляет', agent: 'ask' },
+      { key: 'walk.keepAway', label: 'Не мешать работе', type: 'boolean', default: false, help: 'Если Дипи перекрывает активное окно другой программы, она отходит на свободное место рядом. Если места нет, встаёт сбоку с отступом от края экрана. Остаётся видна поверх всех окон и сама в это окно не гуляет', agent: 'ask' },
       { key: 'walk.keepAwayDelay', label: 'Отходить через', type: 'duration', min: 1, max: 600, default: '3-10', range: true, help: 'Сколько ждать после перехода в другое окно, чтобы не бегать на каждый Alt+Tab', agent: 'ask' }
     ]
   },
@@ -256,24 +242,6 @@ export const SCHEMA: SectionDef[] = [
     ]
   },
   {
-    id: 'curiosity',
-    title: 'Любопытство',
-    description: 'Если к Дипи давно не обращались, она сама спрашивает, как дела и чем ты занят. Вопрос приходит в текущий чат, открывается маленький диалог. Включает только пользователь.',
-    fields: [
-      { key: 'curiosity.enabled', label: 'Спрашивать самой', type: 'boolean', default: false, help: 'Выключено: Дипи заговаривает, только когда к ней обращаются' },
-      { key: 'curiosity.after', label: 'Пауза без общения', type: 'duration', min: 60, max: 24 * 3600, default: '1200-3600', range: true, help: 'Через сколько после последнего обращения спросить. Диапазон: каждый раз случайное время из него', agent: 'ask' },
-      { key: 'curiosity.activeMin', label: 'Только если за ПК, мин', type: 'number', min: 1, max: 120, step: 1, default: 5, help: 'Спрашивает, только если мышью или клавиатурой пользовались за последние столько минут', agent: 'ask' },
-      { key: 'curiosity.skipFullscreen', label: 'Не мешать в полноэкранных программах', type: 'boolean', default: true, help: 'Игра, фильм, презентация во весь экран: не спрашивает', agent: 'ask' },
-      { key: 'curiosity.quietHours', label: 'Тихие часы', type: 'text', default: '23:00-09:00', help: 'В это время не спрашивает. Формат 23:00-09:00, пусто: тихих часов нет', agent: 'ask' },
-      { key: 'curiosity.perDay', label: 'Не больше раз в день', type: 'number', min: 1, max: 50, step: 1, default: 5, agent: 'ask' },
-      { key: 'curiosity.questions', label: 'Вопросы', type: 'textarea', default: DEFAULT_QUESTIONS, help: 'По одному на строку. Дипи берёт случайный, не повторяя три последних. Список правит и она сама (инструмент curiosity)', agent: 'ask' },
-      { key: 'curiosity.compose', label: 'Сочинять свои вопросы', type: 'boolean', default: false, help: 'Дипи придумывает вопрос сама по тому, что помнит о тебе, и по времени суток. Каждый такой вопрос стоит 1 запрос к модели', agent: 'ask' },
-      { key: 'curiosity.screen', label: 'Смотреть на экран', type: 'boolean', default: false, help: 'Иногда Дипи делает снимок экрана и спрашивает, чем ты занят. Снимок не сохраняется, вопрос стоит 1 запрос модели зрения. Включает только пользователь' },
-      { key: 'curiosity.screenShare', label: 'Как часто смотреть на экран', type: 'range', min: 0, max: 100, step: 5, unit: '%', default: 30, help: 'Доля вопросов со снимком, когда «Смотреть на экран» включено', agent: 'ask' },
-      { key: 'curiosity.stopWords', label: 'Не смотреть, если в заголовке окна', type: 'textarea', default: 'банк\nпароль\nоплата\nвход\nbank\npassword\nlogin\npay', help: 'По слову на строку. Если активное окно называется с одним из них, на экран Дипи не смотрит', agent: 'guarded' }
-    ]
-  },
-  {
     id: 'files',
     title: 'Файлы в чате',
     description: 'Файлы и фото, приложенные к сообщению: кнопка 📎, перетаскивание в окно чата или на Дипи, Ctrl+V картинки.',
@@ -307,6 +275,14 @@ export const SCHEMA: SectionDef[] = [
       { key: 'system.alwaysOnTopPanel', label: 'Панель поверх окон', type: 'boolean', default: true, agent: 'ask' },
       { key: 'system.autoUpdate', label: 'Автоматически обновляться с GitHub', type: 'boolean', default: true, agent: 'ask' },
       { key: 'system.updateIntervalHours', label: 'Проверять обновления, ч', type: 'number', min: 1, max: 72, step: 1, default: 6, agent: 'ask' }
+    ]
+  },
+  {
+    id: 'plugins',
+    title: 'Плагины',
+    description: 'Каталог плагинов на вкладке «Плагины». Плагины исполняются с правами Deepe — ставь только те, которым доверяешь.',
+    fields: [
+      { key: 'plugins.catalogUrl', label: 'Адрес каталога плагинов', type: 'text', default: 'https://raw.githubusercontent.com/whiskm/deepe/main/plugins/catalog.json', help: 'Пусто — только каталог, встроенный в Deepe. Обычный каталог лежит в репозитории Deepe' }
     ]
   }
 ]

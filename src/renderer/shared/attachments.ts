@@ -21,10 +21,29 @@ const CSS = `
 .file-tag { display: inline-flex; align-items: center; gap: 4px; max-width: 200px; padding: 2px 6px 2px 2px; border-radius: 6px;
   background: rgba(0, 0, 0, 0.18); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-tag img { width: 22px; height: 22px; border-radius: 4px; object-fit: cover; }
+.out-files { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; max-width: 100%; }
+/* файлы от Дипи — снизу сообщения, на всю ширину (как вложения в DeepSeek Harness) */
+.msg.msg-with-files { flex-direction: column; align-items: flex-start; }
+.msg.msg-with-files .out-files { width: 100%; }
+.msg.msg-with-files .out-file { max-width: 100%; }
+.out-file { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font-size: 11.5px; }
+.out-file-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06); font-size: 15px; flex: 0 0 auto; }
+.out-file-text { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+.out-file-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
+.out-file-size { color: #9c96bb; font-size: 10.5px; }
+.out-file-actions { display: flex; gap: 4px; flex: 0 0 auto; }
+.out-file-actions button { border: 1px solid rgba(139, 92, 246, 0.4); background: rgba(139, 92, 246, 0.16);
+  color: #ddd6fe; cursor: pointer; font-size: 10.5px; padding: 3px 7px; border-radius: 6px; font-family: inherit; }
+.out-file-actions button:hover { background: rgba(139, 92, 246, 0.3); }
 .drop-hint { outline: 2px dashed rgba(167, 139, 250, 0.8); outline-offset: -6px; }
 :root[data-theme='light'] .att-chip { color: #3b2f86; background: rgba(139, 92, 246, 0.08); }
 :root[data-theme='light'] .att-chip .att-note { color: #6b6591; }
 :root[data-theme='light'] .file-tag { background: rgba(255, 255, 255, 0.35); }
+:root[data-theme='light'] .out-file { color: #3b2f86; background: rgba(255, 255, 255, 0.35); border-color: rgba(139, 92, 246, 0.3); }
+:root[data-theme='light'] .out-file-size { color: #6b6591; }
+:root[data-theme='light'] .out-file-actions button { color: #3b2f86; background: rgba(139, 92, 246, 0.1); border-color: rgba(139, 92, 246, 0.35); }
 `
 
 let styled = false

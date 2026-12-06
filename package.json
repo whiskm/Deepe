@@ -1,6 +1,6 @@
 {
   "name": "deepe",
-  "version": "0.18.1",
+  "version": "0.19.0",
   "description": "Deepe - chibi AI agent widget for Windows",
   "main": "out/main/index.js",
   "author": "whiskm",
@@ -13,27 +13,29 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "dist": "electron-vite build && electron-builder --win",
     "dist:setup": "electron-vite build && electron-builder --win nsis",
-    "mock": "node scripts/mock-deepseek.js"
+    "mock": "node scripts/mock-deepseek.js",
+    "test:plugins": "node --test scripts/check-plugins.cjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "@types/yauzl": "3.4.0",
     "electron": "^45.5.0",
-    "electron-builder": "^25.1.8",
-    "electron-vite": "^2.3.0",
-    "mammoth": "1.9.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^5.0.0",
+    "jszip": "3.10.2",
+    "mammoth": "1.13.0",
     "pdfjs-dist": "4.10.38",
     "rcedit": "^5.0.2",
     "typescript": "^5.7.2",
-    "vite": "^5.4.11"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "electron",
-      "esbuild"
-    ]
+    "vite": "^7.3.8",
+    "yauzl": "3.4.0"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
-    "koffi": "^3.3.8"
+    "koffi": "3.3.8"
+  },
+  "packageManager": "pnpm@10.34.9",
+  "optionalDependencies": {
+    "@koromix/koffi-win32-x64": "3.3.8"
   }
 }

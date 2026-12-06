@@ -162,6 +162,7 @@ const TOOL_LABELS: Record<string, string> = {
   get_time: 'время',
   list_dir: 'папка',
   read_file: 'читаю файл',
+  send_file: 'файл пользователю',
   write_file: 'запись файла',
   shell_run: 'команда',
   web_search: 'поиск',

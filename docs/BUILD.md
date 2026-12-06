@@ -3,7 +3,7 @@
 ## Что нужно
 
 - Windows 10/11 x64
-- Node.js 20+ и pnpm
+- Node.js 22.13+ и pnpm 10.34.9
 - .NET Framework 4 (`csc.exe`) — только если пересобираешь helper ввода
 - Python + Pillow — только для генерации иконок
 
@@ -13,7 +13,7 @@
 pnpm install
 ```
 
-В `pnpm-workspace.yaml` уже разрешены build-скрипты для `electron` и `esbuild`.
+В `pnpm-workspace.yaml` уже разрешены build-скрипты для `electron`, `esbuild` и `koffi`.
 
 ## Разработка
 
@@ -71,7 +71,10 @@ pnpm exec electron-builder --win portable --prepackaged release/win-unpacked `
 
 ```powershell
 C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
-  /nologo /target:exe /platform:x64 `
+  /nologo /target:exe /platform:x64 /r:System.Drawing.dll `
+  /r:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationClient.dll `
+  /r:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationTypes.dll `
+  /r:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\WindowsBase.dll `
   /out:build\helper\deepe-input.exe build\helper\InputHelper.cs
 ```
 
@@ -83,6 +86,29 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
 Протокол v2 добавил команду `panic <VK> <ctrl> <alt> <shift>` и событие `{"event":"panic"}`:
 во время блокировки ввода глобальные хоткеи Windows не срабатывают, поэтому аварийную комбинацию
 ловит сам helper. Без нового helper TAB продолжает работать, а аварийная комбинация — только вне pilot.
+
+Протокол v5 (0.19.0, плагин «Пилот+»):
+- `type <text b64> [win b64]` — с win: окно ищется по заголовку, выводится на передний план,
+  печать идёт именно в него; при смене фокуса посреди ввода — `reason: "focus-changed"`.
+- клики дополнительно сравнивают грубый отпечаток всего экрана (32×32): `changedScreen` —
+  «в точке реакции нет, но экран изменился» (например, сообщение ушло из поля ввода).
+- `focus <title b64>` — найти видимое окно по заголовку (или классу), вывести на передний план, вернуть
+  `rect`/`client` (клиентская область в физических пикселях экрана). `rect <title b64>` — без фокуса.
+- `uia <title b64> [depth] [nowake]` — дерево элементов окна (UI Automation, ContentViewWalker): тип,
+  имя и прямоугольник в пикселях экрана, до 200 элементов. Перед обходом окно «будится»:
+  официальный запрос MSAA (`AccessibleObjectFromWindow`) + `WM_GETOBJECT` (как скринридер) — так
+  включается accessibility-дерево Chromium/Electron; `nowake` отключает это. Дерево читается
+  несколько раз с паузами (Chromium строит его асинхронно), берётся самый полный результат;
+  если Content-дерево почти пустое — обход RawViewWalker.
+- `uia_click <title b64> <kind b64> <needle b64> [left|right] [force] [nowake]` — найти элемент по
+  kind=name|type (подстрока) и кликнуть в центр его прямоугольника — с хэшем до/после, как обычный
+  click; элемент без прямоугольника кликается UIA-паттерном (invoke/toggle/select/expand);
+  если элемент не нашёлся сразу — поиск повторяется после паузы (дерево могло достроиться).
+
+Протокол v4 (0.19.0):
+- После `click`/`key`/`type` helper снимает хэш области 96×96 вокруг точки до действия и через ~300 мс
+  после: в ответе `hashBefore`/`hashAfter` и `changed: true|false` — «видимая реакция есть/нет»
+  без картинки в модель. Модель получает текст «Видимой реакции нет…» и не повторяет клики вслепую.
 
 Протокол v3 (0.13.0):
 - Команда может начинаться с номера: `@12 click 25 1065 left 1`. На каждую команду helper отвечает
@@ -268,11 +294,25 @@ Dev-шаг `{"fg":{"x":…,"y":…,"w":…,"h":…,"max":true}}` подстав�
 Обе библиотеки в devDependencies и собираются в бандл main (около 4 МБ в `out/main/chunks`), в установщик пакеты не идут.
 В истории у сообщения `files`: подпись, миниатюра, текст файла; `toApiMessage` добавляет текст модели в метках внешнего текста.
 
-«Любопытство» (`src/main/curiosity.ts`, раздел `curiosity`). Таймер «Пауза без общения» от последнего сообщения или клика.
-Не спрашивает, пока занята, открыт диалог, нет ввода за `curiosity.activeMin` (`powerMonitor.getSystemIdleTime`),
-в полноэкранной программе, в тихие часы, сверх `curiosity.perDay` и пока на прошлый вопрос не ответили. Вопрос из списка
-бесплатен, свой вопрос и вопрос по снимку стоят по запросу (лимит обычного чата). `DEEPE_CURIOSITY_SEC=5` и
-`DEEPE_DEBUG_CURIOSITY=1` для проверки.
+Исходящие файлы (`src/main/outFiles.ts`). Инструмент `send_file` копирует файл в `userData/chat-files/out/<id>-<имя>`
+и возвращает `OutFileInfo` (`id`, `name`, `size`, `kind`); в историю и окно путь не уходит. Файлы привязываются
+к итоговому ответу Дипи полем `out` (`null` или непустой массив) и рисуются карточкой в `chat-log.ts` — одним кодом
+для панели и мини-чата. Кнопки «Сохранить» (`chat:saveFile`) и «Показать в папке» (`chat:showFile`) работают по `id`,
+`path.relative` не выпускает за пределы `out`. Имя санитизируется по правилам Windows (`NUL.txt`, `a:b?.txt`,
+хвостовые точки и пробелы, `..`, длина ≤ 120, полный путь ≤ MAX_PATH). Пределы — `files.maxFileMb` и `files.maxCount`.
+Старые копии удаляются при старте приложения (старше 30 дней, `cleanupOutFiles`).
+
+«Любопытство» — внешний плагин каталога (`plugins/src/deepe.curiosity`, id `deepe.curiosity`; раньше жил в ядре —
+`src/main/curiosity.ts` удалён). Таймер «Пауза без общения» от последнего сообщения или клика (событие `contact`).
+Свой вопрос получает контекст: последние 4 сообщения чата (`host.chat.recent`) и факты памяти (`host.memory.facts`)
+с пометкой «давние факты»; правило просит спрашивать по теме разговора. Короткий ответ (до 15 символов) удваивает
+следующую паузу. Настройки — на карточке плагина; старые ключи `curiosity.*` переносятся при первом запуске
+(`host.app.getStoredSetting`, скрытое поле `_migrated`). Запросы модели — `host.llm.complete` (бюджет и журнал трат
+на стороне приложения). Отладка: `DEEPE_DEBUG_CURIOSITY=1` (в консоли — `[curiosity] контакт/спрашиваю`),
+`DEEPE_CURIOSITY_SEC=5` (спрашивать каждые 5 с), `DEEPE_CURIOSITY_IGNORE_IDLE=1` (пропустить гейт «пользователь за ПК»
+— для проверок). Не спрашивает, пока занята, открыт диалог, нет ввода за «Только если за ПК»
+(`powerMonitor.getSystemIdleTime`), в полноэкранной программе, в тихие часы, сверх дневного лимита и пока на прошлый
+вопрос не ответили. Вопрос из списка бесплатен, свой вопрос и вопрос по снимку стоят по запросу (лимит обычного чата).
 
 Исходники (`src/main/source.ts`): инструмент `source` скачивает архив тега `v<версия>` или ветки main с
 codeload.github.com, хранит его в `source/` папки данных и читает текстовые файлы из tar без зависимостей.

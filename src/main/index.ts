@@ -6,7 +6,7 @@ import { extname, join, normalize } from 'node:path'
 protocol.registerSchemesAsPrivileged([
   { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ])
-import { get, getValues, importValues, loadSettings, resetAll, setValue, bundle, spanSeconds } from './settings'
+import { get, getValues, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
 import { getState, loadState, saveState } from './state'
 import {
   createSession,
@@ -15,7 +15,12 @@ import {
   deleteSession,
   hasAttachment,
   addAttachments,
+  addSystemExtension,
   postAssistantMessage,
+  postSystemNotice,
+  buildContext,
+  removeSystemExtension,
+  setUserInterceptor,
   attachmentRoom,
   removeAttachment,
   initChat,
@@ -44,24 +49,48 @@ import { applyProfileOp, deepeModelFor, getImmersionConfig, getProfile, listMode
 import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
 import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
-import { implementAbilities, runAbility, settingLine, trayAbilities, type Args, type Pace, type Source, type Target } from '../shared/abilities'
+import { implementAbilities, registerPluginAbility, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, unregisterPluginAbility, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA } from '../shared/schema'
 import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { coversPoint, initCover, restack, stopCover } from './cover'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
 import { checkApiKey, fetchBalance } from './balance'
 import { dropUpdateToken, getApiKey, hasApiKey, saveApiKey } from './secrets'
-import { computeState, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
+import { computeState, checkBudget, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
-import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, summary } from './ledger'
+import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, recordSpend, summary } from './ledger'
 import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
-import { onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
+import { input } from './input'
+import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
 import { imageAttachment, maxFiles, readAttachment } from './attachments'
-import { curiositySettingsChanged, initCuriosity, noteContact, stopCuriosity } from './curiosity'
+import { cleanupOutFiles, saveOutFile, showOutFile } from './outFiles'
+import { streamCompletion } from './llm'
+import { estimateCost } from './pricing'
+import {
+  emitPluginEvent,
+  initPlugins,
+  installFromCatalog,
+  installFromPath,
+  openPluginFolder,
+  pluginMenuEntries,
+  pluginMenuRun,
+  pluginUiCall,
+  pluginsUiView,
+  pluginsView,
+  refreshPluginCatalog,
+  resetPluginSettings,
+  setPluginEnabled,
+  setPluginSetting,
+  setPluginsChangeListener,
+  setPluginsNoteListener,
+  stopPlugins,
+  uninstallPlugin,
+  updatePlugin
+} from './plugins'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, inputDiagnosticsReport, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
-import { buildShowcase } from '../shared/animations'
+import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
+import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 import { memoryFacts, onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
@@ -85,6 +114,7 @@ const POPUP_H = 440
 let chibi: BrowserWindow | null = null
 let panel: BrowserWindow | null = null
 let popup: BrowserWindow | null = null
+const chatPlacement = new WeakMap<BrowserWindow, 'beside' | 'manual'>()
 let shield: BrowserWindow | null = null
 let tray: Tray | null = null
 let topmostTimer: NodeJS.Timeout | null = null
@@ -138,7 +168,15 @@ function broadcast(channel: string, ...args: unknown[]): void {
 }
 
 function broadcastSettings(): void {
-  broadcast('settings:changed', bundle())
+  const b = bundle()
+  broadcast('settings:changed', b)
+  emitPluginEvent('settings:changed', b)
+}
+
+/** Настройки поменялись (одно значение): событие плагинам с ключом. */
+function emitSettingChange(key: string, value: unknown): void {
+  emitPluginEvent('setting-changed', { key: String(key), value })
+  if (key === 'plugins.catalogUrl') void refreshPluginCatalog()
 }
 
 let pendingConfirm: { type: string; payload: unknown } | null = null
@@ -188,8 +226,16 @@ function notifyDone(): void {
 
 function sendChatEvent(channel: string, payload: unknown): void {
   const type = channel.startsWith('chat:') ? channel.slice(5) : channel
-  // пользователь написал: пауза «Любопытства» начинается заново
-  if (type === 'user') noteContact()
+  // пользователь написал: пауза «Любопытства» начинается заново (короткий ответ — пауза вдвое)
+  if (type === 'user') {
+    const msg = (payload as { message?: { content?: unknown } } | null)?.message
+    emitPluginEvent('contact', { text: typeof msg?.content === 'string' ? msg.content : '' })
+    emitPluginEvent('chat-message', { role: 'user', content: typeof msg?.content === 'string' ? msg.content : '', sessionId: (payload as { sessionId?: string } | null)?.sessionId ?? '' })
+  }
+  if (type === 'assistant') {
+    const msg = (payload as { message?: { content?: unknown } } | null)?.message
+    emitPluginEvent('chat-message', { role: 'assistant', content: typeof msg?.content === 'string' ? msg.content : '', sessionId: (payload as { sessionId?: string } | null)?.sessionId ?? '' })
+  }
   const event = { type, payload }
   const data = (payload ?? {}) as Record<string, unknown>
   if (type === 'confirm') pendingConfirm = event
@@ -201,6 +247,9 @@ function sendChatEvent(channel: string, payload: unknown): void {
   for (const win of [panel, popup]) {
     if (win && !win.isDestroyed()) win.webContents.send('chat:event', event)
   }
+  // плагины слышат события чата: chat:event (общее) и chat:<тип>
+  emitPluginEvent('chat:event', event)
+  if (type) emitPluginEvent(`chat:${type}`, payload)
   if (type === 'tool') {
     if (String(data.status) === 'start') chibiMode(toolToState(String(data.name ?? '')))
     else chibiMode('working')
@@ -243,6 +292,7 @@ function broadcastLimits(state: LimitState): void {
 
 function broadcastPresence(): void {
   broadcast('presence:changed', presence)
+  emitPluginEvent('presence:changed', presence)
 }
 
 function createChibi(): BrowserWindow {
@@ -281,6 +331,10 @@ function createChibi(): BrowserWindow {
     stopDrag(true)
     chibi?.setIgnoreMouseEvents(false)
     ignoringChibi = false
+  })
+  const pet = chibi
+  pet.webContents.on('did-finish-load', () => {
+    pet.webContents.send('chibi:plugin-anim', { add: pluginAnimationsList().map(({ name, css }) => ({ name, css: css ?? '' })) })
   })
   loadPage(chibi, 'chibi')
   chibi.on('closed', () => {
@@ -367,6 +421,10 @@ function createPanel(): BrowserWindow {
     height: 660,
     frame: false,
     transparent: true,
+    // скругление делает только CSS (18px): Windows 11 иначе скругляет окно само (~8px)
+    // и обрезает угол; прямоугольная тень окна вокруг уголков даёт тёмные «квадраты»
+    roundedCorners: false,
+    hasShadow: false,
     resizable: true,
     minWidth: 380,
     minHeight: 520,
@@ -401,6 +459,7 @@ function createPopup(): BrowserWindow {
     height: POPUP_H,
     frame: false,
     transparent: true,
+    roundedCorners: false,
     resizable: false,
     minimizable: false,
     maximizable: false,
@@ -414,6 +473,8 @@ function createPopup(): BrowserWindow {
   })
   popup.setAlwaysOnTop(true, 'screen-saver')
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  const win = popup
+  win.on('will-move', () => chatPlacement.set(win, 'manual'))
   loadPage(popup, 'popup')
   popup.on('blur', () => {
     if (capturing || pendingConfirm || pickingFiles) return
@@ -437,14 +498,25 @@ function chibiBounds(): Electron.Rectangle | null {
   return chibi && !chibi.isDestroyed() ? chibi.getBounds() : null
 }
 
+/** При закрытии окна чата скрываются и сами сохраняют свои границы до следующего открытия. */
+function positionChatForOpen(win: BrowserWindow, gap: number): void {
+  const { x, y, width, height } = win.getBounds()
+  // Если сохранённое окно осталось на отключённом мониторе, возвращаем его к персонажу.
+  if (chatPlacement.has(win) && screen.getAllDisplays().some(({ workArea: a }) =>
+    x < a.x + a.width && x + width > a.x && y < a.y + a.height && y + height > a.y
+  )) return
+  const pos = besideChibi(presence === 'awake' ? chibiBounds() : null, width, height, gap)
+  win.setPosition(pos.x, pos.y)
+  chatPlacement.set(win, 'beside')
+}
+
 function openPopup(): void {
   if (capturing) return
   touchActivity()
   if (!popup || popup.isDestroyed()) createPopup()
   popupOpenedAt = Date.now()
   if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[popup] open')
-  const pos = besideChibi(presence === 'awake' ? chibiBounds() : null, POPUP_W, POPUP_H)
-  popup!.setBounds({ x: pos.x, y: pos.y, width: POPUP_W, height: POPUP_H })
+  positionChatForOpen(popup!, 12)
   popup!.setAlwaysOnTop(true, 'screen-saver')
   popup!.show()
   popup!.moveTop()
@@ -575,12 +647,7 @@ function setChatProfile(sessionId: string, profileId: string): { ok: boolean; pr
 function openPanel(view: PanelView = 'chat'): void {
   pendingPanelView = view
   if (!panel || panel.isDestroyed()) createPanel()
-  const wasVisible = panel!.isVisible()
-  if (!wasVisible) {
-    const { width: pw, height: ph } = panel!.getBounds()
-    const pos = besideChibi(presence === 'awake' ? chibiBounds() : null, pw, ph, 14)
-    panel!.setBounds({ x: pos.x, y: pos.y, width: pw, height: ph })
-  }
+  positionChatForOpen(panel!, 14)
   panel!.show()
   panel!.focus()
   panel!.webContents.send('panel:view', view)
@@ -596,18 +663,20 @@ function panic(): void {
   console.log('[panic] stopped task and released input')
 }
 
-/** Хоткей «Снимок экрана для Deepe»: снимаем экран и прикладываем к следующему сообщению. */
-async function screenshotHotkey(): Promise<void> {
+/** Оба окна показывают вложения общего чата. Только глобальному хоткею нужно открыть диалог. */
+async function attachScreenshot(source: 'chat' | 'hotkey'): Promise<void> {
   if (attaching || capturing) return
   if (isBusy()) {
-    openPopup()
+    if (source === 'hotkey') openPopup()
     return
   }
   attaching = true
   try {
     const shot = await captureScreenNow()
-    if (presence !== 'awake') wake()
-    if (!popup?.isVisible()) openPopup()
+    if (source === 'hotkey') {
+      if (presence !== 'awake') wake()
+      if (!popup?.isVisible()) openPopup()
+    }
     if (shot) setAttachment(shot)
     else sendChatEvent('chat:error', { message: 'Не удалось сделать снимок экрана.' })
   } finally {
@@ -645,7 +714,7 @@ async function withCaptureWindows<T>(kind: CaptureKind, take: () => Promise<T>):
     }
     capturing = false
     if (dialog && !dialog.isDestroyed() && !quitting) {
-      if (focused) openPopup()
+      if (focused) dialog.show()
       else dialog.showInactive()
     }
   }
@@ -849,12 +918,12 @@ function orderedDisplays(): Electron.Display[] {
   return [primary, ...others]
 }
 
-/** Персонаж ушёл с места: запоминаем позицию, диалог переезжает к нему. */
+/** Персонаж ушёл с места: диалог следует за ним до первого ручного перемещения диалога. */
 function afterMove(): void {
   if (!chibi || chibi.isDestroyed()) return
   const b = chibi.getBounds()
   saveState({ chibiPos: chibiSavePos(b) })
-  if (popup && !popup.isDestroyed() && popup.isVisible()) {
+  if (popup && !popup.isDestroyed() && popup.isVisible() && chatPlacement.get(popup) === 'beside') {
     const pos = besideChibi(b, POPUP_W, POPUP_H)
     popup.setBounds({ x: pos.x, y: pos.y, width: POPUP_W, height: POPUP_H })
   }
@@ -1000,7 +1069,7 @@ function immersionSettingsText(): string {
  * Значения ключа и адреса API не показываем. Всё собирается из схемы, новые настройки попадают сюда сами.
  */
 function settingsText(section?: string): string {
-  const ids = [...SCHEMA.map((s) => s.id), 'immersion']
+  const ids = SETTINGS_SECTIONS.map((s) => s.id)
   if (section && !ids.includes(section)) return `Нет раздела ${section}. Разделы: ${ids.join(', ')}.`
   const sections = section ? SCHEMA.filter((s) => s.id === section) : SCHEMA
   const lines: string[] = [
@@ -1135,7 +1204,7 @@ function registerAbilityHandlers(): void {
       hidePopup()
       if (typeof args.section === 'string') openSettingsSection(args.section)
       else openPanel('settings')
-      const section = SCHEMA.find((s) => s.id === args.section)
+      const section = SETTINGS_SECTIONS.find((s) => s.id === args.section)
       return section ? `Открыла настройки, раздел «${section.title}».` : 'Открыла настройки.'
     },
     open_stats: () => {
@@ -1415,8 +1484,12 @@ function chibiMenuActions(): Array<MenuAction | null> {
     },
     { id: 'panel', label: 'Открыть большой чат', icon: 'window', run: () => openPanel('chat') },
     null,
+    { id: 'plugins', label: 'Плагины', icon: 'plugins', run: () => openPanel('plugins') },
     { id: 'settings', label: 'Настройки', icon: 'settings', run: () => openPanel('settings') },
     { id: 'stats', label: 'Статистика', icon: 'stats', run: () => openPanel('stats') },
+    null,
+    // пункты плагинов (host.ui.menuItem)
+    ...pluginMenuEntries().map((e) => ({ ...e, icon: (e.icon as ChibiMenuIcon | undefined) ?? 'plugins' })),
     null,
     asleep
       ? { id: 'wake', label: 'Разбудить', icon: 'wake', run: () => wake() }
@@ -1433,6 +1506,7 @@ function createMenuWindow(): BrowserWindow {
     height: 260,
     frame: false,
     transparent: true,
+    roundedCorners: false,
     resizable: false,
     movable: false,
     minimizable: false,
@@ -1545,6 +1619,7 @@ function rebuildTray(): void {
     { type: 'separator' },
     { label: presence === 'awake' ? 'Открыть диалог' : 'Разбудить', click: () => (presence === 'awake' ? openPopup() : wake()) },
     { label: 'Показать панель', click: () => openPanel('chat') },
+    { label: 'Плагины', click: () => openPanel('plugins') },
     { label: 'Настройки', click: () => openPanel('settings') },
     { label: 'Статистика', click: () => openPanel('stats') },
     { label: name, submenu: trayActions() }
@@ -1587,7 +1662,7 @@ function registerHotkeys(): void {
   const wanted: Array<[string, string, () => void]> = [
     ['hotkeys.toggle', 'Разбудить / усыпить', () => (presence === 'awake' ? goSleep() : wake())],
     ['hotkeys.pilot', 'Управление ПК', () => togglePilot()],
-    ['hotkeys.screenshot', 'Снимок экрана', () => void screenshotHotkey()],
+    ['hotkeys.screenshot', 'Снимок экрана', () => void attachScreenshot('hotkey')],
     ['hotkeys.panic', 'Аварийный возврат', () => panic()]
   ]
   const signature = wanted.map(([key]) => String(get(key) || '')).join('|')
@@ -1615,36 +1690,222 @@ function registerHotkeys(): void {
   if (hotkeyErrors.length > 0) console.error('[hotkey]', hotkeyErrors.join('; '))
 }
 
-/** «Любопытство» (src/main/curiosity.ts): давно не обращались, Дипи спрашивает сама и открывает маленький диалог. */
-function startCuriosity(): void {
-  initCuriosity({
-    canAsk: () =>
-      !working &&
-      !isPilotActive() &&
-      !dragOffset &&
-      !capturing &&
-      !(presence === 'hidden' && hiddenOnPurpose) &&
-      !(popup && !popup.isDestroyed() && popup.isVisible()) &&
-      // пользователь пишет в большом окне: вопрос подождёт
-      !(panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused()),
-    apiKey: () => getApiKey() || null,
+/** Можно ли сейчас подойти с вопросом/сообщением от лица Дипи. */
+function canApproach(): boolean {
+  return (
+    !working &&
+    !isPilotActive() &&
+    !dragOffset &&
+    !capturing &&
+    !(presence === 'hidden' && hiddenOnPurpose) &&
+    !(popup && !popup.isDestroyed() && popup.isVisible()) &&
+    // пользователь пишет в большом окне: вопрос подождёт
+    !(panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused())
+  )
+}
+
+/** Сообщение от лица Дипи в текущий чат + маленький диалог; false — не вышло (началась задача). */
+function deliverMessage(text: string): boolean {
+  if (isBusy()) return false
+  // спала или пряталась: сначала просыпается (анимация пробуждения), потом машет
+  const wasAwake = presence === 'awake'
+  if (!wasAwake) wake()
+  if (!postAssistantMessage(text)) return false
+  openPopup()
+  // вопрос, а не реакция на сообщение: машет, как при приветствии
+  setTimeout(() => chibiMode('greet'), wasAwake ? 0 : 1400)
+  return true
+}
+
+/** Система плагинов: каталог, установка, настройки; изменения рассылаются окнам и заметками в чат. */
+function startPlugins(): Promise<void> {
+  setPluginsChangeListener((view) => broadcast('plugins:changed', view))
+  // Дипи не остаётся в неведении: смена состояния плагинов приходит заметкой в чат и в контекст
+  setPluginsNoteListener((text) => postSystemNotice(text))
+  return initPlugins({
+    canAsk: () => canApproach(),
+    send: (text) => deliverMessage(text),
     capture: () => captureScreenNow(),
-    deliver: (question) => {
-      if (isBusy()) return false
-      // спала или пряталась: сначала просыпается (анимация пробуждения), потом машет
-      const wasAwake = presence === 'awake'
-      if (!wasAwake) wake()
-      if (!postAssistantMessage(question)) return false
-      openPopup()
-      // вопрос, а не реакция на сообщение: машет, как при приветствии
-      setTimeout(() => chibiMode('greet'), wasAwake ? 0 : 1400)
-      return true
-    }
+    getSetting: (key) => get(key),
+    setSetting: (key, value) => setValue(key, value),
+    getStoredSetting: (key) => {
+      const v = rawStored(key)
+      return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? v : undefined
+    },
+    memoryFacts: (n) => memoryFacts().slice(0, n),
+    /* окна и UIA (хелпер v5) — для внешних плагинов управления окнами, например «Пилот+» */
+    windowFocus: async (query) => {
+      const out = await input.focusWindow(query)
+      return {
+        ok: out.ok,
+        name: out.result?.window?.title || '',
+        rect: out.result?.rect,
+        client: out.result?.client,
+        focused: out.result?.focused,
+        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason === 'no-focus' ? `Окно «${query}» найдено, но Windows не дала фокус — кликни по его заголовку сам.` : out.result?.reason
+      }
+    },
+    windowRect: async (query) => {
+      const out = await input.windowRect(query)
+      return {
+        ok: out.ok,
+        name: out.result?.window?.title || '',
+        rect: out.result?.rect,
+        client: out.result?.client,
+        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason
+      }
+    },
+    windowElements: async (query, depth, wake) => {
+      const out = await input.uiaElements(query, depth, wake)
+      return {
+        ok: out.ok,
+        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason === 'uia-failed' ? 'Не удалось прочитать элементы окна (UI Automation).' : undefined,
+        count: out.result?.count ?? 0,
+        elements: out.result?.elements ?? [],
+        calib: out.result?.calibDx !== undefined && out.result?.calibDy !== undefined ? [out.result.calibDx, out.result.calibDy] : undefined
+      }
+    },
+    windowClickElement: async (query, kind, needle, button, force, wake) => {
+      const out = await input.uiaClick(query, kind, needle, button, force, wake)
+      const r = out.result
+      let text: string
+      if (out.missing) text = 'Управление ПК недоступно: helper не запущен.'
+      else if (r?.invoked) text = `Клик по элементу ${r.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}» выполнен через UIA-паттерн (${r.method ?? 'invoke'}) — «изнутри», без мыши. Проверь результат screen_capture.`
+      else if (r?.reason === 'no-window') text = `Окно «${query}» не найдено.`
+      else if (r?.reason === 'no-element') text = `В окне «${query}» нет элемента ${kind === 'name' ? `с именем «${needle}»` : `типа «${needle}»`}. Посмотри список window_elements.`
+      else if (r?.reason === 'no-rect') text = `Элемент ${kind === 'name' ? `«${needle}»` : `типа «${needle}»`} не имеет ни прямоугольника, ни UIA-паттерна — кликнуть нечем. Попробуй window_click по координатам.`
+      else if (r?.reason === 'invoke-failed') text = `UIA-паттерн элемента ${kind === 'name' ? `«${needle}»` : `типа «${needle}»`} не сработал (${String(r.message ?? '')}). Попробуй window_click по координатам.`
+      else text = describeInput(`Клик по элементу ${r?.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}»`, out)
+      return { ok: out.ok, error: r?.reason, changed: r?.changed, element: r?.element, elementType: r?.elementType, elementRect: r?.elementRect, invoked: r?.invoked, method: r?.method, text }
+    },
+    windowClick: async (query, x, y, button, count, force) => {
+      const rc = await input.windowRect(query)
+      if (rc.missing) return { ok: false, error: 'helper', text: 'Управление ПК недоступно: helper не запущен.' }
+      if (!rc.result?.ok || !rc.result.client) return { ok: false, error: 'no-window', text: `Окно «${query}» не найдено (поиск по заголовку или классу).` }
+      const [cx, cy] = rc.result.client
+      const out = await input.clickPhysical(cx + Math.round(x), cy + Math.round(y), button, count, force)
+      const name = rc.result.window?.title || query
+      return { ok: out.ok, error: out.result?.reason, changed: out.result?.changed, text: describeInput(`Клик (${Math.round(x)}, ${Math.round(y)}) в окне «${name}»`, out) }
+    },
+    /* режим управления ПК и общая память кликов */
+    pilotActive: () => isPilotActive(),
+    pilotEnsure: () => enterPilot('agent'),
+    clickGuard: (x, y) => clickLoopGuard(x, y),
+    clickRemember: (x, y, changed) => clickRemember(x, y, changed),
+    /* разговор, экран и модель — для плагинов вроде «Любопытства» */
+    chatRecent: (n) => {
+      const id = activeSession()
+      if (!id) return []
+      return readSession(id)
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.notice)
+        .slice(-Math.max(1, n))
+        .map((m) => ({ role: m.role, text: String(m.content ?? '').slice(0, 200) }))
+    },
+    windowForeground: () => {
+      const fg = lastForeground()
+      return fg ? { title: fg.title, fullscreen: fg.fullscreen } : null
+    },
+    llmComplete: async (opts) => {
+      const apiKey = getApiKey()
+      if (!apiKey) return null
+      const budget = checkBudget('chat')
+      if (!budget.allowed || budget.needsApproval) return null
+      const model = String(opts.model ?? get('model.chatModel') ?? 'deepseek-flash')
+      const content = opts.image
+        ? [
+            { type: 'text', text: String(opts.user ?? '') },
+            { type: 'image_url', image_url: { url: `data:${opts.image.mime};base64,${opts.image.data}` } }
+          ]
+        : String(opts.user ?? '')
+      const result = await streamCompletion({
+        baseUrl: String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com'),
+        apiKey,
+        model,
+        messages: [
+          { role: 'system', content: String(opts.system ?? '') },
+          { role: 'user', content: content as never }
+        ],
+        temperature: Number(opts.temperature ?? 0.9),
+        maxTokens: Number(opts.maxTokens ?? 120),
+        thinking: Boolean(opts.thinking),
+        signal: AbortSignal.timeout(60_000)
+      })
+      recordSpend({
+        ts: Date.now(),
+        model,
+        kind: opts.kind === 'vision' ? 'vision' : 'chat',
+        tokensIn: Number(result.usage.prompt_tokens ?? 0),
+        tokensOut: Number(result.usage.completion_tokens ?? 0),
+        cacheHit: Number(result.usage.prompt_cache_hit_tokens ?? 0),
+        costUsd: estimateCost(model, result.usage),
+        label: String(opts.label ?? 'plugin'),
+        mode: 'chat',
+        effort: 'none'
+      })
+      const text = result.content.trim()
+      return text || null
+    },
+    /* режим «Погружение»: движок в приложении, включает и управляет только плагин */
+    turnDelegate: (armed) => setTurnDelegate(armed ? { prepare: immersionDelegate, stopIdle: stopIdleImmersion } : null),
+    immersionConfig: () => {
+      loadImmersionConfig()
+      const cfg = getImmersionConfig()
+      return { enabled: cfg.enabled, profiles: cfg.profiles.map((p) => ({ id: p.id, name: p.name })) }
+    },
+    immersionSetEnabled: async (enabled) => {
+      loadImmersionConfig()
+      const cfg = await setImmersionEnabled(Boolean(enabled))
+      onImmersionToggled(cfg.enabled)
+      return { enabled: cfg.enabled, profiles: cfg.profiles.map((p) => ({ id: p.id, name: p.name })) }
+    },
+    immersionChatProfile: async () => {
+      loadImmersionConfig()
+      return sessionProfileId(activeSession() ?? ensureSession().id)
+    },
+    immersionSetChatProfile: async (profileId) => {
+      loadImmersionConfig()
+      return setChatProfile(activeSession() ?? ensureSession().id, profileId).profileId
+    },
+    immersionStatus: () => immersionStatus(),
+    immersionStatusText: () => immersionSettingsText(),
+    immersionRecover: () => recoverInterruptedTasks(),
+    immersionPlain: () => {
+      const sessionId = takePlainAnswer()
+      if (!sessionId) return { ok: false, error: 'Нет задачи, которой нужен обычный ответ' }
+      try {
+        answerLastPlainly(sessionId)
+        return { ok: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+    /* универсальные возможности плагинов */
+    setUserInterceptor: (next) => setUserInterceptor(next),
+    addSystemExtension: (id, text) => addSystemExtension(id, text),
+    removeSystemExtension: (id) => removeSystemExtension(id),
+    runTool: (name, args) => runTool(name, JSON.stringify(args ?? {})),
+    runAbility: (action, args) => runAbility(action, (args ?? {}) as Args, 'agent'),
+    pluginsUiChanged: () => broadcast('plugins:ui-changed'),
+    /* персонаж, эмоции, действия плагинов */
+    chibiMode: (mode) => chibiMode(mode),
+    chibiShowcase: (names, seconds) => showAnimations(names, seconds),
+    chibiAnimAdd: (info) => {
+      const ok = registerPluginAnimation(info as never)
+      if (ok && chibi && !chibi.isDestroyed()) chibi.webContents.send('chibi:plugin-anim', { add: [{ name: info.name, css: info.css ?? '' }] })
+      return ok
+    },
+    chibiAnimRemove: (name) => {
+      unregisterPluginAnimation(String(name))
+      if (chibi && !chibi.isDestroyed()) chibi.webContents.send('chibi:plugin-anim', { remove: [String(name)] })
+    },
+    moodRegister: (mood) => registerPluginMood(mood),
+    moodUnregister: (name) => unregisterPluginMood(String(name)),
+    abilityRegister: (def) => registerPluginAbility(def as never),
+    abilityUnregister: (name) => unregisterPluginAbility(String(name))
   })
 }
 
 function applySettings(): void {
-  curiositySettingsChanged()
   if (chibi && !chibi.isDestroyed()) {
     restack()
     const b = chibi.getBounds()
@@ -1716,7 +1977,7 @@ function startCover(): void {
   })
 }
 
-/** «Не мешать работе» (src/main/keepAway.ts): отходит к краю активного окна другой программы или в угол. */
+/** «Не мешать работе» (src/main/keepAway.ts): отходит в сторону от активного окна другой программы. */
 function startKeepAway(): void {
   initKeepAway({
     chibi: () => chibi,
@@ -1775,6 +2036,8 @@ function startCursorLoop(): void {
 }
 
 function runDevHooks(): void {
+  // в упакованной сборке хуки выключены, кроме явной отладки: DEEPE_DEBUG_SCRIPT=1
+  if (app.isPackaged && !process.env['DEEPE_DEBUG_SCRIPT']) return
   if (process.env['DEEPE_WAKE']) wake()
   const panelView = process.env['DEEPE_PANEL']
   if (panelView) openPanel(panelView as PanelView)
@@ -1849,6 +2112,8 @@ function runDevHooks(): void {
         /** открыть меню правого клика; pick: выбрать пункт по id */
         menu?: boolean
         pick?: string
+        /** выполнить код в главном процессе (для смоук-тестов инструментов); результат печатается в [dev] main */
+        main?: string
       }>
       const windowOf = (name: string): BrowserWindow | null => (name === 'chibi' ? chibi : name === 'popup' ? popup : name === 'menu' ? menuWin : panel)
       for (const step of steps) {
@@ -1920,12 +2185,20 @@ function runDevHooks(): void {
                 console.log('[dev] where', info.join(' | '), isWalking() ? '| идёт' : '')
               }
               if (step.mode) chibiMode(step.mode)
-              if (step.shot) await screenshotHotkey()
+              if (step.shot) await attachScreenshot('hotkey')
               if (step.popup) openPopup()
               if (step.panel) openPanel(step.panel as PanelView)
               if (step.eval) {
                 const win = windowOf(step.eval.target)
                 if (win && !win.isDestroyed()) console.log(`[dev] eval ${step.eval.target}:`, String(await win.webContents.executeJavaScript(step.eval.code)).slice(0, 3000))
+              }
+              if (step.main) {
+                // прямой вызов инструментов из главного процесса — для смоук-тестов.
+                // Коду доступны: runTool, screen, get (настройки), pluginsView, clipboard,
+                // postSystemNotice, buildContext. Результат — в [dev] main.
+                const fn = Function('runTool', 'screen', 'get', 'pluginsView', 'clipboard', 'postSystemNotice', 'buildContext', `"use strict"; return (${step.main})`)
+                const value = await fn(runTool, screen, get, pluginsView, clipboard, postSystemNotice, buildContext)
+                console.log('[dev] main:', String(value).slice(0, 4000))
               }
               if (step.capture) {
                 const win = windowOf(step.capture.target)
@@ -2031,6 +2304,7 @@ function registerIpc(): void {
     if (isLimitKey(String(key)) && !limitsEditable()) return bundle()
     setValue(key, value)
     applySettings()
+    emitSettingChange(key, value)
     if (isLimitKey(String(key))) broadcastLimits(computeState())
     return bundle()
   })
@@ -2120,6 +2394,9 @@ function registerIpc(): void {
     }
   })
   ipcMain.handle('chat:current', () => currentView())
+  // карточка файла Дипи: «Сохранить» и «Показать в папке» — только по id, путь в окно не отдаётся
+  ipcMain.handle('chat:saveFile', (e, id: string) => saveOutFile(BrowserWindow.fromWebContents(e.sender), String(id ?? '')))
+  ipcMain.handle('chat:showFile', (_e, id: string) => showOutFile(String(id ?? '')))
   ipcMain.handle('immersion:get', () => getImmersionConfig())
   ipcMain.handle('immersion:profile', (_e, raw: unknown) => {
     const op = parseProfileOp(raw)
@@ -2132,6 +2409,9 @@ function registerIpc(): void {
     setChatProfile(String(sessionId || activeSession() || ensureSession().id), String(profileId))
   )
   ipcMain.handle('immersion:toggle', async (_e, enabled: boolean) => {
+    const plugin = pluginsView().installed.find(p => p.id === 'deepe.immersion' && p.enabled && !p.error)
+    if (!plugin) return getImmersionConfig()
+    if (plugin.settings.values.enabled !== Boolean(enabled)) setPluginSetting(plugin.id, 'enabled', Boolean(enabled))
     const cfg = await setImmersionEnabled(Boolean(enabled))
     onImmersionToggled(cfg.enabled)
     return cfg
@@ -2179,7 +2459,7 @@ function registerIpc(): void {
     if (working || isPilotActive() || presence !== 'awake') return
     chibiMode(active ? 'listening' : 'awake')
   })
-  ipcMain.on('chat:captureScreen', () => void screenshotHotkey())
+  ipcMain.on('chat:captureScreen', () => void attachScreenshot('chat'))
   ipcMain.handle('balance:get', (_e, force: boolean) => fetchBalance(Boolean(force)))
   ipcMain.handle('limits:state', () => computeState())
   ipcMain.handle('limits:setPassword', (_e, password: string, current?: string) => {
@@ -2267,6 +2547,43 @@ function registerIpc(): void {
   ipcMain.handle('pilot:state', () => ({ active: isPilotActive() }))
   ipcMain.on('pilot:toggle', () => togglePilot())
 
+  /* ---------- плагины ---------- */
+  const pluginResult = (r: { ok: boolean; error?: string }) => ({ ok: r.ok, error: r.error, view: pluginsView() })
+  ipcMain.handle('plugins:list', () => pluginsView())
+  ipcMain.handle('plugins:install', (_e, id: string) => installFromCatalog(String(id ?? '')).then(pluginResult))
+  ipcMain.handle('plugins:installFile', async () => {
+    const options: Electron.OpenDialogOptions = {
+      title: 'Установить плагин',
+      properties: ['openFile', 'openDirectory'],
+      filters: [
+        { name: 'Плагин Deepe', extensions: ['zip'] },
+        { name: 'Все файлы', extensions: ['*'] }
+      ]
+    }
+    const picked = panel && !panel.isDestroyed() ? await dialog.showOpenDialog(panel, options) : await dialog.showOpenDialog(options)
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: true, canceled: true, view: pluginsView() }
+    return installFromPath(picked.filePaths[0]).then(pluginResult)
+  })
+  ipcMain.handle('plugins:update', (_e, id: string) => updatePlugin(String(id ?? '')).then(pluginResult))
+  ipcMain.handle('plugins:uninstall', (_e, id: string, keepData: boolean) => uninstallPlugin(String(id ?? ''), Boolean(keepData)).then(pluginResult))
+  ipcMain.handle('plugins:setEnabled', (_e, id: string, enabled: boolean) => setPluginEnabled(String(id ?? ''), Boolean(enabled)).then(pluginResult))
+  ipcMain.handle('plugins:setSetting', (_e, id: string, key: string, value: string | number | boolean) => {
+    const r = setPluginSetting(String(id ?? ''), String(key ?? ''), value)
+    return { ok: r.ok, error: r.error, view: pluginsView() }
+  })
+  ipcMain.handle('plugins:resetSettings', (_e, id: string) => {
+    const r = resetPluginSettings(String(id ?? ''))
+    return { ok: r.ok, error: r.error, view: pluginsView() }
+  })
+  ipcMain.on('plugins:openFolder', (_e, id: string) => openPluginFolder(String(id ?? '')))
+  ipcMain.handle('plugins:refresh', () => refreshPluginCatalog())
+  // декларативный интерфейс плагинов: виджеты, секции настроек, пункты меню
+  ipcMain.handle('plugins:ui', () => pluginsUiView())
+  ipcMain.handle('plugins:ui-call', (_e, pluginId: string, controlId: string, op: 'set' | 'run', value?: string | number | boolean) =>
+    pluginUiCall(String(pluginId ?? ''), String(controlId ?? ''), op === 'run' ? 'run' : 'set', value)
+  )
+  ipcMain.handle('plugins:menu-run', (_e, pluginId: string, id: string) => pluginMenuRun(String(pluginId ?? ''), String(id ?? '')))
+
   ipcMain.on('presence:activity', () => touchActivity())
   ipcMain.on('presence:wake', () => wake())
   ipcMain.on('presence:sleep', () => goSleep())
@@ -2282,7 +2599,7 @@ function registerIpc(): void {
 
   ipcMain.on('chibi:click', () => {
     touchActivity()
-    noteContact()
+    emitPluginEvent('contact', { text: '' })
     if (presence !== 'awake') wake()
     togglePopup()
   })
@@ -2332,11 +2649,10 @@ if (!gotLock) {
     initLimits()
     loadState()
     initChat(sendChatEvent, (busy) => setWorking(busy))
-    // «Погружение»: настройки режима, задача вместо обычного цикла чата, слой китов у маскота
-    loadImmersionConfig()
-    const interrupted = recoverInterruptedTasks()
-    if (interrupted > 0) console.log(`[immersion] прервано задач при прошлом запуске: ${interrupted}`)
-    setTurnDelegate({ prepare: immersionDelegate, stopIdle: stopIdleImmersion })
+    // старые копии исходящих файлов (send_file) — в фон, чтобы не задерживать запуск
+    void cleanupOutFiles()
+    // «Погружение»: движок живёт здесь, но активирует его только плагин deepe.immersion
+    // (host.immersion.arm/recover — в адаптерах startPlugins); конфиг грузится лениво при первом обращении
     initImmerseMascot((op) => broadcast('chibi:immerse', op))
     let immersionOn = getImmersionConfig().enabled
     onImmersionConfig((cfg) => {
@@ -2430,7 +2746,7 @@ if (!gotLock) {
     startCursorLoop()
     startCover()
     startKeepAway()
-    startCuriosity()
+    void startPlugins().catch(err => console.error('[plugins] startup failed', err))
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа
     screen.on('display-removed', () => applySettings())
@@ -2448,8 +2764,16 @@ if (!gotLock) {
     // tray app: keep running
   })
 
-  app.on('before-quit', () => {
+  let pluginsStopped = false
+  let stoppingPlugins: Promise<void> | undefined
+  app.on('before-quit', event => {
     quitting = true
+    if (pluginsStopped) return
+    event.preventDefault()
+    stoppingPlugins ??= stopPlugins().catch(err => console.error('[plugins] shutdown failed', err)).finally(() => {
+      pluginsStopped = true
+      app.quit()
+    })
   })
 
   app.on('will-quit', () => {
@@ -2457,7 +2781,6 @@ if (!gotLock) {
     if (topmostTimer) clearInterval(topmostTimer)
     stopCover()
     stopKeepAway()
-    stopCuriosity()
     clearSleepTimer()
     clearHideTimer()
     if (wanderTimer) clearTimeout(wanderTimer)

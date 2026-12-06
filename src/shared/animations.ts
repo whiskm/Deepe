@@ -69,6 +69,31 @@ export const ANIMATIONS: AnimationInfo[] = [
 
 export const ANIMATION_NAMES = ANIMATIONS.map((a) => a.name)
 
+/** Анимации плагинов (host.chibi.addAnimation): имя не может занимать встроенное. CSS играет в окне персонажа. */
+const pluginAnimations = new Map<string, AnimationInfo & { css?: string }>()
+
+/** Зарегистрировать анимацию плагина. false — имя занято или неверно. */
+export function registerPluginAnimation(info: AnimationInfo & { css?: string }): boolean {
+  const name = String(info?.name ?? '').trim().toLowerCase()
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || ANIMATIONS.some((a) => a.name === name) || pluginAnimations.has(name)) return false
+  pluginAnimations.set(name, { ...info, name })
+  return true
+}
+
+export function unregisterPluginAnimation(name: string): void {
+  pluginAnimations.delete(String(name).toLowerCase())
+}
+
+/** Все анимации: встроенные + плагинов (для показа и каталога). */
+export function animationCatalog(): AnimationInfo[] {
+  return [...ANIMATIONS, ...pluginAnimations.values()]
+}
+
+/** Зарегистрированные анимации плагинов (для окна персонажа). */
+export function pluginAnimationsList(): Array<AnimationInfo & { css?: string }> {
+  return [...pluginAnimations.values()]
+}
+
 /** Сколько держать фоновую позу при показе, если модель не указала. */
 export const DEFAULT_LOOP_SECONDS = 3
 export const EFFECT_MS = 1800
@@ -78,22 +103,26 @@ export interface ShowcaseItem {
   kind: AnimationKind
   /** сколько ждать до следующей анимации, мс */
   ms: number
+  /** анимация плагина: в окне персонажа играется CSS-оверлеем этого класса */
+  css?: string
 }
 
 /** Разворачивает имена (и «all») в очередь показа. Неизвестные имена отбрасываются. */
 export function buildShowcase(names: string[], loopSeconds = DEFAULT_LOOP_SECONDS): { items: ShowcaseItem[]; unknown: string[] } {
   const seconds = Math.min(15, Math.max(1, Number.isFinite(loopSeconds) ? loopSeconds : DEFAULT_LOOP_SECONDS))
-  const expanded = names.flatMap((n) => (String(n).trim().toLowerCase() === 'all' ? ANIMATION_NAMES : [String(n).trim().toLowerCase()]))
+  const catalog = animationCatalog()
+  const expanded = names.flatMap((n) => (String(n).trim().toLowerCase() === 'all' ? catalog.map((a) => a.name) : [String(n).trim().toLowerCase()]))
   const items: ShowcaseItem[] = []
   const unknown: string[] = []
   for (const name of expanded) {
-    const info = ANIMATIONS.find((a) => a.name === name)
+    const info = catalog.find((a) => a.name === name)
     if (!info) {
       if (name) unknown.push(name)
       continue
     }
+    const plugin = pluginAnimations.get(name)
     const ms = info.kind === 'effect' ? EFFECT_MS : info.kind === 'loop' ? seconds * 1000 : (info.dur ?? 1600) + 250
-    items.push({ name, kind: info.kind, ms })
+    items.push({ name, kind: info.kind, ms, css: plugin?.css })
   }
   return { items: items.slice(0, 60), unknown }
 }
@@ -151,9 +180,31 @@ const MOOD_ALIASES: Record<string, string> = {
   bored: 'tired'
 }
 
+/** Эмоции плагинов (host.moods.register): имя нельзя занять встроенное; reaction — анимация для показа. */
+const pluginMoods = new Map<string, { name: string; ru: string; reaction: string }>()
+
+export function registerPluginMood(mood: { name: string; ru: string; reaction: string }): boolean {
+  const name = String(mood?.name ?? '').trim().toLowerCase()
+  if (!/^[a-z][a-z0-9_.-]{0,63}$/.test(name) || MOODS.some((m) => m.name === name) || pluginMoods.has(name)) return false
+  pluginMoods.set(name, { ...mood, name })
+  return true
+}
+
+export function unregisterPluginMood(name: string): void {
+  pluginMoods.delete(String(name).toLowerCase())
+}
+
+/** Все эмоции: встроенные + плагинов (для системного промпта). */
+export function moodsCatalog(): Array<{ name: string; ru: string }> {
+  return [...MOODS, ...[...pluginMoods.values()].map(({ name, ru }) => ({ name, ru }))]
+}
+
 /** Имя эмоции из тега → реакция плеера; 'none' — без реакции; null — тег не распознан. */
 export function moodToReaction(raw: string): string | null {
-  const name = MOOD_ALIASES[raw.toLowerCase()] ?? raw.toLowerCase()
+  const lower = raw.toLowerCase()
+  const plugin = pluginMoods.get(lower)
+  if (plugin) return plugin.reaction
+  const name = MOOD_ALIASES[lower] ?? lower
   if (name === 'none') return 'none'
   if (name === 'tired') return 'yawn'
   return MOODS.some((m) => m.name === name) ? name : null

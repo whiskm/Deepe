@@ -4,13 +4,16 @@ import { ChatLog } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { UNIT_LABEL, UNIT_SECONDS, bestUnit, readSpan, writeSpan, type TimeUnit } from '../../shared/duration'
 import { ImmersionBar } from '../shared/immersion-bar'
-import { IMMERSION_SETTINGS_CSS, buildImmersionSettings } from './immersion-settings'
+import { IMMERSION_SETTINGS_CSS } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
+import { PLUGINS_VIEW_CSS, applyPluginsChange, renderPlugins } from './plugins-view'
+import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
+import type { PluginsView } from '../../shared/plugins'
 import { LIMIT_LABELS, limitText, resetText } from '../../shared/limits'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + PLUGIN_UI_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName } from '../shared/ui'
@@ -27,6 +30,43 @@ const compactBtn = document.getElementById('compactBtn') as HTMLButtonElement
 let sections: SectionDef[] = []
 let values: Record<string, string | number | boolean> = {}
 let currentView: PanelView = 'chat'
+/** последний снимок состояния плагинов: «Погружение» показывает тумблер и секцию настроек только когда плагин включён */
+let pluginsViewData: PluginsView | null = null
+/** чат, открытый сейчас: для тумблера «Погружения», когда он появляется после включения плагина */
+let currentSessionId: string | null = null
+/** слот виджетов плагинов под полем ввода (host.ui.widget) */
+let pluginWidgetsSlot: HTMLDivElement | null = null
+
+let widgetRevision = 0
+async function renderPluginWidgets(): Promise<void> {
+  const slot = pluginWidgetsSlot
+  if (!slot?.isConnected) return
+  const revision = ++widgetRevision
+  const ui = await window.deepe.pluginsUi()
+  if (revision !== widgetRevision || !slot.isConnected) return
+  slot.replaceChildren(...ui.widgets.map(renderPluginWidget))
+}
+
+function immersionPluginOn(): boolean {
+  return Boolean(pluginsViewData?.installed.some((p) => p.id === 'deepe.immersion' && p.enabled && !p.error))
+}
+
+/** Добавить или убрать тумблер «Погружения» под полем ввода — по состоянию плагина, без перестройки чата. */
+function syncImmersionBar(): void {
+  const chatView = content.querySelector('.chat-view')
+  if (!chatView) return
+  const want = immersionPluginOn()
+  if (want && !immersionBar) {
+    immersionBar = new ImmersionBar()
+    immersionBar.root.classList.add('panel-immersion')
+    immersionBar.setBusy(busy)
+    chatView.querySelector('.composer')?.insertAdjacentElement('afterend', immersionBar.root)
+    immersionBar.setSession(currentSessionId)
+  } else if (!want && immersionBar) {
+    immersionBar.root.remove()
+    immersionBar = null
+  }
+}
 let presence: Presence = 'asleep'
 let pilotActive = false
 document.addEventListener('keydown', () => window.deepe.activity())
@@ -541,15 +581,6 @@ function renderSettings(): void {
       }
       for (const field of fields) card.append(makeField(field))
       list.append(card)
-      // «Погружение» — сразу после модели: состав, карточки, лимиты режима
-      if (section.id === 'model' && (!q || /погруж|аналит|провер|консульт|профил|immers/.test(q) || sectionMatches)) {
-        list.append(buildImmersionSettings(() => values))
-        shown += 1
-      }
-    }
-    if (q && /погруж|аналит|провер|консульт|профил|immers/.test(q) && !list.querySelector('[data-section="immersion"]')) {
-      list.append(buildImmersionSettings(() => values))
-      shown += 1
     }
 
     if (shown === 0) list.append(el('div', 'empty-note', 'Ничего не найдено.'))
@@ -668,6 +699,7 @@ async function loadSession(id?: string): Promise<void> {
   const view = id ? await window.deepe.chatLoad(id) : await window.deepe.chatCurrent()
   if (token !== renderToken || !log) return
   busy = Boolean(view.busy)
+  currentSessionId = view.meta?.id ?? null
   log.render(view.messages ?? [], busy, view.meta?.id ?? null)
   immersionBar?.setSession(view.meta?.id ?? null)
   // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
@@ -751,14 +783,28 @@ function renderChat(): void {
 
   composer.append(attachButton('eye-btn'), eye, input, stop, send)
   wireFileInput(view, input)
-  // тумблер «Погружение» и строка статуса задачи — сразу под полем ввода
-  immersionBar = new ImmersionBar()
-  immersionBar.root.classList.add('panel-immersion')
-  immersionBar.setBusy(busy)
-  view.append(toolbar, msgs, attachmentBar, composer, immersionBar.root)
+  // тумблер «Погружение» и строка статуса задачи — сразу под полем ввода, только когда плагин включён
+  if (immersionPluginOn()) {
+    immersionBar = new ImmersionBar()
+    immersionBar.root.classList.add('panel-immersion')
+    immersionBar.setBusy(busy)
+    view.append(toolbar, msgs, attachmentBar, composer, immersionBar.root)
+  } else {
+    immersionBar = null
+    view.append(toolbar, msgs, attachmentBar, composer)
+  }
+  // виджеты плагинов (host.ui.widget) — под тумблером «Погружения»
+  pluginWidgetsSlot = el('div', 'plugin-widgets')
+  view.append(pluginWidgetsSlot)
+  void renderPluginWidgets()
   content.append(view)
   applyBusyUi()
   void loadSession()
+  // состояние плагинов могло ещё не прийти: добавим тумблер, когда придёт
+  void window.deepe.pluginsList().then((v) => {
+    pluginsViewData = v
+    if (currentView === 'chat') syncImmersionBar()
+  })
 }
 
 async function toggleHistory(anchor: HTMLElement): Promise<void> {
@@ -924,6 +970,14 @@ async function renderStats(): Promise<void> {
   const token = ++renderToken
   content.innerHTML = ''
   content.append(el('div', 'empty-note', 'Считаю…'))
+  // строки «Погружения» в статистике зависят от плагина: подтягиваем его состояние
+  if (!pluginsViewData) {
+    try {
+      pluginsViewData = await window.deepe.pluginsList()
+    } catch {
+      /* ignore */
+    }
+  }
 
   const [data, balance, activity, daily, heatmap] = await Promise.all([
     window.deepe.statsSummary(),
@@ -981,7 +1035,7 @@ async function renderStats(): Promise<void> {
   chartCard.append(chart, labels, exportStatus)
   content.append(chartCard)
 
-  if (data.modes && data.modes.immersion.requests > 0) {
+  if (data.modes && data.modes.immersion.requests > 0 && immersionPluginOn()) {
     // каждая запись входит в общую сумму и ровно в один режим
     const { card: immCard } = sectionCard('Обычный чат и «Погружение»')
     const table = el('div', 'mode-table')
@@ -994,6 +1048,8 @@ async function renderStats(): Promise<void> {
       ['immersion', '«Погружение»']
     ]
     for (const [key, label] of rows) {
+      // «Погружение» — только когда включён его плагин: выключенный режим не тратит
+      if (key === 'immersion' && !immersionPluginOn()) continue
       const r = data.modes[key]
       const row = el('div', 'mode-row')
       row.append(el('span', 'mode-label', label), el('span', undefined, formatUsd(r.today)), el('span', undefined, formatUsd(r.week)), el('span', undefined, formatUsd(r.total)))
@@ -1012,7 +1068,8 @@ async function renderStats(): Promise<void> {
   if (badge) head.append(badge)
   head.append(setup)
   const { card: limitsCard } = sectionCard('Лимиты', head)
-  const on = data.limits.limits.filter((l) => l.enabled)
+  // лимит «Погружения» — только когда включён его плагин (на карточке плагина)
+  const on = data.limits.limits.filter((l) => l.enabled && (l.id !== 'immersion' || immersionPluginOn()))
   if (!data.limits.enabled) {
     limitsCard.append(el('div', 'section-desc', 'Лимиты выключены. Включаются в Настройках → Лимиты.'))
   } else if (on.length === 0) {
@@ -1081,6 +1138,8 @@ function render(): void {
   if (currentView !== 'settings') updateRenderer = null
   if (currentView === 'settings') renderSettings()
   else if (currentView === 'stats') void renderStats().catch((err) => console.error('[panel] stats failed', err))
+  else if (currentView === 'plugins') void renderPlugins(content, () => currentView !== 'plugins').catch((err) => console.error('[panel] plugins failed', err))
+  else if (String(currentView).startsWith('plugin:')) void renderPluginTab(String(currentView))
   else renderChat()
 }
 
@@ -1088,7 +1147,7 @@ function setView(view: PanelView): void {
   if (currentView === 'settings' && view !== 'settings') flushCommits()
   const same = view === currentView && content.childElementCount > 0
   currentView = view
-  for (const tab of tabs) tab.classList.toggle('active', tab.dataset.view === view)
+  for (const tab of document.querySelectorAll<HTMLElement>('.tab[data-view]')) tab.classList.toggle('active', tab.dataset.view === view)
   // повторный переход на ту же вкладку чата не сбрасывает набранный текст
   if (same && view === 'chat') return
   render()
@@ -1126,6 +1185,70 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('blur', () => flushCommits())
 
 window.deepe.onPanelView((view) => setView(view))
+
+/** Изменения в плагинах (установка, настройки, каталог): вкладка «Плагины» перерисовывается сразу. */
+window.deepe.onPluginsChanged((next) => {
+  pluginsViewData = next
+  applyPluginsChange(next)
+  // «Погружение» как плагин: тумблер под полем ввода и секция настроек появляются/исчезают с плагином
+  if (currentView === 'chat') syncImmersionBar()
+  else if (currentView === 'settings') renderSettings()
+  else if (currentView === 'stats') void renderStats()
+  void renderPluginWidgets()
+  syncPluginTabs()
+})
+
+/** Плагин сам обновил свой интерфейс (host.ui.refresh или вызов контрола). */
+window.deepe.onPluginsUiChanged(() => {
+  if (currentView === 'chat') void renderPluginWidgets()
+  else if (String(currentView).startsWith('plugin:')) void renderPluginTab(String(currentView))
+  syncPluginTabs()
+})
+let tabListRevision = 0
+syncPluginTabs()
+
+/** Вкладки панели от плагинов (host.ui.panelTab): рядом с Чат/Плагины/Настройки/Статистика. */
+function syncPluginTabs(): void {
+  const revision = ++tabListRevision
+  const bar = tabs[0]?.parentElement
+  if (!bar) return
+  void window.deepe.pluginsUi().then((ui) => {
+    if (revision !== tabListRevision) return
+    for (const old of bar.querySelectorAll('.tab[data-plugin]')) old.remove()
+    for (const tab of ui.tabs) {
+      const btn = el('button', 'tab')
+      btn.dataset.view = `plugin:${tab.pluginId}:${tab.id}`
+      btn.dataset.plugin = tab.pluginId
+      btn.textContent = tab.title
+      btn.classList.toggle('active', currentView === btn.dataset.view)
+      btn.addEventListener('click', () => setView(btn.dataset.view as PanelView))
+      bar.append(btn)
+    }
+    // открытая вкладка исчезла вместе с плагином — возвращаемся в чат
+    if (String(currentView).startsWith('plugin:')) {
+      if (!ui.tabs.some(t => 'plugin:' + t.pluginId + ':' + t.id === currentView)) setView('chat')
+    }
+  })
+}
+
+/** Содержимое вкладки плагина: заголовок и его контролы. */
+async function renderPluginTab(view: string): Promise<void> {
+  const revision = ++renderToken
+  const ui = await window.deepe.pluginsUi()
+  if (revision !== renderToken || currentView !== view) return
+  const tab = ui.tabs.find(t => 'plugin:' + t.pluginId + ':' + t.id === view)
+  content.innerHTML = ''
+  if (!tab) {
+    setView('chat')
+    return
+  }
+  const box = el('div', 'plugin-tab-view')
+  const head = el('div', 'section-head')
+  head.append(el('div', 'section-title', tab.title))
+  box.append(head)
+  box.append(renderPluginControls(tab.controls, (id, op, value) => window.deepe.pluginsUiCall(tab.pluginId, id, op, value), () => undefined))
+  content.append(box)
+}
 
 /** «Открой настройки памяти»: прокрутить к разделу и подсветить его. Настройки рисуются асинхронно, поэтому ждём карточку. */
 window.deepe.onPanelSection((id) => {

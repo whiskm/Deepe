@@ -80,7 +80,6 @@ export function buildLimitsSettings(getValues: () => Values, setValue: (key: str
   const card = el('div', 'section limits-settings')
   card.dataset.section = 'limits'
   let state: LimitState | null = null
-  /** открыт ввод пароля для сброса: какой лимит или все */
   let resetting: LimitId | 'all' | null = null
   let note: { text: string; error: boolean } | null = null
   let lockTimer = 0
@@ -390,7 +389,7 @@ export function buildLimitsSettings(getValues: () => Values, setValue: (key: str
       el(
         'div',
         'section-desc',
-        'Обычный запрос проверяет лимит обычного чата и недельный, запрос «Погружения» — недельный и лимит «Погружения». Стоимость считается по тарифу DeepSeek.'
+        'Обычный запрос проверяет лимит обычного чата и недельный. Лимит «Погружения» настраивается на карточке его плагина (Плагины → Погружение → Настройки). Стоимость считается по тарифу DeepSeek.'
       )
     )
     const lock = lockBar()
@@ -410,7 +409,11 @@ export function buildLimitsSettings(getValues: () => Values, setValue: (key: str
     card.append(master)
     if (on && state) {
       const list = el('div', 'lim-list')
-      for (const info of state.limits) list.append(limitCard(info))
+      for (const info of state.limits) {
+        // лимит «Погружения» живёт на карточке его плагина, а не в общих настройках
+        if (info.id === 'immersion') continue
+        list.append(limitCard(info))
+      }
       card.append(list)
     } else if (!on) {
       card.append(el('div', 'help lim-off', 'Лимиты выключены: траты только учитываются в статистике.'))
@@ -490,3 +493,193 @@ export const LIMITS_SETTINGS_CSS = `
 :root[data-theme='light'] .lim-note.error, :root[data-theme='light'] .lim-left.over { color: #dc2626; }
 :root[data-theme='light'] .limits-settings .tool-btn.danger { color: #be123c; }
 `
+
+/**
+ * Лимит «Погружения» как отдельная карточка — живёт на карточке плагина «Погружение»,
+ * а не в общих настройках. Те же ключи limits.immersion.* и тот же пароль лимитов,
+ * что и раньше: main не применит изменение без разблокировки.
+ */
+export function buildImmersionLimitCard(getValues: () => Values): HTMLElement {
+  const card = el('div', 'lim-card immersion-limit-card')
+  let state: LimitState | null = null
+  let resetting = false
+  let note: { text: string; error: boolean } | null = null
+
+  const editable = (): boolean => !state || !state.hasPassword || state.unlockedUntil > Date.now()
+
+  const num = (key: string, min: number, max: number, step: number, width = 74): HTMLInputElement => {
+    const input = el('input')
+    input.type = 'number'
+    input.min = String(min)
+    input.max = String(max)
+    input.step = String(step)
+    input.style.width = `${width}px`
+    input.value = String(getValues()[key] ?? '')
+    input.disabled = !editable()
+    input.addEventListener('change', () => {
+      const n = Number(input.value.replace(',', '.'))
+      if (!Number.isFinite(n)) return
+      input.value = String(Math.min(max, Math.max(min, n)))
+      void window.deepe.setSetting(key, Number(input.value)).then(() => refresh())
+    })
+    return input
+  }
+
+  const sel = (key: string, options: Array<[string, string]>, rerender: boolean): HTMLSelectElement => {
+    const select = el('select')
+    for (const [v, label] of options) option(select, v, label)
+    select.value = String(getValues()[key] ?? options[0][0])
+    select.disabled = !editable()
+    select.addEventListener('change', () => {
+      void window.deepe.setSetting(key, select.value).then(() => (rerender ? render() : refresh()))
+    })
+    return select
+  }
+
+  const field = (label: string, ...controls: HTMLElement[]): HTMLElement => {
+    const box = el('label', 'lim-field')
+    const row = el('div', 'lim-field-row')
+    row.append(...controls)
+    box.append(el('span', 'lim-field-label', label), row)
+    return box
+  }
+
+  const render = (): void => {
+    card.replaceChildren()
+    const values = getValues()
+    const cfg = limitConfig('immersion', values)
+    const head = el('div', 'lim-head')
+    const wrap = el('label', 'lim-switch')
+    const check = el('input')
+    check.type = 'checkbox'
+    check.checked = cfg.enabled
+    check.disabled = !editable()
+    check.addEventListener('change', () => {
+      void window.deepe.setSetting('limits.immersion.enabled', check.checked).then(() => refresh())
+    })
+    wrap.append(check, el('span', undefined, LIMIT_LABELS.immersion))
+    head.append(wrap)
+    if (cfg.enabled) head.append(el('span', 'lim-sum', `${usd(cfg.usd)} за ${windowLabel(cfg)}`))
+    card.append(head, el('div', 'help', HINTS.immersion))
+    if (!cfg.enabled) return
+    if (state) {
+      const info = state.limits.find((l) => l.id === 'immersion')
+      if (info) card.append(usageBlock(info))
+    }
+    const fields = el('div', 'lim-fields')
+    fields.append(field('Сумма, $', num('limits.immersion.usd', 0.01, 10000, 0.01)))
+    const unit = sel('limits.immersion.unit', [['hours', 'ч'], ['days', 'дн.']], true)
+    unit.classList.add('lim-unit')
+    fields.append(field('Окно', num('limits.immersion.period', 1, cfg.unit === 'days' ? 31 : 168, 1, 58), unit))
+    fields.append(field('Отсчёт окна', sel('limits.immersion.window', KIND_OPTIONS.immersion, false)))
+    fields.append(field('При исчерпании', sel('limits.immersion.mode', (['hard', 'soft', 'warn'] as const).map((m) => [m, LIMIT_MODE_LABELS[m]]), false)))
+    fields.append(field('На одну задачу, $ (0 — нет)', num('limits.immersion.taskUsd', 0, 10000, 0.01)))
+    card.append(fields)
+    const actions = el('div', 'lim-actions')
+    const reset = el('button', 'tool-btn', 'Сбросить')
+    reset.disabled = !state?.hasPassword
+    reset.title = state?.hasPassword ? 'Обнулить траты лимита (нужен пароль)' : 'Сначала задайте пароль сброса в общих настройках лимитов'
+    reset.addEventListener('click', () => {
+      resetting = !resetting
+      render()
+    })
+    actions.append(reset)
+    card.append(actions)
+    if (resetting) {
+      const box = el('div', 'lim-reset')
+      const input = el('input')
+      input.type = 'password'
+      input.placeholder = 'Пароль сброса лимитов'
+      const go = el('button', 'tool-btn danger', 'Сбросить')
+      const cancel = el('button', 'tool-btn', 'Отмена')
+      const run = (): void => {
+        go.disabled = true
+        void window.deepe.limitsReset(input.value, 'immersion').then((res) => {
+          go.disabled = false
+          if (!res.ok) {
+            note = { text: res.error ?? 'Не получилось', error: true }
+            render()
+            return
+          }
+          state = res.state
+          resetting = false
+          note = { text: 'Лимит сброшен.', error: false }
+          render()
+        })
+      }
+      go.addEventListener('click', run)
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') run()
+        if (e.key === 'Escape') {
+          resetting = false
+          render()
+        }
+      })
+      cancel.addEventListener('click', () => {
+        resetting = false
+        render()
+      })
+      box.append(input, go, cancel)
+      card.append(box)
+    }
+    if (state?.hasPassword && state.unlockedUntil <= Date.now()) {
+      const lock = el('div', 'lim-lock')
+      lock.append(el('span', 'lim-lock-text', 'Лимиты под паролем. Поля откроются после ввода пароля в общих настройках лимитов или здесь.'))
+      const unlock = el('button', 'tool-btn', 'Разблокировать')
+      unlock.addEventListener('click', () => {
+        const pw = window.prompt('Пароль сброса лимитов')
+        if (!pw) return
+        void window.deepe.limitsUnlock(pw).then((res) => {
+          state = res.state
+          render()
+        })
+      })
+      lock.append(unlock)
+      card.append(lock)
+    }
+    if (note) {
+      const n = el('div', note.error ? 'lim-note error' : 'lim-note', note.text)
+      n.setAttribute('role', note.error ? 'alert' : 'status')
+      card.append(n)
+    }
+  }
+
+  const usageBlock = (info: LimitInfo): HTMLElement => {
+    const box = el('div', 'lim-usage')
+    const percent = Math.round(info.percent)
+    const when =
+      info.kind === 'rolling'
+        ? `за последние ${info.windowText}`
+        : info.idle
+          ? 'окно откроет первый запрос'
+          : info.resetsAt
+            ? `обнулится ${resetText(info.resetsAt)}`
+            : ''
+    const top = el('div', 'lim-usage-top')
+    top.append(
+      el('span', undefined, `${usd(info.spent)} из ${usd(info.usd)}`),
+      el('span', info.exceeded ? 'lim-left over' : 'lim-left', info.exceeded ? 'исчерпан' : `осталось ${percent}%`)
+    )
+    const bar = el('div', 'bar')
+    const fill = el('div', 'bar-fill')
+    fill.style.width = `${Math.max(0, Math.min(100, info.percent))}%`
+    fill.style.background = info.percent < 10 ? '#f87171' : info.percent < 30 ? '#fbbf24' : '#a78bfa'
+    bar.append(fill)
+    box.append(top, bar)
+    if (when) box.append(el('div', 'lim-when', when))
+    return box
+  }
+
+  const windowLabel = (cfg: { amount: number; unit: 'hours' | 'days'; kind: string }): string => {
+    if (cfg.kind === 'rolling') return cfg.unit === 'hours' ? `последние ${cfg.amount} ч` : `последние ${cfg.amount} дн.`
+    return cfg.unit === 'hours' ? `окно ${cfg.amount} ч` : `окно ${cfg.amount} дн.`
+  }
+
+  const refresh = async (): Promise<void> => {
+    state = await window.deepe.limitsState()
+    render()
+  }
+
+  void refresh()
+  return card
+}

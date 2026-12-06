@@ -38,6 +38,8 @@ import {
 } from './chat'
 import { streamCompletion, LlmError, type ChatMessage, type CompletionResult, type ToolCall, type Usage } from './llm'
 import { toolsSchema, type Screenshot } from './tools'
+import { resetOutTurn } from './outFiles'
+import type { OutFileInfo } from '../shared/api'
 import { estimateCost } from './pricing'
 import { recordSpend, type SpendKind } from './ledger'
 import { auditOverride } from './limits'
@@ -169,6 +171,8 @@ interface Task {
   ask: StoredMessage
   /** ходы Дипи в этой задаче: assistant с reasoning_content и ответы инструментов */
   chain: StoredMessage[]
+  /** файлы, которые Дипи отправила в чат за эту задачу (send_file): у итогового ответа */
+  out: OutFileInfo[]
   /** снимок, приложенный к вопросу (для модели Дипи со зрением): сразу после вопроса */
   attach: ChatMessage[]
   /** снимки экрана инструмента screen_capture: в конце запроса, как в обычном чате */
@@ -1165,13 +1169,14 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
     task.record.steps += 1
     emitStatus(task, {})
 
-    const assistant: StoredMessage = { role: 'assistant', content: result.content, reasoning: result.reasoning, ts: Date.now() }
+    const assistant: StoredMessage = { role: 'assistant', content: result.content, reasoning: result.reasoning, out: null, ts: Date.now() }
     if (result.toolCalls.length === 0) {
-      // итоговый ответ: один в истории, вместе с reasoning_content
+      // итоговый ответ: один в истории, вместе с reasoning_content и отправленными в чат файлами
       const final: StoredMessage = {
         role: 'assistant',
         content: result.content.trim() || '(пустой ответ)',
         reasoning: result.reasoning || undefined,
+        out: task.out.length > 0 ? [...task.out] : null,
         immersion: { taskId: task.record.id, number: task.record.number, kind: 'final' },
         ts: Date.now()
       }
@@ -1205,7 +1210,8 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
       onAction: (name) => {
         if (name !== 'get_time' && name !== 'memory') immerseMascot.action()
       },
-      onActionDone: () => immerseMascot.resume()
+      onActionDone: () => immerseMascot.resume(),
+      onFiles: (file) => task.out.push(file)
     })
     if (outcome === 'aborted') return
     immerseMascot.resume()
@@ -1228,6 +1234,7 @@ function pause(task: Task, turn: TurnState, ask: ToolCall): void {
   const message: StoredMessage = {
     role: 'assistant',
     content: question,
+    out: null,
     immersion: { taskId: task.record.id, number: task.record.number, kind: 'question' },
     ts: Date.now()
   }
@@ -1245,6 +1252,8 @@ function pause(task: Task, turn: TurnState, ask: ToolCall): void {
 /* ------------------------------ запуск ------------------------------ */
 
 function startTask(sessionId: string, text: string, attachment: Screenshot | null): Task {
+  // счётчик «файлов в одном сообщении» начинается заново с каждой задачей
+  resetOutTurn()
   // профиль погружения этого чата (удалённый или неизвестный — «Стандартный»)
   const snap = snapshot(getProfile(sessionProfileId(sessionId)), getImmersionConfig().limits)
   const number = readTasks(sessionId).reduce((n, t) => Math.max(n, t.number), 0) + 1
@@ -1271,6 +1280,7 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
     snap,
     ask: { role: 'user', content: text, ts: Date.now(), image: attachment ? true : undefined, immersion: { taskId: id, number, kind: 'ask' } },
     chain: [],
+    out: [],
     attach: [],
     extra: [],
     shot: attachment,
@@ -1474,6 +1484,7 @@ export function recoverInterruptedTasks(): number {
       appendMessage(sessionId, {
         role: 'assistant',
         content: `Задача прервана (З${record.number}): приложение закрылось, пока «Погружение» работало.`,
+        out: null,
         notice: true,
         immersion: { taskId: record.id, number: record.number, kind: 'final' },
         ts: Date.now()

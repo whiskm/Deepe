@@ -62,6 +62,9 @@ export function agentSettings(): FieldDef[] {
 
 export const DURATIONS = ['permanent', 'task', 'minutes', 'restart'] as const
 
+/** Разделы для app_control. У «Погружения» отдельное хранилище, его полей нет в SCHEMA. */
+export const SETTINGS_SECTIONS = [...SCHEMA.map(({ id, title }) => ({ id, title })), { id: 'immersion', title: 'Погружение' }]
+
 /**
  * Параметры общие для всех действий: одно имя всегда значит одно и то же.
  * Так модель видит плоский список полей, а не вложенные схемы для каждого действия.
@@ -90,8 +93,8 @@ export const PARAMS: Record<string, ParamDef> = {
   display: { type: 'number', minimum: 1, maximum: 8, description: 'move: номер монитора, 1 — основной' },
   section: {
     type: 'string',
-    enum: SCHEMA.map((s) => s.id),
-    description: 'open_settings: раздел настроек'
+    enum: SETTINGS_SECTIONS.map((s) => s.id),
+    description: 'get_settings, open_settings: раздел настроек'
   },
   key: {
     type: 'string',
@@ -406,13 +409,33 @@ export const ABILITIES: AbilityDef[] = [
   }
 ]
 
+/** Действия плагинов (host.app.register): видны модели и быстрым командам наравне со встроенными. */
+const pluginAbilities: AbilityDef[] = []
+
+export function registerPluginAbility(def: AbilityDef): boolean {
+  if (abilityByName(def.name)) return false
+  pluginAbilities.push(def)
+  return true
+}
+
+export function unregisterPluginAbility(name: string): void {
+  const i = pluginAbilities.findIndex((a) => a.name === name)
+  if (i < 0) return
+  pluginAbilities.splice(i, 1)
+  handlers.delete(name)
+}
+
+function allAbilities(): AbilityDef[] {
+  return [...ABILITIES, ...pluginAbilities]
+}
+
 /** Действия, видимые модели. */
 export function agentAbilities(): AbilityDef[] {
-  return ABILITIES.filter((a) => a.description)
+  return allAbilities().filter((a) => a.description)
 }
 
 export function abilityByName(name: string): AbilityDef | undefined {
-  return ABILITIES.find((a) => a.name === name)
+  return allAbilities().find((a) => a.name === name)
 }
 
 export function tierOf(name: string, args: Args = {}): Tier | null {
@@ -430,7 +453,7 @@ export interface AbilityCall {
 
 /** Ищет возможность по фразе. text уже нормализован (см. parseAppCommand). */
 export function matchAbility(text: string): AbilityCall | null {
-  for (const def of ABILITIES) {
+  for (const def of allAbilities()) {
     for (const phrase of def.phrases ?? []) {
       const m = text.match(phrase.re)
       if (m) return { name: def.name, args: phrase.args ? phrase.args(m) : {} }
@@ -528,7 +551,7 @@ export function appControlDescription(): string {
     'Управление собой и приложением Deepe: где ты на экране, ходьба, сон, окна, свои настройки, состояние, обновления. ' +
       'Используй его, когда просят что-то сделать с тобой или с Deepe; не используй для этого shell_run.',
     ...lines,
-    `Разделы настроек: ${SCHEMA.map((sec) => `${sec.id} (${sec.title})`).join(', ')}. Защитные: ${guardedSummary()}.`
+    `Разделы настроек: ${SETTINGS_SECTIONS.map((sec) => `${sec.id} (${sec.title})`).join(', ')}. Защитные: ${guardedSummary()}.`
   ].join('\n')
 }
 
@@ -542,6 +565,11 @@ const handlers = new Map<string, AbilityHandler>()
 export function implementAbilities(map: Record<string, AbilityHandler>): string[] {
   for (const [name, fn] of Object.entries(map)) handlers.set(name, fn)
   return ABILITIES.filter((a) => !handlers.has(a.name)).map((a) => a.name)
+}
+
+/** Подключить обработчик действия плагина (host.app.register). */
+export function setAbilityHandler(name: string, handler: AbilityHandler): void {
+  handlers.set(String(name), handler)
 }
 
 function checkParam(name: string, value: unknown): string | null {

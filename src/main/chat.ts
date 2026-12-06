@@ -7,7 +7,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
-import { installDir, runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import { controlsComputer, isPluginTool, installDir, pluginControlConfirmText, resetInputMemory, runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import { REPO_URL } from './source'
 import { toolRisk } from '../shared/risk'
 import { auditOverride, checkBudget, computeState } from './limits'
@@ -17,11 +17,12 @@ import { chatEffortTag } from './immersionBudget'
 import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore'
 import { enterPilot, exitPilot, isPilotActive, reclaimedSince, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
-import { MOODS } from '../shared/animations'
+import { moodsCatalog } from '../shared/animations'
 import { memoryEnabled, memoryPrompt } from './memory'
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
-import type { ConfirmChoice, SettingDuration, SettingRequest } from '../shared/api'
+import { resetOutTurn, takeTurnFiles } from './outFiles'
+import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest } from '../shared/api'
 
 /** Вложение в истории: подпись, миниатюра картинки, текст файла (модель видит его в каждом следующем шаге). */
 export interface StoredFile extends AttachmentInfo {
@@ -29,8 +30,7 @@ export interface StoredFile extends AttachmentInfo {
   truncated?: boolean
 }
 
-export interface StoredMessage {
-  role: 'user' | 'assistant' | 'tool'
+interface StoredMessageBase {
   content: string
   reasoning?: string
   tool_calls?: ToolCall[]
@@ -51,6 +51,14 @@ export interface StoredMessage {
   notice?: boolean
   ts: number
 }
+
+/**
+ * Сообщение истории. У ответа Дипи `out` — всегда null или непустой массив: одно значение не кодирует
+ * два состояния. Поле отсутствует только в старых записях и нормализуется в null на границе чтения
+ * (`chat:load` / `chat:current`). Файлы Дипи в запрос к API не попадают: `toApiMessage` их не читает.
+ */
+export type StoredMessage = StoredMessageBase &
+  ({ role: 'assistant'; out: OutFileInfo[] | null } | { role: 'user' | 'tool' })
 
 /** Пометка для модели у итоговых ответов «Погружения» в обычном чате (ТЗ, раздел 3). */
 export const IMMERSION_FINAL_NOTE = '(ответ дан в режиме «Погружение» после консультации с участниками)'
@@ -95,10 +103,25 @@ export function emitChat(channel: string, payload: unknown): void {
 export function postAssistantMessage(content: string): string | null {
   if (busy) return null
   const session = ensureSession()
-  const message: StoredMessage = { role: 'assistant', content, ts: Date.now() }
+  const message: StoredMessage = { role: 'assistant', content, out: null, ts: Date.now() }
   appendMessage(session.id, message)
   emit('chat:assistant', { sessionId: session.id, message })
   return session.id
+}
+
+/** Статусы системы (плагины выключены/включены и т.п.), которые модель должна узнать к следующему шагу. */
+const pendingNotices: string[] = []
+
+/**
+ * Служебная заметка в ленту чата («Плагин «X» выключен…») и в контекст модели на следующем шаге.
+ * Дипи не должна оставаться в неведении, когда её возможности изменились.
+ */
+export function postSystemNotice(text: string): void {
+  pendingNotices.push(text)
+  const session = ensureSession()
+  const message: StoredMessage = { role: 'assistant', content: text, out: null, notice: true, ts: Date.now() }
+  appendMessage(session.id, message)
+  emit('chat:assistant', { sessionId: session.id, message })
 }
 
 /** Окна чата показывают вложения следующего сообщения (миниатюры и подписи). */
@@ -191,6 +214,9 @@ export function resolveConfirmation(id: string, approved: boolean, choice?: Conf
  * скачивание, запуск программ, удаление и изменение системы спрашиваются.
  */
 function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): string | null {
+  // исходящий файл в чат систему не меняет: подтверждение не нужно ни при какой политике
+  if (name === 'send_file') return null
+  if (isPluginTool(name) && toolIsDangerous(name)) return 'плагин запрашивает подтверждение этого действия'
   const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
   if (name === 'app_control') {
     const tier = appControlTier(rawArgs)
@@ -198,6 +224,18 @@ function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): str
     if (tier === 'guarded') return ''
     if (policy === 'never') return null
     return tier === 'confirm' ? '' : null
+  }
+  if (name === 'plugin_control') {
+    const args = toolArgs(rawArgs)
+    const action = String(args.action ?? '')
+    // установка — чужой код с правами Deepe: карточка всегда, даже при «Не спрашивать»
+    if (action === 'install') return 'скачивается и запускается чужой код с правами Deepe'
+    if (action === 'uninstall') return 'удаляются файлы и настройки плагина безвозвратно'
+    if (policy === 'never') return null
+    if (action === 'enable') return 'у Дипи появятся инструменты плагина'
+    if (action === 'disable') return 'инструменты плагина станут недоступны'
+    if (action === 'set') return 'изменится настройка плагина'
+    return null
   }
   if (policy === 'never') return null
   if (name === 'window_close') {
@@ -377,10 +415,21 @@ export function initChat(emitter: Emitter, busyHandler: BusyHandler): void {
   onBusyChange = busyHandler
 }
 
+/**
+ * Граница чтения истории: у ответа Дипи `out` всегда null или непустой массив. В старых записях поля
+ * нет — здесь оно становится null; пустой массив не хранится и тоже становится null.
+ */
+function normalizeOut(messages: StoredMessage[]): StoredMessage[] {
+  return messages.map((message) =>
+    message.role === 'assistant' ? { ...message, out: Array.isArray(message.out) && message.out.length > 0 ? message.out : null } : message
+  )
+}
+
 /** Вид чата для окна: посреди задачи этого чата — история до её начала и журнал её событий. */
 function viewOf(meta: SessionMeta, messages: StoredMessage[]): { meta: SessionMeta; messages: StoredMessage[]; busy: boolean; live?: LiveEvent[] } {
-  if (!live || live.sessionId !== meta.id) return { meta, messages, busy }
-  return { meta, messages: beforeTurn(messages, live), busy, live: live.events.map((e) => ({ type: e.type, payload: { ...e.payload } })) }
+  const normalized = normalizeOut(messages)
+  if (!live || live.sessionId !== meta.id) return { meta, messages: normalized, busy }
+  return { meta, messages: beforeTurn(normalized, live), busy, live: live.events.map((e) => ({ type: e.type, payload: { ...e.payload } })) }
 }
 
 export function isBusy(): boolean {
@@ -728,6 +777,19 @@ function selfFilesPrompt(): string {
 }
 
 /** Системная инструкция Дипи. withMoods=false — без тегов эмоций (в «Погружении» реакцию показывает слой китов). */
+/** Дополнения системного промпта от плагинов (host.context.system): снимаются вместе с плагином. */
+const systemExtensions = new Map<string, string>()
+
+export function addSystemExtension(id: string, text: string): void {
+  const value = String(text).trim()
+  if (value) systemExtensions.set(String(id), value)
+  else systemExtensions.delete(String(id))
+}
+
+export function removeSystemExtension(id: string): void {
+  systemExtensions.delete(String(id))
+}
+
 export function systemPrompt(withMoods = moodsEnabled()): string {
   const base = String(get<string>('model.systemPrompt') ?? '')
   const now = new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })
@@ -765,12 +827,17 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     parts.push(
       [
         'Эмоции. Начинай каждый ответ пользователю с тега [[mood:X]]: это твоя эмоциональная реакция на его последнее сообщение. Тег пользователь не видит, по нему персонаж играет анимацию.',
-        ...MOODS.map((m) => `- ${m.name}: ${m.ru}`),
+        ...moodsCatalog().map((m) => `- ${m.name}: ${m.ru}`),
         'Не выдумывай эмоцию: если сомневаешься, ставь none. После успешно выполненной задачи можно happy. Тег один, в самом начале ответа, без пояснений.'
       ].join('\n')
     )
   }
   if (memoryEnabled()) parts.push(memoryPrompt(get<boolean>('memory.auto') !== false))
+  if (systemExtensions.size > 0) {
+    parts.push(
+      `Дополнительные правила от плагинов (действуют, пока плагины включены):\n${[...systemExtensions.values()].join('\n')}`
+    )
+  }
   return parts.join('\n')
 }
 
@@ -784,7 +851,9 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
   const sliced = conversation(all)
   const firstUser = sliced.findIndex((m) => m.role === 'user')
   const trimmed = firstUser > 0 ? sliced.slice(firstUser) : sliced
-  const system = summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()
+  const notices = pendingNotices.splice(0)
+  const noticeLine = notices.length > 0 ? `\n\nЧто изменилось в системе с твоего прошлого ответа:\n${notices.map((n) => `- ${n}`).join('\n')}` : ''
+  const system = `${summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()}${noticeLine}`
   const withReasoning = thinkingEnabled()
   const withMood = moodsEnabled()
   return [
@@ -927,6 +996,8 @@ export interface ToolRunOptions {
   /** перед действием и после него (маскот «Погружения» возвращается в позу этапа) */
   onAction?: (name: string) => void
   onActionDone?: (name: string) => void
+  /** файлы, которые Дипи отправила в чат этим вызовом (send_file) */
+  onFiles?: (file: OutFileInfo) => void
 }
 
 /**
@@ -949,7 +1020,7 @@ export async function executeToolCalls(
       return 'aborted'
     }
     const toolName = call.function.name
-    const isUiTool = toolName.startsWith('ui_')
+    const isUiTool = controlsComputer(toolName)
 
     // свои инструменты режима (consult, read_advice, ask_user в «Погружении»): без подтверждений и чипов ПК
     const internal = opts.internal ? await opts.internal(call) : null
@@ -996,7 +1067,7 @@ export async function executeToolCalls(
           pilot: isUiTool,
           kind: setting ? 'setting' : 'tool',
           setting,
-          message: toolName === 'app_control' ? appControlConfirmText(callArgs) : undefined,
+          message: toolName === 'app_control' ? appControlConfirmText(callArgs) : toolName === 'plugin_control' ? pluginControlConfirmText(callArgs) : undefined,
           reason: askWhy || undefined
         },
         signal
@@ -1026,6 +1097,10 @@ export async function executeToolCalls(
       callArgs = JSON.stringify({ ...toolArgs(callArgs), duration: choice.duration, minutes: choice.minutes })
     }
 
+    if (isUiTool && reclaimedSince(turn.startedAt)) {
+      opts.store(toolMessage(call, 'Пользователь вернул управление. Действие отменено.'))
+      continue
+    }
     if (isUiTool && !isPilotActive()) {
       const entered = await enterPilot('agent')
       if (entered && reclaimedSince(turn.startedAt)) {
@@ -1056,8 +1131,13 @@ export async function executeToolCalls(
       args: callArgs
     })
     let output = await runTool(toolName, callArgs)
+    // исходящие файлы (send_file): событие чата и привязка к ответу Дипи в этом ходе
+    for (const file of takeTurnFiles()) {
+      emit('chat:file', { sessionId, file })
+      opts.onFiles?.(file)
+    }
     // чужой текст помечаем: модель видит, где кончается просьба пользователя и начинаются данные
-    const external = EXTERNAL_TOOLS[toolName]
+    const external = Object.hasOwn(EXTERNAL_TOOLS, toolName) ? EXTERNAL_TOOLS[toolName] : isPluginTool(toolName) ? () => 'данные плагина ' + toolName : undefined
     if (external) output = wrapExternal(external(toolArgs(callArgs)), output)
     if (isUiTool) touchWatchdog()
 
@@ -1103,6 +1183,10 @@ async function runLoop(
     extra.push(imageMessage(shot, `${what} пользователь приложил к сообщению (${shot.width}×${shot.height}).`))
   }
   let lastUsage: Usage = {}
+  /** файлы, отправленные пользователю в этом ответе (send_file): в историю — у итогового сообщения */
+  const turnOut: OutFileInfo[] = []
+  // счётчик «файлов в одном сообщении» начинается заново с каждым ходом
+  resetOutTurn()
 
   try {
     await compactIfNeeded(sessionId, apiKey, baseUrl, model, signal)
@@ -1221,6 +1305,8 @@ async function runLoop(
     const assistant: StoredMessage = {
       role: 'assistant',
       content: parsed.text,
+      // файлы — только у итогового ответа хода; у промежуточных шагов out = null
+      out: result.toolCalls.length === 0 && turnOut.length > 0 ? [...turnOut] : null,
       ts: Date.now()
     }
     const moodName = mood?.mood ?? parsed.mood
@@ -1242,7 +1328,8 @@ async function runLoop(
 
     const outcome = await executeToolCalls(turn, result.toolCalls, signal, extra, {
       store: (message) => appendMessage(sessionId, message),
-      sources: () => externalSources(sessionId)
+      sources: () => externalSources(sessionId),
+      onFiles: (file) => turnOut.push(file)
     })
     if (outcome === 'aborted') return
   }
@@ -1256,7 +1343,7 @@ export function sendLocalExchange(text: string, reply: string): { sessionId: str
   const userMessage: StoredMessage = { role: 'user', content: text, ts: Date.now() }
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
-  const assistantMessage: StoredMessage = { role: 'assistant', content: reply, ts: Date.now() }
+  const assistantMessage: StoredMessage = { role: 'assistant', content: reply, out: null, ts: Date.now() }
   appendMessage(session.id, assistantMessage)
   emit('chat:assistant', { sessionId: session.id, message: assistantMessage })
   // local: быстрая команда, без тоста «Задача выполнена» и без праздничной анимации
@@ -1267,7 +1354,7 @@ export function sendLocalExchange(text: string, reply: string): { sessionId: str
 /** Сообщение от Deepe без запроса к модели (приветствие при первом запуске). */
 export function sendLocalAssistant(reply: string): { sessionId: string } {
   const session = ensureSession()
-  const assistantMessage: StoredMessage = { role: 'assistant', content: reply, ts: Date.now() }
+  const assistantMessage: StoredMessage = { role: 'assistant', content: reply, out: null, ts: Date.now() }
   appendMessage(session.id, assistantMessage)
   emit('chat:assistant', { sessionId: session.id, message: assistantMessage })
   emit('chat:done', { sessionId: session.id, local: true })
@@ -1292,8 +1379,17 @@ export interface TurnDelegate {
 
 let delegate: TurnDelegate | null = null
 
-export function setTurnDelegate(next: TurnDelegate): void {
+export function setTurnDelegate(next: TurnDelegate | null): void {
   delegate = next
+}
+
+/** Перехват сообщений пользователя плагином (host.chat.intercept): вернёт текст — Дипи ответит им; null — обычный цикл. */
+export type UserInterceptor = (ctx: { sessionId: string; text: string; attachment: Screenshot | null; signal: AbortSignal }) => Promise<string | null>
+
+let userInterceptor: UserInterceptor | null = null
+
+export function setUserInterceptor(next: UserInterceptor | null): void {
+  userInterceptor = next
 }
 
 export function activeSession(): string | null {
@@ -1329,8 +1425,62 @@ export function sendMessage(text: string): { sessionId: string } {
   if (delegated?.tag) userMessage.immersion = delegated.tag
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
-  startTurn(session.id, apiKey, images, trimmed, delegated)
+  if (!delegated && userInterceptor) {
+    // плагин перехватил сообщение: ответит сам; null — обычный цикл
+    startInterceptedTurn(session.id, apiKey, images, trimmed)
+  } else {
+    startTurn(session.id, apiKey, images, trimmed, delegated)
+  }
   return { sessionId: session.id }
+}
+
+/** Ход, который выполняет плагин-перехватчик (host.chat.intercept). null — обычный цикл чата. */
+function startInterceptedTurn(sessionId: string, apiKey: string, images: Screenshot[], trimmed: string): void {
+  resetInputMemory()
+  emit('chat:start', { sessionId, immersion: false })
+  busy = true
+  onBusyChange(true)
+  const controller = new AbortController()
+  abortController = controller
+  const turn: TurnState = { sessionId, startedAt: Date.now(), closed: false, budgetApproved: false, notices: new Set() }
+  const baseUrl = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com')
+  const model = String(get<string>('model.chatModel') ?? 'deepseek-flash')
+  let failure: string | undefined
+  const running = (async () => {
+    const { signal } = controller
+    let cancel!: () => void
+    const aborted = new Promise<null>(resolve => { cancel = () => resolve(null) })
+    signal.addEventListener('abort', cancel, { once: true })
+    let reply
+    try {
+      reply = await Promise.race([userInterceptor!({ sessionId, text: trimmed, attachment: images[0] ?? null, signal }), aborted])
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+    if (signal.aborted) return
+    if (reply == null) {
+      await runLoop(turn, model, apiKey, baseUrl, controller.signal, images)
+      return
+    }
+    if (controller.signal.aborted) return
+    const message: StoredMessage = { role: 'assistant', content: String(reply).slice(0, 8000), out: null, ts: Date.now() }
+    appendMessage(sessionId, message)
+    emit('chat:assistant', { sessionId, message })
+  })()
+  void running
+    .catch((err) => {
+      if (controller.signal.aborted) return
+      console.error('[chat] intercepted turn failed', err)
+      failure = friendlyError(err)
+      closeTurn(turn, 'chat:error', { message: failure })
+    })
+    .finally(() => {
+      busy = false
+      if (abortController === controller) abortController = null
+      exitPilot('turn-end')
+      closeTurn(turn, 'chat:done', { aborted: controller.signal.aborted })
+      onBusyChange(false)
+    })
 }
 
 /**
@@ -1348,6 +1498,8 @@ export function answerLastPlainly(sessionId: string): void {
 }
 
 function startTurn(sessionId: string, apiKey: string, images: Screenshot[], trimmed: string, delegated: DelegatedTurn | null): void {
+  // новый ход: память «безрезультатных кликов» чистая (защита от циклов)
+  resetInputMemory()
   const session = { id: sessionId }
   emit('chat:start', { sessionId: session.id, immersion: Boolean(delegated) })
 

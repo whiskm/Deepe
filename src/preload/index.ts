@@ -10,6 +10,8 @@ import type {
   HeatmapData,
   LimitState,
   PanelView,
+  PluginOpResult,
+  PluginsView,
   ShowcaseItem,
   Presence,
   WalkState,
@@ -19,6 +21,7 @@ import type {
   UpdateState
 } from '../shared/api'
 import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult } from '../shared/immersion'
+import type { PluginUiView } from '../shared/plugins'
 
 const api: DeepeApi = {
   getSettings: () => ipcRenderer.invoke('settings:get') as Promise<SettingsBundle>,
@@ -52,6 +55,9 @@ const api: DeepeApi = {
   },
   onShowcase: (cb) => {
     ipcRenderer.on('chibi:showcase', (_e, items: ShowcaseItem[]) => cb(Array.isArray(items) ? items : []))
+  },
+  onPluginAnim: (cb) => {
+    ipcRenderer.on('chibi:plugin-anim', (_e, msg: { add?: Array<{ name: string; css: string }>; remove?: string[] }) => cb(msg ?? {}))
   },
   onWalk: (cb) => {
     ipcRenderer.on('chibi:walk', (_e, state: WalkState) => cb(state))
@@ -91,6 +97,9 @@ const api: DeepeApi = {
   chatStop: () => ipcRenderer.send('chat:stop'),
   chatDelete: (id) => ipcRenderer.invoke('chat:delete', id) as Promise<void>,
   chatCurrent: () => ipcRenderer.invoke('chat:current') as Promise<ChatView>,
+  chatSaveFile: (id) =>
+    ipcRenderer.invoke('chat:saveFile', id) as Promise<{ ok: boolean; canceled?: boolean; error?: string }>,
+  chatShowFile: (id) => ipcRenderer.invoke('chat:showFile', id) as Promise<{ ok: boolean; error?: string }>,
   chatClearAttachment: () => ipcRenderer.send('chat:clearAttachment'),
   chatPickFiles: () => ipcRenderer.send('chat:pickFiles'),
   chatAttachPaths: (paths) => ipcRenderer.send('chat:attachPaths', paths),
@@ -172,6 +181,30 @@ const api: DeepeApi = {
   immersionPlain: () => ipcRenderer.invoke('immersion:plain') as Promise<{ ok: boolean; error?: string }>,
   onImmersion: (cb) => {
     ipcRenderer.on('immersion:changed', (_e, config: ImmersionConfig) => cb(config))
+  },
+  pluginsList: () => ipcRenderer.invoke('plugins:list') as Promise<PluginsView>,
+  pluginsUi: () => ipcRenderer.invoke('plugins:ui') as Promise<PluginUiView>,
+  pluginsUiCall: (pluginId: string, controlId: string, op: 'set' | 'run', value?: string | number | boolean) =>
+    ipcRenderer.invoke('plugins:ui-call', String(pluginId), String(controlId), op, value) as Promise<{ ok: boolean; error?: string; value?: string | number | boolean }>,
+  pluginsMenuRun: (pluginId: string, id: string) =>
+    ipcRenderer.invoke('plugins:menu-run', String(pluginId), String(id)) as Promise<{ ok: boolean; error?: string; value?: string }>,
+  onPluginsUiChanged: (cb: () => void) => {
+    ipcRenderer.on('plugins:ui-changed', () => cb())
+  },
+  pluginsInstall: (id) => ipcRenderer.invoke('plugins:install', String(id)) as Promise<PluginOpResult>,
+  pluginsInstallFile: () => ipcRenderer.invoke('plugins:installFile') as Promise<PluginOpResult>,
+  pluginsUpdate: (id) => ipcRenderer.invoke('plugins:update', String(id)) as Promise<PluginOpResult>,
+  pluginsUninstall: (id, keepData) =>
+    ipcRenderer.invoke('plugins:uninstall', String(id), Boolean(keepData)) as Promise<PluginOpResult>,
+  pluginsSetEnabled: (id, enabled) =>
+    ipcRenderer.invoke('plugins:setEnabled', String(id), Boolean(enabled)) as Promise<PluginOpResult>,
+  pluginsSetSetting: (id, key, value) =>
+    ipcRenderer.invoke('plugins:setSetting', String(id), String(key), value) as Promise<PluginOpResult>,
+  pluginsResetSettings: (id) => ipcRenderer.invoke('plugins:resetSettings', String(id)) as Promise<PluginOpResult>,
+  pluginsOpenFolder: (id) => ipcRenderer.send('plugins:openFolder', String(id)),
+  pluginsRefresh: () => ipcRenderer.invoke('plugins:refresh') as Promise<PluginsView>,
+  onPluginsChanged: (cb) => {
+    ipcRenderer.on('plugins:changed', (_e, view: PluginsView) => cb(view))
   }
 }
 

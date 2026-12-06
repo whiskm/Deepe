@@ -1,6 +1,6 @@
 // Run after building, with: pnpm exec electron scripts/check-sleep-wake.cjs
 const assert = require('node:assert/strict')
-const { mkdtempSync, writeFileSync } = require('node:fs')
+const { mkdirSync, mkdtempSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 const { app, BrowserWindow, Tray } = require('electron')
 
@@ -11,13 +11,31 @@ app.setPath('userData', profile)
 writeFileSync(join(profile, 'settings.json'), JSON.stringify({
   version: 2,
   values: {
-    'presence.startAsleep': true, 'system.autostart': false, 'system.autoUpdate': false,
+    'plugins.catalogUrl': '', 'presence.startAsleep': true, 'system.autostart': false, 'system.autoUpdate': false,
     'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': ''
   }
 }))
 // Профиль без API-ключа: первый запуск будит Дипи и просит ключ в чате. Здесь проверяется
 // повторный запуск спящей Дипи, поэтому приветствие помечено как уже показанное.
 writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true }))
+
+// A disk plugin with no manifest settings exercises discovery, the settings button and real renderer IPC.
+const sampleDir = join(profile, 'plugins', 'sample.panel')
+mkdirSync(sampleDir, { recursive: true })
+writeFileSync(join(sampleDir, 'manifest.json'), JSON.stringify({
+  api: 1, id: 'sample.panel', name: 'Panel smoke', version: '1.0.0'
+}))
+writeFileSync(join(sampleDir, 'index.js'), `
+module.exports = host => {
+  for (const type of ['widget', 'settingsSection', 'panelTab']) {
+    let clicks = 0
+    host.ui[type]({ id: 'common', title: type, controls: [
+      { kind: 'button', label: type, run: () => { clicks++ } },
+      { kind: 'status', text: () => type + '=' + clicks }
+    ] })
+  }
+}
+`)
 
 let menu
 let finishSleep
@@ -84,8 +102,32 @@ async function checkSleepWake() {
   await waitFor(() => popup.isVisible(), 'First click after waking did not open the dialog')
 }
 
-checkSleepWake().then(() => {
-  console.log('PASS: initial sleep pose and first click after tray wake')
+async function checkPluginPanel() {
+  const popup = findWindow('popup')
+  await popup.webContents.executeJavaScript("window.deepe.openPanel('plugins')")
+  const panel = await waitFor(() => findWindow('panel'), 'Panel did not open')
+  const evaluate = code => panel.webContents.executeJavaScript(code)
+  const click = async selector => {
+    await waitFor(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`), 'Missing ' + selector)
+    await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  }
+  const byLabel = label => `Array.from(document.querySelectorAll('.pl-card button')).find(b => b.textContent === ${JSON.stringify(label)})`
+  await waitFor(() => evaluate('Boolean(' + byLabel('Настройки') + ')'), 'Settings section unavailable without manifest fields')
+  await evaluate(byLabel('Настройки') + '.click()')
+  await click('.pl-dialog .pui-btn')
+  const seen = (selector, label) => evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).some(n => n.textContent === ${JSON.stringify(label)})`)
+  await waitFor(() => seen('.pl-dialog .pui-status', 'settingsSection=1'), 'Settings button reached the wrong control')
+  await click('.pl-dialog .icon-btn')
+  await click('[data-view="plugin:sample.panel:common"]')
+  await click('.plugin-tab-view .pui-btn')
+  await waitFor(() => seen('.plugin-tab-view .pui-status', 'panelTab=1'), 'Panel button reached the wrong control')
+  const removed = await evaluate("window.deepe.pluginsUninstall('sample.panel', false)")
+  assert.ok(removed.ok, removed.error)
+  await waitFor(() => evaluate("!document.querySelector('.tab[data-plugin]')"), 'Tab survived plugin removal')
+}
+
+checkSleepWake().then(checkPluginPanel).then(() => {
+  console.log('PASS: sleep, tray wake, plugin settings, panel tab and uninstall')
   app.quit()
 }, error => {
   console.error(error)

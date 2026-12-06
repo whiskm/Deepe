@@ -1,8 +1,10 @@
-import { app, BrowserWindow, desktopCapturer, screen } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, nativeImage, screen } from 'electron'
 import { exec, execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
+import { maxBytes, maxFiles } from './attachments'
+import { copyOutFile, formatBytes, outTurnCount } from './outFiles'
 import { appControlDescription, appControlParameters, runAbility } from '../shared/abilities'
 import { helperPath, input, inputLogPath, type InputOutcome, type WindowDiag } from './input'
 import { withShieldHidden } from './pilot'
@@ -10,9 +12,10 @@ import { clearMemory, forget, listMemory, memoryEnabled, remember } from './memo
 import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
 import { sourceTool, REPO_URL } from './source'
-import { curiosityTool } from './curiosity'
 import { closeAppWindow, knownWindow, listAppWindows, noteDeepeAction, openedByDeepe, pickWindow } from './appWindows'
-import { ANIMATIONS, ANIMATION_NAMES } from '../shared/animations'
+import { animationCatalog } from '../shared/animations'
+import { installFromCatalog, pluginRunTool, pluginToolCatalog, pluginTools, pluginsView, reserveToolNames, setPluginEnabled, setPluginSetting, uninstallPlugin } from './plugins'
+import type { PluginValue } from '../shared/plugins'
 
 export interface ToolDef {
   name: string
@@ -106,6 +109,81 @@ interface ShotMapping {
 
 let lastScreenshot: Screenshot | null = null
 let shotMapping: ShotMapping | null = null
+
+/** Грубый отпечаток последнего кадра для screen_capture if_changed (C): 16×16 отсчётов яркости. */
+let prevShotHash: { key: 'screen' | 'window'; hash: number[] } | null = null
+
+/** 16×16 отпечаток кадра: nativeImage уменьшает до 16×16, по пикселям — яркость. Без декодеров. */
+function frameHash(data: Buffer): number[] {
+  try {
+    const img = nativeImage.createFromBuffer(data)
+    if (img.isEmpty()) return []
+    const small = img.resize({ width: 16, height: 16 })
+    const bmp = small.toBitmap()
+    const out: number[] = []
+    const samples = Math.floor(bmp.length / 4)
+    const stride = Math.max(1, Math.floor(samples / (16 * 16)))
+    for (let i = 0; i < 16 * 16; i++) {
+      const off = Math.min(bmp.length - 4, i * 4 * stride)
+      const b = bmp[off] ?? 0
+      const g = bmp[off + 1] ?? 0
+      const r = bmp[off + 2] ?? 0
+      out.push(Math.round((r * 3 + g * 6 + b) / 10))
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+/** Доля заметно изменившихся отсчётов: 0 — тот же кадр, 1 — всё поменялось. */
+function framesDiffer(a: number[], b: number[]): number {
+  if (a.length === 0 || b.length === 0 || a.length !== b.length) return 1
+  let diff = 0
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 8) diff += 1
+  return diff / a.length
+}
+
+/* ---------------- защита от циклов кликов (B) ---------------- */
+
+/** Память кликов: точка, время, была ли видимая реакция (changed из helper v4). */
+interface ClickMemory {
+  x: number
+  y: number
+  at: number
+  changed: boolean
+}
+
+let clickMemory: ClickMemory[] = []
+const LOOP_RADIUS = 6
+const LOOP_WINDOW_MS = 5 * 60_000
+
+/** Новый ход (сообщение пользователя) — память кликов чистая. */
+export function resetInputMemory(): void {
+  clickMemory = []
+}
+
+/** Два безрезультатных клика в ту же область (≤6 px) — третий отклоняем, пока модель не попросит force. */
+function loopGuard(x: number, y: number): string | null {
+  clickMemory = clickMemory.filter((c) => Date.now() - c.at < LOOP_WINDOW_MS)
+  const misses = clickMemory.filter((c) => !c.changed && Math.abs(c.x - x) <= LOOP_RADIUS && Math.abs(c.y - y) <= LOOP_RADIUS)
+  if (misses.length < 2) return null
+  return (
+    'Два клика в эту область уже не дали видимой реакции. Остановись: сделай screen_capture и посмотри ' +
+    'или спроси пользователя. Третий клик в эту точку — только с параметром force: true.'
+  )
+}
+
+/** Для плагинов («Пилот+»): проверить клик по экранным координатам перед выполнением. */
+export function clickLoopGuard(x: number, y: number): string | null {
+  return loopGuard(x, y)
+}
+
+/** Для плагинов («Пилот+»): запомнить клик по экранным координатам с признаком видимой реакции. */
+export function clickRemember(x: number, y: number, changed: boolean | undefined): void {
+  clickMemory.push({ x, y, at: Date.now(), changed: changed !== false })
+  if (clickMemory.length > 24) clickMemory.splice(0, clickMemory.length - 24)
+}
 
 export function takeScreenshot(): Screenshot | null {
   const shot = lastScreenshot
@@ -290,8 +368,6 @@ export function setAnimationHandler(handler: (names: string[], seconds: number) 
   animationHandler = handler
 }
 
-const ANIMATION_CATALOG = ANIMATIONS.map((a) => `${a.name} (${a.ru})`).join('; ')
-
 /** Координаты снимка → логические координаты экрана (DIP); в физические пиксели их переводит input.ts. */
 function toScreen(x: number, y: number): { x: number; y: number; error?: string } {
   if (!shotMapping) return { x, y }
@@ -326,11 +402,40 @@ const INPUT_REASONS: Record<string, string> = {
   hooks: 'не удалось заблокировать мышь и клавиатуру пользователя.',
   timeout: 'helper не ответил вовремя.',
   'old-helper': 'старая версия helper, нужна v3 (пересобери build/helper/deepe-input.exe).',
+  'focus-changed': 'фокус окна переключился во время ввода — часть текста могла уйти не туда. Вставь текст через буфер обмена (paste: true) или укажи окно параметром window.',
+  'no-window': 'окно не найдено по заголовку или классу.',
+  'no-focus': 'не удалось вывести окно на передний план.',
   exception: 'ошибка внутри helper.'
 }
 
+/** Вставка текста через буфер обмена: надёжнее посимвольного ввода (Shift-символы, длинный текст). */
+async function pasteText(text: string, window?: string): Promise<string> {
+  if (window) {
+    const f = await input.focusWindow(window)
+    if (f.missing) return 'Управление ПК недоступно: helper не запущен.'
+    if (!f.result?.ok) return `Окно «${window}» не найдено или не удалось вывести его на передний план.`
+  }
+  const items = await clipboard.read()
+  if (items.some(item => item.types.some(type => type !== 'text/plain'))) {
+    return describeInput('Ввод без изменения содержимого буфера обмена', await input.type(text, window))
+  }
+  const previous = await clipboard.readText()
+  await clipboard.writeText(text)
+  try {
+    const outcome = await input.key(0x56, ['ctrl'], window)
+    await new Promise(resolve => setTimeout(resolve, 1200))
+    return describeInput(`Вставка ${text.length} символов через буфер обмена`, outcome)
+  } finally {
+    const current = await clipboard.read()
+    if (current.every(item => item.types.every(type => type === 'text/plain')) && await clipboard.readText() === text) {
+      if (items.length) await clipboard.writeText(previous)
+      else clipboard.clear()
+    }
+  }
+}
+
 /** Текст для модели: доставлено ли действие и что было под курсором. Без «готово», если ввод не прошёл. */
-function describeInput(action: string, outcome: InputOutcome): string {
+export function describeInput(action: string, outcome: InputOutcome): string {
   if (outcome.missing) return HELPER_MISSING
   const r = outcome.result ?? { event: 'result' }
   const parts: string[] = []
@@ -345,14 +450,32 @@ function describeInput(action: string, outcome: InputOutcome): string {
   if (r.reached === false && r.target && r.after) {
     parts.push(`Курсор встал в (${r.after.join(', ')}) вместо (${r.target.join(', ')}) в физических пикселях.`)
   }
-  if (r.under) parts.push(`Под курсором: ${windowLabel(r.under)}.`)
-  if (r.fgAfter && r.fgAfter.title !== r.fg?.title) parts.push(`Активное окно теперь: ${windowLabel(r.fgAfter)}.`)
-  else if (r.fg) parts.push(`Активное окно: ${windowLabel(r.fg)}.`)
-  parts.push(
-    outcome.ok
-      ? 'Доставка не гарантирует реакцию программы: проверь результат новым screen_capture.'
-      : 'Не говори пользователю, что действие выполнено. Подробности в журнале input.log.'
-  )
+  if (r.fgAfter && r.fgAfter.title !== r.fg?.title) {
+    parts.push(`Активное окно теперь: ${windowLabel(r.fgAfter)} — ввод уйдёт сюда.`)
+  } else if (r.fg) {
+    const sameAsUnder = Boolean(r.under && r.under.title === r.fg.title && r.under.cls === r.fg.cls)
+    parts.push(
+      `Ввод доставляется в активное окно: ${windowLabel(r.fg)}.` +
+        (sameAsUnder || !r.under ? '' : ` Окно под курсором другое: ${windowLabel(r.under)}.`)
+    )
+  } else if (r.under) {
+    parts.push(`Под курсором: ${windowLabel(r.under)}.`)
+  }
+  if (r.changed === true) {
+    parts.push('Видимая реакция в точке есть.')
+  } else if (r.changed === false) {
+    if (r.changedScreen) {
+      parts.push('Видимой реакции в точке нет, но экран в целом изменился — похоже, действие сработало в другой части (например, сообщение ушло из поля ввода). Проверь screen_capture.')
+    } else {
+      parts.push('Видимой реакции нет: не повторяй действие в ту же точку, сделай screen_capture и посмотри.')
+    }
+  } else {
+    parts.push(
+      outcome.ok
+        ? 'Доставка не гарантирует реакцию программы: проверь результат новым screen_capture.'
+        : 'Не говори пользователю, что действие выполнено. Подробности в журнале input.log.'
+    )
+  }
   return parts.join(' ')
 }
 
@@ -551,6 +674,157 @@ async function captureMonitor(target: Electron.Display): Promise<Screenshot> {
   return shot
 }
 
+/** Инструмент plugins: обзор системы плагинов — установленные, каталог, подробности о плагине. */
+function pluginsTool(action: string, id: string): string {
+  const view = pluginsView()
+  const maskValue = (f: { type: string; key: string }, v: string | number | boolean): string => {
+    if (f.type === 'password') return '•••'
+    return String(v)
+  }
+  const settingsLine = (p: { settings: { schema: Array<{ type: string; key: string; label: string }>; values: Record<string, string | number | boolean>; modified: boolean } }): string => {
+    if (p.settings.schema.length === 0) return 'настроек нет'
+    const parts = p.settings.schema.map((f) => `${f.key}=${maskValue(f, p.settings.values[f.key])}`)
+    return `${parts.join(', ')}${p.settings.modified ? ' (изменены)' : ''}`
+  }
+  if (action === 'list') {
+    if (view.installed.length === 0) return 'Плагины не установлены. Что доступно: plugins catalog.'
+    const lines = view.installed.map((p) => {
+      const state = p.enabled ? (p.error ? 'включён, но не загрузился' : 'включён') : 'выключен'
+      const upd = p.hasUpdate ? `, есть обновление до v${p.latestVersion}` : ''
+      return `- ${p.name} (${p.id}) v${p.version}: ${state}${upd}. ${p.aiDescription} Настройки: ${settingsLine(p)}`
+    })
+    return `Установленные плагины (${view.installed.length}):\n${lines.join('\n')}\nПодробно об одном — plugins info <id>. Каталог (включая неустановленные) — plugins catalog.`
+  }
+  if (action === 'catalog') {
+    if (view.catalog.length === 0) return 'Каталог пуст.'
+    const lines = view.catalog.map((c) => {
+      const inst = view.installed.find((p) => p.id === c.id)
+      const state = inst
+        ? (inst.enabled ? 'установлен, включён' : 'установлен, выключен') + (inst.hasUpdate ? `, есть обновление до v${inst.latestVersion}` : '')
+        : 'не установлен'
+      return `- ${c.name} (${c.id}) v${c.version} — ${state}. ${c.aiDescription || c.description || ''}`
+    })
+    return `Каталог плагинов (${view.catalog.length}):\n${lines.join('\n')}\nУстановить: plugin_control install <id> (пользователь подтвердит карточкой). Подробно — plugins info <id>.`
+  }
+  if (action === 'info') {
+    const q = id.trim().toLowerCase()
+    if (!q) return 'Нужен id плагина: plugins info <id>. Список id — в plugins list или plugins catalog.'
+    const p = view.installed.find((x) => x.id.toLowerCase() === q) ?? view.installed.find((x) => x.name.toLowerCase().includes(q))
+    if (p) {
+      const lines = [`${p.name} (${p.id}) v${p.version}${p.builtin ? ', встроенный' : ''}`]
+      lines.push(`Состояние: ${p.enabled ? (p.error ? `включён, но не загрузился: ${p.error}` : 'включён') : 'выключен — его инструменты тебе недоступны, пока плагин не включит пользователь'}`)
+      if (p.hasUpdate && p.latestVersion) lines.push(`Доступно обновление: v${p.latestVersion}`)
+      if (p.aiDescription) lines.push(`Что делает: ${p.aiDescription}`)
+      if (p.enabled && !p.error) {
+        const tools = pluginToolCatalog().filter((t) => t.plugin === p.id)
+        if (tools.length > 0) lines.push(`Инструменты этого плагина, которые тебе доступны: ${tools.map((t) => t.name).join(', ')}. Используй их по назначению.`)
+        else lines.push('Инструментов модели плагин не добавляет.')
+      }
+      lines.push(`Настройки: ${settingsLine(p)}`)
+      if (p.homepage) lines.push(`Подробнее: ${p.homepage}`)
+      return lines.join('\n')
+    }
+    const c = view.catalog.find((x) => x.id.toLowerCase() === q) ?? view.catalog.find((x) => x.name.toLowerCase().includes(q))
+    if (c) {
+      return [
+        `${c.name} (${c.id}) v${c.version} — не установлен`,
+        c.aiDescription || c.description ? `Что делает: ${c.aiDescription || c.description}` : '',
+        c.author ? `Автор: ${c.author}` : '',
+        c.homepage ? `Подробнее: ${c.homepage}` : '',
+        'Установить: plugin_control install <id> — пользователь подтвердит карточкой.'
+      ].filter(Boolean).join('\n')
+    }
+    return `Плагин «${id}» не найден ни в установленных, ни в каталоге.`
+  }
+  return 'action: list (установленные), catalog (каталог с неустановленными) или info (подробно о плагине, plugins info <id>).'
+}
+
+/** Заголовок карточки подтверждения для plugin_control: что именно будет сделано и с каким плагином. */
+export function pluginControlConfirmText(rawArgs: string): string {
+  let args: Record<string, unknown> = {}
+  try {
+    const parsed = JSON.parse(rawArgs || '{}') as unknown
+    args = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    /* покажем общий текст */
+  }
+  const action = String(args.action ?? '')
+  const q = String(args.id ?? '').trim().toLowerCase()
+  const view = pluginsView()
+  const p = view.installed.find((x) => x.id.toLowerCase() === q) ?? view.installed.find((x) => x.name.toLowerCase().includes(q))
+  const c = view.catalog.find((x) => x.id.toLowerCase() === q) ?? view.catalog.find((x) => x.name.toLowerCase().includes(q))
+  const name = (p ?? c)?.name ?? String(args.id ?? '')
+  const ver = (p ?? c) ? ` v${(p ?? c)!.version}` : ''
+  if (action === 'install') return `Установить плагин «${name}»${ver} из каталога? Его код будет выполняться с правами Deepe.`
+  if (action === 'uninstall') return `Удалить плагин «${name}»? Его файлы и настройки будут стёрты безвозвратно.`
+  if (action === 'disable') return `Выключить плагин «${name}»? Его инструменты станут недоступны.`
+  if (action === 'enable') return `Включить плагин «${name}»? У Дипи появятся его инструменты.`
+  if (action === 'set') {
+    const key = String(args.key ?? '')
+    const value = String(args.value ?? '')
+    const field = p?.settings.schema.find((f) => f.key === key)
+    if (field?.type === 'password') return 'Пароль задаётся пользователем в настройках плагина.'
+    const label = field?.label || key
+    const before = field ? String(p!.settings.values[key] ?? field.default) : '?'
+    return `Изменить настройку «${label}» плагина «${name}»: было «${before}», станет «${value}»?`
+  }
+  return 'Изменить плагины?'
+}
+
+/** Действия с плагинами: включить, выключить, установить из каталога, изменить настройку. Подтверждается карточкой. */
+async function pluginControlTool(action: string, id: string, key = '', value = ''): Promise<string> {
+  const q = id.trim().toLowerCase()
+  if (!q) return 'Нужен id плагина (его можно взять из plugins list или plugins catalog).'
+  const view = pluginsView()
+  const p = view.installed.find((x) => x.id.toLowerCase() === q) ?? view.installed.find((x) => x.name.toLowerCase().includes(q))
+  const c = view.catalog.find((x) => x.id.toLowerCase() === q) ?? view.catalog.find((x) => x.name.toLowerCase().includes(q))
+  if (action === 'enable') {
+    if (!p) return `Плагин «${id}» не установлен. Установить можно действием install (пользователь подтвердит карточкой).`
+    if (p.enabled && !p.error) return `Плагин «${p.name}» уже включён.`
+    const r = await setPluginEnabled(p.id, true, true)
+    return r.ok ? `Плагин «${p.name}» включён: его инструменты снова доступны.` : `Не удалось включить «${p.name}»: ${r.error ?? 'неизвестная ошибка'}`
+  }
+  if (action === 'disable') {
+    if (!p) return `Плагин «${id}» не установлен.`
+    if (!p.enabled) return `Плагин «${p.name}» уже выключен.`
+    const r = await setPluginEnabled(p.id, false, true)
+    return r.ok ? `Плагин «${p.name}» выключен: его инструменты больше недоступны.` : `Не удалось выключить «${p.name}»: ${r.error ?? 'неизвестная ошибка'}`
+  }
+  if (action === 'install') {
+    if (p) return `Плагин «${p.name}» уже установлен (v${p.version}). Обновление делает пользователь на вкладке «Плагины».`
+    if (!c) return `Плагина «${id}» нет в каталоге. Что доступно: plugins catalog.`
+    if (c.builtin) return `«${c.name}» — встроенный плагин, он всегда установлен.`
+    const r = await installFromCatalog(c.id, true)
+    return r.ok ? `Плагин «${c.name}» v${c.version} установлен и включён. Его возможности — в plugins info ${c.id}.` : `Не удалось установить «${c.name}»: ${r.error ?? 'неизвестная ошибка'}`
+  }
+  if (action === 'uninstall') {
+    if (!p) return `Плагин «${id}» не установлен.`
+    if (p.builtin) return `«${p.name}» — встроенный плагин, удалить нельзя (только выключить).`
+    const r = await uninstallPlugin(p.id, false, true)
+    return r.ok ? `Плагин «${p.name}» удалён: файлы и настройки стёрты, инструменты недоступны.` : `Не удалось удалить «${p.name}»: ${r.error ?? 'неизвестная ошибка'}`
+  }
+  if (action === 'set') {
+    if (!p) return `Плагин «${id}» не установлен.`
+    if (!key) return 'Нужен key: имя настройки (из plugins info или plugins list).'
+    const field = p.settings.schema.find((f) => f.key === key)
+    if (!field) return `Настройки «${key}» у плагина «${p.name}» нет. Доступные: ${p.settings.schema.map((f) => f.key).join(', ') || 'нет'}.`
+    if (field.type === 'password' || field.hidden) return 'Эта настройка недоступна из чата.'
+    // значение из аргументов приходит строкой — приводим к типу поля (Boolean('false') === true!)
+    let coerced: PluginValue = value
+    if (field.type === 'number' || field.type === 'range') {
+      coerced = Number(String(value).replace(',', '.'))
+      if (!Number.isFinite(coerced)) return `«${value}» не похоже на число для настройки «${field.label}».`
+    } else if (field.type === 'boolean') {
+      coerced = String(value).toLowerCase() === 'true' || String(value) === '1' || String(value).toLowerCase() === 'да'
+    }
+    const r = setPluginSetting(p.id, key, coerced)
+    const fresh = pluginsView().installed.find((x) => x.id === p.id)
+    const now = fresh ? String(fresh.settings.values[key] ?? '') : ''
+    return r.ok ? `Настройка «${field.label}» плагина «${p.name}» изменена на «${now}».` : `Не удалось изменить настройку: ${r.error ?? 'неизвестная ошибка'}`
+  }
+  return 'action: enable (включить), disable (выключить), install (установить), uninstall (удалить) или set (изменить настройку).'
+}
+
 export const TOOLS: ToolDef[] = [
   {
     name: 'app_control',
@@ -588,17 +862,14 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'show_animation',
-    description:
-      'Показать на экране свою анимацию (ты анимированный персонаж). Используй, когда просят показать эмоцию, позу, движение, эффект или все анимации. ' +
-      'Подбирай имя по смыслу, даже если описание примерное: «покажи как ты плачешь» → cry, «изобрази испуг» → scared, «покажи как ищешь» → search. ' +
-      'Несколько имён проиграются по очереди; all — все анимации подряд. Анимация играет на месте: чтобы правда пройтись или пробежаться по экрану, вызови app_control walk. Доступные: ' +
-      ANIMATION_CATALOG,
+    // описание и схема пересобираются в toolsSchema(): каталог включает анимации плагинов
+    description: '',
     parameters: {
       type: 'object',
       properties: {
         names: {
           type: 'array',
-          items: { type: 'string', enum: ['all', ...ANIMATION_NAMES] },
+          items: { type: 'string' },
           minItems: 1,
           maxItems: 60,
           description: 'Имена анимаций по порядку показа, или ["all"]'
@@ -691,6 +962,58 @@ export const TOOLS: ToolDef[] = [
       const head = text.slice(0, Math.floor(maxChars * 0.7))
       const tail = text.slice(-Math.floor(maxChars * 0.3))
       return `${head}\n\n… пропущено ${text.length - maxChars} символов …\n\n${tail}`
+    }
+  },
+  {
+    name: 'send_file',
+    description:
+      'Отправить пользователю файл: он появится в чате карточкой, и пользователь сохранит его кнопкой. ' +
+      'Файл должен быть в разрешённых папках, файлах чата или папке снимков Дипи; не больше предела «Файл больше этого не прикрепится» и «Файлов в одном сообщении».',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Абсолютный путь к файлу' },
+        caption: { type: 'string', description: 'Короткая подпись к файлу (необязательно)' }
+      },
+      required: ['path'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const path = String(args.path ?? '').trim()
+      const caption = String(args.caption ?? '').trim()
+      if (!path) return 'Ошибка: нужен путь к файлу.'
+      if (!isAbsolute(path)) return `Ошибка: нужен абсолютный путь к файлу: ${path}`
+      // исходник — только из разрешённых папок и папки файлов чата Дипи; путь показываем в ошибке
+      const real = await realPath(path)
+      const dirs = await allowedDirs()
+      const dataDir = await realPath(app.getPath('userData'))
+      const generatedDirs = ['chat-files', 'screenshots'].map(dir => join(dataDir, dir))
+      const allowed = [...dirs, ...generatedDirs].some(dir => startsWithPath(real, dir))
+      if (!allowed) {
+        return [
+          `Ошибка: файл вне разрешённых папок: ${path}`,
+          `Разрешённые папки: ${dirs.length > 0 ? dirs.join('; ') : 'не настроены (Настройки → Агент → Разрешённые папки)'}`,
+          `Файлы чата и снимки: ${generatedDirs.join('; ')}`
+        ].join('\n')
+      }
+      let stat
+      try {
+        stat = await fs.stat(real)
+      } catch {
+        return `Ошибка: файл не найден: ${path}`
+      }
+      if (!stat.isFile()) return `Ошибка: отправить можно только обычный файл: ${path}`
+      const limit = maxBytes()
+      if (stat.size > limit) {
+        return `«${basename(path)}»: ${formatBytes(stat.size)}, больше предела ${formatBytes(limit)} (Настройки → Файлы в чате).`
+      }
+      if (outTurnCount() >= maxFiles()) {
+        return `«${basename(path)}»: не больше ${maxFiles()} файлов в одном сообщении (Настройки → Файлы в чате).`
+      }
+      const copied = await copyOutFile(real)
+      if (!copied.ok) return copied.error
+      const note = `«${copied.file.name}» (${formatBytes(copied.file.size)}) отправлен в чат`
+      return caption ? `${note}. Подпись: ${caption}` : `${note}.`
     }
   },
   {
@@ -848,20 +1171,40 @@ export const TOOLS: ToolDef[] = [
       sourceTool({ action: String(args.action ?? ''), path: String(args.path ?? ''), query: String(args.query ?? ''), ref: String(args.ref ?? 'installed') })
   },
   {
-    name: 'curiosity',
+    name: 'plugins',
     description:
-      'Список вопросов «Любопытства»: их ты задаёшь сама, когда с тобой давно не говорили (если пользователь включил «Любопытство»). ' +
-      'list — показать, add — добавить вопрос text, remove — убрать вопросы, где есть text. Меняй список, когда пользователь просит или рассказал, о чём его спрашивать.',
+      'Система плагинов Дипи: узнать, какие плагины установлены и что умеют, какие есть в каталоге (включая неустановленные), и подробности о конкретном плагине. ' +
+      'Инструменты включённых плагинов видны тебе как обычные инструменты (например window_focus/window_click/window_elements/window_click_element от «Пилот+») — сначала смотри plugins list/info, чтобы знать, что доступно и как этим пользоваться. ' +
+      'Изменить состояние (включить/выключить/установить) — инструментом plugin_control: пользователь подтверждает карточкой.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'add', 'remove'] },
-        text: { type: 'string', description: 'add: вопрос; remove: вопрос или его часть' }
+        action: { type: 'string', enum: ['list', 'catalog', 'info'], description: 'list — установленные с состоянием и настройками; catalog — весь каталог с неустановленными; info — подробно об одном плагине' },
+        id: { type: 'string', description: 'Для info: id или имя плагина (из list/catalog)' }
       },
       required: ['action'],
       additionalProperties: false
     },
-    run: async (args) => curiosityTool(String(args.action ?? ''), String(args.text ?? ''))
+    run: async (args) => pluginsTool(String(args.action ?? ''), String(args.id ?? ''))
+  },
+  {
+    name: 'plugin_control',
+    description:
+      'Включить или выключить плагин, установить плагин из каталога, изменить настройку плагина. Каждое действие пользователь подтверждает карточкой — выполняй его, только когда он явно попросил про плагины, или предложи и дождись разрешения. ' +
+      'Сначала смотри plugins list/catalog/info, чтобы взять правильный id и имена настроек.',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['enable', 'disable', 'install', 'uninstall', 'set'], description: 'enable — включить установленный, disable — выключить, install — установить из каталога, uninstall — удалить с настройками, set — изменить настройку плагина' },
+        id: { type: 'string', description: 'id или имя плагина (из plugins list/catalog)' },
+        key: { type: 'string', description: 'Для set: имя настройки (из plugins info)' },
+        value: { type: 'string', description: 'Для set: новое значение настройки (число или строка по типу поля)' }
+      },
+      required: ['action', 'id'],
+      additionalProperties: false
+    },
+    run: async (args) => pluginControlTool(String(args.action ?? ''), String(args.id ?? ''), String(args.key ?? ''), String(args.value ?? ''))
   },
   {
     name: 'window_list',
@@ -932,7 +1275,8 @@ export const TOOLS: ToolDef[] = [
         x: { type: 'number', description: 'Координата X в пикселях снимка' },
         y: { type: 'number', description: 'Координата Y в пикселях снимка' },
         button: { type: 'string', enum: ['left', 'right'], description: 'Кнопка мыши' },
-        double: { type: 'boolean', description: 'Двойной клик' }
+        double: { type: 'boolean', description: 'Двойной клик' },
+        force: { type: 'boolean', description: 'Повторить клик в точку, где дважды не было видимой реакции (защита от цикла)' }
       },
       required: ['x', 'y'],
       additionalProperties: false
@@ -944,6 +1288,10 @@ export const TOOLS: ToolDef[] = [
       if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
       const p = toScreen(x, y)
       if (p.error) return p.error
+      if (args.force !== true) {
+        const blocked = loopGuard(x, y)
+        if (blocked) return blocked
+      }
       const count = args.double ? 2 : 1
       let outcome = await input.click(p.x, p.y, button, count)
       if (outcome.result?.reason === 'owner') {
@@ -951,18 +1299,26 @@ export const TOOLS: ToolDef[] = [
         // моделька пропускает клик в окно под ней, маленький диалог и большое окно получают его сами
         outcome = await withShieldHidden(() => passThrough(() => input.click(p.x, p.y, button, count, true)))
       }
+      // помним: без «changed» (старый helper) считаем реакцию неизвестной — цикл не блокируем
+      clickMemory.push({ x, y, at: Date.now(), changed: outcome.result?.changed !== false })
+      if (clickMemory.length > 24) clickMemory.splice(0, clickMemory.length - 24)
       const label = `${count === 2 ? 'Двойной клик' : button === 'right' ? 'Правый клик' : 'Клик'} (${Math.round(x)}, ${Math.round(y)})`
       return describeInput(label, outcome)
     }
   },
   {
     name: 'ui_type',
-    description: 'Ввести текст с клавиатуры в активное окно. Работает в режиме управления ПК.',
+    description:
+      'Ввести текст с клавиатуры в окно. С параметром window окно будет найдено по заголовку и выведено на передний план — фокус не «съедет» между вызовами. ' +
+      'Длинный текст, символы с Shift (: ; + @ и т.п.) и любой текст для чужого приложения (браузер, чат) вводи через paste: true — ' +
+      'посимвольный ввод иногда теряет символы на границе раскладок, вставка через буфер обмена не теряет ничего. Работает в режиме управления ПК.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: 'Текст для ввода' }
+        text: { type: 'string', description: 'Текст для ввода' },
+        window: { type: 'string', description: 'Заголовок окна (или его часть): вводить именно в него, а не в текущее активное' },
+        paste: { type: 'boolean', description: 'Вставить через буфер обмена (Ctrl+V): надёжно для любого текста; буфер вернётся как был' }
       },
       required: ['text'],
       additionalProperties: false
@@ -971,7 +1327,9 @@ export const TOOLS: ToolDef[] = [
       const text = String(args.text ?? '')
       if (!text) return 'Пустой текст.'
       if (text.length > 2000) return 'Слишком длинный текст для ввода (максимум 2000 символов).'
-      return describeInput(`Ввод ${text.length} символов`, await input.type(text))
+      const win = args.window ? String(args.window) : undefined
+      if (args.paste === true) return pasteText(text, win)
+      return describeInput(`Ввод ${text.length} символов`, await input.type(text, win))
     }
   },
   {
@@ -1025,12 +1383,14 @@ export const TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         display: { type: 'number', description: 'Номер монитора, начиная с 1 (по умолчанию 1 — основной)' },
-        target: { type: 'string', enum: ['screen', 'window'], description: 'screen — весь монитор, window — только активное окно' }
+        target: { type: 'string', enum: ['screen', 'window'], description: 'screen — весь монитор, window — только активное окно' },
+        if_changed: { type: 'boolean', description: 'true — не отправлять картинку в модель, если экран не изменился с прошлого снимка (проверяется локально, экономит токены). Вернётся текст' }
       },
       additionalProperties: false
     },
     run: (args) => withCapture('agent', async () => {
       lastScreenshot = null
+      const wantDelta = args.if_changed === true
       const primary = screen.getPrimaryDisplay()
       const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
       const index = Math.max(0, Math.floor(Number(args.display ?? 1)) - 1)
@@ -1050,6 +1410,7 @@ export const TOOLS: ToolDef[] = [
             const jpeg = win.thumbnail.toJPEG(82)
             const s = win.thumbnail.getSize()
             lastScreenshot = { data: jpeg, mime: 'image/jpeg', width: s.width, height: s.height }
+            prevShotHash = { key: 'window', hash: frameHash(jpeg) }
             shotMapping = null
             void saveScreenshot(jpeg)
             return `Снимок активного окна «${title}» готов (${s.width}×${s.height}). Для кликов мышью сделай снимок всего экрана (target: screen).`
@@ -1057,7 +1418,10 @@ export const TOOLS: ToolDef[] = [
         }
       }
 
-      lastScreenshot = await captureMonitor(target)
+      const shot = await captureMonitor(target)
+      const hash = frameHash(shot.data)
+      const prev = prevShotHash && prevShotHash.key === 'screen' ? prevShotHash.hash : null
+      prevShotHash = { key: 'screen', hash }
       // курсор на снимке не рисуется: сообщаем его место словами, чтобы модель видела, куда он встал
       const cursor = screen.getCursorScreenPoint()
       const b = target.bounds
@@ -1066,7 +1430,12 @@ export const TOOLS: ToolDef[] = [
       const cursorNote = inside
         ? ` Курсор мыши (на снимке не нарисован) сейчас в (${Math.round((cursor.x - b.x) * scale)}, ${Math.round((cursor.y - b.y) * scale)}).`
         : ' Курсор мыши сейчас на другом мониторе.'
-      return `Снимок экрана готов (${lastScreenshot.width}×${lastScreenshot.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.${cursorNote}${selfNote(target)}`
+      if (wantDelta && prev && framesDiffer(prev, hash) < 0.005) {
+        // экран не изменился: картинку в модель не отправляем, текст дешевле
+        return `Экран не изменился с прошлого снимка, координаты прежние.${cursorNote}`
+      }
+      lastScreenshot = shot
+      return `Снимок экрана готов (${shot.width}×${shot.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.${cursorNote}${selfNote(target)}`
     })
   }
 ]
@@ -1083,22 +1452,52 @@ export async function captureScreenNow(): Promise<Screenshot | null> {
 
 export function toolsSchema(): unknown[] {
   // выключенная память: модель и не видит инструмента
-  return TOOLS.filter((tool) => tool.name !== 'memory' || memoryEnabled()).map((tool) => ({
-    type: 'function',
-    function: { name: tool.name, description: tool.description, parameters: tool.parameters }
-  }))
+  return [...TOOLS, ...pluginTools()]
+    .filter((tool) => tool.name !== 'memory' || memoryEnabled())
+    .map((tool) => {
+      let description = tool.description
+      let parameters = tool.parameters
+      if (tool.name === 'app_control') {
+        // действия плагинов (host.app.register) попадают в схему сразу
+        description = appControlDescription()
+        parameters = appControlParameters()
+      } else if (tool.name === 'show_animation') {
+        // каталог анимаций включает анимации плагинов (host.chibi.addAnimation)
+        description =
+          'Показать на экране свою анимацию (ты анимированный персонаж). Используй, когда просят показать эмоцию, позу, движение, эффект или все анимации. ' +
+          'Подбирай имя по смыслу, даже если описание примерное: «покажи как ты плачешь» → cry, «изобрази испуг» → scared, «покажи как ищешь» → search. ' +
+          'Несколько имён проиграются по очереди; all — все анимации подряд. Анимация играет на месте: чтобы правда пройтись или пробежаться по экрану, вызови app_control walk. Доступные: ' +
+          animationCatalog()
+            .map((a) => `${a.name} (${a.ru})`)
+            .join('; ')
+      }
+      return {
+        type: 'function',
+        function: { name: tool.name, description, parameters }
+      }
+    })
+}
+
+export function isPluginTool(name: string): boolean {
+  return pluginTools().some(t => t.name === name)
+}
+
+export function controlsComputer(name: string): boolean {
+  const tool = pluginTools().find(t => t.name === name)
+  if (!tool) return name.startsWith('ui_')
+  // Pilot+ 1.1 predates the controlsComputer flag.
+  return tool.controlsComputer === true || pluginToolCatalog().some(t =>
+    t.plugin === 'pilot.plus' && t.name === name && ['window_click', 'window_click_element', 'window_focus'].includes(name))
 }
 
 export function toolIsDangerous(name: string): boolean {
-  return Boolean(TOOLS.find((t) => t.name === name)?.dangerous)
+  return Boolean([...TOOLS, ...pluginTools()].find((t) => t.name === name)?.dangerous)
 }
 
 /** Действия, после которых может открыться окно программы. */
 const OPENS_WINDOWS = new Set(['shell_run', 'ui_click', 'ui_key', 'ui_type'])
 
 export async function runTool(name: string, rawArgs: string): Promise<string> {
-  const tool = TOOLS.find((t) => t.name === name)
-  if (!tool) return `Неизвестный инструмент: ${name}`
   let args: Record<string, unknown> = {}
   try {
     const parsed = rawArgs.trim() ? (JSON.parse(rawArgs) as unknown) : {}
@@ -1106,6 +1505,17 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
   } catch {
     return `Не удалось разобрать аргументы: ${rawArgs.slice(0, 300)}`
   }
+  // инструмент плагина: плагины не могут переопределить имена ядра (reserveToolNames)
+  const plugin = pluginTools().find((t) => t.name === name)
+  if (plugin) {
+    try {
+      return truncate(await pluginRunTool(name, args) ?? '')
+    } catch (err) {
+      return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+  const tool = TOOLS.find((t) => t.name === name)
+  if (!tool) return `Неизвестный инструмент: ${name}`
   // после команды, клика или клавиш могут открыться окна: их Дипи потом закрывает без вопроса
   const opens = OPENS_WINDOWS.has(name)
   if (opens) noteDeepeAction()
@@ -1118,3 +1528,6 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
     if (opens) noteDeepeAction()
   }
 }
+
+// плагины не могут переопределить инструменты ядра
+reserveToolNames(TOOLS.map((t) => t.name))

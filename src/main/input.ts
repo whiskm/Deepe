@@ -24,7 +24,7 @@ export interface WindowDiag {
   il?: string
 }
 
-/** Ответ helper v3 на команду ввода: что реально произошло и в каком окружении. */
+/** Ответ helper v4 на команду ввода: что реально произошло и в каком окружении. */
 export interface HelperResult extends HelperEvent {
   cmd?: string
   ok?: boolean
@@ -44,6 +44,35 @@ export interface HelperResult extends HelperEvent {
   under?: WindowDiag
   fg?: WindowDiag
   fgAfter?: WindowDiag
+  /** v4: хэш области 96×96 вокруг точки до и после действия */
+  hashBefore?: string
+  hashAfter?: string
+  /** v4: изменился ли экран в точке (false — видимой реакции нет) */
+  changed?: boolean
+  /** v5: изменился ли экран в целом (грубый отпечаток 32×32) — крупные изменения в другой части экрана */
+  changedScreen?: boolean
+  /** v5: focus — удалось ли реально вывести окно на передний план (по факту, а не по намерению) */
+  focused?: boolean
+  /** v5: uia — поправка координат UIA-дерева к реальному окну (DPI/рамки) */
+  calibDx?: number
+  calibDy?: number
+  /** v5: uia_click — клик выполнен «изнутри» через UIA-паттерн (invoke/toggle/select/expand), без мыши */
+  invoked?: boolean
+  /** v5: окно как якорь (focus/rect) */
+  query?: string
+  window?: WindowDiag
+  /** v5: прямоугольник окна и его клиентской области, физические пиксели экрана [x, y, w, h] */
+  rect?: [number, number, number, number]
+  client?: [number, number, number, number]
+  /** v5: UI Automation */
+  count?: number
+  /** v5: элементы окна (uia); p — кликается UIA-паттерном (прямоугольника нет) */
+  elements?: Array<{ type: string; name: string; x: number; y: number; w: number; h: number; p?: string }>
+  kind?: string
+  needle?: string
+  element?: string
+  elementType?: string
+  elementRect?: [number, number, number, number]
 }
 
 /** Итог команды ввода для инструмента: доставлено ли и почему нет. */
@@ -325,14 +354,46 @@ class InputHelper {
     return this.request(`click ${p.x} ${p.y} ${button} ${count}${force ? ' force' : ''}`)
   }
 
-  async type(text: string): Promise<InputOutcome> {
-    return this.request(`type ${Buffer.from(text, 'utf8').toString('base64')}`, 15000 + text.length * 40)
+  /** Клик в физических пикселях экрана (без пересчёта DIP→physical): для «Пилот+» — координаты от клиентской области окна. */
+  async clickPhysical(x: number, y: number, button: 'left' | 'right' = 'left', count = 1, force = false): Promise<InputOutcome> {
+    return this.request(`click ${Math.round(x)} ${Math.round(y)} ${button} ${count}${force ? ' force' : ''}`)
+  }
+
+  /** v5: найти видимое окно по заголовку/классу и вывести на передний план. */
+  async focusWindow(query: string): Promise<InputOutcome> {
+    return this.request(`focus ${Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')}`, 8000)
+  }
+
+  /** v5: прямоугольники окна без вывода на передний план. */
+  async windowRect(query: string): Promise<InputOutcome> {
+    return this.request(`rect ${Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')}`, 8000)
+  }
+
+  /** v5: дерево элементов окна (UI Automation). wake=false — не будить accessibility-дерево Chromium. */
+  async uiaElements(query: string, maxDepth = 8, wake = true): Promise<InputOutcome> {
+    const depth = Math.max(1, Math.min(10, Math.round(Number(maxDepth) || 8)))
+    return this.request(`uia ${Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')} ${depth}${wake ? '' : ' nowake'}`, 15000)
+  }
+
+  /** v5: найти элемент окна (kind=name|type, needle — подстрока) и кликнуть в его центр. */
+  async uiaClick(query: string, kind: 'name' | 'type', needle: string, button: 'left' | 'right' = 'left', force = false, wake = true): Promise<InputOutcome> {
+    const q = Buffer.from(String(query).slice(0, 200), 'utf8').toString('base64')
+    const k = Buffer.from(String(kind).slice(0, 20), 'utf8').toString('base64')
+    const n = Buffer.from(String(needle).slice(0, 200), 'utf8').toString('base64')
+    return this.request(`uia_click ${q} ${k} ${n} ${button}${force ? ' force' : ''}${wake ? '' : ' nowake'}`, 15000)
+  }
+
+  /** window: заголовок/класс окна — helper найдёт его, выведет на передний план и будет печатать в него. */
+  async type(text: string, window?: string): Promise<InputOutcome> {
+    const win = window && String(window).trim() ? ` ${Buffer.from(String(window).trim().slice(0, 200), 'utf8').toString('base64')}` : ''
+    return this.request(`type ${Buffer.from(text, 'utf8').toString('base64')}${win}`, 15000 + text.length * 40)
   }
 
   /** vk: виртуальный код; modifiers: ctrl, alt, shift, win. */
-  async key(vk: number, modifiers: string[] = []): Promise<InputOutcome> {
+  async key(vk: number, modifiers: string[] = [], target?: string): Promise<InputOutcome> {
     const mods = modifiers.map((m) => m.toLowerCase().trim()).filter((m) => ['ctrl', 'alt', 'shift', 'win'].includes(m))
-    return this.request(`key ${Math.round(vk)}${mods.length > 0 ? ` ${mods.join('+')}` : ''}`)
+    const query = target ? ' ' + Buffer.from(target.slice(0, 200), 'utf8').toString('base64') : ''
+    return this.request(`key ${Math.round(vk)} ${mods.join('+') || '-'}${query}`)
   }
 
   async scroll(delta: number): Promise<InputOutcome> {

@@ -21,7 +21,7 @@ const CSS = `
 .imm-label { font-weight: 600; color: #c9c2ea; }
 .imm-toggle input:checked ~ .imm-label { color: #e4defc; }
 .imm-tip { position: absolute; left: 0; bottom: calc(100% + 6px); white-space: nowrap; padding: 5px 8px; border-radius: 7px; background: #120d24; border: 1px solid rgba(139, 92, 246, 0.45); color: #e4defc; font-size: 11px; opacity: 0; pointer-events: none; transform: translateY(3px); transition: opacity 0.12s, transform 0.12s; z-index: 20; box-shadow: 0 6px 18px rgba(0,0,0,0.35); }
-.imm-toggle:hover .imm-tip, .imm-toggle:focus-within .imm-tip { opacity: 1; transform: none; }
+.imm-toggle:hover .imm-tip, .imm-toggle input:focus-visible ~ .imm-tip { opacity: 1; transform: none; }
 .imm-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; flex: 1 1 170px; }
 .imm-status[hidden] { display: none; }
 .imm-dot { width: 6px; height: 6px; border-radius: 50%; background: #7dd3fc; flex: 0 0 auto; animation: immPulse 1.4s ease-in-out infinite; }
@@ -132,6 +132,9 @@ export class ImmersionBar {
     this.input.addEventListener('change', () => {
       const want = this.input.checked
       void window.deepe.immersionToggle(want).then((cfg) => this.applyConfig(cfg))
+      // клик мышью оставлял фокус на тумблере, и подсказка висела, пока не кликнешь мимо:
+      // отпускаем фокус, если он поставлен не с клавиатуры (при Tab-фокусе подсказка нужна)
+      if (!this.input.matches(':focus-visible')) this.input.blur()
     })
 
     this.status = el('div', 'imm-status')

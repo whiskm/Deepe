@@ -1,12 +1,24 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Automation;
 
-// Deepe input helper v3: блокирует ввод пользователя и вводит команды от приложения.
+// Deepe input helper v5: блокирует ввод пользователя и вводит команды от приложения.
+// v4: после click/key/type helper снимает хэш области 96×96 вокруг точки до и после действия и
+//     отвечает changed:true/false — «видимая реакция есть/нет» без картинки в модель.
+// v5: окна как якорь + UI Automation (плагин «Пилот+»):
+//   focus <title b64>        — найти видимое окно по заголовку/классу, вывести на передний план,
+//                              вернуть rect и client (клиентская область в пикселях экрана)
+//   rect <title b64>         — то же, но без вывода на передний план
+//   uia <title b64> [depth]  — дерево элементов окна (UIA): тип, имя, прямоугольник в пикселях экрана
+//   uia_click <title b64> <kind b64> <needle b64> [left|right] — найти элемент по kind=name|type
+//                              (подстрока needle) и кликнуть в его центр (с хэшем до/после, как click)
 // Протокол: построчно через stdin/stdout. Перед командой можно поставить номер запроса: "@12 click 25 1065 left 1".
 //   block 1 | block 0
 //   move X Y
@@ -23,7 +35,11 @@ using System.Threading;
 // Асинхронные события: {"event":"ready"...}, {"event":"tab"}, {"event":"panic"}.
 class InputHelper
 {
-    const int VERSION = 3;
+    const int VERSION = 5;
+
+    // v4: локальная проверка реакции (хэш области экрана до/после действия)
+    const int REGION = 96;
+    const int HASH_WAIT_MS = 300;
 
     const int WH_KEYBOARD_LL = 13;
     const int WH_MOUSE_LL = 14;
@@ -116,6 +132,8 @@ class InputHelper
     [StructLayout(LayoutKind.Sequential)]
     struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
 
+    delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
     [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hhk);
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
@@ -123,6 +141,13 @@ class InputHelper
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hWnd, ref POINT p);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hWnd, uint dwObjectID, ref Guid riid, out IntPtr ppvObject);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
@@ -617,40 +642,106 @@ class InputHelper
         Emit(r.Bool("ok", reached).Str("reason", reached ? "" : "position").ToString());
     }
 
-    static void HandleClick(int id, int x, int y, string button, int count, bool force)
+    // ---- v4: хэш области экрана (проверка «видимая реакция есть/нет», без картинки в модель) ----
+
+    static ulong Fnv(byte[] data)
     {
-        if (RefuseReclaimed(id, "click")) return;
-        Json r = Result(id, "click");
+        ulong h = 1469598103934665603UL;
+        foreach (byte b in data) { h ^= b; h *= 1099511628211UL; }
+        return h;
+    }
+
+    /// Хэш области REGION×REGION вокруг точки (физические пиксели). Пустая строка — не удалось снять.
+    static string HashRegion(int cx, int cy)
+    {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        int left = Math.Max(vx, Math.Min(vx + vw - REGION, cx - REGION / 2));
+        int top = Math.Max(vy, Math.Min(vy + vh - REGION, cy - REGION / 2));
+        try
+        {
+            using (Bitmap bmp = new Bitmap(REGION, REGION, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(left, top, 0, 0, new Size(REGION, REGION));
+                }
+                BitmapData data = bmp.LockBits(new Rectangle(0, 0, REGION, REGION), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    int len = data.Stride * REGION;
+                    byte[] buf = new byte[len];
+                    Marshal.Copy(data.Scan0, buf, 0, len);
+                    return Fnv(buf).ToString("x16");
+                }
+                finally
+                {
+                    bmp.UnlockBits(data);
+                }
+            }
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    /// Добавить в ответ сравнение хэшей до/после: changed = оба сняты и различаются.
+    static void AddRegionChange(Json r, string before, string after)
+    {
+        bool changed = before.Length > 0 && after.Length > 0 && before != after;
+        r.Str("hashBefore", before).Str("hashAfter", after).Bool("changed", changed);
+    }
+
+    /// Грубый отпечаток всего виртуального экрана (32×32): замечает крупные изменения
+    /// («сообщение ушло из поля ввода»), игнорирует мелочь вроде мигающего курсора.
+    static string HashScreenCoarse()
+    {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        try
+        {
+            using (Bitmap full = new Bitmap(vw, vh, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(full)) g.CopyFromScreen(vx, vy, 0, 0, new Size(vw, vh));
+                using (Bitmap small = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
+                {
+                    using (Graphics sg = Graphics.FromImage(small)) sg.DrawImage(full, 0, 0, 32, 32);
+                    BitmapData data = small.LockBits(new Rectangle(0, 0, 32, 32), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        int len = data.Stride * 32;
+                        byte[] buf = new byte[len];
+                        Marshal.Copy(data.Scan0, buf, 0, len);
+                        return Fnv(buf).ToString("x16");
+                    }
+                    finally { small.UnlockBits(data); }
+                }
+            }
+        }
+        catch { return ""; }
+    }
+
+    // Общая часть «клик в точку»: движение, проверки, клик, хэш до/после. Заполняет r.
+    // Возвращает null — ввод доставлен; иначе причину отказа: desktop/owner/uipi.
+    static string ClickCore(Json r, int x, int y, string button, int count, bool force, string hashBefore, out int sent, out int expected)
+    {
         WindowInfo fg;
         bool deskOk = AddEnvironment(r, out fg);
-        POINT before;
-        GetCursorPos(out before);
-        r.Pt("target", new POINT { x = x, y = y }).Pt("before", before).Str("button", button).Int("count", count);
-        if (!deskOk)
-        {
-            Emit(r.Bool("ok", false).Str("reason", "desktop").ToString());
-            return;
-        }
-
+        sent = 0;
+        expected = count * 2;
+        if (!deskOk) return "desktop";
         _lastError = 0;
+        string screenBefore = HashScreenCoarse();
         POINT after;
         bool reached;
         string move = MoveTo(x, y, out after, out reached);
         r.Pt("after", after).Str("move", move).Bool("reached", reached);
-
+        if (!reached) return "position";
         WindowInfo under = Describe(WindowFromPoint(after));
         r.Raw("under", under.json);
-        if (!force && _ownerPid != 0 && under.pid == _ownerPid)
-        {
-            // под курсором окно самого Deepe (щит или виджет): приложение спрячет его и повторит с force
-            Emit(r.Bool("ok", false).Str("reason", "owner").ToString());
-            return;
-        }
-        if (Uipi(under))
-        {
-            Emit(r.Bool("ok", false).Str("reason", "uipi").ToString());
-            return;
-        }
+        if (!force && _ownerPid != 0 && under.pid == _ownerPid) return "owner";
+        if (Uipi(under)) return "uipi";
 
         string rootCls = ClassOf(under.root);
         if (button == "left" && under.root != IntPtr.Zero && under.root != fg.root && !IsShellWindow(rootCls))
@@ -661,44 +752,40 @@ class InputHelper
 
         uint downFlag = button == "right" ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN;
         uint upFlag = button == "right" ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
-        int expected = count * 2;
-        int sent = 0;
         int gap = (int)Math.Min(120, Math.Max(40, GetDoubleClickTime() / 4));
         for (int k = 0; k < count; k++)
         {
             if (k > 0) Thread.Sleep(gap);
+            if (_reclaimed) return "reclaimed";
             sent += (int)SendOne(Mouse(downFlag, 0));
             Thread.Sleep(40);
             sent += (int)SendOne(Mouse(upFlag, 0));
         }
 
         string method = "sendinput";
-        if (sent < expected)
-        {
-            // SendInput отказал: запасные пути. mouse_event проверить нельзя, PostMessage — хотя бы доставка в очередь окна
-            for (int k = 0; k < count; k++)
-            {
-                if (k > 0) Thread.Sleep(gap);
-                mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
-                Thread.Sleep(40);
-                mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
-            }
-            POINT client = after;
-            ScreenToClient(under.hwnd, ref client);
-            IntPtr lp = MakeLParam(client.x, client.y);
-            uint mk = button == "right" ? MK_RBUTTON : MK_LBUTTON;
-            uint msgDown = button == "right" ? WM_RBUTTONDOWN : WM_LBUTTONDOWN;
-            uint msgUp = button == "right" ? WM_RBUTTONUP : WM_LBUTTONUP;
-            bool posted = PostMessage(under.hwnd, msgDown, new IntPtr(mk), lp) && PostMessage(under.hwnd, msgUp, IntPtr.Zero, lp);
-            if (count > 1 && button == "left")
-            {
-                posted = PostMessage(under.hwnd, WM_LBUTTONDBLCLK, new IntPtr(MK_LBUTTON), lp) && PostMessage(under.hwnd, WM_LBUTTONUP, IntPtr.Zero, lp) && posted;
-            }
-            method = posted ? "mouse_event+postmessage" : "mouse_event";
-        }
         Thread.Sleep(60);
         WindowInfo fgAfter = Describe(GetForegroundWindow());
+        // видимая реакция: хэш области после действия (суммарная пауза HASH_WAIT_MS)
+        Thread.Sleep(HASH_WAIT_MS - 60);
+        AddRegionChange(r, hashBefore, HashRegion(x, y));
+        // изменился ли экран в целом (например, сообщение ушло из поля ввода — точка могла не измениться)
+        string screenAfter = HashScreenCoarse();
+        if (screenBefore.Length > 0 && screenAfter.Length > 0) r.Bool("changedScreen", screenAfter != screenBefore);
         r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method).Raw("fgAfter", fgAfter.json);
+        return null;
+    }
+
+    static void HandleClick(int id, int x, int y, string button, int count, bool force)
+    {
+        if (RefuseReclaimed(id, "click")) return;
+        Json r = Result(id, "click");
+        POINT before;
+        GetCursorPos(out before);
+        r.Pt("target", new POINT { x = x, y = y }).Pt("before", before).Str("button", button).Int("count", count);
+        string hashBefore = HashRegion(x, y);
+        int sent, expected;
+        string why = ClickCore(r, x, y, button, count, force, hashBefore, out sent, out expected);
+        if (why != null) { Emit(r.Bool("ok", false).Str("reason", why).ToString()); return; }
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
 
@@ -714,7 +801,7 @@ class InputHelper
         }
     }
 
-    static void HandleKey(int id, ushort vk, string mods)
+    static void HandleKey(int id, ushort vk, string mods, string targetQuery)
     {
         if (RefuseReclaimed(id, "key")) return;
         Json r = Result(id, "key");
@@ -731,32 +818,40 @@ class InputHelper
             Emit(r.Bool("ok", false).Str("reason", "uipi").ToString());
             return;
         }
+        IntPtr target = String.IsNullOrEmpty(targetQuery) ? fg.root : FindWindowByTitle(targetQuery);
+        if (target == IntPtr.Zero || GetForegroundWindow() != target)
+        {
+            Emit(r.Bool("ok", false).Str("reason", "focus-changed").ToString());
+            return;
+        }
         List<ushort> modifiers = new List<ushort>();
         foreach (string part in (mods ?? "").ToLowerInvariant().Split(new char[] { '+', ',' }, StringSplitOptions.RemoveEmptyEntries))
         {
             ushort m = ModifierVk(part.Trim());
             if (m != 0 && !modifiers.Contains(m)) modifiers.Add(m);
         }
+        POINT cursor;
+        GetCursorPos(out cursor);
+        string hashBefore = HashRegion(cursor.x, cursor.y);
         _lastError = 0;
         int sent = 0;
         int expected = 2 + modifiers.Count * 2;
         foreach (ushort m in modifiers) { sent += (int)SendOne(Key(m, false)); Thread.Sleep(15); }
-        sent += (int)SendOne(Key(vk, false));
-        Thread.Sleep(35);
-        sent += (int)SendOne(Key(vk, true));
-        for (int i = modifiers.Count - 1; i >= 0; i--) { Thread.Sleep(15); sent += (int)SendOne(Key(modifiers[i], true)); }
-
-        string method = "sendinput";
-        if (sent < expected)
+        bool focusChanged = GetForegroundWindow() != target;
+        if (!_reclaimed && !focusChanged)
         {
-            foreach (ushort m in modifiers) keybd_event((byte)m, (byte)MapVirtualKey(m, 0), 0, UIntPtr.Zero);
-            uint ext = ExtendedKeys.Contains(vk) ? KEYEVENTF_EXTENDEDKEY : 0;
-            keybd_event((byte)vk, (byte)MapVirtualKey(vk, 0), ext, UIntPtr.Zero);
+            sent += (int)SendOne(Key(vk, false));
             Thread.Sleep(35);
-            keybd_event((byte)vk, (byte)MapVirtualKey(vk, 0), ext | KEYEVENTF_KEYUP, UIntPtr.Zero);
-            for (int i = modifiers.Count - 1; i >= 0; i--) keybd_event((byte)modifiers[i], (byte)MapVirtualKey(modifiers[i], 0), KEYEVENTF_KEYUP, UIntPtr.Zero);
-            method = "keybd_event";
+            sent += (int)SendOne(Key(vk, true));
         }
+        for (int i = modifiers.Count - 1; i >= 0; i--) sent += (int)SendOne(Key(modifiers[i], true));
+        if (_reclaimed || focusChanged) {
+            Emit(r.Bool("ok", false).Str("reason", _reclaimed ? "reclaimed" : "focus-changed").ToString());
+            return;
+        }
+        string method = "sendinput";
+        Thread.Sleep(HASH_WAIT_MS);
+        AddRegionChange(r, hashBefore, HashRegion(cursor.x, cursor.y));
         r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method);
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
@@ -771,7 +866,7 @@ class InputHelper
         return fg;
     }
 
-    static void HandleType(int id, string text)
+    static void HandleType(int id, string text, string query)
     {
         if (RefuseReclaimed(id, "type")) return;
         Json r = Result(id, "type");
@@ -783,22 +878,47 @@ class InputHelper
             Emit(r.Bool("ok", false).Str("reason", "desktop").ToString());
             return;
         }
-        if (Uipi(fg))
+        // явная цель: найти окно, вывести на передний план и печатать именно в него,
+        // а не «куда фокус занесёт» между вызовами
+        IntPtr target = IntPtr.Zero;
+        WindowInfo ti = null;
+        if (!String.IsNullOrEmpty(query))
+        {
+            target = FindWindowByTitle(query);
+            if (target == IntPtr.Zero) { Emit(r.Bool("ok", false).Str("reason", "no-window").ToString()); return; }
+            ti = Describe(target);
+            r.Raw("fg", ti.json);
+            if (Uipi(ti)) { Emit(r.Bool("ok", false).Str("reason", "uipi").ToString()); return; }
+            if (GetForegroundWindow() != ti.root)
+            {
+                if (!ForceForeground(ti.root)) { Emit(r.Bool("ok", false).Str("reason", "no-focus").ToString()); return; }
+                Thread.Sleep(80);
+            }
+        }
+        else if (Uipi(fg))
         {
             Emit(r.Bool("ok", false).Str("reason", "uipi").ToString());
             return;
         }
         _lastError = 0;
+        POINT cursor;
+        GetCursorPos(out cursor);
+        string hashBefore = HashRegion(cursor.x, cursor.y);
+        // фокус «уехал» посреди ввода: текст уходил бы в чужое окно — прерываем и сообщаем честно
+        IntPtr wantFg = ti != null ? ti.root : GetForegroundWindow();
+        bool focusLost = false;
         int sent = 0, expected = 0, posted = 0;
         IntPtr focus = IntPtr.Zero;
         for (int i = 0; i < text.Length; i++)
         {
+            if (_reclaimed || GetForegroundWindow() != wantFg) { focusLost = true; break; }
             char ch = text[i];
             if (ch == '\r') continue;
             expected += 2;
             int got;
             if (ch == '\n') got = (int)SendOne(Key(0x0D, false)) + (int)SendOne(Key(0x0D, true));
             else if (ch == '\t') got = (int)SendOne(Key(0x09, false)) + (int)SendOne(Key(0x09, true));
+            else if (ch == ' ') got = (int)SendOne(Key(0x20, false)) + (int)SendOne(Key(0x20, true));
             else got = (int)SendOne(Unicode(ch, false)) + (int)SendOne(Unicode(ch, true));
             sent += got;
             if (got < 2)
@@ -807,11 +927,15 @@ class InputHelper
                 if (focus == IntPtr.Zero) focus = FocusedControl(GetForegroundWindow());
                 if (PostMessage(focus, WM_CHAR, new IntPtr(ch == '\n' ? '\r' : ch), new IntPtr(1))) posted += 1;
             }
-            Thread.Sleep(8);
+            // пауза между символами: быстрые события у занятых приложений (Chromium) иногда теряются
+            Thread.Sleep(15);
         }
+        Thread.Sleep(HASH_WAIT_MS);
+        AddRegionChange(r, hashBefore, HashRegion(cursor.x, cursor.y));
         r.Int("sent", sent).Int("expected", expected).Int("posted", posted).Int("err", _lastError)
             .Str("method", posted > 0 ? "sendinput+wm_char" : "sendinput");
-        Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
+        Emit(r.Bool("ok", !focusLost && sent == expected)
+            .Str("reason", _reclaimed ? "reclaimed" : focusLost ? "focus-changed" : sent == expected ? "" : "sendinput").ToString());
     }
 
     static void HandleScroll(int id, int delta)
@@ -844,6 +968,393 @@ class InputHelper
         }
         r.Int("sent", sent).Int("expected", 1).Int("err", _lastError).Str("method", method);
         Emit(r.Bool("ok", sent == 1).Str("reason", sent == 1 ? "" : "sendinput").ToString());
+    }
+
+    // ---------------- v5: окна как якорь и UI Automation (плагин «Пилот+») ----------------
+
+    static string s_query = "";
+    static IntPtr s_foundExact = IntPtr.Zero;
+    static IntPtr s_foundTitle = IntPtr.Zero;
+    static IntPtr s_foundClass = IntPtr.Zero;
+
+    static bool EnumCb(IntPtr hwnd, IntPtr lParam)
+    {
+        if (!IsWindowVisible(hwnd)) return true;
+        StringBuilder title = new StringBuilder(512);
+        GetWindowText(hwnd, title, title.Capacity);
+        StringBuilder cls = new StringBuilder(256);
+        GetClassName(hwnd, cls, cls.Capacity);
+        string t = title.ToString();
+        string c = cls.ToString();
+        string q = s_query;
+        if (t.Length > 0 && s_foundExact == IntPtr.Zero && String.Equals(t, q, StringComparison.OrdinalIgnoreCase)) s_foundExact = hwnd;
+        if (t.Length > 0 && s_foundTitle == IntPtr.Zero && t.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) s_foundTitle = hwnd;
+        if (s_foundClass == IntPtr.Zero && c.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) s_foundClass = hwnd;
+        return true;
+    }
+
+    /// Видимое окно по заголовку: точное совпадение, потом подстрока заголовка, потом подстрока класса.
+    static IntPtr FindWindowByTitle(string query)
+    {
+        if (String.IsNullOrEmpty(query)) return IntPtr.Zero;
+        s_query = query;
+        s_foundExact = IntPtr.Zero;
+        s_foundTitle = IntPtr.Zero;
+        s_foundClass = IntPtr.Zero;
+        EnumWindows(EnumCb, IntPtr.Zero);
+        if (s_foundExact != IntPtr.Zero) return s_foundExact;
+        if (s_foundTitle != IntPtr.Zero) return s_foundTitle;
+        return s_foundClass;
+    }
+
+    static string RectJson(int left, int top, int w, int h)
+    {
+        return "[" + left + "," + top + "," + w + "," + h + "]";
+    }
+
+    static bool WindowRects(IntPtr hwnd, Json r)
+    {
+        RECT rc;
+        if (GetWindowRect(hwnd, out rc)) r.Raw("rect", RectJson(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
+        RECT crc;
+        if (!GetClientRect(hwnd, out crc)) return false;
+        POINT origin = new POINT();
+        ClientToScreen(hwnd, ref origin);
+        r.Raw("client", RectJson(origin.x, origin.y, crc.right - crc.left, crc.bottom - crc.top));
+        return true;
+    }
+
+    static void HandleFocus(int id, string query)
+    {
+        if (RefuseReclaimed(id, "focus")) return;
+        Json r = Result(id, "focus").Str("query", query);
+        IntPtr hwnd = FindWindowByTitle(query);
+        if (hwnd == IntPtr.Zero) { Emit(r.Bool("ok", false).Str("reason", "no-window").ToString()); return; }
+        WindowInfo info = Describe(hwnd);
+        r.Raw("window", info.json);
+        bool hasClient = WindowRects(hwnd, r);
+        // свёрнутое окно сначала разворачиваем — иначе фокус не даёт видимого результата
+        if (IsIconic(info.root)) { ShowWindow(info.root, SW_RESTORE); Thread.Sleep(150); }
+        bool focused = ForceForeground(info.root);
+        if (!focused) focused = GetForegroundWindow() == info.root;
+        // запасной ход: клик по заголовку — так активируют окно, когда Windows не даёт SetForegroundWindow
+        if (!focused) focused = ClickTitleBar(info.root);
+        if (focused) Thread.Sleep(80);
+        r.Bool("focused", focused);
+        Emit(r.Bool("ok", focused && hasClient).Str("reason", focused && hasClient ? "" : !hasClient ? "no-rect" : "no-focus").ToString());
+    }
+
+    /// Клик по центру заголовка окна: активирует окно, когда SetForegroundWindow не дали.
+    static bool ClickTitleBar(IntPtr hwnd)
+    {
+        try
+        {
+            RECT rc;
+            if (!GetWindowRect(hwnd, out rc)) return false;
+            int cap = GetSystemMetrics(SM_CYCAPTION);
+            if (cap <= 0) cap = 28;
+            int x = rc.left + (rc.right - rc.left) / 2;
+            int y = rc.top + Math.Min(cap, (rc.bottom - rc.top) / 2);
+            int sent, expected;
+            string why = ClickCore(new Json(), x, y, "left", 1, true, "", out sent, out expected);
+            return why == null;
+        }
+        catch { return false; }
+    }
+
+    static void HandleRect(int id, string query)
+    {
+        if (RefuseReclaimed(id, "rect")) return;
+        Json r = Result(id, "rect").Str("query", query);
+        IntPtr hwnd = FindWindowByTitle(query);
+        if (hwnd == IntPtr.Zero) { Emit(r.Bool("ok", false).Str("reason", "no-window").ToString()); return; }
+        r.Raw("window", Describe(hwnd).json);
+        bool hasClient = WindowRects(hwnd, r);
+        Emit(r.Bool("ok", hasClient).Str("reason", hasClient ? "" : "no-rect").ToString());
+    }
+
+    static string UiaTypeName(AutomationElement el)
+    {
+        try
+        {
+            object v = el.GetCurrentPropertyValue(AutomationElement.ControlTypeProperty);
+            if (v is ControlType) return ((ControlType)v).ProgrammaticName;
+        }
+        catch { }
+        return "";
+    }
+
+    static string UiaName(AutomationElement el)
+    {
+        try { return el.Current.Name ?? ""; }
+        catch { return ""; }
+    }
+
+    static System.Windows.Rect UiaBounds(AutomationElement el)
+    {
+        try { return el.Current.BoundingRectangle; }
+        catch { return System.Windows.Rect.Empty; }
+    }
+
+    /// Паттерн, которым элемент можно «кликнуть изнутри» (без мыши и координат).
+    static string UiaPattern(AutomationElement el)
+    {
+        try
+        {
+            object pattern;
+            if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) return "invoke";
+            if (el.TryGetCurrentPattern(TogglePattern.Pattern, out pattern)) return "toggle";
+            if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) return "select";
+            if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern)) return "expand";
+        }
+        catch { }
+        return "";
+    }
+
+    const uint GA_ROOT = 2;
+    const int UIA_MAX = 200;
+    const int SW_RESTORE = 9;
+    const int SM_CYCAPTION = 4;
+
+    const uint WM_GETOBJECT = 0x003D;
+    const uint SMTO_ABORTIFHUNG = 0x0002;
+    const uint OBJID_CLIENT = 0xFFFFFFFC;
+    static readonly Guid IID_IAccessible = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
+
+    /// «Разбудить» accessibility-дерево (Chromium/Electron: Chrome, VS Code, окна Deepe и т.п.):
+    /// официальный запрос MSAA (AccessibleObjectFromWindow) — Chromium включает дерево именно на него,
+    /// плюс WM_GETOBJECT, как делает скринридер. Без этого такие окна отдают UIA только пустые панели.
+    static void WakeAccessibility(IntPtr hwnd)
+    {
+        try
+        {
+            Guid iid = IID_IAccessible;
+            IntPtr acc;
+            if (AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, ref iid, out acc) == 0 && acc != IntPtr.Zero)
+            {
+                Marshal.Release(acc);
+            }
+        }
+        catch { }
+        try
+        {
+            IntPtr ignored;
+            SendMessageTimeout(hwnd, WM_GETOBJECT, IntPtr.Zero, new IntPtr(unchecked((int)OBJID_CLIENT)), SMTO_ABORTIFHUNG, 800, out ignored);
+            Thread.Sleep(250); // дерево строится асинхронно
+        }
+        catch { }
+    }
+
+    static string UiaWalk(TreeWalker walker, AutomationElement el, int depth, int maxDepth, ref int count, int dx, int dy)
+    {
+        StringBuilder sb = new StringBuilder();
+        if (el == null || depth > maxDepth || count >= UIA_MAX) return "";
+        System.Windows.Rect b = UiaBounds(el);
+        string type = UiaTypeName(el);
+        string name = UiaName(el);
+        bool hasRect = b != System.Windows.Rect.Empty && (int)b.Width > 0 && (int)b.Height > 0;
+        // пустые панели/группы не несут информации — пропускаем (корень окна всегда включаем)
+        bool silentPane = depth > 0 && type == "Pane" && name.Length == 0;
+        if (hasRect && !silentPane)
+        {
+            if (count > 0) sb.Append(',');
+            count++;
+            sb.Append("{\"type\":\"").Append(Escape(type)).Append("\",\"name\":\"").Append(Escape(name))
+                .Append("\",\"x\":").Append((int)Math.Round(b.X) + dx).Append(",\"y\":").Append((int)Math.Round(b.Y) + dy)
+                .Append(",\"w\":").Append((int)Math.Round(b.Width)).Append(",\"h\":").Append((int)Math.Round(b.Height)).Append('}');
+        }
+        else if (!hasRect && depth > 0)
+        {
+            // прямоугольника нет, но элемент кликается «изнутри» — показываем с меткой паттерна
+            string p = UiaPattern(el);
+            if (p.Length > 0 && !silentPane)
+            {
+                if (count > 0) sb.Append(',');
+                count++;
+                sb.Append("{\"type\":\"").Append(Escape(type)).Append("\",\"name\":\"").Append(Escape(name))
+                    .Append("\",\"x\":0,\"y\":0,\"w\":0,\"h\":0,\"p\":\"").Append(p).Append("\"}");
+            }
+        }
+        // поддерево обходим всегда: у контейнеров без прямоугольника бывают дети с прямоугольниками
+        AutomationElement child = walker.GetFirstChild(el);
+        while (child != null && count < UIA_MAX)
+        {
+            sb.Append(UiaWalk(walker, child, depth + 1, maxDepth, ref count, dx, dy));
+            child = walker.GetNextSibling(child);
+        }
+        return sb.ToString();
+    }
+
+    static void HandleUia(int id, string query, int maxDepth, bool wake)
+    {
+        if (RefuseReclaimed(id, "uia")) return;
+        Json r = Result(id, "uia").Str("query", query);
+        IntPtr hwnd = FindWindowByTitle(query);
+        if (hwnd == IntPtr.Zero) { Emit(r.Bool("ok", false).Str("reason", "no-window").ToString()); return; }
+        if (wake) WakeAccessibility(hwnd);
+        try
+        {
+            AutomationElement root = AutomationElement.FromHandle(hwnd);
+            int depth = Math.Max(1, Math.Min(10, maxDepth));
+            // калибровка: UIA-прямоугольник корня может быть смещён относительно реального окна (DPI, рамки)
+            int dx = 0, dy = 0;
+            System.Windows.Rect rb = UiaBounds(root);
+            RECT wr;
+            if (rb != System.Windows.Rect.Empty && GetWindowRect(hwnd, out wr))
+            {
+                int ox = (int)Math.Round(rb.Left) - wr.left;
+                int oy = (int)Math.Round(rb.Top) - wr.top;
+                if (Math.Abs(ox) <= 300 && Math.Abs(oy) <= 300) { dx = -ox; dy = -oy; }
+            }
+            if (dx != 0 || dy != 0) { r.Int("calibDx", dx).Int("calibDy", dy); }
+            int count = 0;
+            TreeWalker wk = TreeWalker.ContentViewWalker;
+            string json = UiaWalk(wk, root, 0, depth, ref count, dx, dy);
+            // дерево почти пустое (Chromium/веб без «пробуждённого» accessibility): пробуем RawView —
+            // он видит элементы, которые Content-вид скрывает
+            if (count <= 2)
+            {
+                count = 0;
+                string raw = UiaWalk(TreeWalker.RawViewWalker, root, 0, depth, ref count, dx, dy);
+                if (raw.Length > json.Length) { json = raw; wk = TreeWalker.RawViewWalker; }
+            }
+            // дерево достраивается асинхронно (Chromium): ещё пара проходов, берём самый полный результат
+            for (int pass = 0; pass < 2 && count < UIA_MAX; pass++)
+            {
+                Thread.Sleep(350);
+                int c2 = 0;
+                string again = UiaWalk(wk, root, 0, depth, ref c2, dx, dy);
+                if (c2 > count) { json = again; count = c2; }
+            }
+            Emit(r.Bool("ok", true).Int("count", count).Raw("elements", "[" + json + "]").ToString());
+        }
+        catch (Exception ex)
+        {
+            Emit(r.Bool("ok", false).Str("reason", "uia-failed").Str("message", ex.GetType().Name).ToString());
+        }
+    }
+
+    static string fu_kind = "";
+    static string fu_needle = "";
+    static AutomationElement fu_best = null;
+    static int fu_bestScore = int.MaxValue;
+
+    static void FuWalk(AutomationElement el, int depth)
+    {
+        if (el == null || depth > 10) return;
+        string type = UiaTypeName(el);
+        string name = UiaName(el);
+        int score = int.MaxValue;
+        if (fu_kind == "name")
+        {
+            if (String.Equals(name, fu_needle, StringComparison.OrdinalIgnoreCase)) score = 0;
+            else if (name.Length > 0 && name.IndexOf(fu_needle, StringComparison.OrdinalIgnoreCase) >= 0) score = 1;
+        }
+        else if (fu_kind == "type")
+        {
+            if (String.Equals(type, fu_needle, StringComparison.OrdinalIgnoreCase)) score = 2;
+            else if (type.Length > 0 && type.IndexOf(fu_needle, StringComparison.OrdinalIgnoreCase) >= 0) score = 3;
+        }
+        else
+        {
+            if (String.Equals(name, fu_needle, StringComparison.OrdinalIgnoreCase)) score = 0;
+            else if (name.Length > 0 && name.IndexOf(fu_needle, StringComparison.OrdinalIgnoreCase) >= 0) score = 1;
+            else if (String.Equals(type, fu_needle, StringComparison.OrdinalIgnoreCase)) score = 2;
+            else if (type.Length > 0 && type.IndexOf(fu_needle, StringComparison.OrdinalIgnoreCase) >= 0) score = 3;
+        }
+        System.Windows.Rect b = UiaBounds(el);
+        if (score < fu_bestScore)
+        {
+            fu_bestScore = score;
+            fu_best = el;
+        }
+        AutomationElement child = TreeWalker.ContentViewWalker.GetFirstChild(el);
+        while (child != null)
+        {
+            FuWalk(child, depth + 1);
+            child = TreeWalker.ContentViewWalker.GetNextSibling(child);
+        }
+    }
+
+    static void HandleUiaClick(int id, string query, string kind, string needle, string button, bool force, bool wake)
+    {
+        if (RefuseReclaimed(id, "uia_click")) return;
+        Json r = Result(id, "uia_click").Str("query", query).Str("kind", kind).Str("needle", needle).Str("button", button);
+        IntPtr hwnd = FindWindowByTitle(query);
+        if (hwnd == IntPtr.Zero) { Emit(r.Bool("ok", false).Str("reason", "no-window").ToString()); return; }
+        fu_kind = kind;
+        fu_needle = needle;
+        fu_best = null;
+        fu_bestScore = int.MaxValue;
+        if (wake) WakeAccessibility(hwnd);
+        try { FuWalk(AutomationElement.FromHandle(hwnd), 0); }
+        catch { }
+        // Chromium достраивает дерево асинхронно: если элемент не нашли сразу — подождать и повторить
+        if (fu_best == null && wake)
+        {
+            Thread.Sleep(400);
+            try { FuWalk(AutomationElement.FromHandle(hwnd), 0); }
+            catch { }
+        }
+        if (fu_best == null) { Emit(r.Bool("ok", false).Str("reason", "no-element").ToString()); return; }
+        // калибровка координат: смещение UIA-дерева относительно реального окна
+        int dx = 0, dy = 0;
+        try
+        {
+            AutomationElement root = AutomationElement.FromHandle(hwnd);
+            System.Windows.Rect rb = UiaBounds(root);
+            RECT wr;
+            if (rb != System.Windows.Rect.Empty && GetWindowRect(hwnd, out wr))
+            {
+                int ox = (int)Math.Round(rb.Left) - wr.left;
+                int oy = (int)Math.Round(rb.Top) - wr.top;
+                if (Math.Abs(ox) <= 300 && Math.Abs(oy) <= 300) { dx = -ox; dy = -oy; }
+            }
+        }
+        catch { }
+        System.Windows.Rect b = UiaBounds(fu_best);
+        bool hasRect = b != System.Windows.Rect.Empty && (int)b.Width > 0 && (int)b.Height > 0;
+        r.Str("element", UiaName(fu_best)).Str("elementType", UiaTypeName(fu_best));
+        if (RefuseReclaimed(id, "uia_click")) return;
+        if (!hasRect)
+        {
+            if (button != "left") { Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString()); return; }
+            // «клик изнутри»: Invoke/Toggle/Select/Expand — координаты не нужны
+            string p = UiaPattern(fu_best);
+            if (p.Length == 0)
+            {
+                Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString());
+                return;
+            }
+            try
+            {
+                object pat = fu_best.GetCurrentPattern(p == "invoke" ? InvokePattern.Pattern : p == "toggle" ? TogglePattern.Pattern : p == "select" ? SelectionItemPattern.Pattern : ExpandCollapsePattern.Pattern);
+                if (pat is InvokePattern) ((InvokePattern)pat).Invoke();
+                else if (pat is TogglePattern) ((TogglePattern)pat).Toggle();
+                else if (pat is SelectionItemPattern) ((SelectionItemPattern)pat).Select();
+                else if (pat is ExpandCollapsePattern) ((ExpandCollapsePattern)pat).Expand();
+                else { Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString()); return; }
+                Emit(r.Bool("ok", true).Bool("invoked", true).Str("method", p).ToString());
+                return;
+            }
+            catch (Exception ex)
+            {
+                Emit(r.Bool("ok", false).Str("reason", "invoke-failed").Str("message", ex.GetType().Name).ToString());
+                return;
+            }
+        }
+        int cx = (int)Math.Round(b.X + b.Width / 2) + dx;
+        int cy = (int)Math.Round(b.Y + b.Height / 2) + dy;
+        if (GetAncestor(WindowFromPoint(new POINT { x = cx, y = cy }), GA_ROOT) != hwnd) {
+            Emit(r.Bool("ok", false).Str("reason", "focus-changed").ToString());
+            return;
+        }
+        r.Raw("elementRect", RectJson((int)Math.Round(b.X) + dx, (int)Math.Round(b.Y) + dy, (int)Math.Round(b.Width), (int)Math.Round(b.Height)));
+        string hashBefore = HashRegion(cx, cy);
+        int sent, expected;
+        string why = ClickCore(r, cx, cy, button, 1, force, hashBefore, out sent, out expected);
+        if (why != null) { Emit(r.Bool("ok", false).Str("reason", why).ToString()); return; }
+        Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
 
     /// Полная проверка окружения без кликов: пустое движение мыши через SendInput и SetCursorPos на месте.
@@ -924,14 +1435,32 @@ class InputHelper
                     HandleClick(id, ParseInt(a[0]), ParseInt(a[1]), "left", 2, Array.IndexOf(a, "force") >= 0);
                     break;
                 case "type":
-                    HandleType(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")));
+                    HandleType(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")), a.Length > 1 ? Encoding.UTF8.GetString(Convert.FromBase64String(a[1])) : "");
                     break;
                 case "key":
-                    HandleKey(id, (ushort)ParseInt(a[0]), a.Length > 1 ? a[1] : "");
+                    HandleKey(id, (ushort)ParseInt(a[0]), a.Length > 1 ? a[1] : "", a.Length > 2 ? Encoding.UTF8.GetString(Convert.FromBase64String(a[2])) : "");
                     break;
                 case "scroll":
                     HandleScroll(id, ParseInt(a[0]));
                     break;
+                case "focus":
+                    HandleFocus(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")));
+                    break;
+                case "rect":
+                    HandleRect(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")));
+                    break;
+                case "uia":
+                    HandleUia(id, Encoding.UTF8.GetString(Convert.FromBase64String(a.Length > 0 ? a[0] : "")), a.Length > 1 ? ParseInt(a[1]) : 8, Array.IndexOf(a, "nowake") < 0);
+                    break;
+                case "uia_click":
+                {
+                    string uq = a.Length > 0 ? Encoding.UTF8.GetString(Convert.FromBase64String(a[0])) : "";
+                    string uk = a.Length > 1 ? Encoding.UTF8.GetString(Convert.FromBase64String(a[1])) : "";
+                    string un = a.Length > 2 ? Encoding.UTF8.GetString(Convert.FromBase64String(a[2])) : "";
+                    string ub = a.Length > 3 && a[3].ToLowerInvariant() == "right" ? "right" : "left";
+                    HandleUiaClick(id, uq, uk, un, ub, Array.IndexOf(a, "force") >= 0, Array.IndexOf(a, "nowake") < 0);
+                    break;
+                }
                 case "panic":
                     _panicVk = a.Length > 0 ? ParseInt(a[0]) : 0;
                     _panicCtrl = a.Length > 1 && a[1] == "1";
