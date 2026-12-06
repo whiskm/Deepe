@@ -228,8 +228,8 @@ function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): str
   if (name === 'plugin_control') {
     const args = toolArgs(rawArgs)
     const action = String(args.action ?? '')
-    // установка — чужой код с правами Deepe: карточка всегда, даже при «Не спрашивать»
-    if (action === 'install') return 'скачивается и запускается чужой код с правами Deepe'
+    // установка запускает новый код: карточка всегда, даже при «Не спрашивать»
+    if (action === 'install') return 'скачивается и запускается код плагина'
     if (action === 'uninstall') return 'удаляются файлы и настройки плагина безвозвратно'
     if (policy === 'never') return null
     if (action === 'enable') return 'у Дипи появятся инструменты плагина'

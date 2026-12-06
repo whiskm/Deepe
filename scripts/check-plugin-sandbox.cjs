@@ -149,7 +149,7 @@ async function main() {
   const pong = await evaluate(`window.deepe.pluginsViewCall(${JSON.stringify(id)}, 'main', 'ping', { n: 1 })`)
   assert.deepEqual(pong, { ok: true, data: { pong: { n: 1 }, view: 'main' } })
 
-  // вкладка с HTML-окном: фрейм в песочнице, вызовы доходят до плагина, сообщения плагина — до окна
+  // вкладка с HTML-окном: фрейм в песочнице, вызовы доходят до плагина, сообщения плагина: до окна
   const tabView = 'pluginview:' + id + ':main'
   await waitFor(() => evaluate(`Boolean(document.querySelector('.tab[data-view="${tabView}"]'))`), 'view tab button missing')
   await evaluate(`document.querySelector('.tab[data-view="${tabView}"]').click()`)

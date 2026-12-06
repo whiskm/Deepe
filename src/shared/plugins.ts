@@ -1,7 +1,7 @@
 /**
  * Плагины Deepe (shared-типы).
  *
- * Плагин — папка `plugins/<id>/` в userData с `manifest.json` и, если нужен код, CommonJS-модулем
+ * Плагин: папка `plugins/<id>/` в userData с `manifest.json` и, если нужен код, CommonJS-модулем
  * `index.js`. Официальные плагины (из каталога Deepe) работают в главном процессе. Локальные
  * (из файла или чужого каталога) работают в изолированном окне без Node и получают только
  * разрешения, которые выдал пользователь. API хоста: src/shared/plugin-api.ts.
@@ -102,7 +102,7 @@ export interface PluginManifest {
   homepage?: string
   /** минимальная версия Deepe; пустая — любая */
   minApp?: string
-  /** файл точки входа относительно папки плагина; по умолчанию index.js, если он есть. Без кода — только contributes */
+  /** файл точки входа относительно папки плагина; по умолчанию index.js, если он есть. Без кода: только contributes */
   main?: string
   /** что плагин просит: см. PERMISSIONS в src/shared/plugin-api.ts */
   permissions?: PluginPermission[]
@@ -177,7 +177,7 @@ export interface InstalledPluginInfo {
   /** встроенный расширенный редактор настроек (см. PluginManifest.customSettings) */
   hasSettingsSection: boolean
   customSettings: string
-  /** official — из каталога Deepe, работает в главном процессе; local — в песочнице */
+  /** official: из каталога Deepe, работает в главном процессе; local: в песочнице */
   trust: PluginTrust
   /** запрошенные разрешения и выданы ли они */
   permissions: Array<{ id: PluginPermission; label: string; detail: string; risk: PermissionRisk; granted: boolean; officialOnly: boolean }>
@@ -189,7 +189,7 @@ export interface InstalledPluginInfo {
 
 export type PluginTrust = 'official' | 'local'
 
-/** Скин персонажа от включённого плагина. value — значение настройки character.skin. */
+/** Скин персонажа от включённого плагина. value: значение настройки character.skin. */
 export interface SkinOption {
   value: string
   name: string
@@ -224,7 +224,7 @@ export interface PluginsView {
   catalogError: string
   /** папка плагинов (для справки) */
   dir: string
-  /** адрес каталога — официальный каталог Deepe: его плагины ставятся как официальные */
+  /** адрес каталога: официальный каталог Deepe: его плагины ставятся как официальные */
   catalogOfficial: boolean
   /** скины включённых плагинов */
   skins: SkinOption[]

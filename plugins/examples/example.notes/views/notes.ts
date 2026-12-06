@@ -1,4 +1,4 @@
-// Скрипт окна «Заметки». window.deepe даёт /__deepe__/view.js: call — вызов плагина, on — его сообщения.
+// Скрипт окна «Заметки». window.deepe даёт /__deepe__/view.js: call: вызов плагина, on: его сообщения.
 interface Note {
   text: string
   at: number

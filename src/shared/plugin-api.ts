@@ -193,8 +193,8 @@ export interface WindowElements {
 }
 
 /**
- * Результат клика. reason — код ядра: helper (нет хелпера), no-window, no-element, no-rect,
- * invoke-failed, focus-lost, blocked и др. summary — описание доставки ввода от ядра (как у ui_click).
+ * Результат клика. reason: код ядра: helper (нет хелпера), no-window, no-element, no-rect,
+ * invoke-failed, focus-lost, blocked и др. summary: описание доставки ввода от ядра (как у ui_click).
  */
 export interface ClickResult {
   ok: boolean
@@ -254,7 +254,7 @@ export interface PluginEvents {
   'chat-message': { role: 'user' | 'assistant'; content: string; sessionId: string }
   'presence:changed': string
   'setting-changed': { key: string; value: unknown }
-  /** настройки этого плагина изменились (key null — сброс) */
+  /** настройки этого плагина изменились (key null: сброс) */
   'plugin:settings': { id: string; key: string | null; values: Record<string, PluginValue> }
 }
 
@@ -285,7 +285,7 @@ export interface DeepeHost {
   readonly api: 2
   readonly id: string
   readonly appVersion: string
-  /** official — плагин из каталога Deepe, local — из файла или чужого каталога (работает в песочнице) */
+  /** official: плагин из каталога Deepe, local: из файла или чужого каталога (работает в песочнице) */
   readonly trust: 'official' | 'local'
   /** выданные разрешения на момент запуска; при их смене плагин перезапускается */
   readonly permissions: readonly PluginPermission[]

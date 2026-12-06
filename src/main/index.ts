@@ -1736,7 +1736,7 @@ function toJsonValue(value: unknown): JsonValue {
   }
 }
 
-/** Ключи, которые плагины не видят: адрес и ключ API. Текст памяти — только через разрешение memory. */
+/** Ключи, которые плагины не видят: адрес и ключ API. Текст памяти: только через разрешение memory. */
 const PLUGIN_HIDDEN_KEYS = new Set(['model.apiKey', 'model.baseUrl', 'memory.notes'])
 
 /**
@@ -1761,7 +1761,7 @@ function pluginSettingWrite(key: string, value: string | number | boolean, trust
   broadcastSettings()
 }
 
-/** Варианты настройки «Скин» — скины включённых плагинов. true — список изменился. */
+/** Варианты настройки «Скин»: скины включённых плагинов. true: список изменился. */
 function syncSkinOptions(): boolean {
   return setFieldOptions('character.skin', [
     { value: '', label: 'Дипи (стандартный)' },
@@ -1773,7 +1773,7 @@ function syncSkinOptions(): boolean {
 function startPlugins(): Promise<void> {
   setPluginsChangeListener((view) => {
     broadcast('plugins:changed', view)
-    // окна настроек видят новые варианты скина, чиби — сменившийся скин
+    // окна настроек видят новые варианты скина, чиби: сменившийся скин
     if (syncSkinOptions()) broadcastSettings()
   })
   // Дипи не остаётся в неведении: смена состояния плагинов приходит заметкой в чат и в контекст

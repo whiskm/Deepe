@@ -25,7 +25,7 @@ export interface Rig {
 
 /** Что отдать плееру: готовый rig с абсолютными адресами картинок и пустой base. */
 export interface ResolvedRig {
-  /** значение настройки character.skin, которое реально применено ('' — стандартный вид) */
+  /** значение настройки character.skin, которое реально применено ('': стандартный вид) */
   skin: string
   rig: Rig | string
   base: string
@@ -88,7 +88,7 @@ async function fetchJson(url: string): Promise<unknown> {
 
 /**
  * Rig для плеера по настройке character.skin. Скин выключенного или удалённого плагина, битый rig.json
- * или чужой холст — стандартный вид (ошибка в консоли окна).
+ * или чужой холст: стандартный вид (ошибка в консоли окна).
  */
 export async function resolveRig(value: string, skins: SkinOption[], assetBase: string): Promise<ResolvedRig> {
   const standard: ResolvedRig = { skin: '', rig: 'rig.json', base: assetBase }

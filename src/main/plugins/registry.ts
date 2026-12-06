@@ -45,7 +45,7 @@ export interface PluginHostAdapters {
   canAsk(): boolean
   send(text: string): boolean
   capture(): Promise<{ data: Buffer; mime: string; width?: number; height?: number } | null>
-  /** настройка приложения; trust local — только ключи, которые может менять Дипи, без секретов */
+  /** настройка приложения; trust local: только ключи, которые может менять Дипи, без секретов */
   getSetting(key: string, trust?: PluginTrust): PluginValue | undefined
   setSetting(key: string, value: PluginValue, trust?: PluginTrust): void
   getStoredSetting?(key: string): PluginValue | undefined

@@ -20,16 +20,17 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
 writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true }))
 
 // A disk plugin with no manifest settings exercises discovery, the settings button and real renderer IPC.
+// It has no state entry, so it is local and runs in the plugin sandbox.
 const sampleDir = join(profile, 'plugins', 'sample.panel')
 mkdirSync(sampleDir, { recursive: true })
 writeFileSync(join(sampleDir, 'manifest.json'), JSON.stringify({
-  api: 1, id: 'sample.panel', name: 'Panel smoke', version: '1.0.0'
+  api: 2, id: 'sample.panel', name: 'Panel smoke', version: '1.0.0'
 }))
 writeFileSync(join(sampleDir, 'index.js'), `
-module.exports = host => {
+module.exports = async host => {
   for (const type of ['widget', 'settingsSection', 'panelTab']) {
     let clicks = 0
-    host.ui[type]({ id: 'common', title: type, controls: [
+    await host.ui[type]({ id: 'common', title: type, controls: [
       { kind: 'button', label: type, run: () => { clicks++ } },
       { kind: 'status', text: () => type + '=' + clicks }
     ] })

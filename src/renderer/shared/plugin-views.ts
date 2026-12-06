@@ -38,7 +38,7 @@ function theme(): PluginViewFromHost {
 }
 
 function post(entry: FrameEntry, message: PluginViewFromHost): void {
-  // фрейм без allow-same-origin: его origin — 'null', адресуем через '*', получатель — только этот фрейм
+  // фрейм без allow-same-origin: его origin: 'null', адресуем через '*', получатель: только этот фрейм
   entry.frame.contentWindow?.postMessage(message, '*')
 }
 

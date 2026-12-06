@@ -173,7 +173,7 @@ function requested(manifest: PluginManifest): PluginPermission[] {
   return [...new Set((manifest.permissions ?? []).filter(isPermission))]
 }
 
-/** Официальным — всё, что просит манифест. Локальным — только выданное и разрешённое им. */
+/** Официальным: всё, что просит манифест. Локальным: только выданное и разрешённое им. */
 function effectiveGrants(manifest: PluginManifest, trust: PluginTrust, wanted: Iterable<PluginPermission>): Set<PluginPermission> {
   const asked = requested(manifest)
   if (trust === 'official') return new Set(asked)
@@ -357,7 +357,7 @@ export async function pluginsUiView(): Promise<PluginUiView> {
   return view
 }
 
-/** Вызов контрола плагина из окна: set — значение, run — кнопка. */
+/** Вызов контрола плагина из окна: set: значение, run: кнопка. */
 export async function pluginUiCall(pluginId: string, controlId: string, op: 'set' | 'run', value?: PluginValue): Promise<{ ok: boolean; error?: string; value?: PluginValue }> {
   const p = registry.plugins.get(String(pluginId))
   if (!p || !isActive(p)) return { ok: false, error: 'Плагин не активен' }
@@ -428,7 +428,7 @@ export function pluginMenuEntries(): Array<{ id: string; label: string; icon?: s
 
 /* ---------------------------------- скины ---------------------------------- */
 
-/** Скины включённых плагинов. Значение настройки character.skin — «<id плагина>:<id скина>». */
+/** Скины включённых плагинов. Значение настройки character.skin: «<id плагина>:<id скина>». */
 export function skinOptions(): SkinOption[] {
   const out: SkinOption[] = []
   for (const p of registry.plugins.values()) {
@@ -455,7 +455,7 @@ export function reserveToolNames(names: Iterable<string>): void {
 
 type ToolInfo = { name: string; description: string; parameters: Record<string, unknown>; dangerous?: boolean; controlsComputer?: boolean }
 
-/** Инструменты активных плагинов — добавляются к TOOLS (src/main/tools.ts). */
+/** Инструменты активных плагинов: добавляются к TOOLS (src/main/tools.ts). */
 export function pluginTools(): ToolInfo[] {
   const out: ToolInfo[] = []
   for (const p of registry.plugins.values()) {
@@ -465,7 +465,7 @@ export function pluginTools(): ToolInfo[] {
   return out
 }
 
-/** Инструменты плагинов с привязкой к плагину — для инструмента plugins (info). */
+/** Инструменты плагинов с привязкой к плагину: для инструмента plugins (info). */
 export function pluginToolCatalog(): Array<ToolInfo & { plugin: string }> {
   const out: Array<ToolInfo & { plugin: string }> = []
   for (const p of registry.plugins.values()) {
@@ -475,7 +475,7 @@ export function pluginToolCatalog(): Array<ToolInfo & { plugin: string }> {
   return out
 }
 
-/** Выполнить инструмент плагина; null — такого инструмента у плагинов нет. */
+/** Выполнить инструмент плагина; null: такого инструмента у плагинов нет. */
 export async function pluginRunTool(name: string, args: Record<string, unknown>): Promise<string | null> {
   for (const p of registry.plugins.values()) {
     if (!isActive(p)) continue
@@ -703,9 +703,9 @@ async function zipToDir(zipPath: string, into: string): Promise<string> {
 interface InstallOptions {
   source: 'catalog' | 'file'
   trust: PluginTrust
-  /** выданные разрешения для локального плагина; без поля — как у прежней версии */
+  /** выданные разрешения для локального плагина; без поля: как у прежней версии */
   grants?: PluginPermission[]
-  /** включить после установки; без поля — как у прежней версии, новый — включён */
+  /** включить после установки; без поля: как у прежней версии, новый: включён */
   enable?: boolean
 }
 
@@ -904,12 +904,17 @@ export async function stagePluginFile(path: string): Promise<{ ok: true; staged:
 
 /** Второй шаг установки из файла: установить с выбранными разрешениями. */
 export async function installStaged(token: string, grants: unknown[]): Promise<{ ok: boolean; error?: string }> {
+  return finishStaged(token, grants, 'local')
+}
+
+async function finishStaged(token: string, grants: unknown[], trust: PluginTrust): Promise<{ ok: boolean; error?: string }> {
   const s = staged.get(String(token))
   if (!s) return { ok: false, error: 'Установка устарела, выберите файл ещё раз' }
   const chosen = grants.filter(isPermission)
   const result = await runOp(s.manifest.id, 'install', async () => {
-    await installDir(s.dir, { source: 'file', trust: 'local', grants: chosen, enable: true })
-    statusNote(false, `Установлен локальный плагин «${s.manifest.name}» v${s.manifest.version}${toolsNote(registry.plugins.get(s.manifest.id))}.`)
+    await installDir(s.dir, { source: 'file', trust, grants: chosen, enable: true })
+    const kind = trust === 'official' ? 'плагин' : 'локальный плагин'
+    statusNote(false, `Установлен ${kind} «${s.manifest.name}» v${s.manifest.version}${toolsNote(registry.plugins.get(s.manifest.id))}.`)
   })
   await dropStage(String(token))
   return result
@@ -919,11 +924,14 @@ export async function discardStaged(token: string): Promise<void> {
   await dropStage(String(token))
 }
 
-/** Установка папки или zip без вопросов: для тестов и разработки. Плагин локальный, разрешения — переданные. */
-export async function installFromPath(path: string, grants: PluginPermission[] = []): Promise<{ ok: boolean; error?: string }> {
+/**
+ * Установка папки или zip без вопросов: для тестов и разработки, в окна не выведена.
+ * По умолчанию плагин локальный с переданными разрешениями; trust official: проверки кода главного процесса.
+ */
+export async function installFromPath(path: string, options: { grants?: PluginPermission[]; trust?: PluginTrust } = {}): Promise<{ ok: boolean; error?: string }> {
   const s = await stagePluginFile(path)
   if (!s.ok) return { ok: false, error: s.error }
-  return installStaged(s.staged.token, grants)
+  return finishStaged(s.staged.token, options.grants ?? [], options.trust ?? 'local')
 }
 
 export async function updatePlugin(id: string): Promise<{ ok: boolean; error?: string }> {
@@ -1118,7 +1126,7 @@ export async function initPlugins(hostAdapters: PluginHostAdapters): Promise<voi
     }
   }
   for (const builtin of builtins.values()) await installBuiltinInstance(builtin)
-  // удалённый каталог — в фоне, с повтором раз в 6 часов
+  // удалённый каталог: в фоне, с повтором раз в 6 часов
   void loadRemoteCatalog()
   if (!remoteTimer) remoteTimer = setInterval(() => void loadRemoteCatalog(), 6 * 60 * 60 * 1000)
   notifyViewChange()

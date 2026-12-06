@@ -326,7 +326,7 @@ function afterFilePicked(result: PluginOpResult): void {
 
 /**
  * Окно установки плагина из файла: что за плагин и какие разрешения просит.
- * Низкий риск отмечен заранее, средний и высокий — по выбору пользователя.
+ * Низкий риск отмечен заранее, средний и высокий: по выбору пользователя.
  */
 function openConsent(staged: StagedPlugin): void {
   if (dialogId) closeDialog()

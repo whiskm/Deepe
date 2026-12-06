@@ -2,9 +2,9 @@
  * Небольшие скрипты, которые протокол deepe-plugin:// отдаёт по служебным путям `/__deepe__/…`.
  * Они работают в странице плагина (не в Node), поэтому хранятся строками.
  *
- * runner.html + runner.js + start.js — страница песочницы локального плагина: CommonJS-обёртка,
+ * runner.html + runner.js + start.js: страница песочницы локального плагина: CommonJS-обёртка,
  *   загрузка index.js и запуск с хостом из preload (src/preload/plugin-runner.ts).
- * view.js + view.css — мост HTML-окна плагина с окном Deepe через postMessage
+ * view.js + view.css: мост HTML-окна плагина с окном Deepe через postMessage
  *   (вызовы deepe.call, сообщения deepe.on, тема и высота окна).
  */
 

@@ -200,8 +200,8 @@ function sandboxSession(p: PluginInstance): Electron.Session {
 }
 
 /**
- * Запустить локальный плагин в песочнице. host — объект хоста этого плагина (host.ts).
- * onCrash — песочница упала после запуска.
+ * Запустить локальный плагин в песочнице. host: объект хоста этого плагина (host.ts).
+ * onCrash: песочница упала после запуска.
  */
 export async function startSandbox(p: PluginInstance, host: DeepeHost, onCrash: (reason: string) => void): Promise<SandboxHandle> {
   wireIpc()

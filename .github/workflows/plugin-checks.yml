@@ -17,5 +17,6 @@ jobs:
       - run: pnpm test:plugins
       - run: pnpm build
       - run: pnpm exec electron scripts/check-sleep-wake.cjs
+      - run: pnpm exec electron scripts/check-plugin-sandbox.cjs
       - run: .\build\helper\deepe-input.exe --diag
       - run: pnpm exec electron-builder --win --x64 --dir --publish never

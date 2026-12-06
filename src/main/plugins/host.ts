@@ -603,8 +603,8 @@ function uiChanged(): void {
 /** Анимация персонажа от плагина (host.chibi.addAnimation и manifest.contributes.animations). */
 /**
  * CSS анимации попадает в окно персонажа. Плагину без сети нельзя грузить оттуда внешние адреса:
- * @import, @font-face и image-set запрещены, url() — только data: и файлы самого плагина.
- * null — CSS отклонён.
+ * @import, @font-face и image-set запрещены, url(): только data: и файлы самого плагина.
+ * null: CSS отклонён.
  */
 export function animationCss(p: PluginInstance, css: string): string | null {
   if (p.trust === 'official' || p.granted.has('network')) return css

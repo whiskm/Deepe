@@ -11,7 +11,7 @@
       "homepage": "https://github.com/whiskm/deepe",
       "minApp": "0.20.0",
       "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/pilot.plus-2.0.0.zip",
-      "sha256": "tMVZ/0/WtlTknQbP0mgyHteTHuctBT7g77bon3awQU8=",
+      "sha256": "WDS9w0FiFOKAiXg74pu5C8xDbIjbwfSRZKJgE83se5w=",
       "permissions": [
         "tools",
         "windows",
@@ -28,7 +28,7 @@
       "homepage": "https://github.com/whiskm/deepe",
       "minApp": "0.20.0",
       "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/deepe.curiosity-2.0.0.zip",
-      "sha256": "Iqa9ANV8ZxHa9IVkRcGP8YNYy5+se4Ov6oCUycwp4vE=",
+      "sha256": "Eu7r+niI63C5LLgiWoBGCrGupKWRAjZuoMcYFjI/y6c=",
       "permissions": [
         "tools",
         "chat.read",
@@ -50,7 +50,7 @@
       "homepage": "https://github.com/whiskm/deepe",
       "minApp": "0.20.0",
       "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/deepe.immersion-2.0.0.zip",
-      "sha256": "akvZcoxlRJRTg74XGeS/2ExhcwYEpG7G+LvEIVtGyH4=",
+      "sha256": "e1q1Wu8pFtSQUqkmdAxwwkGBG7yB6qC0yeZssvYGzRE=",
       "permissions": [
         "immersion"
       ]

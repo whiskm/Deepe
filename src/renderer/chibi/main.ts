@@ -487,14 +487,14 @@ function applyMascotOptions(): void {
   mascot.o.calm = num('character.emotionIntensity', 80) < 30
 }
 
-/** Скин, с которым создан плеер; null — плеер ещё не создавался. Смена скина перезагружает окно. */
+/** Скин, с которым создан плеер; null: плеер ещё не создавался. Смена скина перезагружает окно. */
 let loadedSkin: string | null = null
 let skinList: SkinOption[] = []
 
 function checkSkin(): void {
   if (loadedSkin === null) return
   const want = wantedSkin(String(values['character.skin'] ?? ''), skinList)
-  // плеер грузит позы один раз при создании: новый скин — новое окно, состояние берётся из main
+  // плеер грузит позы один раз при создании: новый скин: новое окно, состояние берётся из main
   if (want !== loadedSkin) window.location.reload()
 }
 

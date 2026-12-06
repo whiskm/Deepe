@@ -1,8 +1,8 @@
 // Сборка плагинов Deepe из исходников на TypeScript или JavaScript.
 //
-//   node scripts/build-plugins.cjs            — все плагины каталога (plugins/src/*): архивы в plugins/packages,
+//   node scripts/build-plugins.cjs              все плагины каталога (plugins/src/*): архивы в plugins/packages,
 //                                               записи в plugins/catalog.json (версия, sha256, адрес)
-//   node scripts/build-plugins.cjs <папка>…   — свой плагин или пример: архив в plugins/dist/<id>-<версия>.zip,
+//   node scripts/build-plugins.cjs <папка>…     свой плагин или пример: архив в plugins/dist/<id>-<версия>.zip,
 //                                               его ставят через «Плагины» → «Установить из файла»
 //
 // Что делает с папкой плагина:
@@ -65,16 +65,16 @@ async function buildPlugin(dir) {
       files.set(rel.replace(/\.ts$/, '.js'), Buffer.from(out.outputFiles[0].contents))
       continue
     }
-    if (rel === main && (await exists(mainTs))) throw new Error(`${dir}: есть и ${main}, и ${path.basename(mainTs)} — оставьте один`)
+    if (rel === main && (await exists(mainTs))) throw new Error(`${dir}: есть и ${main}, и ${path.basename(mainTs)}, оставьте один`)
     files.set(rel, await fs.readFile(abs))
   }
 
   if (await exists(mainTs)) {
     const out = await esbuild.build({
       entryPoints: [mainTs], absWorkingDir: root, bundle: true, write: false, format: 'cjs', platform: 'neutral', target: 'es2022',
-      // плагин не тянет модули Node: официальный работает в главном процессе, локальный — в песочнице без Node
+      // плагин не тянет модули Node: официальный работает в главном процессе, локальный: в песочнице без Node
       mainFields: ['module', 'main'], charset: 'utf8', legalComments: 'none', logLevel: 'silent',
-      banner: { js: `// ${manifest.id} ${manifest.version} — собрано scripts/build-plugins.cjs из ${path.basename(mainTs)}` }
+      banner: { js: `// ${manifest.id} ${manifest.version}: собрано scripts/build-plugins.cjs из ${path.basename(mainTs)}` }
     })
     files.set(main, Buffer.from(out.outputFiles[0].contents))
   }
@@ -142,7 +142,11 @@ async function run() {
   else for (const dir of dirs) await buildOne(dir)
 }
 
-run().catch(err => {
-  console.error(err instanceof Error ? err.message : err)
-  process.exitCode = 1
-})
+module.exports = { buildPlugin, zip }
+
+if (require.main === module) {
+  run().catch(err => {
+    console.error(err instanceof Error ? err.message : err)
+    process.exitCode = 1
+  })
+}

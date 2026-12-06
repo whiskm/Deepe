@@ -286,7 +286,7 @@ export const SCHEMA: SectionDef[] = [
   {
     id: 'plugins',
     title: 'Плагины',
-    description: 'Каталог плагинов на вкладке «Плагины». Плагины исполняются с правами Deepe — ставь только те, которым доверяешь.',
+    description: 'Каталог плагинов на вкладке «Плагины». Плагины каталога Deepe работают с правами приложения. Плагины другого каталога работают в песочнице с разрешениями, которые ты выдал.',
     fields: [
       { key: 'plugins.catalogUrl', label: 'Адрес каталога плагинов', type: 'text', default: 'https://raw.githubusercontent.com/whiskm/deepe/main/plugins/catalog.json', help: 'Пусто — только каталог, встроенный в Deepe. Обычный каталог лежит в репозитории Deepe' }
     ]
@@ -303,7 +303,7 @@ export function defaultsFromSchema(): Record<string, string | number | boolean> 
   return out
 }
 
-/** Заменить варианты поля select с dynamic (скины плагинов). true — варианты изменились. */
+/** Заменить варианты поля select с dynamic (скины плагинов). true: варианты изменились. */
 export function setFieldOptions(key: string, options: Array<{ value: string; label: string }>): boolean {
   const field = fieldByKey(key)
   if (!field || field.type !== 'select' || !field.dynamic) return false

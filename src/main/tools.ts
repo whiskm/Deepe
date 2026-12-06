@@ -16,6 +16,7 @@ import { closeAppWindow, knownWindow, listAppWindows, noteDeepeAction, openedByD
 import { animationCatalog } from '../shared/animations'
 import { installFromCatalog, pluginRunTool, pluginToolCatalog, pluginTools, pluginsView, reserveToolNames, setPluginEnabled, setPluginSetting, uninstallPlugin } from './plugins'
 import type { PluginValue } from '../shared/plugins'
+import { PERMISSIONS } from '../shared/plugin-api'
 
 export interface ToolDef {
   name: string
@@ -715,6 +716,17 @@ function pluginsTool(action: string, id: string): string {
       lines.push(`Состояние: ${p.enabled ? (p.error ? `включён, но не загрузился: ${p.error}` : 'включён') : 'выключен — его инструменты тебе недоступны, пока плагин не включит пользователь'}`)
       if (p.hasUpdate && p.latestVersion) lines.push(`Доступно обновление: v${p.latestVersion}`)
       if (p.aiDescription) lines.push(`Что делает: ${p.aiDescription}`)
+      if (!p.builtin) lines.push(p.trust === 'official' ? 'Доверие: официальный (каталог Deepe), все разрешения манифеста.' : 'Доверие: локальный, работает в песочнице.')
+      if (p.permissions.length > 0) {
+        const granted = p.permissions.filter((x) => x.granted).map((x) => x.label)
+        const denied = p.permissions.filter((x) => !x.granted).map((x) => x.label)
+        lines.push(`Разрешения: ${granted.length ? `выданы ${granted.join(', ')}` : 'ни одно не выдано'}${denied.length ? `; не выданы ${denied.join(', ')} (выдаёт пользователь на карточке плагина)` : ''}.`)
+      }
+      const extras = [
+        p.views.length ? `окна ${p.views.map((v) => `«${v.title}»`).join(', ')}` : '',
+        p.skins.length ? `скины ${p.skins.map((v) => `«${v.name}»`).join(', ')} (настройка character.skin)` : ''
+      ].filter(Boolean)
+      if (extras.length) lines.push(`Ещё добавляет: ${extras.join('; ')}.`)
       if (p.enabled && !p.error) {
         const tools = pluginToolCatalog().filter((t) => t.plugin === p.id)
         if (tools.length > 0) lines.push(`Инструменты этого плагина, которые тебе доступны: ${tools.map((t) => t.name).join(', ')}. Используй их по назначению.`)
@@ -730,6 +742,8 @@ function pluginsTool(action: string, id: string): string {
         `${c.name} (${c.id}) v${c.version} — не установлен`,
         c.aiDescription || c.description ? `Что делает: ${c.aiDescription || c.description}` : '',
         c.author ? `Автор: ${c.author}` : '',
+        c.trust === 'local' ? 'Из стороннего каталога: будет работать в песочнице.' : '',
+        c.permissions?.length ? `Просит разрешения: ${c.permissions.map((x) => PERMISSIONS[x].label).join(', ')}.` : '',
         c.homepage ? `Подробнее: ${c.homepage}` : '',
         'Установить: plugin_control install <id> — пользователь подтвердит карточкой.'
       ].filter(Boolean).join('\n')
@@ -755,7 +769,13 @@ export function pluginControlConfirmText(rawArgs: string): string {
   const c = view.catalog.find((x) => x.id.toLowerCase() === q) ?? view.catalog.find((x) => x.name.toLowerCase().includes(q))
   const name = (p ?? c)?.name ?? String(args.id ?? '')
   const ver = (p ?? c) ? ` v${(p ?? c)!.version}` : ''
-  if (action === 'install') return `Установить плагин «${name}»${ver} из каталога? Его код будет выполняться с правами Deepe.`
+  if (action === 'install') {
+    const perms = (c?.permissions ?? []).map((id) => PERMISSIONS[id].label)
+    const asks = perms.length > 0 ? ` Просит: ${perms.join(', ')}.` : ''
+    // плагин стороннего каталога ставится выключенным, если просит разрешения: их выдают на карточке
+    if (c?.trust === 'local') return `Установить плагин «${name}»${ver} из стороннего каталога? Он будет работать в песочнице.${asks}${perms.length > 0 ? ' Разрешения выдаются на его карточке.' : ''}`
+    return `Установить плагин «${name}»${ver} из каталога Deepe? Его код будет выполняться с правами Deepe.${asks}`
+  }
   if (action === 'uninstall') return `Удалить плагин «${name}»? Его файлы и настройки будут стёрты безвозвратно.`
   if (action === 'disable') return `Выключить плагин «${name}»? Его инструменты станут недоступны.`
   if (action === 'enable') return `Включить плагин «${name}»? У Дипи появятся его инструменты.`

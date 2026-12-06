@@ -86,7 +86,7 @@ export function persistEntry(id: string): void {
   void saveState()
 }
 
-/** Доверие из старой записи: каталог — официальный, файл — локальный. */
+/** Доверие из старой записи: каталог: официальный, файл: локальный. */
 export function storedTrust(entry: StoredEntry | undefined, fallback: PluginTrust): PluginTrust {
   if (entry?.trust === 'official' || entry?.trust === 'local') return entry.trust
   if (entry?.source === 'catalog' || entry?.source === 'builtin') return 'official'
