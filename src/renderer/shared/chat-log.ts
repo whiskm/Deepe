@@ -15,6 +15,21 @@ function sizeText(size: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`
 }
 
+/**
+ * Обновить пузырь новой разметкой, не трогая блоки, которые не изменились. Во время потока меняется
+ * только последний абзац: ссылки выше остаются теми же элементами и нажимаются, пока Дипи пишет.
+ */
+function patchHtml(target: HTMLElement, html: string): void {
+  const next = document.createElement('div')
+  next.innerHTML = html
+  const fresh = [...next.childNodes]
+  const old = [...target.childNodes]
+  let same = 0
+  while (same < fresh.length && same < old.length && old[same].isEqualNode(fresh[same])) same += 1
+  for (const node of old.slice(same)) node.remove()
+  target.append(...fresh.slice(same))
+}
+
 export interface ChatLogOptions {
   container: HTMLElement
   /** компактный диалог: короче подписи, меньше истории */
@@ -287,7 +302,27 @@ export class ChatLog {
     return bubble
   }
 
+  /** Отрисовка потока не чаще раза в кадр: на длинном ответе markdown на каждый кусок грузил процессор. */
+  private streamFrame = 0
+  private streamStick = false
+
+  private scheduleStreamRender(stick: boolean): void {
+    this.streamStick = this.streamStick || stick
+    if (this.streamFrame) return
+    this.streamFrame = requestAnimationFrame(() => {
+      this.streamFrame = 0
+      const bubble = this.streamingBubble
+      if (bubble) patchHtml(bubble, mdToHtml(this.streamingText))
+      if (this.streamStick) this.scrollToBottom()
+      this.streamStick = false
+    })
+  }
+
   private finalize(content: string, hasTools: boolean): HTMLDivElement | null {
+    if (this.streamFrame) {
+      cancelAnimationFrame(this.streamFrame)
+      this.streamFrame = 0
+    }
     if (!this.streamingBubble) return this.addAssistant(content)
     const bubble = this.streamingBubble
     this.streamingBubble = null
@@ -295,7 +330,7 @@ export class ChatLog {
     this.streamingText = ''
     const row = bubble.parentElement as HTMLDivElement | null
     if (text.trim()) {
-      bubble.innerHTML = mdToHtml(text)
+      patchHtml(bubble, mdToHtml(text))
       bubble.classList.remove('streaming')
       return row
     }
@@ -623,10 +658,9 @@ export class ChatLog {
         this.hideThinking()
         const stick = this.nearBottom()
         // сначала пузырь (новый пузырь обнуляет текст), потом кусок: иначе первый кусок ответа терялся
-        const bubble = this.ensureStreaming()
+        this.ensureStreaming()
         this.streamingText += String(payload.text ?? '')
-        bubble.textContent = this.streamingText
-        if (stick) this.scrollToBottom()
+        this.scheduleStreamRender(stick)
         break
       }
       case 'assistant': {
