@@ -66,7 +66,20 @@ export const SCHEMA: SectionDef[] = [
       { key: 'character.followCursor', label: 'Следить взглядом за курсором', type: 'boolean', default: true, agent: 'ask' },
       { key: 'character.reactToMessages', label: 'Реагировать на сообщения', type: 'boolean', default: true, help: 'Модель сама выбирает эмоцию: на обычные вопросы реакции нет, на обиду плачет, на испуг пугается. Стоит ~10 токенов на ответ', agent: 'ask' },
       { key: 'character.reactToClicks', label: 'Радоваться клику', type: 'boolean', default: true, help: 'Диалог по клику открывается в любом случае', agent: 'ask' },
-      { key: 'character.shadow', label: 'Тень под персонажем', type: 'boolean', default: false, agent: 'ask' }
+      { key: 'character.shadow', label: 'Тень под персонажем', type: 'boolean', default: false, agent: 'ask' },
+      {
+        key: 'character.fps',
+        label: 'Частота кадров',
+        type: 'select',
+        default: '60',
+        options: [
+          { value: '30', label: '30 в секунду: экономия батареи' },
+          { value: '60', label: '60 в секунду' },
+          { value: '0', label: 'Как у экрана' }
+        ],
+        help: 'Сколько раз в секунду рисуется Дипи. Во сне всегда не больше 30',
+        agent: 'ask'
+      }
     ]
   },
   {

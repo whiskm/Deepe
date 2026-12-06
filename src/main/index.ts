@@ -62,7 +62,7 @@ import { dropUpdateToken, getApiKey, hasApiKey, saveApiKey } from './secrets'
 import { computeState, checkBudget, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, recordSpend, summary } from './ledger'
-import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
+import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, setShieldFactory, togglePilot } from './pilot'
 import { input } from './input'
 import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
@@ -146,6 +146,8 @@ let pickingFiles = false
 /** Дипи спрятали по просьбе («спрячься»): «Любопытство» её не будит */
 let hiddenOnPurpose = false
 let lastHover = false
+/** Последнее смещение курсора, отправленное Дипи (startCursorLoop). */
+let lastCursor = ''
 let capturing = false
 let attaching = false
 let popupOpenedAt = 0
@@ -157,6 +159,14 @@ const webPrefs = {
   sandbox: true,
   backgroundThrottling: false
 }
+
+/** Окна чата: спрятанное окно не тратит процессор на таймеры и отрисовку (Дипи рисуется всегда). */
+const chatWebPrefs = { ...webPrefs, backgroundThrottling: true }
+
+/** Спрятанная большая панель через столько минут закрывается совсем: окно Chromium держит около 100 МБ. */
+const PANEL_RELEASE_MS = 10 * 60 * 1000
+let panelRelease: NodeJS.Timeout | null = null
+let pendingPanelSection: string | null = null
 
 function devUrl(): string | undefined {
   return process.env['ELECTRON_RENDERER_URL']
@@ -344,6 +354,8 @@ function createChibi(): BrowserWindow {
   })
   const pet = chibi
   pet.webContents.on('did-finish-load', () => {
+    // новая страница (смена скина) ещё не знает, где курсор
+    lastCursor = ''
     pet.webContents.send('chibi:plugin-anim', { add: pluginAnimationsList().map(({ name, css }) => ({ name, css: css ?? '' })) })
   })
   loadPage(chibi, 'chibi')
@@ -416,6 +428,11 @@ function createShield(): BrowserWindow {
   shield.setAlwaysOnTop(true, 'screen-saver')
   // щит только рисует рамку; ввод пользователя блокирует helper, клики Deepe проходят насквозь
   shield.setIgnoreMouseEvents(true)
+  const own = shield
+  // рамка создаётся при входе в управление ПК: состояние, отправленное до загрузки страницы, повторяем
+  own.webContents.on('did-finish-load', () => {
+    if (isPilotActive() && !own.isDestroyed()) own.webContents.send('shield:state', { active: true })
+  })
   loadPage(shield, 'shield')
   attachShield(shield)
   shield.on('closed', () => {
@@ -442,14 +459,29 @@ function createPanel(): BrowserWindow {
     skipTaskbar: false,
     backgroundColor: '#00000000',
     alwaysOnTop: Boolean(get('system.alwaysOnTopPanel')),
-    webPreferences: webPrefs
+    webPreferences: chatWebPrefs
   })
   loadPage(panel, 'panel')
+  const own = panel
+  own.on('hide', () => {
+    if (panelRelease) clearTimeout(panelRelease)
+    panelRelease = setTimeout(() => {
+      panelRelease = null
+      // пока идёт задача, панель остаётся: в ней могут ждать карточки подтверждения
+      if (!own.isDestroyed() && !own.isVisible() && !working) own.destroy()
+    }, PANEL_RELEASE_MS)
+  })
+  own.on('show', () => {
+    if (panelRelease) clearTimeout(panelRelease)
+    panelRelease = null
+  })
   // окно подняли кликом: Дипи, если она под ним, снова прямо под ним, а не под другими окнами
   panel.on('focus', () => restack())
   panel.on('show', () => restack())
   panel.webContents.on('did-finish-load', () => {
     panel?.webContents.send('panel:view', pendingPanelView)
+    if (pendingPanelSection) panel?.webContents.send('panel:section', pendingPanelSection)
+    pendingPanelSection = null
   })
   // крестик и Alt+F4 прячут панель, а не уничтожают её
   panel.on('close', (e) => {
@@ -479,7 +511,7 @@ function createPopup(): BrowserWindow {
     show: false,
     alwaysOnTop: true,
     backgroundColor: '#00000000',
-    webPreferences: webPrefs
+    webPreferences: chatWebPrefs
   })
   popup.setAlwaysOnTop(true, 'screen-saver')
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -642,8 +674,10 @@ function goSleep(): void {
 
 /** Настройки на нужном блоке: «Управлять профилями…» у поля ввода, инструмент open_settings. */
 function openSettingsSection(section: string): void {
+  const fresh = !panel || panel.isDestroyed()
+  if (fresh) pendingPanelSection = section
   openPanel('settings')
-  panel?.webContents.send('panel:section', section)
+  if (!fresh) panel?.webContents.send('panel:section', section)
 }
 
 /** Профиль погружения чата: запись в index.json и рассылка окнам, где этот чат открыт. */
@@ -656,11 +690,18 @@ function setChatProfile(sessionId: string, profileId: string): { ok: boolean; pr
 
 function openPanel(view: PanelView = 'chat'): void {
   pendingPanelView = view
-  if (!panel || panel.isDestroyed()) createPanel()
-  positionChatForOpen(panel!, 14)
-  panel!.show()
-  panel!.focus()
-  panel!.webContents.send('panel:view', view)
+  // панель создаётся при первом открытии и показывается после первой отрисовки: без пустой рамки
+  const fresh = !panel || panel.isDestroyed()
+  const win = fresh ? createPanel() : panel!
+  positionChatForOpen(win, 14)
+  const reveal = (): void => {
+    if (win.isDestroyed()) return
+    win.show()
+    win.focus()
+    win.webContents.send('panel:view', view)
+  }
+  if (fresh) win.once('ready-to-show', reveal)
+  else reveal()
 }
 
 /** Аварийный возврат: остановить задачу и снять блокировку ввода. */
@@ -2069,7 +2110,14 @@ function startCursorLoop(): void {
       chibi.webContents.send('hover', over)
     }
 
-    if (!get('character.followCursor')) return
+    if (!get('character.followCursor')) {
+      lastCursor = ''
+      return
+    }
+    // курсор и Дипи на месте: взгляду нечего обновлять, лишние 18 сообщений в секунду не нужны
+    const key = `${dx},${dy}`
+    if (key === lastCursor) return
+    lastCursor = key
     chibi.webContents.send('cursor', { dx, dy, dist })
   }, 55)
 }
@@ -2742,9 +2790,9 @@ if (!gotLock) {
     registerIpc()
 
     createChibi()
-    createPanel()
+    // большая панель и рамка управления ПК создаются, когда понадобятся (около 100 МБ каждое окно)
     createPopup()
-    createShield()
+    setShieldFactory(() => createShield())
     startTopmostGuard()
     registerAbilityHandlers()
     setAnimationHandler((names, seconds) => showAnimations(names, seconds))

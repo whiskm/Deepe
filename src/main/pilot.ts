@@ -61,6 +61,15 @@ export function attachShield(win: BrowserWindow): void {
   shield = win
 }
 
+/** Рамка управления ПК создаётся при входе в режим и закрывается через минуту после выхода. */
+let shieldFactory: (() => BrowserWindow) | null = null
+let shieldRelease: NodeJS.Timeout | null = null
+const SHIELD_RELEASE_MS = 60_000
+
+export function setShieldFactory(factory: () => BrowserWindow): void {
+  shieldFactory = factory
+}
+
 function autoReturnMs(): number {
   return Math.max(10, Number(get<number>('agent.autoReturnSec') ?? 60)) * 1000
 }
@@ -89,6 +98,9 @@ function attachHelperListener(): void {
 }
 
 function showShield(): void {
+  if (shieldRelease) clearTimeout(shieldRelease)
+  shieldRelease = null
+  if ((!shield || shield.isDestroyed()) && shieldFactory) shield = shieldFactory()
   if (!shield || shield.isDestroyed()) return
   // щит закрывает все мониторы: прямоугольник, охватывающий их целиком
   const displays = screen.getAllDisplays()
@@ -149,6 +161,12 @@ export function exitPilot(reason = 'user'): void {
   if (shield && !shield.isDestroyed()) {
     shield.hide()
     shield.webContents.send('shield:state', { active: false })
+    if (shieldRelease) clearTimeout(shieldRelease)
+    shieldRelease = setTimeout(() => {
+      shieldRelease = null
+      if (!active && shield && !shield.isDestroyed()) shield.destroy()
+      if (!active) shield = null
+    }, SHIELD_RELEASE_MS)
   }
   logPilot({ event: 'exit', reason })
   pilotStop()

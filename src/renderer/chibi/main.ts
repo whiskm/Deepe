@@ -59,6 +59,10 @@ interface DeepeMascotInstance {
   persist: string
   stateDef?: { loop?: boolean; walk2?: string }
   speed: number
+  /** предел кадров в секунду, 0: частота экрана */
+  maxFps: number
+  /** предел кадров во сне */
+  sleepFps: number
   o: Record<string, unknown>
 }
 
@@ -485,6 +489,9 @@ function applyMascotOptions(): void {
   mascot.o.blinkMin = num('character.blinkMin', 2.4)
   mascot.o.blinkMax = num('character.blinkMax', 7)
   mascot.o.calm = num('character.emotionIntensity', 80) < 30
+  const fps = Number(values['character.fps'] ?? 60)
+  mascot.maxFps = Number.isFinite(fps) && fps > 0 ? fps : 0
+  mascot.sleepFps = 30
 }
 
 /** Скин, с которым создан плеер; null: плеер ещё не создавался. Смена скина перезагружает окно. */

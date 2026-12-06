@@ -553,6 +553,8 @@
       this.P = { extras: {} }; this._events = {};
       this._imm = null;
       this._raf = 0; this._last = 0; this.manual = !!o.manual; this.speed = 1;
+      // предел кадров в секунду (0: частота экрана) и во сне, где Дипи почти неподвижна
+      this.maxFps = o.maxFps || 0; this.sleepFps = o.sleepFps || 0;
       this._resize = this._resize.bind(this); this._frame = this._frame.bind(this);
       if (typeof ResizeObserver !== 'undefined') { this._ro = new ResizeObserver(this._resize); this._ro.observe(el); }
       this._resize();
@@ -1335,10 +1337,14 @@
 
     // ───────── главный цикл
     _frame(now) {
+      // следующий кадр заказывается первым: pause() из onTick его отменяет
+      this._raf = requestAnimationFrame(this._frame);
+      // экран 144 Гц не перерисовывает Дипи 144 раза в секунду; переход позы во сне идёт на полной частоте
+      const fps = this.state === 'sleep' && this.sleepFps > 0 && this.layers.length < 2 ? this.sleepFps : this.maxFps;
+      if (fps > 0 && now - this._last < 750 / fps) return;
       const dt = Math.min(0.05, (now - this._last) / 1000) * this.speed; this._last = now;
       this._step(dt); this._render();
       if (this.o.onTick) { try { this.o.onTick(dt, this); } catch (e) { console.error(e); } }
-      this._raf = requestAnimationFrame(this._frame);
     }
     _step(dt) {
       if (!this.rig) return;

@@ -111,6 +111,10 @@ const storage = () => (existsSync(storageFile) ? JSON.parse(readFileSync(storage
 
 async function main() {
   await app.whenReady()
+  // большая панель создаётся при первом открытии
+  const popup = await waitFor(() => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('/popup/index.html')), 'Missing popup')
+  await waitFor(() => !popup.webContents.isLoading(), 'Popup did not load')
+  await popup.webContents.executeJavaScript("window.deepe.openPanel('chat')")
   const panel = await waitFor(() => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('/panel/index.html')), 'Missing panel')
   await waitFor(() => !panel.webContents.isLoading(), 'Panel did not load')
   const evaluate = (code) => panel.webContents.executeJavaScript(code).catch(err => { throw new Error('evaluate failed: ' + code.slice(0, 120) + ' :: ' + err.message) })
