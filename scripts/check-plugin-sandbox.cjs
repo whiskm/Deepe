@@ -188,8 +188,9 @@ async function main() {
   const saved = await evaluate(`window.deepe.setSetting('character.skin', ${JSON.stringify(skinId + ':night')})`)
   assert.equal(saved.values['character.skin'], skinId + ':night')
   // плеер есть только при WebGL2: тогда окно перезагружается и плеер берёт позу сна из скина
-  const hasPlayer = await chibi.webContents.executeJavaScript('Boolean(window.__deepeMascot)').catch(() => false)
-  if (hasPlayer) {
+  // WebGL2 без видеокарты: electron --ignore-gpu-blocklist --enable-unsafe-swiftshader --use-angle=swiftshader
+  const hasWebGL = await chibi.webContents.executeJavaScript(`Boolean(document.createElement('canvas').getContext('webgl2'))`).catch(() => false)
+  if (hasWebGL) {
     const src = await waitFor(() => chibi.webContents.executeJavaScript('window.__deepeMascot && window.__deepeMascot.rig.poses.sleep.src').catch(() => ''), 'skin not applied',)
     assert.equal(src, skin.base + 'sleep.webp')
   } else {
