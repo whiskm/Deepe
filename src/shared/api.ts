@@ -3,6 +3,7 @@ import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
 import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult } from './immersion'
 import type { PluginOpResult, PluginUiView, PluginsView, PluginValue } from './plugins'
+import type { JsonValue } from './plugin-api'
 
 export type { ShowcaseItem }
 export type { PluginsView, PluginOpResult } from './plugins'
@@ -386,4 +387,13 @@ export interface DeepeApi {
   pluginsRefresh(): Promise<PluginsView>
   /** любое изменение в плагинах: установка, обновление, настройки, каталог */
   onPluginsChanged(cb: (view: PluginsView) => void): void
+  /** установка из файла, второй шаг: выбранные разрешения */
+  pluginsInstallStaged(token: string, grants: string[]): Promise<PluginOpResult>
+  pluginsDiscardStaged(token: string): Promise<PluginsView>
+  /** выдать или забрать разрешение локального плагина */
+  pluginsSetPermission(id: string, permission: string, granted: boolean): Promise<PluginOpResult>
+  /** вызов из HTML-окна плагина: deepe.call(method, data) */
+  pluginsViewCall(pluginId: string, viewId: string, method: string, data: JsonValue): Promise<{ ok: boolean; error?: string; data?: JsonValue }>
+  /** сообщение плагина его HTML-окнам (host.ui.post) */
+  onPluginsViewMessage(cb: (msg: { pluginId: string; view: string | null; message: JsonValue }) => void): void
 }

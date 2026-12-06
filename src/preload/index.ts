@@ -22,6 +22,7 @@ import type {
 } from '../shared/api'
 import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult } from '../shared/immersion'
 import type { PluginUiView } from '../shared/plugins'
+import type { JsonValue } from '../shared/plugin-api'
 
 const api: DeepeApi = {
   getSettings: () => ipcRenderer.invoke('settings:get') as Promise<SettingsBundle>,
@@ -205,6 +206,16 @@ const api: DeepeApi = {
   pluginsRefresh: () => ipcRenderer.invoke('plugins:refresh') as Promise<PluginsView>,
   onPluginsChanged: (cb) => {
     ipcRenderer.on('plugins:changed', (_e, view: PluginsView) => cb(view))
+  },
+  pluginsInstallStaged: (token, grants) =>
+    ipcRenderer.invoke('plugins:installStaged', String(token), Array.isArray(grants) ? grants.map(String) : []) as Promise<PluginOpResult>,
+  pluginsDiscardStaged: (token) => ipcRenderer.invoke('plugins:discardStaged', String(token)) as Promise<PluginsView>,
+  pluginsSetPermission: (id, permission, granted) =>
+    ipcRenderer.invoke('plugins:setPermission', String(id), String(permission), Boolean(granted)) as Promise<PluginOpResult>,
+  pluginsViewCall: (pluginId, viewId, method, data) =>
+    ipcRenderer.invoke('plugins:view-call', String(pluginId), String(viewId), String(method), data) as Promise<{ ok: boolean; error?: string; data?: JsonValue }>,
+  onPluginsViewMessage: (cb) => {
+    ipcRenderer.on('plugins:view-message', (_e, msg: { pluginId: string; view: string | null; message: JsonValue }) => cb(msg))
   }
 }
 

@@ -1,10 +1,12 @@
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, protocol, screen, shell } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, powerMonitor, protocol, screen, session, shell } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
+  { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+  // файлы плагинов: HTML-окна, скины и страница песочницы (src/main/plugins/protocol.ts)
+  { scheme: 'deepe-plugin', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ])
 import { get, getValues, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
 import { getState, loadState, saveState } from './state'
@@ -50,7 +52,8 @@ import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMasco
 import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, registerPluginAbility, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, unregisterPluginAbility, type Args, type Pace, type Source, type Target } from '../shared/abilities'
-import { SCHEMA } from '../shared/schema'
+import { SCHEMA, fieldByKey } from '../shared/schema'
+import type { JsonValue } from '../shared/plugin-api'
 import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { coversPoint, initCover, restack, stopCover } from './cover'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
@@ -70,9 +73,15 @@ import { estimateCost } from './pricing'
 import {
   emitPluginEvent,
   initPlugins,
+  discardStaged,
+  guardViewNetwork,
   installFromCatalog,
-  installFromPath,
+  installStaged,
   openPluginFolder,
+  pluginViewCall,
+  servePluginFiles,
+  setPluginPermission,
+  stagePluginFile,
   pluginMenuEntries,
   pluginMenuRun,
   pluginUiCall,
@@ -1717,6 +1726,40 @@ function deliverMessage(text: string): boolean {
   return true
 }
 
+/** Данные из окна плагина: только то, что переживает JSON. */
+function toJsonValue(value: unknown): JsonValue {
+  try {
+    return JSON.parse(JSON.stringify(value ?? null)) as JsonValue
+  } catch {
+    return null
+  }
+}
+
+/** Ключи, которые плагины не видят: адрес и ключ API. Текст памяти — только через разрешение memory. */
+const PLUGIN_HIDDEN_KEYS = new Set(['model.apiKey', 'model.baseUrl', 'memory.notes'])
+
+/**
+ * Настройка приложения для плагина с разрешением app.settings. Локальный плагин не видит секреты
+ * и пароли и меняет только то, что может предложить сама Дипи, кроме защитных настроек.
+ */
+function pluginSettingRead(key: string, trust: 'official' | 'local' = 'official'): string | number | boolean | undefined {
+  const field = fieldByKey(key)
+  if (trust === 'local' && (!field || PLUGIN_HIDDEN_KEYS.has(key) || field.type === 'password')) return undefined
+  const v = get(key)
+  return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? v : undefined
+}
+
+function pluginSettingWrite(key: string, value: string | number | boolean, trust: 'official' | 'local' = 'official'): void {
+  const field = fieldByKey(key)
+  if (!field) throw new Error(`Нет такой настройки: ${key}`)
+  if (trust === 'local' && (field.agent !== 'ask' || PLUGIN_HIDDEN_KEYS.has(key))) {
+    throw new Error(`«${field.label}» локальный плагин менять не может: её меняет только пользователь`)
+  }
+  setValue(key, value)
+  applySettings()
+  broadcastSettings()
+}
+
 /** Система плагинов: каталог, установка, настройки; изменения рассылаются окнам и заметками в чат. */
 function startPlugins(): Promise<void> {
   setPluginsChangeListener((view) => broadcast('plugins:changed', view))
@@ -1726,41 +1769,37 @@ function startPlugins(): Promise<void> {
     canAsk: () => canApproach(),
     send: (text) => deliverMessage(text),
     capture: () => captureScreenNow(),
-    getSetting: (key) => get(key),
-    setSetting: (key, value) => setValue(key, value),
+    getSetting: (key, trust) => pluginSettingRead(key, trust),
+    setSetting: (key, value, trust) => pluginSettingWrite(key, value, trust),
     getStoredSetting: (key) => {
       const v = rawStored(key)
       return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? v : undefined
     },
     memoryFacts: (n) => memoryFacts().slice(0, n),
-    /* окна и UIA (хелпер v5) — для внешних плагинов управления окнами, например «Пилот+» */
+    idleSeconds: () => powerMonitor.getSystemIdleTime(),
+    /* окна и UIA (хелпер v5): ядро отдаёт сырые данные, текст ответа модели пишет плагин («Пилот+») */
     windowFocus: async (query) => {
       const out = await input.focusWindow(query)
       return {
+        missing: out.missing,
         ok: out.ok,
         name: out.result?.window?.title || '',
         rect: out.result?.rect,
         client: out.result?.client,
         focused: out.result?.focused,
-        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason === 'no-focus' ? `Окно «${query}» найдено, но Windows не дала фокус — кликни по его заголовку сам.` : out.result?.reason
+        reason: out.result?.reason
       }
     },
     windowRect: async (query) => {
       const out = await input.windowRect(query)
-      return {
-        ok: out.ok,
-        name: out.result?.window?.title || '',
-        rect: out.result?.rect,
-        client: out.result?.client,
-        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason
-      }
+      return { missing: out.missing, ok: out.ok, name: out.result?.window?.title || '', rect: out.result?.rect, client: out.result?.client, reason: out.result?.reason }
     },
     windowElements: async (query, depth, wake) => {
       const out = await input.uiaElements(query, depth, wake)
       return {
+        missing: out.missing,
         ok: out.ok,
-        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason === 'uia-failed' ? 'Не удалось прочитать элементы окна (UI Automation).' : undefined,
-        count: out.result?.count ?? 0,
+        reason: out.result?.reason,
         elements: out.result?.elements ?? [],
         calib: out.result?.calibDx !== undefined && out.result?.calibDy !== undefined ? [out.result.calibDx, out.result.calibDy] : undefined
       }
@@ -1768,24 +1807,29 @@ function startPlugins(): Promise<void> {
     windowClickElement: async (query, kind, needle, button, force, wake) => {
       const out = await input.uiaClick(query, kind, needle, button, force, wake)
       const r = out.result
-      let text: string
-      if (out.missing) text = 'Управление ПК недоступно: helper не запущен.'
-      else if (r?.invoked) text = `Клик по элементу ${r.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}» выполнен через UIA-паттерн (${r.method ?? 'invoke'}) — «изнутри», без мыши. Проверь результат screen_capture.`
-      else if (r?.reason === 'no-window') text = `Окно «${query}» не найдено.`
-      else if (r?.reason === 'no-element') text = `В окне «${query}» нет элемента ${kind === 'name' ? `с именем «${needle}»` : `типа «${needle}»`}. Посмотри список window_elements.`
-      else if (r?.reason === 'no-rect') text = `Элемент ${kind === 'name' ? `«${needle}»` : `типа «${needle}»`} не имеет ни прямоугольника, ни UIA-паттерна — кликнуть нечем. Попробуй window_click по координатам.`
-      else if (r?.reason === 'invoke-failed') text = `UIA-паттерн элемента ${kind === 'name' ? `«${needle}»` : `типа «${needle}»`} не сработал (${String(r.message ?? '')}). Попробуй window_click по координатам.`
-      else text = describeInput(`Клик по элементу ${r?.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}»`, out)
-      return { ok: out.ok, error: r?.reason, changed: r?.changed, element: r?.element, elementType: r?.elementType, elementRect: r?.elementRect, invoked: r?.invoked, method: r?.method, text }
+      return {
+        missing: out.missing,
+        ok: out.ok,
+        reason: r?.reason,
+        message: r?.message !== undefined ? String(r.message) : undefined,
+        changed: r?.changed,
+        element: r?.element,
+        elementType: r?.elementType,
+        elementRect: r?.elementRect,
+        invoked: r?.invoked,
+        method: r?.method,
+        summary: describeInput(`Клик по элементу ${r?.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}»`, out)
+      }
     },
     windowClick: async (query, x, y, button, count, force) => {
       const rc = await input.windowRect(query)
-      if (rc.missing) return { ok: false, error: 'helper', text: 'Управление ПК недоступно: helper не запущен.' }
-      if (!rc.result?.ok || !rc.result.client) return { ok: false, error: 'no-window', text: `Окно «${query}» не найдено (поиск по заголовку или классу).` }
+      if (rc.missing) return { missing: true, ok: false, reason: 'helper', summary: '' }
+      if (!rc.result?.ok || !rc.result.client) return { missing: false, ok: false, reason: 'no-window', summary: '' }
       const [cx, cy] = rc.result.client
-      const out = await input.clickPhysical(cx + Math.round(x), cy + Math.round(y), button, count, force)
+      const point: [number, number] = [cx + Math.round(x), cy + Math.round(y)]
+      const out = await input.clickPhysical(point[0], point[1], button, count, force)
       const name = rc.result.window?.title || query
-      return { ok: out.ok, error: out.result?.reason, changed: out.result?.changed, text: describeInput(`Клик (${Math.round(x)}, ${Math.round(y)}) в окне «${name}»`, out) }
+      return { missing: out.missing, ok: out.ok, reason: out.result?.reason, changed: out.result?.changed, point, summary: describeInput(`Клик (${Math.round(x)}, ${Math.round(y)}) в окне «${name}»`, out) }
     },
     /* режим управления ПК и общая память кликов */
     pilotActive: () => isPilotActive(),
@@ -1858,27 +1902,7 @@ function startPlugins(): Promise<void> {
       onImmersionToggled(cfg.enabled)
       return { enabled: cfg.enabled, profiles: cfg.profiles.map((p) => ({ id: p.id, name: p.name })) }
     },
-    immersionChatProfile: async () => {
-      loadImmersionConfig()
-      return sessionProfileId(activeSession() ?? ensureSession().id)
-    },
-    immersionSetChatProfile: async (profileId) => {
-      loadImmersionConfig()
-      return setChatProfile(activeSession() ?? ensureSession().id, profileId).profileId
-    },
-    immersionStatus: () => immersionStatus(),
-    immersionStatusText: () => immersionSettingsText(),
     immersionRecover: () => recoverInterruptedTasks(),
-    immersionPlain: () => {
-      const sessionId = takePlainAnswer()
-      if (!sessionId) return { ok: false, error: 'Нет задачи, которой нужен обычный ответ' }
-      try {
-        answerLastPlainly(sessionId)
-        return { ok: true }
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) }
-      }
-    },
     /* универсальные возможности плагинов */
     setUserInterceptor: (next) => setUserInterceptor(next),
     addSystemExtension: (id, text) => addSystemExtension(id, text),
@@ -1886,6 +1910,8 @@ function startPlugins(): Promise<void> {
     runTool: (name, args) => runTool(name, JSON.stringify(args ?? {})),
     runAbility: (action, args) => runAbility(action, (args ?? {}) as Args, 'agent'),
     pluginsUiChanged: () => broadcast('plugins:ui-changed'),
+    pluginsViewMessage: (pluginId, view, message) => broadcast('plugins:view-message', { pluginId, view, message }),
+    pluginsChanged: () => broadcast('plugins:ui-changed'),
     /* персонаж, эмоции, действия плагинов */
     chibiMode: (mode) => chibiMode(mode),
     chibiShowcase: (names, seconds) => showAnimations(names, seconds),
@@ -2562,8 +2588,20 @@ function registerIpc(): void {
     }
     const picked = panel && !panel.isDestroyed() ? await dialog.showOpenDialog(panel, options) : await dialog.showOpenDialog(options)
     if (picked.canceled || picked.filePaths.length === 0) return { ok: true, canceled: true, view: pluginsView() }
-    return installFromPath(picked.filePaths[0]).then(pluginResult)
+    // первый шаг: окно покажет, какие разрешения просит плагин, и завершит установку plugins:installStaged
+    const staged = await stagePluginFile(picked.filePaths[0])
+    return staged.ok ? { ok: true, staged: staged.staged, view: pluginsView() } : { ok: false, error: staged.error, view: pluginsView() }
   })
+  ipcMain.handle('plugins:installStaged', (_e, token: string, grants: unknown) =>
+    installStaged(String(token ?? ''), Array.isArray(grants) ? grants : []).then(pluginResult))
+  ipcMain.handle('plugins:discardStaged', async (_e, token: string) => {
+    await discardStaged(String(token ?? ''))
+    return pluginsView()
+  })
+  ipcMain.handle('plugins:setPermission', (_e, id: string, permission: string, granted: boolean) =>
+    setPluginPermission(String(id ?? ''), String(permission ?? ''), Boolean(granted)).then(pluginResult))
+  ipcMain.handle('plugins:view-call', (_e, pluginId: string, viewId: string, method: string, data: unknown) =>
+    pluginViewCall(String(pluginId ?? ''), String(viewId ?? ''), String(method ?? ''), toJsonValue(data)))
   ipcMain.handle('plugins:update', (_e, id: string) => updatePlugin(String(id ?? '')).then(pluginResult))
   ipcMain.handle('plugins:uninstall', (_e, id: string, keepData: boolean) => uninstallPlugin(String(id ?? ''), Boolean(keepData)).then(pluginResult))
   ipcMain.handle('plugins:setEnabled', (_e, id: string, enabled: boolean) => setPluginEnabled(String(id ?? ''), Boolean(enabled)).then(pluginResult))
@@ -2623,6 +2661,12 @@ function registerIpc(): void {
 /** Ссылки из чата открываются в браузере; окна Deepe никогда не уходят на чужие страницы. */
 function guardNavigation(): void {
   app.on('web-contents-created', (_e, contents) => {
+    // песочницы плагинов живут в своих сессиях: им не открываем ни окон, ни ссылок в браузере
+    if (contents.session !== session.defaultSession) {
+      contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      contents.on('will-navigate', (event) => event.preventDefault())
+      return
+    }
     contents.setWindowOpenHandler(({ url }) => {
       openExternalSafe(url)
       return { action: 'deny' }
@@ -2645,6 +2689,8 @@ if (!gotLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.whiskm.deepe')
     registerMascotProtocol()
+    servePluginFiles()
+    guardViewNetwork()
     loadSettings()
     initLimits()
     loadState()

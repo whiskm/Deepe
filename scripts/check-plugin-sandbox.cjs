@@ -1,0 +1,151 @@
+// Run after building, with: pnpm exec electron scripts/check-plugin-sandbox.cjs
+// Проверяет песочницу локального плагина в настоящем Electron: нет Node, нет сети без разрешения,
+// невыданное разрешение отклоняется, выданные работают, контролы и HTML-окно доходят до плагина.
+const assert = require('node:assert/strict')
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
+const { join, resolve } = require('node:path')
+const { app, BrowserWindow } = require('electron')
+
+const root = resolve(__dirname, '..')
+const profile = mkdtempSync(join(app.getPath('temp'), 'deepe-sandbox-'))
+app.setAppPath(root)
+app.setPath('userData', profile)
+writeFileSync(join(profile, 'settings.json'), JSON.stringify({
+  version: 2,
+  values: {
+    'plugins.catalogUrl': '', 'presence.startAsleep': true, 'system.autostart': false, 'system.autoUpdate': false,
+    'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': ''
+  }
+}))
+writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true }))
+
+const id = 'sample.sandbox'
+const dir = join(profile, 'plugins', id)
+mkdirSync(join(dir, 'views'), { recursive: true })
+writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+  api: 2,
+  id,
+  name: 'Sandbox smoke',
+  version: '1.0.0',
+  permissions: ['tools', 'chat.read', 'network'],
+  settings: [{ key: 'count', label: 'Count', type: 'number', default: 7 }],
+  contributes: {
+    views: [{ id: 'main', title: 'Sandbox', slot: 'tab', html: 'views/main.html' }],
+    moods: [{ name: 'sandboxed', ru: 'проверка песочницы', reaction: 'happy' }]
+  }
+}))
+writeFileSync(join(dir, 'views', 'main.html'), '<!doctype html><link rel="stylesheet" href="/__deepe__/view.css"><script src="/__deepe__/view.js"></script><p id="x">view</p>')
+writeFileSync(join(dir, 'index.js'), `
+module.exports = async (host) => {
+  const report = { api: host.api, trust: host.trust, permissions: host.permissions.slice().sort() }
+  try { require('fs'); report.require = 'ok' } catch (e) { report.require = 'blocked' }
+  report.process = typeof process
+  report.ipc = typeof ipcRenderer
+  report.bridgeKeys = Object.keys(window.__deepeBridge).sort()
+  try { await fetch('https://example.com/'); report.fetch = 'ok' } catch (e) { report.fetch = 'blocked' }
+  try { await host.chat.recent(3); report.chatRead = 'ok' } catch (e) { report.chatRead = e.message }
+  try { await host.screen.capture(); report.screen = 'ok' } catch (e) { report.screen = e.message }
+  report.count = host.settings.get('count')
+  await host.settings.set('count', 9)
+  report.countAfter = host.settings.get('count')
+  let clicks = 0
+  await host.tools.register({ name: 'sample_echo', description: 'echo', parameters: { type: 'object', properties: {} } }, async (args) => 'echo:' + JSON.stringify(args))
+  await host.ui.panelTab({ id: 'tab', title: 'Sandbox controls', controls: [
+    { kind: 'button', label: 'Press', run: () => { clicks++; return 'pressed ' + clicks } },
+    { kind: 'status', text: () => 'clicks=' + clicks }
+  ] })
+  host.ui.handle('ping', (data, view) => ({ pong: data, view }))
+  await host.storage.set('report', report)
+  return { deactivate: () => host.storage.set('stopped', true) }
+}
+`)
+writeFileSync(join(profile, 'plugins', 'state.json'), JSON.stringify({
+  version: 1,
+  entries: { [id]: { enabled: true, settings: {}, source: 'file', trust: 'local', granted: ['tools'], installedAt: 1, updatedAt: 1 } },
+  removed: {}
+}))
+
+require(join(root, 'out/main/index.js'))
+
+async function waitFor(check, message, timeout = 15000, interval = 100) {
+  const end = Date.now() + timeout
+  do {
+    const result = await check()
+    if (result) return result
+    await new Promise(r => setTimeout(r, interval))
+  } while (Date.now() < end)
+  throw new Error(message)
+}
+
+const storageFile = join(profile, 'plugin-data', id, 'storage.json')
+const storage = () => (existsSync(storageFile) ? JSON.parse(readFileSync(storageFile, 'utf8')) : {})
+
+async function main() {
+  await app.whenReady()
+  const panel = await waitFor(() => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('/panel/index.html')), 'Missing panel')
+  await waitFor(() => !panel.webContents.isLoading(), 'Panel did not load')
+  const evaluate = (code) => panel.webContents.executeJavaScript(code).catch(err => { throw new Error('evaluate failed: ' + code.slice(0, 120) + ' :: ' + err.message) })
+
+  const report = await waitFor(() => storage().report, 'Plugin never reported')
+  assert.equal(report.api, 2)
+  assert.equal(report.trust, 'local')
+  assert.deepEqual(report.permissions, ['tools'])
+  assert.equal(report.require, 'blocked', 'require() must not work in the sandbox')
+  assert.equal(report.process, 'undefined', 'process must not exist in the sandbox')
+  assert.equal(report.ipc, 'undefined', 'ipcRenderer must not leak into the sandbox')
+  assert.deepEqual(report.bridgeKeys, ['error', 'failed', 'host', 'onAbort', 'onStop', 'ready'])
+  assert.equal(report.fetch, 'blocked', 'network must be blocked without the network permission')
+  assert.match(report.chatRead, /не выдано разрешение «Читать чат»/)
+  assert.match(report.screen, /не выдано разрешение «Снимок экрана»/)
+  assert.equal(report.count, 7)
+  assert.equal(report.countAfter, 9)
+
+  const list = await evaluate('window.deepe.pluginsList()')
+  const info = list.installed.find(p => p.id === id)
+  assert.ok(info, 'plugin listed')
+  assert.equal(info.error, '')
+  assert.equal(info.trust, 'local')
+  assert.deepEqual(info.permissions.map(p => [p.id, p.granted]), [['tools', true], ['chat.read', false], ['network', false]])
+
+  const ui = await evaluate('window.deepe.pluginsUi()')
+  const tab = ui.tabs.find(t => t.pluginId === id)
+  assert.ok(tab, 'declarative tab from the sandbox')
+  assert.equal(tab.controls[1].value, 'clicks=0')
+  const pressed = await evaluate(`window.deepe.pluginsUiCall(${JSON.stringify(id)}, ${JSON.stringify(tab.controls[0].id)}, 'run')`)
+  assert.deepEqual(pressed, { ok: true, value: 'pressed 1' })
+  const ui2 = await evaluate('window.deepe.pluginsUi()')
+  assert.equal(ui2.tabs.find(t => t.pluginId === id).controls[1].value, 'clicks=1')
+  const view = ui.views.find(v => v.pluginId === id)
+  assert.equal(view.url, 'deepe-plugin://sample.sandbox/views/main.html')
+  const pong = await evaluate(`window.deepe.pluginsViewCall(${JSON.stringify(id)}, 'main', 'ping', { n: 1 })`)
+  assert.deepEqual(pong, { ok: true, data: { pong: { n: 1 }, view: 'main' } })
+
+  // файл окна отдаётся с CSP, служебный путь закрыт, выход из папки плагина невозможен
+  const fetched = await evaluate(`fetch('deepe-plugin://sample.sandbox/views/main.html').then(r => [r.status, r.headers.get('content-security-policy')])`)
+  assert.equal(fetched[0], 200)
+  assert.match(fetched[1], /connect-src 'self' deepe-plugin:\/\/sample\.sandbox;/)
+  const escape = await evaluate(`fetch('deepe-plugin://sample.sandbox/..%2f..%2fsettings.json').then(r => r.status)`)
+  assert.equal(escape, 404)
+
+  // выдать разрешение: плагин перезапускается и видит его
+  const granted = await evaluate(`window.deepe.pluginsSetPermission(${JSON.stringify(id)}, 'chat.read', true)`)
+  assert.ok(granted.ok, granted.error)
+  await waitFor(() => storage().stopped === true, 'deactivate did not run on restart')
+  await waitFor(() => storage().report && storage().report.chatRead === 'ok', 'chat.read did not apply after grant')
+
+  // выключить: окно песочницы закрыто, инструменты и вкладки сняты
+  const before = BrowserWindow.getAllWindows().length
+  const off = await evaluate(`window.deepe.pluginsSetEnabled(${JSON.stringify(id)}, false)`)
+  assert.ok(off.ok, off.error)
+  assert.equal(BrowserWindow.getAllWindows().length, before - 1, 'sandbox window must close')
+  const ui3 = await evaluate('window.deepe.pluginsUi()')
+  assert.ok(!ui3.tabs.some(t => t.pluginId === id) && !ui3.views.some(v => v.pluginId === id), 'ui removed')
+}
+
+main().then(() => {
+  console.log('PASS: plugin sandbox')
+  app.quit()
+}, error => {
+  console.error(error)
+  app.exit(1)
+})
