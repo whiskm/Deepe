@@ -1,0 +1,251 @@
+/**
+ * «Пилот+»: уверенное управление окнами Windows без снимков экрана.
+ *
+ * Окно как якорь: window_focus находит окно и выводит его вперёд, window_click кликает в координатах
+ * от угла клиентской области (окно можно двигать). UI Automation: window_elements показывает элементы
+ * окна, window_click_element кликает по элементу по имени или типу.
+ *
+ * Ядро даёт только сырые возможности хелпера (host.windows, host.input). Вся логика здесь: выбор окна,
+ * защита от устаревших координат, отбор элементов и текст ответа модели.
+ */
+import { definePlugin, type ClickResult, type DeepeHost, type WindowInfo } from '../../sdk'
+
+const NO_HELPER = 'Управление ПК недоступно: helper ввода не запущен (нужна Windows и build/helper/deepe-input.exe v5).'
+/** Координаты из window_elements считаются свежими 15 минут. */
+const SNAPSHOT_MS = 15 * 60 * 1000
+
+interface Client {
+  query: string
+  name: string
+  client: [number, number, number, number]
+}
+
+function windowError(query: string, info: WindowInfo): string {
+  if (info.error === 'helper') return NO_HELPER
+  if (info.error === 'no-focus') return `Окно «${query}» найдено, но Windows не дала фокус. Кликни по его заголовку сам.`
+  if (info.error === 'no-window' || !info.ok) return `Окно «${query}» не найдено (поиск по заголовку или классу).`
+  return `Окно «${query}»: ${info.error}`
+}
+
+function elementLabel(kind: 'name' | 'type', needle: string): string {
+  return kind === 'name' ? `«${needle}»` : `типа «${needle}»`
+}
+
+/** Текст результата клика по элементу для модели. */
+function elementClickText(query: string, kind: 'name' | 'type', needle: string, r: ClickResult): string {
+  const label = r.element ? `«${r.element}»` : `«${needle}»`
+  if (r.reason === 'helper') return NO_HELPER
+  if (r.invoked) return `Клик по элементу ${label} в окне «${query}» выполнен через UIA-паттерн (${r.method ?? 'invoke'}), без мыши. Проверь результат screen_capture.`
+  if (r.reason === 'no-window') return `Окно «${query}» не найдено.`
+  if (r.reason === 'no-element') return `В окне «${query}» нет элемента ${kind === 'name' ? `с именем «${needle}»` : `типа «${needle}»`}. Посмотри список window_elements.`
+  if (r.reason === 'no-rect') return `У элемента ${elementLabel(kind, needle)} нет ни прямоугольника, ни UIA-паттерна: кликнуть нечем. Попробуй window_click по координатам.`
+  if (r.reason === 'invoke-failed') return `UIA-паттерн элемента ${elementLabel(kind, needle)} не сработал (${r.message ?? ''}). Попробуй window_click по координатам.`
+  return r.summary
+}
+
+export default definePlugin(async (host: DeepeHost) => {
+  /** окно, с которым работали последним: для window_click и window_elements без window */
+  let lastWindow = ''
+  /** положение окна на момент window_elements: защита от устаревших координат */
+  let snapshot: { at: number; rect: [number, number, number, number] } | null = null
+
+  const setting = {
+    maxDepth: () => Math.max(1, Math.min(10, Math.round(Number(host.settings.get('maxDepth')) || 8))),
+    maxElements: () => Math.max(10, Math.min(60, Math.round(Number(host.settings.get('maxElements')) || 60))),
+    wake: () => host.settings.get('wakeAccessibility') !== false
+  }
+
+  async function clientOf(title: unknown): Promise<Client | { error: string }> {
+    const query = String(title || lastWindow || '').trim()
+    if (!query) return { error: 'Укажи window или сначала вызови window_focus.' }
+    const r = await host.windows.rect(query)
+    if (!r.ok || !r.client) return { error: windowError(query, r) }
+    return { query, name: r.name, client: r.client }
+  }
+
+  /** Режим управления ПК перед кликом: щит и блокировка ввода, как у обычных ui_* инструментов. */
+  async function pilotFirst(): Promise<string | null> {
+    if (await host.input.pilotActive()) return null
+    return (await host.input.ensurePilot()) ? null : 'Не удалось включить режим управления ПК (helper недоступен).'
+  }
+
+  await host.tools.register(
+    {
+      name: 'window_focus',
+      controlsComputer: true,
+      dangerous: true,
+      description:
+        'Найти окно программы по заголовку (например «Блокнот», «проводник», «Главная») и вывести его на передний план. ' +
+        'Возвращает положение и размер клиентской области окна на экране. Дальше кликай window_click в координатах от её левого верхнего угла, без снимков экрана.',
+      parameters: {
+        type: 'object',
+        properties: { title: { type: 'string', description: 'Заголовок окна или его часть (ищется и по классу окна)' } },
+        required: ['title'],
+        additionalProperties: false
+      }
+    },
+    async (args) => {
+      const title = String(args.title || '').trim()
+      if (!title) return 'Нужен заголовок окна.'
+      const r = await host.windows.focus(title)
+      if (!r.ok) return windowError(title, r)
+      lastWindow = title
+      const c = r.client ?? [0, 0, 0, 0]
+      return (
+        `Окно ${r.name ? `«${r.name}»` : 'найдено'} на переднем плане. Клиентская область: левый верхний угол (${c[0]}, ${c[1]}) на экране, размер ${c[2]}×${c[3]}. ` +
+        'window_click считает координаты от левого верхнего угла клиентской области.'
+      )
+    }
+  )
+
+  await host.tools.register(
+    {
+      name: 'window_click',
+      controlsComputer: true,
+      dangerous: true,
+      description:
+        'Кликнуть мышью в координатах относительно клиентской области окна: (0,0) — левый верхний угол содержимого окна. ' +
+        'Окно ищется по заголовку и выводится на передний план, снимок экрана не нужен; окно можно передвигать, координаты остаются верными. ' +
+        'Отвечает, была ли видимая реакция в точке.',
+      parameters: {
+        type: 'object',
+        properties: {
+          window: { type: 'string', description: 'Заголовок окна; не указан — окно из window_focus' },
+          x: { type: 'number', description: 'X от левого края клиентской области окна' },
+          y: { type: 'number', description: 'Y от верхнего края клиентской области окна' },
+          button: { type: 'string', enum: ['left', 'right'], description: 'Кнопка мыши' },
+          double: { type: 'boolean', description: 'Двойной клик' },
+          force: { type: 'boolean', description: 'Повторить клик в точку, где дважды не было видимой реакции (защита от цикла)' }
+        },
+        required: ['x', 'y'],
+        additionalProperties: false
+      }
+    },
+    async (args) => {
+      const x = Number(args.x)
+      const y = Number(args.y)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
+      const force = args.force === true
+      const win = await clientOf(args.window)
+      if ('error' in win) return win.error
+      if (snapshot && Date.now() - snapshot.at < SNAPSHOT_MS && !force) {
+        const moved = Math.abs(win.client[0] - snapshot.rect[0]) + Math.abs(win.client[1] - snapshot.rect[1]) > 8
+        if (moved) {
+          return 'Окно сдвинули или изменили после window_elements: координаты из списка устарели. Перечитай window_elements или кликни с force: true, если уверен в координатах.'
+        }
+      }
+      const sx = Math.round(win.client[0] + x)
+      const sy = Math.round(win.client[1] + y)
+      if (!force) {
+        const blocked = await host.input.guard(sx, sy)
+        if (blocked) return blocked
+      }
+      const pilot = await pilotFirst()
+      if (pilot) return pilot
+      const r = await host.input.click(win.query, x, y, { button: args.button === 'right' ? 'right' : 'left', double: args.double === true, force })
+      if (r.reason === 'helper') return NO_HELPER
+      if (r.reason === 'no-window') return `Окно «${win.query}» не найдено (поиск по заголовку или классу).`
+      await host.input.remember(sx, sy, r.changed)
+      return r.summary
+    }
+  )
+
+  await host.tools.register(
+    {
+      name: 'window_elements',
+      dangerous: true,
+      description:
+        'Список элементов окна через UI Automation: тип, имя и прямоугольник (в координатах клиентской области окна, как у window_click). ' +
+        'Позволяет найти кнопку, поле или пункт меню и кликнуть по нему window_click_element. Работает для обычных программ Windows; там, где элементов не видно, используй window_click по координатам.',
+      parameters: {
+        type: 'object',
+        properties: { window: { type: 'string', description: 'Заголовок окна; не указан — окно из window_focus' } },
+        additionalProperties: false
+      }
+    },
+    async (args) => {
+      const win = await clientOf(args.window)
+      if ('error' in win) return win.error
+      const r = await host.windows.elements(win.query, { depth: setting.maxDepth(), wake: setting.wake() })
+      if (!r.ok) {
+        if (r.error === 'helper') return NO_HELPER
+        if (r.error === 'no-window') return `Окно «${win.query}» не найдено.`
+        return 'Не удалось прочитать элементы окна (UI Automation).'
+      }
+      snapshot = { at: Date.now(), rect: win.client }
+      const elements = r.elements
+      const named = elements.filter((e) => e.name.trim().length > 0 && !e.p)
+      const rest = elements.filter((e) => e.name.trim().length === 0 && !e.p)
+      const patterned = elements.filter((e) => e.p)
+      const picked = named.concat(rest).slice(0, Math.max(0, setting.maxElements() - patterned.length))
+      const [cx, cy] = win.client
+      const lines = picked.map((e, i) => {
+        const rel = `(${Math.round(e.x - cx)}, ${Math.round(e.y - cy)}, ${Math.round(e.w)}×${Math.round(e.h)})`
+        return `${i + 1}. ${e.type.replace('ControlType.', '')}${e.name ? ` «${e.name}»` : ''} ${rel}`
+      })
+      for (const e of patterned) {
+        lines.push(`${lines.length + 1}. ${e.type.replace('ControlType.', '')}${e.name ? ` «${e.name}»` : ''} — кликается UIA-паттерном (${e.p}, без координат)`)
+      }
+      if (lines.length === 0) {
+        return `В окне ${win.name ? `«${win.name}» ` : ''}не видно элементов UI Automation (бывает у современных приложений). Кликай window_click по координатам.`
+      }
+      const calibNote = r.calib && (r.calib[0] !== 0 || r.calib[1] !== 0) ? ` Координаты скорректированы на (${r.calib[0]}, ${r.calib[1]}).` : ''
+      const total = elements.length > picked.length + patterned.length ? ` из ${elements.length}` : ''
+      return (
+        `Элементы окна ${win.name ? `«${win.name}» ` : ''}(${lines.length}${total}, координаты от левого верхнего угла клиентской области).${calibNote}\n` +
+        lines.join('\n') +
+        '\nКликнуть: window_click_element с name или type элемента.'
+      )
+    }
+  )
+
+  await host.tools.register(
+    {
+      name: 'window_click_element',
+      controlsComputer: true,
+      dangerous: true,
+      description:
+        'Кликнуть по элементу окна (кнопке, полю, пункту меню) через UI Automation, по имени или типу. ' +
+        'Имя — подстрока имени элемента (например «Сохранить»), тип — тип элемента (Button, Edit, MenuItem, TabItem, ListItem…). ' +
+        'Элемент ищется в дереве окна, клик идёт в центр его прямоугольника, с проверкой видимой реакции.',
+      parameters: {
+        type: 'object',
+        properties: {
+          window: { type: 'string', description: 'Заголовок окна; не указан — окно из window_focus' },
+          name: { type: 'string', description: 'Имя элемента или его часть' },
+          type: { type: 'string', description: 'Тип элемента: Button, Edit, MenuItem, TabItem, ListItem, CheckBox…' },
+          button: { type: 'string', enum: ['left', 'right'], description: 'Кнопка мыши' },
+          force: { type: 'boolean', description: 'Повторить клик в точку, где дважды не было видимой реакции (защита от цикла)' }
+        },
+        additionalProperties: false
+      }
+    },
+    async (args) => {
+      const name = String(args.name || '').trim()
+      const type = String(args.type || '').trim()
+      if (!name && !type) return 'Укажи name или type элемента.'
+      const win = await clientOf(args.window)
+      if ('error' in win) return win.error
+      const kind = name ? 'name' : 'type'
+      const needle = name || type
+      const pilot = await pilotFirst()
+      if (pilot) return pilot
+      const r = await host.input.clickElement(win.query, kind, needle, { button: args.button === 'right' ? 'right' : 'left', force: args.force === true, wake: setting.wake() })
+      if (r.elementRect) {
+        const ex = Math.round(r.elementRect[0] + r.elementRect[2] / 2)
+        const ey = Math.round(r.elementRect[1] + r.elementRect[3] / 2)
+        await host.input.remember(ex, ey, r.changed)
+      }
+      return elementClickText(win.query, kind, needle, r)
+    }
+  )
+
+  host.log(`«Пилот+» активен: maxDepth=${setting.maxDepth()}, maxElements=${setting.maxElements()}`)
+
+  return {
+    deactivate: () => {
+      lastWindow = ''
+      snapshot = null
+    }
+  }
+})
