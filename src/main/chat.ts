@@ -23,7 +23,7 @@ import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } f
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
 import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOptions } from './history'
-import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest } from '../shared/api'
+import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest, TurnSpent } from '../shared/api'
 
 /** Вложение в истории: подпись, миниатюра картинки, текст файла (модель видит его в каждом следующем шаге). */
 export interface StoredFile extends AttachmentInfo {
@@ -50,6 +50,8 @@ interface StoredMessageBase {
   immersion?: { taskId: string; number: number; kind: 'ask' | 'question' | 'reply' | 'final' }
   /** служебная пометка в ленте («Задача прервана»): видна пользователю, модели не отправляется */
   notice?: boolean
+  /** у итогового ответа хода: сколько стоили все запросы хода */
+  spent?: TurnSpent
   ts: number
 }
 
@@ -1199,6 +1201,7 @@ async function runLoop(
     extra.push(imageMessage(shot, `${what} пользователь приложил к сообщению (${shot.width}×${shot.height}).`))
   }
   let lastUsage: Usage = {}
+  const spent: TurnSpent = { tokensIn: 0, tokensOut: 0, cacheHit: 0, costUsd: 0, calls: 0 }
   /** файлы, отправленные пользователю в этом ответе (send_file): в историю — у итогового сообщения */
   const turnOut: OutFileInfo[] = []
   // счётчик «файлов в одном сообщении» начинается заново с каждым ходом
@@ -1299,6 +1302,11 @@ async function runLoop(
     lastUsage = result.usage
 
     const cost = estimateCost(usedModel, result.usage)
+    spent.tokensIn += Number(result.usage.prompt_tokens ?? 0)
+    spent.tokensOut += Number(result.usage.completion_tokens ?? 0)
+    spent.cacheHit += Number(result.usage.prompt_cache_hit_tokens ?? 0)
+    spent.costUsd += cost
+    spent.calls += 1
     if (cost > 0) {
       recordSpend({
         ts: Date.now(),
@@ -1331,6 +1339,7 @@ async function runLoop(
     if (!mood?.mood && parsed.mood) emit('chat:mood', { sessionId, mood: parsed.mood })
     if (result.reasoning) assistant.reasoning = result.reasoning
     if (result.toolCalls.length > 0) assistant.tool_calls = result.toolCalls
+    else assistant.spent = { ...spent, costUsd: Number(spent.costUsd.toFixed(8)) }
     appendMessage(sessionId, assistant)
     emit('chat:assistant', { sessionId, message: assistant, usage: result.usage })
     if (result.finishReason === 'length') {

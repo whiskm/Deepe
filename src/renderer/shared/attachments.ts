@@ -26,6 +26,12 @@ const CSS = `
 .msg.msg-with-files { flex-direction: column; align-items: flex-start; }
 .msg.msg-with-files .out-files { width: 100%; }
 .msg.msg-with-files .out-file { max-width: 100%; }
+.msg.msg-with-usage { flex-direction: column; align-items: flex-start; }
+.msg-usage { margin: 3px 0 0 6px; font-size: 10.5px; line-height: 1.3; color: rgba(205, 195, 245, 0.5); font-variant-numeric: tabular-nums; cursor: default; }
+.msg-usage:hover { color: rgba(205, 195, 245, 0.85); }
+:root[data-theme='light'] .msg-usage { color: rgba(60, 50, 110, 0.5); }
+:root[data-theme='light'] .msg-usage:hover { color: rgba(60, 50, 110, 0.85); }
+:root[data-usage='off'] .msg-usage { display: none; }
 .out-file { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px; border-radius: 8px;
   border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font-size: 11.5px; }
 .out-file-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;

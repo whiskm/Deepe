@@ -304,6 +304,8 @@ export function confirmDetails(name: string, args: string): Array<[string, strin
 export function applyTheme(values: Record<string, string | number | boolean>): void {
   const theme = String(values['ui.theme'] ?? 'dark') === 'light' ? 'light' : 'dark'
   document.documentElement.dataset.theme = theme
+  // строка расхода под ответами Дипи (Расход токенов → Расход под ответом)
+  document.documentElement.dataset.usage = values['tokens.showUsage'] === false ? 'off' : 'on'
 }
 
 export function characterName(values: Record<string, string | number | boolean>): string {

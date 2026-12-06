@@ -130,6 +130,17 @@ export interface OutFileInfo {
   kind: 'image' | 'text' | 'binary'
 }
 
+/** Расход хода обычного чата: все запросы к модели до итогового ответа (строка «Расход под ответом»). */
+export interface TurnSpent {
+  tokensIn: number
+  tokensOut: number
+  /** токены запроса, взятые из кэша DeepSeek */
+  cacheHit: number
+  costUsd: number
+  /** сколько запросов к модели было в ходе */
+  calls: number
+}
+
 interface StoredChatMessageBase {
   content: string
   reasoning?: string
@@ -141,6 +152,8 @@ interface StoredChatMessageBase {
   mood?: string
   immersion?: { taskId: string; number: number; kind: 'ask' | 'question' | 'reply' | 'final' }
   notice?: boolean
+  /** у итогового ответа хода: сколько он стоил */
+  spent?: TurnSpent
   ts: number
 }
 

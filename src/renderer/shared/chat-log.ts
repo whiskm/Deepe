@@ -1,4 +1,4 @@
-import type { ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage } from '../../shared/api'
+import type { ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage, TurnSpent } from '../../shared/api'
 import { ensureAttachmentStyles, fileTags } from './attachments'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
 import { maskApiKeyInText } from '../../shared/keys'
@@ -13,6 +13,21 @@ function sizeText(size: number): string {
   if (bytes < 1024) return `${bytes} Б`
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} КБ`
   return `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`
+}
+
+const groupNumber = new Intl.NumberFormat('ru-RU')
+
+/** «12 400 → 310 ток. · кэш 86% · $0.0004 · 3 запроса» */
+export function spentText(spent: TurnSpent): string {
+  const parts = [`${groupNumber.format(spent.tokensIn)} → ${groupNumber.format(spent.tokensOut)} ток.`]
+  if (spent.tokensIn > 0) parts.push(`кэш ${Math.round((spent.cacheHit / spent.tokensIn) * 100)}%`)
+  parts.push(spent.costUsd >= 0.01 ? `$${spent.costUsd.toFixed(3)}` : `$${spent.costUsd.toFixed(5)}`)
+  if (spent.calls > 1) {
+    const n = spent.calls
+    const word = n % 10 === 1 && n % 100 !== 11 ? 'запрос' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'запроса' : 'запросов'
+    parts.push(`${n} ${word}`)
+  }
+  return parts.join(' · ')
 }
 
 /**
@@ -143,6 +158,18 @@ export class ChatLog {
     row.append(bubble)
     this.append(row)
     return row
+  }
+
+  /** Строка расхода под итоговым ответом: токены, доля кэша, стоимость, запросы (скрыта при tokens.showUsage = false). */
+  private attachSpent(row: HTMLDivElement | null, spent: TurnSpent | undefined): void {
+    if (!row || !spent || spent.calls < 1) return
+    row.querySelector('.msg-usage')?.remove()
+    const line = document.createElement('div')
+    line.className = 'msg-usage'
+    line.textContent = spentText(spent)
+    line.title = 'Токены запроса → токены ответа. Кэш: какая часть запроса взята из кэша DeepSeek и стоила в 50 раз дешевле.'
+    row.classList.add('msg-with-usage')
+    row.append(line)
   }
 
   /* ------------------------- файлы от Дипи (send_file) ------------------------- */
@@ -585,6 +612,7 @@ export class ChatLog {
           this.chip(call.id, call.function.name, call.function.arguments, status, result?.slice(0, 600))
         }
         this.attachOut(row, m.out ?? null)
+        this.attachSpent(row, m.spent)
       }
     }
     if (busy) this.showThinking()
@@ -671,6 +699,7 @@ export class ChatLog {
         const files = message.role === 'assistant' ? message.out ?? null : null
         this.attachOut(row, files)
         if (files && files.length > 0) this.pendingFiles = []
+        this.attachSpent(row, message.spent)
         break
       }
       case 'file': {
