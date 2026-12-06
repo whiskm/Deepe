@@ -514,7 +514,8 @@ function parseCatalog(raw: string, source: 'local' | 'remote'): Map<string, Cata
         typeof e.name !== 'string' || !e.name.trim() || typeof e.version !== 'string' || !/^[0-9][a-z0-9.+-]*$/i.test(e.version) ||
         typeof e.url !== 'string' || !/^https?:\/\//i.test(e.url) ||
         (e.sha256 !== undefined && typeof e.sha256 !== 'string')) continue
-    result.set(e.id, { ...(e as CatalogEntry), source })
+    const permissions = Array.isArray(e.permissions) ? [...new Set(e.permissions.filter(isPermission))] : undefined
+    result.set(e.id, { ...(e as CatalogEntry), permissions, source })
   }
   return result
 }

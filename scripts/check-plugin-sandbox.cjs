@@ -87,6 +87,13 @@ writeFileSync(join(profile, 'plugins', 'state.json'), JSON.stringify({
   removed: {}
 }))
 
+// установка из файла: системный диалог выбора подменён, «выбран» плагин, который просит три разрешения
+const consentDir = join(profile, 'incoming', 'sample.consent')
+mkdirSync(consentDir, { recursive: true })
+writeFileSync(join(consentDir, 'manifest.json'), JSON.stringify({ api: 2, id: 'sample.consent', name: 'Consent smoke', version: '1.0.0', permissions: ['tools', 'screen', 'immersion'] }))
+writeFileSync(join(consentDir, 'index.js'), 'module.exports = async (host) => { await host.storage.set("perms", host.permissions.slice().sort()) }')
+require('electron').dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [consentDir] })
+
 require(join(root, 'out/main/index.js'))
 
 async function waitFor(check, message, timeout = 15000, interval = 100) {
@@ -194,6 +201,23 @@ async function main() {
   const afterOff = await evaluate('window.deepe.getSettings()')
   assert.equal(afterOff.values['character.skin'], skinId + ':night', 'skin choice kept while plugin is off')
   assert.ok(!afterOff.sections.flatMap(x => x.fields).find(f => f.key === 'character.skin').options.some(o => o.value === skinId + ':night'))
+
+  // окно согласия: низкий риск отмечен, высокий нет, «только для официальных» недоступно
+  await evaluate(`document.querySelector('.tab[data-view="plugins"]').click()`)
+  await waitFor(() => evaluate(`[...document.querySelectorAll('.pl-toolbar .tool-btn')].some(b => b.textContent.includes('из файла'))`), 'plugins tab')
+  await evaluate(`[...document.querySelectorAll('.pl-toolbar .tool-btn')].find(b => b.textContent.includes('из файла')).click()`)
+  const consent = await waitFor(() => evaluate(`(() => {
+    const d = document.querySelector('body > .pl-overlay .pl-dialog')
+    if (!d) return null
+    return { title: d.querySelector('.pl-name').textContent, perms: [...d.querySelectorAll('.pl-perm')].map(r => [r.textContent.slice(0, 20), r.querySelector('input').checked, r.querySelector('input').disabled]) }
+  })()`), 'consent dialog did not open')
+  assert.equal(consent.title, 'Установить «Consent smoke»?')
+  assert.deepEqual(consent.perms.map(p => p.slice(1)), [[true, false], [false, false], [false, true]])
+  await evaluate(`(() => { const inputs = document.querySelectorAll('body > .pl-overlay .pl-perm input'); inputs[1].click(); inputs[2].click() })()`)
+  await evaluate(`[...document.querySelectorAll('body > .pl-overlay .tool-btn')].find(b => b.textContent === 'Установить').click()`)
+  const consentStorage = join(profile, 'plugin-data', 'sample.consent', 'storage.json')
+  const consentPerms = await waitFor(() => existsSync(consentStorage) && JSON.parse(readFileSync(consentStorage, 'utf8')).perms, 'consent plugin did not start')
+  assert.deepEqual(consentPerms, ['screen', 'tools'], 'granted exactly what was ticked; immersion is official-only')
 
   // выдать разрешение: плагин перезапускается и видит его
   const granted = await evaluate(`window.deepe.pluginsSetPermission(${JSON.stringify(id)}, 'chat.read', true)`)

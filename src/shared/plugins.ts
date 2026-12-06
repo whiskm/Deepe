@@ -143,6 +143,8 @@ export interface CatalogEntry {
   source: 'builtin' | 'local' | 'remote'
   /** каким плагин станет после установки */
   trust?: PluginTrust
+  /** разрешения из манифеста: показываются до установки */
+  permissions?: PluginPermission[]
 }
 
 export interface PluginSettingsBundle {
