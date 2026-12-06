@@ -2,6 +2,7 @@ import type { ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, 
 import { ensureAttachmentStyles, fileTags } from './attachments'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
 import { maskApiKeyInText } from '../../shared/keys'
+import { plural } from '../../shared/plural'
 
 type ChipStatus = 'start' | 'done' | 'denied'
 
@@ -22,11 +23,7 @@ export function spentText(spent: TurnSpent): string {
   const parts = [`${groupNumber.format(spent.tokensIn)} → ${groupNumber.format(spent.tokensOut)} ток.`]
   if (spent.tokensIn > 0) parts.push(`кэш ${Math.round((spent.cacheHit / spent.tokensIn) * 100)}%`)
   parts.push(spent.costUsd >= 0.01 ? `$${spent.costUsd.toFixed(3)}` : `$${spent.costUsd.toFixed(5)}`)
-  if (spent.calls > 1) {
-    const n = spent.calls
-    const word = n % 10 === 1 && n % 100 !== 11 ? 'запрос' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'запроса' : 'запросов'
-    parts.push(`${n} ${word}`)
-  }
+  if (spent.calls > 1) parts.push(plural(spent.calls, 'запрос', 'запроса', 'запросов'))
   return parts.join(' · ')
 }
 

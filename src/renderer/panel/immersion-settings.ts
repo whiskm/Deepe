@@ -31,6 +31,7 @@ import {
   type ModelInfo,
   type ProfileResult
 } from '../../shared/immersion'
+import { plural } from '../../shared/plural'
 
 type Values = Record<string, string | number | boolean>
 
@@ -50,13 +51,6 @@ function option(select: HTMLSelectElement, value: string, label: string, disable
 
 const ONE_CALL_NOTE = 'Жёсткий порог может быть превышен не больше чем на один вызов'
 
-/** «1 аналитик», «2 аналитика», «5 аналитиков». */
-function plural(n: number, one: string, few: string, many: string): string {
-  const m10 = n % 10
-  const m100 = n % 100
-  const word = m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many
-  return `${n} ${word}`
-}
 
 /** Короткая сводка профиля для строки списка. */
 function profileSummary(p: ImmersionProfile): string {
@@ -623,8 +617,8 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     const tw = el('label', 'imm-field')
     const tokens = el('select')
     option(tokens, 'auto', 'Авто для модели и уровня')
-    for (const n of [16384, 32768, 65536, 131072]) option(tokens, String(n), `${n.toLocaleString('ru-RU')} токенов`)
-    if (c.deepe.maxTokens && ![16384, 32768, 65536, 131072].includes(c.deepe.maxTokens)) option(tokens, String(c.deepe.maxTokens), `${c.deepe.maxTokens} токенов`)
+    for (const n of [16384, 32768, 65536, 131072]) option(tokens, String(n), plural(n, 'токен', 'токена', 'токенов'))
+    if (c.deepe.maxTokens && ![16384, 32768, 65536, 131072].includes(c.deepe.maxTokens)) option(tokens, String(c.deepe.maxTokens), plural(c.deepe.maxTokens, 'токен', 'токена', 'токенов'))
     tokens.value = c.deepe.maxTokens ? String(c.deepe.maxTokens) : 'auto'
     tokens.addEventListener('change', () => save({ ...c, deepe: { ...c.deepe, maxTokens: tokens.value === 'auto' ? null : Number(tokens.value) } }))
     tw.append(el('span', 'imm-field-label', 'Лимит токенов ответа'), tokens)

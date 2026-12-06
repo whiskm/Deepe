@@ -11,6 +11,8 @@ import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shar
 import { PLUGIN_VIEWS_CSS, createPluginFrame, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import type { PluginsView } from '../../shared/plugins'
 import { LIMIT_LABELS, limitText, resetText } from '../../shared/limits'
+import { findApiKey } from '../../shared/keys'
+import { plural } from '../../shared/plural'
 
 {
   const style = document.createElement('style')
@@ -769,11 +771,17 @@ function renderChat(): void {
   const keySet = String(values['model.apiKey'] ?? '').length > 0
   input.placeholder = keySet ? `Сообщение для ${characterName(values)}…` : 'Вставь сюда API-ключ DeepSeek (sk-…)'
   log.hasKey = keySet
-  input.addEventListener('input', () => {
+  const fit = (): void => {
     input.style.height = 'auto'
     input.style.height = `${Math.min(110, input.scrollHeight)}px`
+  }
+  input.addEventListener('input', () => {
+    fit()
+    saveDraft(input.value)
     window.deepe.typing(input.value.trim().length > 0)
   })
+  input.value = readDraft()
+  if (input.value) requestAnimationFrame(fit)
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault()
@@ -885,6 +893,27 @@ async function toggleHistory(anchor: HTMLElement): Promise<void> {
   filter.focus()
 }
 
+const DRAFT_KEY = 'deepe.panel.draft'
+
+/** Недописанное сообщение: переживает переход на другие вкладки и закрытие окна. Ключ API не сохраняется. */
+function readDraft(): string {
+  try {
+    return localStorage.getItem(DRAFT_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function saveDraft(text: string): void {
+  try {
+    // похожее на ключ (sk-… или один длинный токен) на диск не пишется
+    if (text.trim() && !/\bsk-[A-Za-z0-9_-]{6,}/.test(text) && !findApiKey(text, false)) localStorage.setItem(DRAFT_KEY, text)
+    else localStorage.removeItem(DRAFT_KEY)
+  } catch {
+    // хранилище недоступно: черновик живёт только до перехода на другую вкладку
+  }
+}
+
 async function doSend(): Promise<void> {
   if (!composerInput || !log || busy) return
   const text = composerInput.value.trim()
@@ -892,12 +921,14 @@ async function doSend(): Promise<void> {
   window.deepe.typing(false)
   composerInput.value = ''
   composerInput.style.height = 'auto'
+  saveDraft('')
   if (text) log.echoUser(text, attachmentInfo.attached)
   const result = await window.deepe.chatSend(text)
   if (!result.ok) {
     log.cancelEcho()
     log.addError(result.error ?? 'Не удалось отправить сообщение')
     if (composerInput) composerInput.value = text
+    saveDraft(text)
   }
 }
 
@@ -947,7 +978,7 @@ function sectionCard(title: string, extra?: HTMLElement): { card: HTMLElement; h
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
 
 function heatmapCard(data: HeatmapData): HTMLElement {
-  const { card } = sectionCard(`Активность по часам · ${data.requests.days} дней`)
+  const { card } = sectionCard(`Активность по часам · ${plural(data.requests.days, 'день', 'дня', 'дней')}`)
   const grid = el('div', 'heatmap')
   grid.append(el('div', 'hm-corner'))
   for (let h = 0; h < 24; h++) grid.append(el('div', 'hm-hour', h % 3 === 0 ? String(h) : ''))
@@ -1004,16 +1035,16 @@ async function renderStats(): Promise<void> {
   const grid = el('div', 'stat-grid')
   const avg = data.month.requests > 0 ? data.month.cost / data.month.requests : 0
   grid.append(
-    statCard('Потрачено сегодня', formatUsd(data.today.cost), `${data.today.requests} запросов`),
-    statCard('За неделю', formatUsd(data.week.cost), `${data.week.requests} запросов`),
+    statCard('Потрачено сегодня', formatUsd(data.today.cost), plural(data.today.requests, 'запрос', 'запроса', 'запросов')),
+    statCard('За неделю', formatUsd(data.week.cost), plural(data.week.requests, 'запрос', 'запроса', 'запросов')),
     statCard('За месяц', formatUsd(data.month.cost), avg > 0 ? `≈ ${formatUsd(avg)} за запрос` : undefined),
-    statCard('За всё время', formatUsd(data.all.cost), `${data.all.requests} запросов`),
+    statCard('За всё время', formatUsd(data.all.cost), plural(data.all.requests, 'запрос', 'запроса', 'запросов')),
     statCard(
       'Баланс DeepSeek',
       balance.ok ? `${balance.total} ${balance.currency}` : '—',
       balance.ok ? (balance.available ? 'доступен' : 'недостаточно средств') : balance.error === 'no-key' ? 'ключ не задан' : 'нет связи или ключ неверный'
     ),
-    statCard('На экране сегодня', duration(activity.awakeMs), `${activity.wakeups} пробуждений · ПК ${duration(activity.pilotMs)}`)
+    statCard('На экране сегодня', duration(activity.awakeMs), `${plural(activity.wakeups, 'пробуждение', 'пробуждения', 'пробуждений')} · ПК ${duration(activity.pilotMs)}`)
   )
   content.append(grid)
 
