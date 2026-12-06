@@ -15,6 +15,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test:plugins
+      - run: pnpm test:chat
       - run: pnpm build
       - run: pnpm exec electron scripts/check-sleep-wake.cjs
       - run: pnpm exec electron scripts/check-plugin-sandbox.cjs

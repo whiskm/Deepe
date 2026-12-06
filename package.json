@@ -15,6 +15,7 @@
     "dist:setup": "electron-vite build && electron-builder --win nsis",
     "mock": "node scripts/mock-deepseek.js",
     "test:plugins": "node --test scripts/check-plugins.cjs",
+    "test:chat": "node --test scripts/check-chat.cjs",
     "plugins:build": "node scripts/build-plugins.cjs"
   },
   "devDependencies": {

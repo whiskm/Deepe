@@ -1,0 +1,127 @@
+// Unit tests for the chat history window (src/main/history.ts) and chat markdown links (src/renderer/shared/ui.ts).
+// Run: node --test scripts/check-chat.cjs
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const ts = require('typescript')
+
+const tsLoader = require.extensions['.ts']
+require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(readFileSync(file, 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, file)
+const history = require('../src/main/history.ts')
+const ui = require('../src/renderer/shared/ui.ts')
+if (tsLoader) require.extensions['.ts'] = tsLoader
+else delete require.extensions['.ts']
+
+let ts0 = 0
+const user = (content) => ({ role: 'user', content, ts: ++ts0 })
+const say = (content, extra = {}) => ({ role: 'assistant', content, out: null, ts: ++ts0, ...extra })
+const call = (id, name = 'get_time', args = '{}') => say('', { tool_calls: [{ id, type: 'function', function: { name, arguments: args } }], reasoning: 'думаю' })
+const result = (id, content, name = 'get_time') => ({ role: 'tool', content, tool_call_id: id, name, ts: ++ts0 })
+
+/** Ход с n вызовами инструментов и итоговым ответом. */
+function toolTurn(text, n, output = 'x') {
+  const out = [user(text)]
+  for (let i = 0; i < n; i++) out.push(call(`${text}-${i}`), result(`${text}-${i}`, output))
+  out.push(say(`итог: ${text}`, { reasoning: 'итоговое рассуждение' }))
+  return out
+}
+
+const opts = (over = {}) => ({ replies: 30, pastTools: 'brief', pastToolChars: 800, ...over })
+
+test('long tool task does not push the conversation out of the window', () => {
+  const all = [user('Меня зовут Аня'), say('Привет, Аня'), ...toolTurn('задача', 40), user('Как меня зовут?')]
+  const seen = history.historyFor(all, opts(), 'last-user')
+  assert.ok(seen.some((m) => m.content === 'Меня зовут Аня'), 'the first message is still visible')
+  assert.equal(seen[seen.length - 1].content, 'Как меня зовут?')
+})
+
+test('the window counts replies and starts at a user message', () => {
+  const all = []
+  for (let i = 0; i < 40; i++) all.push(user(`вопрос ${i}`), say(`ответ ${i}`))
+  const seen = history.historyFor(all, opts({ replies: 10 }), 'last-user')
+  assert.equal(seen[0].role, 'user')
+  const replies = seen.filter((m) => m.role === 'user' || m.content).length
+  assert.ok(replies >= 10, `at least 10 replies, got ${replies}`)
+  assert.ok(replies <= 10 + 2 * history.windowStep(10), `the step adds at most one step of turns, got ${replies}`)
+})
+
+test('the window start stays put for several turns (DeepSeek prompt cache)', () => {
+  const all = []
+  const starts = []
+  for (let i = 0; i < 60; i++) {
+    all.push(user(`вопрос ${i}`), say(`ответ ${i}`))
+    starts.push(history.windowStart(all, 30))
+  }
+  const moves = starts.filter((s, i) => i > 0 && s !== starts[i - 1]).length
+  assert.ok(moves > 0 && moves <= 60 / history.windowStep(30) + 1, `start moved ${moves} times in 60 turns`)
+})
+
+test('notices are never sent and the preamble is kept while the chat is short', () => {
+  const all = [say('Привет! Я Дипи'), { ...say('Плагин включён'), notice: true }, user('привет')]
+  const seen = history.historyFor(all, opts(), 'last-user')
+  assert.deepEqual(seen.map((m) => m.content), ['Привет! Я Дипи', 'привет'])
+})
+
+test('past turns lose reasoning; the current turn keeps it', () => {
+  const all = [...toolTurn('старая', 2), user('новая'), call('n-0'), result('n-0', 'y')]
+  const seen = history.historyFor(all, opts(), 'last-user')
+  const lastUser = seen.findIndex((m) => m.content === 'новая')
+  assert.ok(seen.slice(0, lastUser).every((m) => m.reasoning === undefined))
+  assert.equal(seen[lastUser + 1].reasoning, 'думаю')
+})
+
+test('brief clips past tool output and arguments to valid JSON', () => {
+  const long = 'a'.repeat(5000)
+  const all = [user('прочитай'), say('', { tool_calls: [{ id: 'w', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ text: long }) } }] }), result('w', long, 'write_file'), say('готово'), user('дальше')]
+  const seen = history.historyFor(all, opts({ pastToolChars: 300 }), 'last-user')
+  const tool = seen.find((m) => m.role === 'tool')
+  assert.ok(tool.content.length < 400 && tool.content.includes('сокращено'))
+  const args = seen.find((m) => m.tool_calls).tool_calls[0].function.arguments
+  assert.doesNotThrow(() => JSON.parse(args))
+  assert.ok(args.length < 400)
+})
+
+test('full keeps past tool output', () => {
+  const long = 'b'.repeat(3000)
+  const all = [...toolTurn('t', 1, long), user('дальше')]
+  const seen = history.historyFor(all, opts({ pastTools: 'full' }), 'last-user')
+  assert.equal(seen.find((m) => m.role === 'tool').content, long)
+})
+
+test('none drops tool steps, merges the replies and names the tools', () => {
+  const all = [user('сделай'), say('Смотрю', { tool_calls: [{ id: 'a', type: 'function', function: { name: 'read_file', arguments: '{}' } }] }), result('a', 'данные', 'read_file'), call('b', 'web_search'), result('b', 'поиск', 'web_search'), say('Готово'), user('дальше')]
+  const seen = history.historyFor(all, opts({ pastTools: 'none' }), 'last-user')
+  assert.ok(seen.every((m) => m.role !== 'tool' && !m.tool_calls))
+  assert.deepEqual(seen.map((m) => m.role), ['user', 'assistant', 'user'])
+  assert.match(seen[1].content, /Смотрю\n\nГотово\n\(в этом ответе использованы инструменты: read_file, web_search\)/)
+})
+
+test('current none treats the whole history as past (immersion participants)', () => {
+  const all = [...toolTurn('a', 1), ...toolTurn('b', 1)]
+  const seen = history.historyFor(all, opts(), 'none')
+  assert.ok(seen.every((m) => m.reasoning === undefined))
+})
+
+const hrefs = (md) => [...ui.mdToHtml(md).matchAll(/href="([^"]+)"/g)].map((m) => m[1].replace(/&amp;/g, '&'))
+
+test('links: markdown, bare, angle brackets, bold, code, www, parentheses', () => {
+  assert.deepEqual(hrefs('[DeepSeek](https://www.deepseek.com/)'), ['https://www.deepseek.com/'])
+  assert.deepEqual(hrefs('см. https://example.com/a?b=1&c=2.'), ['https://example.com/a?b=1&c=2'])
+  assert.deepEqual(hrefs('<https://angle.example.com/x>'), ['https://angle.example.com/x'])
+  assert.deepEqual(hrefs('**https://bold.example.com**'), ['https://bold.example.com'])
+  assert.deepEqual(hrefs('`https://code.example.com/a`'), ['https://code.example.com/a'])
+  assert.deepEqual(hrefs('сайт www.example.org, там'), ['https://www.example.org'])
+  assert.deepEqual(hrefs('https://ru.wikipedia.org/wiki/Python_(язык)'), ['https://ru.wikipedia.org/wiki/Python_(язык)'])
+  assert.deepEqual(hrefs('(см. https://example.com/x)'), ['https://example.com/x'])
+  assert.deepEqual(hrefs('[вики](https://ru.wikipedia.org/wiki/Python_(язык) "Python")'), ['https://ru.wikipedia.org/wiki/Python_(язык)'])
+  assert.deepEqual(hrefs('ссылка:https://colon.example.com'), ['https://colon.example.com'])
+  assert.deepEqual(hrefs('[почта](mailto:a@b.ru)'), ['mailto:a@b.ru'])
+})
+
+test('links: no script URLs, quotes escaped', () => {
+  assert.deepEqual(hrefs('[x](javascript:alert(1))'), [])
+  const html = ui.mdToHtml('https://e.com/"onmouseover="x')
+  assert.ok(!html.includes('"onmouseover="'))
+  assert.deepEqual(hrefs('https://e.com/"onmouseover="x'), ['https://e.com/'])
+})

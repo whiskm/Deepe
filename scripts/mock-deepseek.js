@@ -311,6 +311,21 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    // «сделай N шагов»: N вызовов get_time в одном ходе (длинная задача не должна вытеснять разговор из истории)
+    const steps = /^сделай (\d+) шагов$/i.exec(userText.trim())
+    if (steps) {
+      let lastUser = messages.length - 1
+      while (lastUser >= 0 && messages[lastUser].role !== 'user') lastUser--
+      const done = messages.slice(lastUser).filter((m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0).length
+      if (done < Number(steps[1])) toolCalls(res, [['get_time', '{}']], thinking)
+      else answer(res, ['Сделала', ' ', steps[1], ' шагов.'])
+      return
+    }
+    // ссылки разных видов: markdown, голая, в угловых скобках, со скобками в адресе
+    if (/ссылк/i.test(userText)) {
+      reply(['Вот: ', '[DeepSeek](https://www.deepseek.com/)', ', ', 'https://example.com/a?b=1&c=2', ', ', '<https://angle.example.com/x>', ' и ', 'https://ru.wikipedia.org/wiki/Python_(язык)', '.'], 'none')
+      return
+    }
     // 65 шагов в обычном чате: инструмент за инструментом, ответ на 65-м (обычный чат упрётся в agent.maxSteps)
     if (/65 шагов/i.test(userText)) {
       const done = messages.filter((m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0).length

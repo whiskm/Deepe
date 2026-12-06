@@ -22,6 +22,7 @@ import { memoryEnabled, memoryPrompt } from './memory'
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
+import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOptions } from './history'
 import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest } from '../shared/api'
 
 /** Вложение в истории: подпись, миниатюра картинки, текст файла (модель видит его в каждом следующем шаге). */
@@ -792,7 +793,8 @@ export function removeSystemExtension(id: string): void {
 
 export function systemPrompt(withMoods = moodsEnabled()): string {
   const base = String(get<string>('model.systemPrompt') ?? '')
-  const now = new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })
+  // только дата: с минутами начало запроса менялось бы каждую минуту, и DeepSeek не брал бы его из кэша
+  const today = new Date().toLocaleDateString('ru-RU', { dateStyle: 'full' })
   const dirs = String(get<string>('agent.allowedDirs') ?? '')
     .split(/\r?\n/)
     .map((s) => s.trim())
@@ -800,7 +802,7 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
   const language = String(get<string>('ui.language') ?? 'ru') === 'en' ? 'Отвечай по-английски.' : 'Отвечай по-русски, если пользователь не попросил иначе.'
   const parts = [
     base,
-    `Сейчас: ${now}.`,
+    `Сегодня ${today}. Точное время узнавай инструментом get_time.`,
     dirs.length > 0 ? `Разрешённые папки: ${dirs.join('; ')}.` : 'Доступ к файлам не настроен.',
     selfFilesPrompt(),
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
@@ -841,16 +843,23 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
   return parts.join('\n')
 }
 
-/** Обычная переписка без служебных пометок («Задача прервана»): её видит модель. */
+/** Настройки окна истории (раздел «Расход токенов»). */
+export function historyOptions(): HistoryOptions {
+  const pastTools = get<string>('tokens.pastTools')
+  return {
+    replies: Math.max(2, Number(get<number>('model.historyMessages') ?? 30)),
+    pastTools: isPastTools(pastTools) ? pastTools : 'brief',
+    pastToolChars: Math.max(100, Number(get<number>('tokens.pastToolChars') ?? 800))
+  }
+}
+
+/** Прошлая переписка без служебных пометок («Задача прервана») в окне истории: её видит модель. */
 export function conversation(all: StoredMessage[]): StoredMessage[] {
-  const limit = Number(get<number>('model.historyMessages') ?? 30)
-  return all.filter((m) => !m.notice).slice(-Math.max(2, limit))
+  return historyFor(all, historyOptions(), 'none')
 }
 
 export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string): ChatMessage[] {
-  const sliced = conversation(all)
-  const firstUser = sliced.findIndex((m) => m.role === 'user')
-  const trimmed = firstUser > 0 ? sliced.slice(firstUser) : sliced
+  const trimmed = historyFor(all, historyOptions(), 'last-user')
   const notices = pendingNotices.splice(0)
   const noticeLine = notices.length > 0 ? `\n\nЧто изменилось в системе с твоего прошлого ответа:\n${notices.map((n) => `- ${n}`).join('\n')}` : ''
   const system = `${summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()}${noticeLine}`
@@ -893,6 +902,10 @@ export function readSummary(sessionId: string): string | undefined {
   return readIndex().find((r) => r.id === sessionId)?.summary
 }
 
+/**
+ * Сводка того, что вышло из окна истории. Обновляется, когда начало окна сдвигается (раз в несколько ходов):
+ * системная инструкция со сводкой меняется в тот же запрос, что и начало окна, и кэш DeepSeek теряется один раз.
+ */
 async function compactIfNeeded(
   sessionId: string,
   apiKey: string,
@@ -900,22 +913,25 @@ async function compactIfNeeded(
   model: string,
   signal: AbortSignal
 ): Promise<void> {
-  const threshold = Math.max(20, Number(get<number>('model.compactAfter') ?? 60))
+  if (get<boolean>('tokens.summary') === false) return
   const all = readSession(sessionId)
-  if (all.length <= threshold) return
-
+  const start = windowStart(all, historyOptions().replies)
   const record = readIndex().find((r) => r.id === sessionId)
   const upTo = Number(record?.summaryUpTo ?? 0)
-  const keep = 20
-  if (all.length - upTo <= keep + 8) return
+  if (start <= upTo) return
 
-  const chunk = all.slice(upTo, all.length - keep)
-  if (chunk.length < 6) return
+  const chunk = all.slice(upTo, start).filter((m) => !m.notice)
+  if (chunk.filter(isReply).length < 2) return
 
-  const transcript = chunk
-    .map((m) => `${m.role}: ${(m.content ?? '').slice(0, 1200)}`)
-    .join('\n')
-    .slice(0, 16000)
+  const lines: string[] = []
+  for (const m of chunk) {
+    if (m.role === 'tool') continue
+    if (m.role === 'assistant' && m.tool_calls?.length) lines.push(`(Дипи вызвала: ${m.tool_calls.map((c) => c.function.name).join(', ')})`)
+    if (!m.content.trim()) continue
+    lines.push(`${m.role === 'user' ? 'Пользователь' : 'Дипи'}: ${clipText(m.content.trim(), 1200)}`)
+  }
+  // самое новое важнее: если фрагмент длинный, остаётся его конец
+  const transcript = lines.join('\n').slice(-16000)
 
   const prompt = record?.summary
     ? `Предыдущая сводка:\n${record.summary}\n\nНовый фрагмент диалога:\n${transcript}\n\nОбнови сводку: 5–10 предложений, сохрани факты, решения, пути к файлам и договорённости.`
@@ -957,7 +973,7 @@ async function compactIfNeeded(
     onLimitsChange(computeState())
   }
 
-  updateSummary(sessionId, summary, all.length - keep)
+  updateSummary(sessionId, summary, start)
   emit('chat:notice', { sessionId, message: 'Старую часть диалога свернула в краткую сводку.' })
 }
 

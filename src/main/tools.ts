@@ -249,7 +249,13 @@ async function isReadable(target: string): Promise<boolean> {
   return startsWithPath(await realPath(target), await realPath(installDir()))
 }
 
-function truncate(text: string, limit = MAX_RESULT): string {
+/** Предел ответа инструмента для модели: настройка «Расход токенов → Ответ инструмента не длиннее». */
+function resultLimit(): number {
+  const n = Number(get<number>('tokens.toolResultChars') ?? MAX_RESULT)
+  return Number.isFinite(n) ? Math.min(60000, Math.max(2000, n)) : MAX_RESULT
+}
+
+function truncate(text: string, limit = resultLimit()): string {
   if (text.length <= limit) return text
   return `${text.slice(0, limit)}\n\n… обрезано, всего ${text.length} символов`
 }

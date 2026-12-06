@@ -138,9 +138,23 @@ export const SCHEMA: SectionDef[] = [
       ], help: 'Шаги, где модель смотрит на снимок экрана (вопрос по скрину, управление ПК). Там ошибки дороже всего, поэтому по умолчанию «Максимум»', agent: 'ask' },
       { key: 'model.temperature', label: 'Температура', type: 'range', min: 0, max: 2, step: 0.05, default: 0.7, agent: 'ask' },
       { key: 'model.maxTokens', label: 'Максимум токенов ответа', type: 'number', min: 256, max: 65536, step: 256, default: 8192, agent: 'ask' },
-      { key: 'model.historyMessages', label: 'Помнить сообщений', type: 'number', min: 4, max: 100, step: 2, default: 30, help: 'Сколько последних сообщений отправлять модели', agent: 'ask' },
-      { key: 'model.compactAfter', label: 'Сжимать историю после', type: 'number', min: 20, max: 400, step: 10, default: 60, help: 'Старые сообщения сворачиваются в краткую сводку', agent: 'ask' },
       { key: 'model.systemPrompt', label: 'Характер (системный промпт)', type: 'textarea', default: 'Ты Deepe — мини-копия AI-агента, живущая на ПК пользователя. Отвечай коротко, живо и по делу. Ты умеешь работать с файлами, командами, интернетом и экраном.', agent: 'guarded' }
+    ]
+  },
+  {
+    id: 'tokens',
+    title: 'Расход токенов',
+    description: 'Сколько текста уходит модели в каждом запросе. Меньше текста: дешевле и быстрее, но Дипи помнит меньше.',
+    fields: [
+      { key: 'model.historyMessages', label: 'Помнить реплик', type: 'number', min: 4, max: 200, step: 2, default: 30, help: 'Сколько последних реплик (ваших сообщений и ответов Дипи) видит модель. Шаги инструментов не считаются. Окно сдвигается порциями: начало запроса совпадает с прошлым и оплачивается по цене кэша DeepSeek, в 50 раз дешевле', agent: 'ask' },
+      { key: 'tokens.summary', label: 'Сводка старой части', type: 'boolean', default: true, help: 'То, что вышло из окна, сворачивается в краткую сводку: один дешёвый запрос раз в несколько ответов. Без сводки старое забывается', agent: 'ask' },
+      { key: 'tokens.pastTools', label: 'Действия в прошлых ответах', type: 'select', default: 'brief', options: [
+        { value: 'brief', label: 'Сокращённо' },
+        { value: 'full', label: 'Полностью' },
+        { value: 'none', label: 'Только названия инструментов' }
+      ], help: 'Что модель видит из прошлых действий Дипи. Ответы инструментов (страницы, файлы, вывод команд) оплачиваются заново в каждом запросе, пока они в окне', agent: 'ask' },
+      { key: 'tokens.pastToolChars', label: 'Сокращать прошлые действия до, символов', type: 'number', min: 100, max: 20000, step: 100, default: 800, help: 'Для «Сокращённо»: начало и конец ответа инструмента', agent: 'ask' },
+      { key: 'tokens.toolResultChars', label: 'Ответ инструмента не длиннее, символов', type: 'number', min: 2000, max: 60000, step: 1000, default: 20000, help: 'Длинный вывод команды, страница или список обрезаются до этого размера', agent: 'ask' }
     ]
   },
   {
