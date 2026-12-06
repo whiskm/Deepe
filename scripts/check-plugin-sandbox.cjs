@@ -34,7 +34,18 @@ writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
     moods: [{ name: 'sandboxed', ru: 'проверка песочницы', reaction: 'happy' }]
   }
 }))
-writeFileSync(join(dir, 'views', 'main.html'), '<!doctype html><link rel="stylesheet" href="/__deepe__/view.css"><script src="/__deepe__/view.js"></script><p id="x">view</p>')
+writeFileSync(join(dir, 'views', 'main.html'), '<!doctype html><link rel="stylesheet" href="/__deepe__/view.css"><script src="/__deepe__/view.js"></script><script src="main.js"></script><p id="x">view</p><script>window.inline = 1</script>')
+// окно: ждёт init, зовёт плагин, отвечает на его сообщения; inline-скрипт CSP не пускает
+writeFileSync(join(dir, 'views', 'main.js'), `
+deepe.on(msg => deepe.call('got', { kind: 'message', msg, theme: document.documentElement.dataset.theme || '' }))
+window.addEventListener('DOMContentLoaded', async () => {
+  while (!deepe.info.plugin) await new Promise(r => setTimeout(r, 20))
+  const pong = await deepe.call('ping', { n: 2 })
+  let denied = ''
+  try { await deepe.call('nope') } catch (e) { denied = e.message }
+  await deepe.call('got', { kind: 'first', pong, info: deepe.info, inline: typeof window.inline, parent: (() => { try { return typeof window.parent.deepe.pluginsList } catch (e) { return 'blocked' } })(), denied })
+})
+`)
 writeFileSync(join(dir, 'index.js'), `
 module.exports = async (host) => {
   const report = { api: host.api, trust: host.trust, permissions: host.permissions.slice().sort() }
@@ -55,6 +66,11 @@ module.exports = async (host) => {
     { kind: 'status', text: () => 'clicks=' + clicks }
   ] })
   host.ui.handle('ping', (data, view) => ({ pong: data, view }))
+  host.ui.handle('got', async (data) => {
+    await host.storage.set(data.kind === 'first' ? 'viewFirst' : 'viewMessage', data)
+    if (data.kind === 'first') await host.ui.post({ hello: 1 }, 'main')
+    return true
+  })
   await host.storage.set('report', report)
   return { deactivate: () => host.storage.set('stopped', true) }
 }
@@ -119,6 +135,22 @@ async function main() {
   assert.equal(view.url, 'deepe-plugin://sample.sandbox/views/main.html')
   const pong = await evaluate(`window.deepe.pluginsViewCall(${JSON.stringify(id)}, 'main', 'ping', { n: 1 })`)
   assert.deepEqual(pong, { ok: true, data: { pong: { n: 1 }, view: 'main' } })
+
+  // вкладка с HTML-окном: фрейм в песочнице, вызовы доходят до плагина, сообщения плагина — до окна
+  const tabView = 'pluginview:' + id + ':main'
+  await waitFor(() => evaluate(`Boolean(document.querySelector('.tab[data-view="${tabView}"]'))`), 'view tab button missing')
+  await evaluate(`document.querySelector('.tab[data-view="${tabView}"]').click()`)
+  const frameAttrs = await waitFor(() => evaluate(`(() => { const f = document.querySelector('iframe.plugin-frame'); return f && [f.getAttribute('sandbox'), f.src] })()`), 'frame missing')
+  assert.deepEqual(frameAttrs, ['allow-scripts allow-forms', 'deepe-plugin://sample.sandbox/views/main.html'])
+  const first = await waitFor(() => storage().viewFirst, 'view never called the plugin')
+  assert.deepEqual(first.pong, { pong: { n: 2 }, view: 'main' })
+  assert.deepEqual(first.info, { plugin: id, view: 'main', slot: 'tab' })
+  assert.equal(first.inline, 'undefined', 'inline scripts must be blocked by CSP')
+  assert.equal(first.parent, 'blocked', 'frame must not reach the Deepe window')
+  assert.match(first.denied, /nope/)
+  const viewMessage = await waitFor(() => storage().viewMessage, 'plugin message never reached the view')
+  assert.deepEqual(viewMessage.msg, { hello: 1 })
+  assert.equal(viewMessage.theme, 'dark')
 
   // файл окна отдаётся с CSP, служебный путь закрыт, выход из папки плагина невозможен
   const fetched = await evaluate(`fetch('deepe-plugin://sample.sandbox/views/main.html').then(r => [r.status, r.headers.get('content-security-policy')])`)

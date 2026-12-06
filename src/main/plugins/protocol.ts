@@ -164,7 +164,13 @@ function blockedRequest(url: string, initiator: string): boolean {
  */
 export function guardViewNetwork(): void {
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, (details, callback) => {
-    const initiator = details.frame?.url || details.referrer || ''
-    callback({ cancel: blockedRequest(details.url, initiator) })
+    let frameUrl = ''
+    try {
+      // фрейм может быть уже уничтожен: тогда Electron бросает при обращении к нему
+      frameUrl = details.frame?.url ?? ''
+    } catch {
+      frameUrl = ''
+    }
+    callback({ cancel: blockedRequest(details.url, frameUrl || details.referrer || '') })
   })
 }

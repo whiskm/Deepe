@@ -5,6 +5,7 @@
  */
 import type { CatalogEntry, InstalledPluginInfo, PluginFieldDef, PluginOp, PluginValue, PluginsView } from '../../shared/plugins'
 import { renderPluginSection } from '../shared/plugin-ui'
+import { renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import { buildImmersionSettings } from './immersion-settings'
 import { buildImmersionLimitCard } from './limits-settings'
 
@@ -440,7 +441,8 @@ function openDialog(id: string): void {
   head.append(close)
   const body = el('div', 'pl-dialog-body')
   const visible = info.settings.schema.filter((f) => !f.hidden)
-  if (visible.length === 0 && !info.hasSettingsSection && !info.customSettings) {
+  const settingsViews = info.views.filter((v) => v.slot === 'settings')
+  if (visible.length === 0 && !info.hasSettingsSection && !info.customSettings && settingsViews.length === 0) {
     body.append(el('div', 'pl-desc', 'У плагина нет настроек.'))
   } else {
     for (const field of visible) {
@@ -449,13 +451,21 @@ function openDialog(id: string): void {
   }
   // секции интерфейса плагина (host.ui.settingsSection) — здесь же, в диалоге самого плагина
   const sectionSlot = el('div')
-  body.append(sectionSlot)
+  // HTML-окна плагина в настройках (слот settings): пересоздаются только при смене набора окон
+  const frameSlot = el('div', 'plugin-frames')
+  body.append(sectionSlot, frameSlot)
   refreshDialogSections = () => { void window.deepe.pluginsUi().then((ui) => {
     if (dialogId !== id || !body.isConnected) return
     sectionSlot.replaceChildren()
     const mine = ui.sections.filter((s) => s.pluginId === info.id)
     if (mine.length > 0) sectionSlot.append(el('div', 'pl-desc', 'Ещё от плагина:'))
     for (const section of mine) sectionSlot.append(renderPluginSection(section))
+    const views = ui.views.filter((v) => v.pluginId === info.id && v.slot === 'settings')
+    const key = viewKey(views)
+    if (frameSlot.dataset['key'] !== key) {
+      frameSlot.dataset['key'] = key
+      frameSlot.replaceChildren(...views.map((v) => renderPluginFrameBlock(v)))
+    }
   }) }
   refreshDialogSections()
   // встроенный расширенный редактор настроек (манифест customSettings):

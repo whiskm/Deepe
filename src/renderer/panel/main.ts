@@ -8,12 +8,13 @@ import { IMMERSION_SETTINGS_CSS } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, renderPlugins } from './plugins-view'
 import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
+import { PLUGIN_VIEWS_CSS, createPluginFrame, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import type { PluginsView } from '../../shared/plugins'
 import { LIMIT_LABELS, limitText, resetText } from '../../shared/limits'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + PLUGIN_UI_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName } from '../shared/ui'
@@ -44,7 +45,17 @@ async function renderPluginWidgets(): Promise<void> {
   const revision = ++widgetRevision
   const ui = await window.deepe.pluginsUi()
   if (revision !== widgetRevision || !slot.isConnected) return
-  slot.replaceChildren(...ui.widgets.map(renderPluginWidget))
+  // HTML-окна под полем ввода (слот composer) перерисовываются, только если их набор изменился:
+  // иначе окно плагина теряло бы состояние при каждом обновлении блоков
+  const views = ui.views.filter((v) => v.slot === 'composer')
+  const key = viewKey(views)
+  let frames = slot.querySelector<HTMLDivElement>(':scope > .plugin-frames')
+  if (!frames || frames.dataset['key'] !== key) {
+    frames = el('div', 'plugin-frames')
+    frames.dataset['key'] = key
+    frames.append(...views.map((v) => renderPluginFrameBlock(v, false)))
+  }
+  slot.replaceChildren(...ui.widgets.map(renderPluginWidget), frames)
 }
 
 function immersionPluginOn(): boolean {
@@ -1140,6 +1151,7 @@ function render(): void {
   else if (currentView === 'stats') void renderStats().catch((err) => console.error('[panel] stats failed', err))
   else if (currentView === 'plugins') void renderPlugins(content, () => currentView !== 'plugins').catch((err) => console.error('[panel] plugins failed', err))
   else if (String(currentView).startsWith('plugin:')) void renderPluginTab(String(currentView))
+  else if (String(currentView).startsWith('pluginview:')) void renderPluginViewTab(String(currentView))
   else renderChat()
 }
 
@@ -1215,19 +1227,22 @@ function syncPluginTabs(): void {
   void window.deepe.pluginsUi().then((ui) => {
     if (revision !== tabListRevision) return
     for (const old of bar.querySelectorAll('.tab[data-plugin]')) old.remove()
-    for (const tab of ui.tabs) {
+    const entries = [
+      ...ui.tabs.map((t) => ({ view: `plugin:${t.pluginId}:${t.id}`, pluginId: t.pluginId, title: t.title })),
+      ...ui.views.filter((v) => v.slot === 'tab').map((v) => ({ view: `pluginview:${v.pluginId}:${v.id}`, pluginId: v.pluginId, title: v.title }))
+    ]
+    for (const tab of entries) {
       const btn = el('button', 'tab')
-      btn.dataset.view = `plugin:${tab.pluginId}:${tab.id}`
+      btn.dataset.view = tab.view
       btn.dataset.plugin = tab.pluginId
       btn.textContent = tab.title
       btn.classList.toggle('active', currentView === btn.dataset.view)
-      btn.addEventListener('click', () => setView(btn.dataset.view as PanelView))
+      btn.addEventListener('click', () => setView(tab.view as PanelView))
       bar.append(btn)
     }
     // открытая вкладка исчезла вместе с плагином — возвращаемся в чат
-    if (String(currentView).startsWith('plugin:')) {
-      if (!ui.tabs.some(t => 'plugin:' + t.pluginId + ':' + t.id === currentView)) setView('chat')
-    }
+    const open = String(currentView)
+    if ((open.startsWith('plugin:') || open.startsWith('pluginview:')) && !entries.some((t) => t.view === open)) setView('chat')
   })
 }
 
@@ -1247,6 +1262,22 @@ async function renderPluginTab(view: string): Promise<void> {
   head.append(el('div', 'section-title', tab.title))
   box.append(head)
   box.append(renderPluginControls(tab.controls, (id, op, value) => window.deepe.pluginsUiCall(tab.pluginId, id, op, value), () => undefined))
+  content.append(box)
+}
+
+/** Вкладка с HTML-окном плагина: фрейм на всю ширину, высота по содержимому окна. */
+async function renderPluginViewTab(view: string): Promise<void> {
+  const revision = ++renderToken
+  const ui = await window.deepe.pluginsUi()
+  if (revision !== renderToken || currentView !== view) return
+  const info = ui.views.find((v) => v.slot === 'tab' && `pluginview:${v.pluginId}:${v.id}` === view)
+  content.innerHTML = ''
+  if (!info) {
+    setView('chat')
+    return
+  }
+  const box = el('div', 'plugin-tab-view plugin-tab-frame')
+  box.append(createPluginFrame(info))
   content.append(box)
 }
 
