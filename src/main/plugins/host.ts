@@ -601,10 +601,30 @@ function uiChanged(): void {
 }
 
 /** Анимация персонажа от плагина (host.chibi.addAnimation и manifest.contributes.animations). */
+/**
+ * CSS анимации попадает в окно персонажа. Плагину без сети нельзя грузить оттуда внешние адреса:
+ * @import, @font-face и image-set запрещены, url() — только data: и файлы самого плагина.
+ * null — CSS отклонён.
+ */
+export function animationCss(p: PluginInstance, css: string): string | null {
+  if (p.trust === 'official' || p.granted.has('network')) return css
+  if (/@import|@font-face|image-set|\\/i.test(css)) return null
+  const own = `deepe-plugin://${p.manifest.id.toLowerCase()}/`
+  return css.replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (match, _q: string, target: string) => {
+    const t = target.trim().toLowerCase()
+    return t.startsWith('data:') || t.startsWith(own) ? match : 'url(about:invalid)'
+  })
+}
+
 export function addAnimation(p: PluginInstance, info: { name: string; kind: 'reaction' | 'loop' | 'effect'; dur?: number; ru: string; css?: string }): boolean {
   const key = String(info?.name ?? '').trim().toLowerCase()
   const kind = info?.kind === 'loop' || info?.kind === 'effect' ? info.kind : 'reaction'
-  const ok = registry.adapters?.chibiAnimAdd ? registry.adapters.chibiAnimAdd({ name: key, kind, dur: Number(info?.dur) || undefined, ru: String(info?.ru ?? ''), css: info?.css ? String(info.css) : undefined }) : false
+  const css = info?.css ? animationCss(p, String(info.css)) : undefined
+  if (css === null) {
+    debug(`${p.manifest.id}: CSS анимации ${key} отклонён (внешние адреса без разрешения «Интернет»)`)
+    return false
+  }
+  const ok = registry.adapters?.chibiAnimAdd ? registry.adapters.chibiAnimAdd({ name: key, kind, dur: Number(info?.dur) || undefined, ru: String(info?.ru ?? ''), css }) : false
   if (ok) p.extras.animations.add(key)
   return ok
 }

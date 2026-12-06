@@ -3,6 +3,8 @@ import { droppedPaths, guardWindowDrop } from '../shared/attachments'
 import type { ImmerseOp } from '../../shared/immersion'
 import { BASE_H, BASE_W, mascotPadding, roomFractions } from '../../shared/layout'
 import fallbackSvg from './deepe.svg?raw'
+import type { SkinOption } from '../../shared/plugins'
+import { resolveRig, wantedSkin } from './skin'
 
 interface DeepeMascotClass {
   new (el: HTMLElement, options: Record<string, unknown>): DeepeMascotInstance
@@ -485,8 +487,25 @@ function applyMascotOptions(): void {
   mascot.o.calm = num('character.emotionIntensity', 80) < 30
 }
 
+/** Скин, с которым создан плеер; null — плеер ещё не создавался. Смена скина перезагружает окно. */
+let loadedSkin: string | null = null
+let skinList: SkinOption[] = []
+
+function checkSkin(): void {
+  if (loadedSkin === null) return
+  const want = wantedSkin(String(values['character.skin'] ?? ''), skinList)
+  // плеер грузит позы один раз при создании: новый скин — новое окно, состояние берётся из main
+  if (want !== loadedSkin) window.location.reload()
+}
+
+window.deepe.onPluginsChanged((view) => {
+  skinList = view.skins
+  checkSkin()
+})
+
 function apply(bundle: SettingsBundle): void {
   values = bundle.values
+  checkSkin()
   requestedScale = num('character.scale', 1)
   syncUiScale()
   root.style.setProperty('--accent', String(values['character.accentColor'] ?? '#8FB8FF'))
@@ -511,9 +530,15 @@ async function init(): Promise<void> {
     initFallback()
     return
   }
+  const [settings, plugins] = await Promise.all([window.deepe.getSettings(), window.deepe.pluginsList()])
+  skinList = plugins.skins
+  const skinValue = String(settings.values['character.skin'] ?? '')
+  loadedSkin = wantedSkin(skinValue, skinList)
+  const skin = await resolveRig(skinValue, skinList, assetBase)
   try {
     const player = new window.DeepeMascot(mascotEl, {
-      base: assetBase,
+      base: skin.base,
+      rig: skin.rig,
       initialState: effectiveBase(),
       // поля вокруг рамки: при качании и прыжках Дипи не обрезается краем окна
       padding: mascotPadding(),

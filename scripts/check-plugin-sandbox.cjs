@@ -2,7 +2,7 @@
 // Проверяет песочницу локального плагина в настоящем Electron: нет Node, нет сети без разрешения,
 // невыданное разрешение отклоняется, выданные работают, контролы и HTML-окно доходят до плагина.
 const assert = require('node:assert/strict')
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
+const { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 const { app, BrowserWindow } = require('electron')
 
@@ -75,9 +75,15 @@ module.exports = async (host) => {
   return { deactivate: () => host.storage.set('stopped', true) }
 }
 `)
+// скин без кода: пример из plugins/examples
+const skinId = 'example.night'
+cpSync(join(root, 'plugins', 'examples', skinId), join(profile, 'plugins', skinId), { recursive: true })
 writeFileSync(join(profile, 'plugins', 'state.json'), JSON.stringify({
   version: 1,
-  entries: { [id]: { enabled: true, settings: {}, source: 'file', trust: 'local', granted: ['tools'], installedAt: 1, updatedAt: 1 } },
+  entries: {
+    [id]: { enabled: true, settings: {}, source: 'file', trust: 'local', granted: ['tools'], installedAt: 1, updatedAt: 1 },
+    [skinId]: { enabled: true, settings: {}, source: 'file', trust: 'local', granted: [], installedAt: 1, updatedAt: 1 }
+  },
   removed: {}
 }))
 
@@ -158,6 +164,36 @@ async function main() {
   assert.match(fetched[1], /connect-src 'self' deepe-plugin:\/\/sample\.sandbox;/)
   const escape = await evaluate(`fetch('deepe-plugin://sample.sandbox/..%2f..%2fsettings.json').then(r => r.status)`)
   assert.equal(escape, 404)
+
+  // скин: вариант настройки «Скин», rig.json и картинки скина доступны окну персонажа
+  const skin = list.skins.find(x => x.value === skinId + ':night')
+  assert.ok(skin, 'skin listed')
+  assert.equal(skin.base, 'deepe-plugin://example.night/skins/night/')
+  const settings = await evaluate('window.deepe.getSettings()')
+  const skinField = settings.sections.flatMap(x => x.fields).find(f => f.key === 'character.skin')
+  assert.ok(skinField.options.some(o => o.value === skinId + ':night'), 'skin option in settings')
+  const chibi = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('/chibi/index.html'))
+  assert.ok(chibi, 'chibi window')
+  const skinRig = await chibi.webContents.executeJavaScript(`fetch(${JSON.stringify(skin.base + 'rig.json')}).then(r => r.json()).then(r => r.poses.sleep.src)`)
+  assert.equal(skinRig, 'sleep.webp')
+  const imageOk = await chibi.webContents.executeJavaScript(`new Promise(res => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => res(i.width); i.onerror = () => res(0); i.src = ${JSON.stringify(skin.base + 'sleep.webp')} })`)
+  assert.ok(imageOk > 0, 'skin image loads with CORS for WebGL')
+  const saved = await evaluate(`window.deepe.setSetting('character.skin', ${JSON.stringify(skinId + ':night')})`)
+  assert.equal(saved.values['character.skin'], skinId + ':night')
+  // плеер есть только при WebGL2: тогда окно перезагружается и плеер берёт позу сна из скина
+  const hasPlayer = await chibi.webContents.executeJavaScript('Boolean(window.__deepeMascot)').catch(() => false)
+  if (hasPlayer) {
+    const src = await waitFor(() => chibi.webContents.executeJavaScript('window.__deepeMascot && window.__deepeMascot.rig.poses.sleep.src').catch(() => ''), 'skin not applied',)
+    assert.equal(src, skin.base + 'sleep.webp')
+  } else {
+    console.log('note: no WebGL2 in this environment, skin rendering not checked')
+  }
+  // выключить плагин скина: значение настройки сохраняется до его включения
+  const skinOff = await evaluate(`window.deepe.pluginsSetEnabled(${JSON.stringify(skinId)}, false)`)
+  assert.ok(skinOff.ok, skinOff.error)
+  const afterOff = await evaluate('window.deepe.getSettings()')
+  assert.equal(afterOff.values['character.skin'], skinId + ':night', 'skin choice kept while plugin is off')
+  assert.ok(!afterOff.sections.flatMap(x => x.fields).find(f => f.key === 'character.skin').options.some(o => o.value === skinId + ':night'))
 
   // выдать разрешение: плагин перезапускается и видит его
   const granted = await evaluate(`window.deepe.pluginsSetPermission(${JSON.stringify(id)}, 'chat.read', true)`)

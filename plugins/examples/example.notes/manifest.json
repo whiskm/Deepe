@@ -1,0 +1,16 @@
+{
+  "api": 2,
+  "id": "example.notes",
+  "name": "Заметки",
+  "version": "1.0.0",
+  "description": "Пример плагина с вкладкой: HTML-окно «Заметки» в панели. Заметки хранятся в хранилище плагина, Дипи читает их инструментом notes.",
+  "author": "whiskm",
+  "minApp": "0.20.0",
+  "permissions": ["tools"],
+  "settings": [
+    { "key": "limit", "label": "Сколько заметок хранить", "type": "number", "min": 1, "max": 200, "step": 1, "default": 50 }
+  ],
+  "contributes": {
+    "views": [{ "id": "notes", "title": "Заметки", "slot": "tab", "html": "views/notes.html" }]
+  }
+}

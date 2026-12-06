@@ -33,6 +33,11 @@ export interface FieldDef {
    * Без поля меняет только пользователь в Настройках (API-ключ, адрес API, токен, текст памяти).
    */
   agent?: 'ask' | 'guarded'
+  /**
+   * select: варианты приходят во время работы (скины плагинов, setFieldOptions). Сохранённое значение
+   * не сбрасывается, пока его варианта нет: плагин могли выключить, а при включении выбор вернётся.
+   */
+  dynamic?: boolean
 }
 
 export interface SectionDef {
@@ -50,6 +55,7 @@ export const SCHEMA: SectionDef[] = [
     description: 'Размер и живость. Арт не перекрашивается и не искажается. Площадь виджета ограничена 5% экрана.',
     fields: [
       { key: 'character.name', label: 'Имя', type: 'text', default: 'Deepe', help: 'Показывается в заголовках окон', agent: 'ask' },
+      { key: 'character.skin', label: 'Скин', type: 'select', default: '', options: [{ value: '', label: 'Дипи (стандартный)' }], dynamic: true, help: 'Скины добавляют плагины. Если плагин скина выключен, Дипи выглядит как обычно', agent: 'ask' },
       { key: 'character.scale', label: 'Общий размер', type: 'range', min: 0.5, max: 1.8, step: 0.05, default: 1, help: 'Ограничивается автоматически, чтобы не занимать больше 5% экрана', agent: 'ask' },
       { key: 'character.opacity', label: 'Непрозрачность', type: 'range', min: 0.3, max: 1, step: 0.05, default: 1, agent: 'ask' },
       { key: 'character.accentColor', label: 'Акцентный цвет', type: 'color', default: '#C4B5FD', help: 'Аура и индикатор лимита', agent: 'ask' },
@@ -295,6 +301,16 @@ export function defaultsFromSchema(): Record<string, string | number | boolean> 
   const out: Record<string, string | number | boolean> = {}
   for (const f of allFields()) out[f.key] = f.default
   return out
+}
+
+/** Заменить варианты поля select с dynamic (скины плагинов). true — варианты изменились. */
+export function setFieldOptions(key: string, options: Array<{ value: string; label: string }>): boolean {
+  const field = fieldByKey(key)
+  if (!field || field.type !== 'select' || !field.dynamic) return false
+  const next = options.map((o) => ({ value: o.value, label: o.label }))
+  if (JSON.stringify(field.options ?? []) === JSON.stringify(next)) return false
+  field.options = next
+  return true
 }
 
 export function fieldByKey(key: string): FieldDef | undefined {

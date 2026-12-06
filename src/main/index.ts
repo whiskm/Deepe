@@ -52,7 +52,7 @@ import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMasco
 import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, registerPluginAbility, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, unregisterPluginAbility, type Args, type Pace, type Source, type Target } from '../shared/abilities'
-import { SCHEMA, fieldByKey } from '../shared/schema'
+import { SCHEMA, fieldByKey, setFieldOptions } from '../shared/schema'
 import type { JsonValue } from '../shared/plugin-api'
 import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { coversPoint, initCover, restack, stopCover } from './cover'
@@ -92,6 +92,7 @@ import {
   setPluginEnabled,
   setPluginSetting,
   setPluginsChangeListener,
+  skinOptions,
   setPluginsNoteListener,
   stopPlugins,
   uninstallPlugin,
@@ -1760,9 +1761,21 @@ function pluginSettingWrite(key: string, value: string | number | boolean, trust
   broadcastSettings()
 }
 
+/** Варианты настройки «Скин» — скины включённых плагинов. true — список изменился. */
+function syncSkinOptions(): boolean {
+  return setFieldOptions('character.skin', [
+    { value: '', label: 'Дипи (стандартный)' },
+    ...skinOptions().map((s) => ({ value: s.value, label: `${s.name} · ${s.pluginName}` }))
+  ])
+}
+
 /** Система плагинов: каталог, установка, настройки; изменения рассылаются окнам и заметками в чат. */
 function startPlugins(): Promise<void> {
-  setPluginsChangeListener((view) => broadcast('plugins:changed', view))
+  setPluginsChangeListener((view) => {
+    broadcast('plugins:changed', view)
+    // окна настроек видят новые варианты скина, чиби — сменившийся скин
+    if (syncSkinOptions()) broadcastSettings()
+  })
   // Дипи не остаётся в неведении: смена состояния плагинов приходит заметкой в чат и в контекст
   setPluginsNoteListener((text) => postSystemNotice(text))
   return initPlugins({
@@ -2792,7 +2805,11 @@ if (!gotLock) {
     startCursorLoop()
     startCover()
     startKeepAway()
-    void startPlugins().catch(err => console.error('[plugins] startup failed', err))
+    void startPlugins()
+      .then(() => {
+        if (syncSkinOptions()) broadcastSettings()
+      })
+      .catch(err => console.error('[plugins] startup failed', err))
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа
     screen.on('display-removed', () => applySettings())

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/__deepe__/view.css" />
+    <script src="/__deepe__/view.js"></script>
+    <script src="notes.js"></script>
+    <style>
+      form { display: flex; gap: 8px; margin-bottom: 12px; }
+      form input { flex: 1; }
+      ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+      li { display: flex; gap: 8px; align-items: baseline; }
+      li span { flex: 1; overflow-wrap: anywhere; }
+      li time { color: var(--muted); font-size: 11px; }
+      li button { padding: 0 8px; }
+    </style>
+  </head>
+  <body>
+    <h1>Заметки</h1>
+    <form id="form">
+      <input id="text" placeholder="Новая заметка" maxlength="500" autocomplete="off" />
+      <button class="primary" type="submit">Добавить</button>
+    </form>
+    <p id="error" class="muted"></p>
+    <ul id="list"></ul>
+  </body>
+</html>

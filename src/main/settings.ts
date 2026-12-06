@@ -103,7 +103,10 @@ function coerce(key: string, raw: unknown): Value {
     }
     case 'select': {
       const s = String(raw ?? '')
-      return def.options?.some((o) => o.value === s) ? s : String(def.default)
+      if (def.options?.some((o) => o.value === s)) return s
+      // скин выключенного плагина: значение «<id плагина>:<id скина>» хранится до его включения
+      if (def.dynamic && /^[a-z0-9][a-z0-9._-]{1,63}:[a-z0-9][a-z0-9_-]{0,39}$/i.test(s)) return s
+      return String(def.default)
     }
     case 'password':
     case 'text':
