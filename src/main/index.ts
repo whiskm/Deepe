@@ -224,6 +224,14 @@ function toolToState(name: string): string {
   }
 }
 
+/** Подпись над Дипи, например «📱 Задача с телефона». Пустая строка убирает её. */
+let chibiBadgeText = ''
+function setChibiBadge(text: string): void {
+  if (chibiBadgeText === text) return
+  chibiBadgeText = text
+  if (chibi && !chibi.isDestroyed()) chibi.webContents.send('chibi:badge', text)
+}
+
 function chibiMode(mode: string): void {
   if (presence !== 'awake' && mode !== 'sleep') return
   if (chibi && !chibi.isDestroyed()) chibi.webContents.send('mode', mode)
@@ -268,6 +276,9 @@ function sendChatEvent(channel: string, payload: unknown): void {
     if (!current || current.id === data.id) pendingConfirm = null
   }
   if (type === 'done' || type === 'error') pendingConfirm = null
+  // задача с телефона: над Дипи подпись, пока ход идёт
+  if (type === 'start') setChibiBadge(data.origin === 'phone' ? '📱 Задача с телефона' : '')
+  if (type === 'done' || type === 'error') setChibiBadge('')
   for (const win of [panel, popup]) {
     if (win && !win.isDestroyed()) win.webContents.send('chat:event', event)
   }
@@ -2491,8 +2502,9 @@ function registerIpc(): void {
   routeInvoke('chat:new', () => createSession())
   routeInvoke('chat:load', (_ctx, id: string) => loadView(String(id)))
   routeInvoke('chat:delete', (_ctx, id: string) => deleteSession(String(id)))
-  routeInvoke('chat:send', async (_ctx, text: string) => {
+  routeInvoke('chat:send', async (ctx, text: string) => {
     const value = String(text ?? '')
+    const origin = ctx.origin === 'phone' ? ('phone' as const) : undefined
     touchActivity()
     // ключ, вставленный прямо в чат, сохраняем и в историю/модель не отправляем
     const pastedKey = findApiKey(value, hasApiKey())
@@ -2504,7 +2516,7 @@ function registerIpc(): void {
     if (command?.action === 'input_diag' && !isBusy()) {
       try {
         const report = await inputDiagnosticsReport()
-        const result = sendLocalExchange(value.trim(), report)
+        const result = sendLocalExchange(value.trim(), report, origin)
         return { ok: true, sessionId: result.sessionId, local: true }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -2513,7 +2525,7 @@ function registerIpc(): void {
     if (command && !isBusy()) {
       try {
         const reply = (await runQuickCommand(command)) || command.reply
-        const result = sendLocalExchange(value.trim(), reply)
+        const result = sendLocalExchange(value.trim(), reply, origin)
         return { ok: true, sessionId: result.sessionId, local: true }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -2522,7 +2534,7 @@ function registerIpc(): void {
     if (isBusy()) return { ok: false, error: 'Deepe ещё не закончила' }
     if (!hasApiKey()) {
       // без ключа модель недоступна: Дипи сама объясняет, что делать (быстрые команды выше работают и без ключа)
-      const result = sendLocalExchange(value.trim() || 'Снимок экрана', NEED_KEY_REPLY)
+      const result = sendLocalExchange(value.trim() || 'Снимок экрана', NEED_KEY_REPLY, origin)
       return { ok: true, sessionId: result.sessionId, local: true }
     }
     // мгновенная реакция на явную похвалу или ругань; тогда тег эмоции из ответа второй раз не играет
@@ -2532,7 +2544,7 @@ function registerIpc(): void {
       chibiMode(turnReaction)
     }
     try {
-      const result = sendMessage(value)
+      const result = sendMessage(value, { origin })
       return { ok: true, sessionId: result.sessionId }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }

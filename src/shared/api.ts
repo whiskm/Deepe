@@ -160,6 +160,8 @@ interface StoredChatMessageBase {
   notice?: boolean
   /** у итогового ответа хода: сколько он стоил */
   spent?: TurnSpent
+  /** сообщение пользователя пришло с телефона */
+  origin?: 'phone'
   ts: number
 }
 
@@ -272,6 +274,8 @@ export interface DeepeApi {
   /** окно персонажа идёт или бежит по экрану: играть walk/run лицом в сторону dir */
   onWalk(cb: (state: WalkState) => void): void
   /** слой «Погружения» у маскота: киты, пузырьки, позы этапов (src/main/immerseMascot.ts) */
+  /** подпись над Дипи («📱 Задача с телефона»); пустая строка убирает её */
+  onChibiBadge(cb: (text: string) => void): void
   onImmerse(cb: (op: ImmerseOp) => void): void
   /** скорость шага плеера в px/с (со знаком): main двигает окно ровно с ней. supported=false — плеер не умеет ходить;
    *  stopped=true — Дипи дотормозила и встала: прогулка закончена */

@@ -79,6 +79,9 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     onWalk: (cb) => {
       t.on('chibi:walk', (state: WalkState) => cb(state))
     },
+    onChibiBadge: (cb) => {
+      t.on('chibi:badge', (text: string) => cb(typeof text === 'string' ? text : ''))
+    },
     onImmerse: (cb) => {
       t.on('chibi:immerse', (op: ImmerseOp) => {
         if (op && typeof op === 'object') cb(op)

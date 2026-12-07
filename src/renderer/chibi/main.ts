@@ -585,6 +585,14 @@ window.deepe.onPresence((presence) => {
   }
 })
 
+// подпись над Дипи от main: «📱 Задача с телефона»
+const badge = document.getElementById('badge')
+window.deepe.onChibiBadge((text) => {
+  if (!badge) return
+  badge.textContent = text
+  badge.hidden = !text
+})
+
 window.deepe.onMode((mode) => {
   receivedMode = true
   // анимация плагина как режим (своя эмоция/реакция): играем оверлеем
