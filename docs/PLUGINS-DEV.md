@@ -109,6 +109,7 @@ my.plugin/
 | `app.control` | Действия Дипи | средний | `app.run`, `app.register` |
 | `network` | Интернет | высокий | `fetch` из песочницы и окон, `url()` в CSS анимаций |
 | `immersion` | Движок «Погружения» | высокий | только официальным плагинам |
+| `remote` | Удалённое подключение | высокий | `remote.*`: панель Deepe на телефоне; только официальным плагинам |
 
 Без разрешений доступны: свои настройки и хранилище, `ui`, `chibi`, `moods`, `notify`,
 `system.idleSeconds`, `chat.canAsk`, событие `plugin:settings`.
@@ -168,10 +169,11 @@ esbuild собирает `index.ts` с импортами в один CommonJS-�
 | `prompt` | `set(text)`; пустая строка убирает дополнение |
 | `app` | `getSetting`, `setSetting`, `storedSetting`, `run(action, args)`, `register(ability, run)`, `unregister(name)` |
 | `system` | `idleSeconds()` |
-| `ui` | `widget`, `settingsSection`, `panelTab`, `menuItem`, `refresh`, `handle(method, fn)`, `post(message, view?)` |
+| `ui` | `widget`, `settingsSection`, `panelTab`, `menuItem`, `refresh`, `handle(method, fn)`, `post(message, view?)`, `openWindow(viewId, { width?, height?, onTop? })`, `closeWindow(viewId)` |
 | `chibi` | `mode(name)`, `play(names, seconds?)`, `addAnimation(info)`, `removeAnimation(name)` |
 | `moods` | `register({ name, ru, reaction })`, `unregister(name)` |
 | `immersion` | `arm`, `disarm`, `config`, `setEnabled`, `recover` (только официальным) |
+| `remote` | `invoke(channel, args, from)`, `send(channel, args, from)`, `onEvent(fn)`, `offEvent(fn)`, `bundle()`, `filePath(ref)`, `pluginFile(id, path)`, `inbox()`, `attach(paths)` (только официальным) |
 | `notify` | уведомление Windows от имени плагина |
 
 События: `contact` (пользователь написал или кликнул по Дипи), `chat-message`,
@@ -180,6 +182,14 @@ esbuild собирает `index.ts` с импортами в один CommonJS-�
 
 Перехват чата (`chat.intercept`): обработчик получает `{ sessionId, text, attachment, signal }`
 и возвращает ответ строкой или `null`, тогда отвечает Дипи. Перехват один на приложение.
+
+Удалённое подключение (`remote`): телефон вызывает те же каналы, что окна ПК (`src/shared/api-client.ts`), с
+`from: { deviceId, name }`. Что телефону нельзя, решает ядро (`src/shared/phoneRules.ts`): окна и меню ПК, выход,
+буфер обмена ПК и изменение самого плагина-посредника дают ошибку «Меняется только на ПК». Сообщение из
+`chat:send` с телефона помечается `origin: 'phone'`, модель видит `[с телефона]`. `onEvent` получает события окон
+панели, `bundle` отдаёт файлы панели и мост `web-bridge/bridge.js`, `filePath` путь к файлу Дипи или экспорту по
+токену, `attach` прикладывает файлы только из папки `inbox()`. Мост на телефоне ждёт оболочку сайта
+`window.parent.deepeShell` с методами из `WebShell` (`plugins/sdk`). Подробности: docs/REMOTE_PLAN.md.
 
 Декларативные блоки (`ui.widget`, `ui.settingsSection`, `ui.panelTab`) рисует ядро. Контролы:
 `toggle` (`get`, `set`), `select` (`options()`, `get`, `set`), `status` и `text` (`text()`),
@@ -193,8 +203,10 @@ esbuild собирает `index.ts` с импортами в один CommonJS-�
 ```
 
 Слоты: `tab` (своя вкладка панели), `settings` (в окне настроек плагина), `composer`
-(под полем ввода в панели и маленьком окне, до 240 px). `height` задаёт начальную высоту,
-дальше окно подстраивается под содержимое.
+(под полем ввода в панели и маленьком окне, до 240 px), `window` (отдельное окно, его открывает
+`host.ui.openWindow(viewId, { width, height, onTop })`; по умолчанию 520 × 640, повторный вызов
+поднимает открытое окно, `closeWindow` и выключение плагина закрывают его). `height` задаёт
+начальную высоту, дальше окно подстраивается под содержимое; окно слота `window` занимает всё окно.
 
 ```html
 <!doctype html>
@@ -260,7 +272,9 @@ CSS локального плагина без `network` не может гру�
 - `pnpm typecheck`: типы приложения и плагинов;
 - `pnpm test:plugins`: менеджер плагинов, каталог, официальные плагины, примеры без кода;
 - `pnpm build && pnpm exec electron scripts/check-plugin-sandbox.cjs`: песочница в настоящем
-  Electron (нет Node и сети, отказ без разрешения, окна, скин, установка с окном согласия).
+  Electron (нет Node и сети, отказ без разрешения, окна, скин, установка с окном согласия);
+- `pnpm build && pnpm exec electron scripts/check-remote.cjs`: разрешение `remote`, окно слота
+  `window` и панель на телефоне с мостом `bridge.js`.
 
 Отладка: `DEEPE_DEBUG_PLUGINS=1` пишет работу менеджера в stderr, `host.log` пишет с префиксом
 `[plugin:<id>]`. `DEEPE_DEBUG_CURIOSITY=1`, `DEEPE_CURIOSITY_SEC=5` и

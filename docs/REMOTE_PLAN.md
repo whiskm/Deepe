@@ -4,7 +4,7 @@
 Все решения ниже согласованы с владельцем 7 декабря 2026 года.
 Версия 1 от 2 декабря (коммит `52eccde`) описывала встроенную функцию с облачным чатом. Эта версия её заменяет.
 
-Составлен для Deepe 0.20.0. Ветка main на коммите `1ef36b5`.
+Составлен для Deepe 0.20.0. Ветка main на коммите `1ef36b5`. Этап 1 (ядро) сделан в Deepe 0.21.0, разделы 5.2, 5.3 и 8 описывают сделанное.
 
 ## 1. Что получает пользователь
 
@@ -150,11 +150,11 @@ docs/guide/remote.md
    - Новый `src/shared/api-client.ts`: `createDeepeApi(transport: ApiTransport): DeepeApi`. `ApiTransport` это `invoke(channel, ...args)`, `send(channel, ...args)` и `on(channel, cb)`.
    - `src/preload/index.ts` строит `window.deepe` через `createDeepeApi` с транспортом `ipcRenderer`. Список методов и каналов один на ПК и телефон.
 2. Таблица каналов.
-   - Новый `src/main/apiRoutes.ts`: `route(channel, handler, phone)`. Обработчик получает контекст `{ win, origin: 'pc' | 'phone', via?: pluginId }` вместо события IPC.
-   - Все 93 канала из `src/main/index.ts` регистрируются через `route`. Для ПК контекст строится из события IPC, как сейчас.
-   - `phone` у канала: `'allow'`, `'deny'` или свой обработчик для телефона (раздел 8.3). Список запретов живёт в ядре, плагин его расширить не может.
+   - Новый `src/main/apiRoutes.ts`: `routeInvoke(channel, handler)` и `routeSend(channel, handler)`. Обработчик получает контекст `{ origin: 'pc' | 'phone', win, sender, device, via }` вместо события IPC.
+   - Все 93 канала из `src/main/index.ts` регистрируются так. `bindIpc` подключает таблицу к `ipcMain`, `callRoute` вызывает канал с телефона.
+   - Правило телефона у канала (`src/shared/phoneRules.ts`): `'allow'`, `'deny'` или `'phone'` со своим обработчиком `phoneRoute` (раздел 8.3). Список запретов живёт в ядре, плагин его расширить не может.
 3. Разрешение `remote` в `src/shared/plugin-api.ts`: риск `high`, `officialOnly: true`. Раздел `host.remote` описан в 5.3.
-4. Слот окон плагина `'window'` и метод `host.ui.openWindow(viewId, { width, height, onTop })`. Открывает HTML-окно плагина отдельным окном с тем же мостом, что у вкладок.
+4. Слот окон плагина `'window'` и методы `host.ui.openWindow(viewId, { width, height, onTop })` и `host.ui.closeWindow(viewId)`. Окно плагина открывается отдельным окном (страница `plugin-window`) с тем же мостом, что у вкладок. Выключение плагина закрывает его окна.
 5. Пометка `origin?: 'phone'` в `StoredMessage` (`src/main/chat.ts`).
    - `sendMessage(text, { origin })` пишет пометку в сообщение пользователя.
    - `toApiMessage` добавляет модели в начало такого сообщения строку `[с телефона]`.
@@ -162,8 +162,8 @@ docs/guide/remote.md
 6. Срок подтверждения: `requestConfirmation` берёт срок из хода. Ход с `origin: 'phone'` ждёт 600 000 мс, остальные 120 000 мс (`src/main/chat.ts:396`).
 7. Лента `src/renderer/shared/chat-log.ts`: значок 📱 у сообщений с `origin: 'phone'`.
 8. Пузырь над Дипи «📱 Задача с телефона» на время хода с телефона. Если Дипи спит или спряталась, она просыпается.
-9. Сборка `src/renderer/web-bridge/main.ts` в `out/renderer/web-bridge/bridge.js` (новый вход в `electron.vite.config.ts`). Он строит `window.deepe` внутри iframe на телефоне (раздел 8.1).
-10. Раскладка панели для ширины от 320 до 430 px: блок `@media (max-width: 480px)` в `src/renderer/panel/style.css`. Кнопки не меньше 44 px, настройки в одну колонку, панель инструментов чата переносится.
+9. Сборка `src/renderer/web-bridge/main.ts` в `out/renderer/web-bridge/bridge.js`: обычный скрипт, его собирает esbuild после сборки окон (`electron.vite.config.ts`). Он строит `window.deepe` внутри iframe на телефоне (раздел 8.1).
+10. Раскладка панели для ширины от 320 до 430 px в `src/renderer/panel/style.css`. Правила привязаны к `:root[data-remote='phone']`, а не к ширине: окно панели на ПК тоже уже 480 px. Кнопки не меньше 44 px, настройки в одну колонку, панель инструментов чата переносится, кнопки окон ПК (`.pc-only`) скрыты.
 
 Версия ядра после этапа 1: 0.21.0. Отсюда `minApp` плагина.
 
@@ -176,29 +176,34 @@ interface RemoteCaller {
 }
 
 type RemoteFileRef =
-  | { kind: 'out'; id: string }                         // файл Дипи из send_file
-  | { kind: 'download'; token: string }                 // экспорт для телефона (раздел 8.3)
-  | { kind: 'plugin'; pluginId: string; path: string }  // файл HTML-окна плагина
+  | { kind: 'out'; id: string }         // файл Дипи из send_file
+  | { kind: 'download'; token: string } // экспорт для телефона (раздел 8.3)
 
 interface RemoteHost {
   /** вызов канала панели от телефона; запрещённый канал даёт ошибку «Меняется только на ПК» */
   invoke(channel: string, args: JsonValue[], from: RemoteCaller): Promise<JsonValue | null>
   /** канал без ответа (ipcRenderer.send) */
   send(channel: string, args: JsonValue[], from: RemoteCaller): Promise<void>
-  /** всё, что ядро рассылает окнам: broadcast() и chat:event */
+  /** события окон панели: broadcast() без chibi:*, chat:event, update:state */
   onEvent(handler: (channel: string, args: JsonValue[]) => void): void
-  /** файлы панели для телефона: версия, корень out/renderer, пути */
+  offEvent(handler: (channel: string, args: JsonValue[]) => void): void
+  /** файлы панели для телефона: версия по содержимому, корень out/renderer, пути через «/» */
   bundle(): Promise<{ version: string; root: string; files: string[] }>
-  /** путь к файлу для скачивания или null, если файла нет */
+  /** путь к файлу для скачивания или null, если файла нет или токен истёк */
   filePath(ref: RemoteFileRef): Promise<string | null>
-  /** приложить файлы из папки входящих к следующему сообщению; ответ: список ошибок */
+  /** файл HTML-окна другого включённого плагина (до 8 МБ) с MIME-типом */
+  pluginFile(pluginId: string, path: string): Promise<{ type: string; data: Uint8Array } | null>
+  /** папка входящих userData/remote-inbox */
+  inbox(): Promise<string>
+  /** приложить файлы из папки входящих к следующему сообщению; ответ: что не прикрепилось */
   attach(paths: string[]): Promise<string[]>
 }
 ```
 
-- `onEvent` получает события из `broadcast()` (`src/main/index.ts:185`) и `chat:event` (`src/main/index.ts:269`). События, которые ядро шлёт одному окну (`panel:view`, `panel:section`, `menu:items`), телефону не нужны и не пересылаются.
+- `onEvent` получает события из `broadcast()` (`src/main/index.ts`), `chat:event` и `update:state`. События, которые ядро шлёт одному окну (`panel:view`, `panel:section`, `menu:items`), телефону не нужны и не пересылаются.
 - `attach` принимает пути только внутри `userData/remote-inbox/`. Ядро проверяет это само.
-- `bundle().files`: `panel/index.html`, `assets/*.js` и `assets/*.css`, которые панель загружает, и `web-bridge/bridge.js`. Спрайты Дипи (`mascot`, около 13 МБ) не входят.
+- `bundle().files`: `panel/index.html`, скрипты и стили, которые она загружает (ядро идёт по ссылкам от `index.html`), и `web-bridge/bridge.js`. Спрайты Дипи (`mascot`, около 13 МБ) не входят.
+- `pluginFile` отдаёт и общие файлы окон `__deepe__/view.js` и `view.css`. Файлы самого плагина-посредника не отдаются.
 
 ### 5.4. Зависимости
 
@@ -407,8 +412,8 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 3. Иначе оболочка получает файлы по зашифрованному каналу и кладёт их в кэш под `/pc/<версия>/`.
 4. Оболочка открывает iframe `/pc/<версия>/panel/index.html`. Service worker отдаёт файлы из кэша, поэтому относительные пути панели (`../assets/panel-*.js`) работают.
 5. Service worker вставляет в `index.html` панели `<script src="../web-bridge/bridge.js">` перед её модулем.
-6. `bridge.js` строит `window.deepe` через `createDeepeApi` с транспортом `window.parent.deepeTransport` (iframe и оболочка на одном адресе).
-7. Транспорт оболочки превращает `invoke`, `send` и `on` в зашифрованные сообщения `call`, `send` и подписки на `event`.
+6. `bridge.js` строит `window.deepe` через `createDeepeApi` с оболочкой `window.parent.deepeShell` (iframe и оболочка на одном адресе). Что должна уметь оболочка, задаёт `WebShell` в `src/shared/web-shell.ts` (есть в `plugins/sdk`).
+7. Оболочка превращает `invoke`, `send` и `on` в зашифрованные сообщения `call`, `send` и подписки на `event`.
 
 Так панель и её мост всегда той же версии, что Deepe на ПК. Обновление Deepe не требует обновления плагина.
 Объём файлов панели около 350 КБ. Они скачиваются один раз на каждую версию Deepe.
@@ -417,10 +422,16 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 
 | Метод | На телефоне |
 |---|---|
-| `openExternal(url)` | открывает ссылку на телефоне, только `http`, `https`, `mailto` |
-| `clipboardWrite(text)` | `navigator.clipboard.writeText` на телефоне |
-| `openPanel(view)` | переключает вид панели на телефоне |
-| `closePanel`, `switchChatWindow`, `closePopup` | скрыты: у телефона одно окно |
+| `openExternal(url)` | `deepeShell.openExternal`: ссылка открывается на телефоне, только `http`, `https`, `mailto` |
+| `copyText(text)` | `navigator.clipboard.writeText` на телефоне |
+| `openPanel(view)`, `openSettings(section)` | переключают вид панели на телефоне |
+| `chatPickFiles()` (📎) | `deepeShell.attach()`: выбор файлов или камеры, выгрузка, `host.remote.attach` |
+| `settingsImport()`, `pluginsInstallFile()` | `deepeShell.upload()`, затем канал с путём в папке входящих |
+| ответ с `download` | `deepeShell.download(ref)` скачивает файл сразу |
+| каналы `deny` | на ПК не уходят: `invoke` сразу даёт «Меняется только на ПК», `send` ничего не делает |
+| `closePanel`, `switchChatWindow`, `closePopup` | кнопки скрыты: у телефона одно окно |
+
+Мост ставит на `<html>` атрибуты `data-remote="phone"` и `data-remote-via="<id плагина>"`. По ним панель прячет кнопки окон ПК и показывает карточку плагина-посредника только для чтения.
 
 ### 8.3. Окна «Открыть» и «Сохранить»
 
@@ -442,9 +453,9 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 ### 8.4. HTML-окна плагинов
 
 - Панель встраивает HTML-окна плагинов по адресам `deepe-plugin://<id>/<путь>`.
-- Мост заменяет их на `/pc/<версия>/plugin/<id>/<путь>`. Service worker запрашивает такой файл у ПК через `host.remote.filePath({ kind: 'plugin' })`.
+- Мост заменяет их адресом `deepeShell.pluginUrl(id, путь)`, например `/pc/<версия>/plugin/<id>/<путь>`. Service worker запрашивает такой файл у ПК через `host.remote.pluginFile(id, путь)`.
 - Обмен сообщениями между окном плагина и панелью работает без изменений, вызовы уходят на ПК через `plugins:view-call`.
-- Окно настроек «Удалённого подключения» на телефоне не открывается.
+- Окно настроек «Удалённого подключения» и окна слота `window` на телефоне не показываются: мост убирает их из списка.
 
 ### 8.5. Оболочка сайта
 
@@ -640,7 +651,7 @@ HTML-окно плагина в слоте `settings`: Плагины → «Уд
 
 | Этап | Что входит | Как проверить |
 |---|---|---|
-| 1. Ядро | Раздел 5.2: транспорт, `apiRoutes.ts`, разрешение `remote`, `openWindow`, `origin`, срок подтверждения, 📱, пузырь, `bridge.js`, раскладка панели | Typecheck, `test:chat`, `test:plugins`, `check-plugin-sandbox`, `check-sleep-wake`, пробы Xvfb панели в обеих темах. Поведение на ПК не меняется |
+| 1. Ядро (сделано, 0.21.0) | Раздел 5.2: транспорт, `apiRoutes.ts`, разрешение `remote`, `openWindow`, `origin`, срок подтверждения, 📱, пузырь, `bridge.js`, раскладка панели | Typecheck, `test:chat`, `test:plugins`, `test:routes`, `check-plugin-sandbox`, `check-sleep-wake`, `check-remote`. Поведение на ПК не меняется |
 | 2. Сервер | `shared/*`, `server/*`, сборка Worker | Модульные тесты. `wrangler dev` и проверочный клиент на Node |
 | 3. Плагин на ПК | `pc/*`, окно настроек, окно привязки, рукопожатие, вызовы панели, файлы | Xvfb: Deepe против `wrangler dev` (`DEEPE_REMOTE_URL` пропускает развёртывание). Развёртывание через API проверяет владелец |
 | 4. Сайт | Оболочка, кэш панели, мост, скачивание и выгрузка, HTML-окна плагинов | Playwright с эмуляцией iPhone 15 и Pixel 8 против `wrangler dev` и Deepe под Xvfb |

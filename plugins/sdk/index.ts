@@ -9,6 +9,8 @@
  */
 export type * from '../../src/shared/plugin-api'
 export type { PluginFieldDef, PluginManifest, PluginValue } from '../../src/shared/plugins'
+export type { WebShell } from '../../src/shared/web-shell'
+export type { RemoteDownloadRef } from '../../src/shared/api'
 import type { PluginEntry } from '../../src/shared/plugin-api'
 
 /** Точка входа плагина с проверкой типов. Возвращает ту же функцию. */
