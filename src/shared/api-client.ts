@@ -1,0 +1,240 @@
+/**
+ * Клиент `window.deepe`: какой метод в какой канал главного процесса идёт.
+ *
+ * Один список на все окна. На ПК транспорт это `ipcRenderer` (src/preload/index.ts). В браузере
+ * телефона транспорт пересылает те же вызовы на ПК по каналу плагина «Удалённое подключение»
+ * (src/renderer/web-bridge). Модуль без импортов Electron: его собирает и preload, и сайт.
+ */
+import type {
+  AppStatus,
+  BalanceInfo,
+  ChatEvent,
+  ChibiMenuEntry,
+  ChatSessionMeta,
+  ChatView,
+  DeepeApi,
+  HeatmapData,
+  LimitState,
+  PanelView,
+  PluginOpResult,
+  PluginsView,
+  ShowcaseItem,
+  Presence,
+  WalkState,
+  SettingChangeInfo,
+  SettingsBundle,
+  StatsSummary,
+  UpdateState
+} from './api'
+import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult } from './immersion'
+import type { PluginUiView } from './plugins'
+import type { JsonValue } from './plugin-api'
+
+/** Как вызовы доходят до главного процесса. Слушатель получает аргументы события без самого события. */
+export interface ApiTransport {
+  invoke(channel: string, ...args: unknown[]): Promise<unknown>
+  send(channel: string, ...args: unknown[]): void
+  on<A extends unknown[]>(channel: string, listener: (...args: A) => void): void
+  /** путь файла с диска для перетаскивания; вне Electron пустая строка */
+  pathForFile(file: File): string
+}
+
+export function createDeepeApi(t: ApiTransport): DeepeApi {
+  return {
+    getSettings: () => t.invoke('settings:get') as Promise<SettingsBundle>,
+    setSetting: (key, value) => t.invoke('settings:set', key, value) as Promise<SettingsBundle>,
+    resetSettings: () => t.invoke('settings:reset') as Promise<SettingsBundle>,
+    applyPreset: (name) => t.invoke('settings:applyPreset', name) as Promise<SettingsBundle>,
+    getStatus: () => t.invoke('app:status') as Promise<AppStatus>,
+    onSettings: (cb) => {
+      t.on('settings:changed', (bundle: SettingsBundle) => cb(bundle))
+    },
+    onPresence: (cb) => {
+      t.on('presence:changed', (p: Presence) => cb(p))
+    },
+    onPanelView: (cb) => {
+      t.on('panel:view', (view: PanelView) => cb(view))
+    },
+    onCursor: (cb) => {
+      t.on('cursor', (p: { dx: number; dy: number; dist: number }) => cb(p))
+    },
+    onHover: (cb) => {
+      t.on('hover', (over: boolean) => cb(over))
+    },
+    onDragDelta: (cb) => {
+      t.on('drag:delta', (dx: number) => cb(dx))
+    },
+    onPopupFocus: (cb) => {
+      t.on('popup:focus', () => cb())
+    },
+    onMode: (cb) => {
+      t.on('mode', (m: string) => cb(String(m)))
+    },
+    onShowcase: (cb) => {
+      t.on('chibi:showcase', (items: ShowcaseItem[]) => cb(Array.isArray(items) ? items : []))
+    },
+    onPluginAnim: (cb) => {
+      t.on('chibi:plugin-anim', (msg: { add?: Array<{ name: string; css: string }>; remove?: string[] }) => cb(msg ?? {}))
+    },
+    onWalk: (cb) => {
+      t.on('chibi:walk', (state: WalkState) => cb(state))
+    },
+    onImmerse: (cb) => {
+      t.on('chibi:immerse', (op: ImmerseOp) => {
+        if (op && typeof op === 'object') cb(op)
+      })
+    },
+    walkSpeed: (velocity, supported, stopped) => t.send('chibi:walk-speed', Number(velocity) || 0, !!supported, stopped === true),
+    onPanelSection: (cb) => {
+      t.on('panel:section', (id: string) => cb(String(id)))
+    },
+    activity: () => t.send('presence:activity'),
+    wake: () => t.send('presence:wake'),
+    sleep: () => t.send('presence:sleep'),
+    openPanel: (view?: PanelView) => t.send('panel:open', view ?? 'chat'),
+    openSettings: (section) => t.send('panel:settings', String(section)),
+    closePanel: () => t.send('panel:close'),
+    dragStart: (offsetX, offsetY) => t.send('window:dragStart', offsetX, offsetY),
+    dragMove: () => t.send('window:dragMove'),
+    dragEnd: () => t.send('window:dragEnd'),
+    chibiClick: () => t.send('chibi:click'),
+    chibiMenu: () => t.send('chibi:menu'),
+    onMenuItems: (cb) => {
+      t.on('menu:items', (items: ChibiMenuEntry[]) => cb(Array.isArray(items) ? items : []))
+    },
+    menuReady: (width, height) => t.send('menu:ready', Number(width) || 0, Number(height) || 0),
+    menuPick: (id) => t.send('menu:pick', String(id)),
+    menuClose: () => t.send('menu:close'),
+    quit: () => t.send('app:quit'),
+    openExternal: (url) => t.send('shell:openExternal', url),
+    copyText: (text) => t.send('clipboard:write', String(text)),
+    chatList: () => t.invoke('chat:list') as Promise<ChatSessionMeta[]>,
+    chatNew: () => t.invoke('chat:new') as Promise<ChatSessionMeta>,
+    chatLoad: (id) => t.invoke('chat:load', id) as Promise<ChatView>,
+    chatSend: (text) => t.invoke('chat:send', text) as Promise<{ ok: boolean; error?: string; local?: boolean }>,
+    chatStop: () => t.send('chat:stop'),
+    chatDelete: (id) => t.invoke('chat:delete', id) as Promise<void>,
+    chatCurrent: () => t.invoke('chat:current') as Promise<ChatView>,
+    chatSaveFile: (id) =>
+      t.invoke('chat:saveFile', id) as Promise<{ ok: boolean; canceled?: boolean; error?: string }>,
+    chatShowFile: (id) => t.invoke('chat:showFile', id) as Promise<{ ok: boolean; error?: string }>,
+    chatExport: (id) =>
+      t.invoke('chat:export', id) as Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>,
+    chatClearAttachment: () => t.send('chat:clearAttachment'),
+    chatPickFiles: () => t.send('chat:pickFiles'),
+    chatAttachPaths: (paths) => t.send('chat:attachPaths', paths),
+    chatPasteImage: () => t.send('chat:pasteImage'),
+    chatRemoveAttachment: (index) => t.send('chat:removeAttachment', index),
+    pathForFile: (file) => t.pathForFile(file),
+    chibiDropFiles: (paths) => t.send('chibi:dropFiles', paths),
+    typing: (active) => t.send('chat:typing', Boolean(active)),
+    chatCaptureScreen: () => t.send('chat:captureScreen'),
+    closePopup: () => t.send('popup:close'),
+    switchChatWindow: (to) => t.send('chat:window', to === 'popup' ? 'popup' : 'panel'),
+    chatConfirm: (id, approved, choice) => t.send('chat:confirm', id, approved, choice),
+    settingsChanges: () => t.invoke('selfsettings:list') as Promise<SettingChangeInfo[]>,
+    revertSettings: (target) => t.invoke('selfsettings:revert', target) as Promise<string>,
+    onSettingsChanges: (cb) => {
+      t.on('selfsettings:changed', (changes: SettingChangeInfo[]) => cb(Array.isArray(changes) ? changes : []))
+    },
+    getBalance: (force) => t.invoke('balance:get', Boolean(force)) as Promise<BalanceInfo>,
+    limitsState: () => t.invoke('limits:state') as Promise<LimitState>,
+    limitsSetPassword: (password, current) =>
+      t.invoke('limits:setPassword', password, current) as Promise<{ ok: boolean; error?: string }>,
+    limitsReset: (password, what) =>
+      t.invoke('limits:reset', password, what ?? 'all') as Promise<{ ok: boolean; error?: string; state: LimitState }>,
+    limitsUnlock: (password) =>
+      t.invoke('limits:unlock', password) as Promise<{ ok: boolean; error?: string; state: LimitState }>,
+    statsSummary: () => t.invoke('stats:summary') as Promise<StatsSummary>,
+    statsDaily: (days) =>
+      t.invoke('stats:daily', days) as Promise<Array<{ date: string; cost: number; requests: number }>>,
+    statsHeatmap: (days) => t.invoke('stats:heatmap', days) as Promise<HeatmapData>,
+    statsExport: () =>
+      t.invoke('stats:export') as Promise<{ ok: boolean; path?: string; rows?: number; error?: string }>,
+    statsActivity: () =>
+      t.invoke('stats:activity') as Promise<{ awakeMs: number; pilotMs: number; wakeups: number }>,
+    settingsExport: () => t.invoke('settings:export') as Promise<{ ok: boolean; path?: string; error?: string }>,
+    settingsImport: () =>
+      t.invoke('settings:import') as Promise<{
+        ok: boolean
+        count?: number
+        bundle?: SettingsBundle
+        error?: string
+        canceled?: boolean
+      }>,
+    hotkeyErrors: () => t.invoke('settings:hotkeyErrors') as Promise<string[]>,
+    showItem: (path) => t.send('shell:showItem', path),
+    pilotState: () => t.invoke('pilot:state') as Promise<{ active: boolean }>,
+    pilotToggle: () => t.send('pilot:toggle'),
+    onPilot: (cb) => {
+      t.on('pilot:state', (state: { active: boolean }) => cb(state))
+    },
+    onShield: (cb) => {
+      t.on('shield:state', (state: { active: boolean }) => cb(state))
+    },
+    updateState: () => t.invoke('update:state') as Promise<UpdateState>,
+    updateCheck: () => t.invoke('update:check') as Promise<UpdateState>,
+    updateDownload: () => t.invoke('update:download') as Promise<void>,
+    updateInstall: () => t.send('update:install'),
+    onUpdate: (cb) => {
+      t.on('update:state', (state: UpdateState) => cb(state))
+    },
+    onLimits: (cb) => {
+      t.on('limits:changed', (state: LimitState) => cb(state))
+    },
+    onChatEvent: (cb) => {
+      t.on('chat:event', (event: ChatEvent) => cb(event))
+    },
+    immersionGet: () => t.invoke('immersion:get') as Promise<ImmersionConfig>,
+    immersionToggle: (enabled) => t.invoke('immersion:toggle', Boolean(enabled)) as Promise<ImmersionConfig>,
+    immersionProfile: (op) => t.invoke('immersion:profile', op) as Promise<ProfileResult>,
+    immersionLimits: (limits) => t.invoke('immersion:limits', limits) as Promise<ImmersionConfig>,
+    immersionProfileUsage: (id) => t.invoke('immersion:profileUsage', String(id)) as Promise<number>,
+    immersionChatProfile: (sessionId) => t.invoke('immersion:chatProfile', sessionId ?? '') as Promise<string>,
+    immersionSetChatProfile: (sessionId, profileId) =>
+      t.invoke('immersion:setChatProfile', String(sessionId), String(profileId)) as Promise<{ ok: boolean; profileId: string }>,
+    onImmersionChatProfile: (cb) => {
+      t.on('immersion:chatProfile', (change: { sessionId: string; profileId: string }) => cb(change))
+    },
+    immersionModels: (force) => t.invoke('immersion:models', Boolean(force)) as Promise<ModelInfo[]>,
+    immersionStatus: () => t.invoke('immersion:status') as Promise<ImmersionStatus | null>,
+    immersionPlain: () => t.invoke('immersion:plain') as Promise<{ ok: boolean; error?: string }>,
+    onImmersion: (cb) => {
+      t.on('immersion:changed', (config: ImmersionConfig) => cb(config))
+    },
+    pluginsList: () => t.invoke('plugins:list') as Promise<PluginsView>,
+    pluginsUi: () => t.invoke('plugins:ui') as Promise<PluginUiView>,
+    pluginsUiCall: (pluginId: string, controlId: string, op: 'set' | 'run', value?: string | number | boolean) =>
+      t.invoke('plugins:ui-call', String(pluginId), String(controlId), op, value) as Promise<{ ok: boolean; error?: string; value?: string | number | boolean }>,
+    pluginsMenuRun: (pluginId: string, id: string) =>
+      t.invoke('plugins:menu-run', String(pluginId), String(id)) as Promise<{ ok: boolean; error?: string; value?: string }>,
+    onPluginsUiChanged: (cb: () => void) => {
+      t.on('plugins:ui-changed', () => cb())
+    },
+    pluginsInstall: (id) => t.invoke('plugins:install', String(id)) as Promise<PluginOpResult>,
+    pluginsInstallFile: () => t.invoke('plugins:installFile') as Promise<PluginOpResult>,
+    pluginsUpdate: (id) => t.invoke('plugins:update', String(id)) as Promise<PluginOpResult>,
+    pluginsUninstall: (id, keepData) =>
+      t.invoke('plugins:uninstall', String(id), Boolean(keepData)) as Promise<PluginOpResult>,
+    pluginsSetEnabled: (id, enabled) =>
+      t.invoke('plugins:setEnabled', String(id), Boolean(enabled)) as Promise<PluginOpResult>,
+    pluginsSetSetting: (id, key, value) =>
+      t.invoke('plugins:setSetting', String(id), String(key), value) as Promise<PluginOpResult>,
+    pluginsResetSettings: (id) => t.invoke('plugins:resetSettings', String(id)) as Promise<PluginOpResult>,
+    pluginsOpenFolder: (id) => t.send('plugins:openFolder', String(id)),
+    pluginsRefresh: () => t.invoke('plugins:refresh') as Promise<PluginsView>,
+    onPluginsChanged: (cb) => {
+      t.on('plugins:changed', (view: PluginsView) => cb(view))
+    },
+    pluginsInstallStaged: (token, grants) =>
+      t.invoke('plugins:installStaged', String(token), Array.isArray(grants) ? grants.map(String) : []) as Promise<PluginOpResult>,
+    pluginsDiscardStaged: (token) => t.invoke('plugins:discardStaged', String(token)) as Promise<PluginsView>,
+    pluginsSetPermission: (id, permission, granted) =>
+      t.invoke('plugins:setPermission', String(id), String(permission), Boolean(granted)) as Promise<PluginOpResult>,
+    pluginsViewCall: (pluginId, viewId, method, data) =>
+      t.invoke('plugins:view-call', String(pluginId), String(viewId), String(method), data) as Promise<{ ok: boolean; error?: string; data?: JsonValue }>,
+    onPluginsViewMessage: (cb) => {
+      t.on('plugins:view-message', (msg: { pluginId: string; view: string | null; message: JsonValue }) => cb(msg))
+    }
+  }
+}
