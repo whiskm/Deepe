@@ -1839,3 +1839,84 @@ input[type='checkbox']:checked::after {
   align-items: center;
   gap: 8px;
 }
+
+/* ---------- панель на телефоне (удалённое подключение, data-remote ставит мост web-bridge) ---------- */
+
+/* на телефоне нет окна Windows: панель на весь экран, без скругления и прозрачного фона */
+:root[data-remote='phone'],
+:root[data-remote='phone'] body {
+  background: #120e22;
+}
+:root[data-remote='phone'][data-theme='light'],
+:root[data-remote='phone'][data-theme='light'] body {
+  background: #f4f1fd;
+}
+:root[data-remote='phone'] .panel {
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+}
+:root[data-remote='phone'] .titlebar {
+  -webkit-app-region: no-drag;
+  padding-top: max(8px, env(safe-area-inset-top));
+}
+:root[data-remote='phone'] .content {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+/* кнопки окон ПК: закрыть панель, перейти в маленькое окно */
+:root[data-remote='phone'] .pc-only {
+  display: none !important;
+}
+
+/* на телефоне (ширина 320–430 px, пальцы): кнопки не меньше 44 px, поля настроек в одну колонку.
+   Признак телефона, а не ширина: окно ПК тоже бывает уже 480 px */
+:root[data-remote='phone'] .titlebar {
+  padding: 8px 10px;
+}
+:root[data-remote='phone'] .icon-btn {
+  width: 44px;
+  height: 44px;
+  font-size: 16px;
+}
+:root[data-remote='phone'] .tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 6px 10px;
+}
+:root[data-remote='phone'] .tab {
+  flex: 1 0 auto;
+  min-height: 44px;
+}
+:root[data-remote='phone'] .tool-btn {
+  min-height: 44px;
+}
+:root[data-remote='phone'] .chat-toolbar,
+:root[data-remote='phone'] .update-actions,
+:root[data-remote='phone'] .pl-actions,
+:root[data-remote='phone'] .pl-dialog-actions {
+  flex-wrap: wrap;
+}
+:root[data-remote='phone'] .send-btn,
+:root[data-remote='phone'] .stop-btn,
+:root[data-remote='phone'] .eye-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+}
+/* iPhone увеличивает страницу при фокусе на поле со шрифтом меньше 16 px */
+:root[data-remote='phone'] .composer textarea,
+:root[data-remote='phone'] input,
+:root[data-remote='phone'] select,
+:root[data-remote='phone'] textarea {
+  font-size: 16px;
+}
+:root[data-remote='phone'] .field {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+:root[data-remote='phone'] .field-control {
+  flex-wrap: wrap;
+}
+:root[data-remote='phone'] .stat-grid {
+  grid-template-columns: 1fr;
+}

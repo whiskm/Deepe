@@ -1,5 +1,31 @@
 import { resolve } from 'node:path'
+import { build as esbuild } from 'esbuild'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
+import type { Plugin } from 'vite'
+
+/**
+ * Мост панели на телефоне (src/renderer/web-bridge): обычный скрипт с постоянным именем, его
+ * подключает сайт удалённого подключения. Rollup рендерера собирает модули с хэшем в имени,
+ * поэтому мост собирает esbuild после сборки окон.
+ */
+function webBridge(): Plugin {
+  return {
+    name: 'deepe-web-bridge',
+    apply: 'build',
+    async closeBundle() {
+      await esbuild({
+        entryPoints: [resolve(__dirname, 'src/renderer/web-bridge/main.ts')],
+        outfile: resolve(__dirname, 'out/renderer/web-bridge/bridge.js'),
+        bundle: true,
+        format: 'iife',
+        target: 'es2020',
+        minify: true,
+        legalComments: 'none',
+        logLevel: 'warning'
+      })
+    }
+  }
+}
 
 export default defineConfig({
   main: {
@@ -27,6 +53,7 @@ export default defineConfig({
   },
   renderer: {
     root: resolve(__dirname, 'src/renderer'),
+    plugins: [webBridge()],
     base: './',
     build: {
       rollupOptions: {

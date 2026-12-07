@@ -7,6 +7,7 @@ import { PERMISSIONS } from '../../shared/plugin-api'
 import type { CatalogEntry, InstalledPluginInfo, PluginFieldDef, PluginOp, PluginOpResult, PluginValue, PluginsView, StagedPlugin } from '../../shared/plugins'
 import { renderPluginSection } from '../shared/plugin-ui'
 import { renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
+import { onPhone, remoteVia } from '../shared/remote'
 import { buildImmersionSettings } from './immersion-settings'
 import { buildImmersionLimitCard } from './limits-settings'
 
@@ -164,7 +165,8 @@ function switchFor(info: InstalledPluginInfo): HTMLLabelElement {
   const chk = el('input')
   chk.type = 'checkbox'
   chk.checked = info.enabled
-  chk.disabled = Boolean(view?.busy)
+  if (info.id === remoteVia()) chk.dataset['locked'] = 'remote'
+  chk.disabled = Boolean(view?.busy) || chk.dataset['locked'] === 'remote'
   wrap.append(chk, info.enabled ? 'Включён' : 'Выключен')
   chk.addEventListener('change', () => {
     void window.deepe.pluginsSetEnabled(info.id, chk.checked).then(showError)
@@ -252,6 +254,11 @@ function installedCard(info: InstalledPluginInfo): HTMLElement {
   card.append(meta)
   const perms = permissionsBlock(info)
   if (perms) card.append(perms)
+  // панель на телефоне: плагин, через который она открыта, выключить или удалить нельзя, связь оборвалась бы
+  if (info.id === remoteVia()) {
+    card.append(el('div', 'pl-hint', 'Настраивается только на ПК: через этот плагин открыта панель на телефоне.'))
+    return card
+  }
   const actions = el('div', 'pl-actions')
   if (info.customSettings === 'immersion') {
     // «Погружение»: рядом с «Настройки» — подсказка про профили и их число
@@ -264,7 +271,7 @@ function installedCard(info: InstalledPluginInfo): HTMLElement {
   if (info.settings.schema.some(f => !f.hidden) || info.hasSettingsSection || info.customSettings) actions.append(toolBtn('Настройки', () => openDialog(info.id)))
   if (info.hasUpdate) actions.append(toolBtn('Обновить', () => void window.deepe.pluginsUpdate(info.id).then(showError)))
   if (!info.builtin) {
-    actions.append(toolBtn('Папка', () => window.deepe.pluginsOpenFolder(info.id)))
+    if (!onPhone()) actions.append(toolBtn('Папка', () => window.deepe.pluginsOpenFolder(info.id)))
     actions.append(toolBtn('Удалить', () => confirmUninstall(info), true))
   }
   card.append(actions)
@@ -725,7 +732,8 @@ function updateBusy(): void {
   for (const node of root.querySelectorAll<HTMLButtonElement>('.pl-toolbar .tool-btn, .pl-actions .tool-btn')) {
     node.disabled = Boolean(busy)
   }
-  for (const node of root.querySelectorAll<HTMLInputElement>('.pl-switch input')) node.disabled = Boolean(busy)
+  // выключатель плагина, через который открыта панель на телефоне, закрыт всегда
+  for (const node of root.querySelectorAll<HTMLInputElement>('.pl-switch input')) node.disabled = Boolean(busy) || node.dataset['locked'] === 'remote'
 }
 
 /** Совпадают ли данные вкладки, кроме плашки операции. */
