@@ -21,14 +21,33 @@ function sizeText(size: number): string {
 
 const groupNumber = new Intl.NumberFormat('ru-RU')
 
+/** «$0.0004»: мелкие суммы с пятью знаками, чтобы не превращались в $0.000 */
+export function costText(usd: number): string {
+  return usd >= 0.01 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(5)}`
+}
+
 /** «12 400 → 310 ток. · кэш 86% · $0.0004 · 3 запроса» */
 export function spentText(spent: TurnSpent): string {
   const parts = [`${groupNumber.format(spent.tokensIn)} → ${groupNumber.format(spent.tokensOut)} ток.`]
   if (spent.tokensIn > 0) parts.push(`кэш ${Math.round((spent.cacheHit / spent.tokensIn) * 100)}%`)
-  parts.push(spent.costUsd >= 0.01 ? `$${spent.costUsd.toFixed(3)}` : `$${spent.costUsd.toFixed(5)}`)
+  parts.push(costText(spent.costUsd))
   if (spent.calls > 1) parts.push(plural(spent.calls, 'запрос', 'запроса', 'запросов'))
   return parts.join(' · ')
 }
+
+/** Сумма расходов: ответы хода хранят свой расход, чат складывает их. */
+function addSpent(total: TurnSpent, spent: TurnSpent | undefined): TurnSpent {
+  if (!spent || spent.calls < 1) return total
+  return {
+    tokensIn: total.tokensIn + spent.tokensIn,
+    tokensOut: total.tokensOut + spent.tokensOut,
+    cacheHit: total.cacheHit + spent.cacheHit,
+    costUsd: total.costUsd + spent.costUsd,
+    calls: total.calls + spent.calls
+  }
+}
+
+const NO_SPENT: TurnSpent = { tokensIn: 0, tokensOut: 0, cacheHit: 0, costUsd: 0, calls: 0 }
 
 /**
  * Обновить пузырь новой разметкой, не трогая блоки, которые не изменились. Во время потока меняется
@@ -54,6 +73,8 @@ export interface ChatLogOptions {
   /** пришло событие другого диалога: окну нужно перечитать текущий */
   onSessionChange: (sessionId: string | null) => void
   onConfirmPending?: (pending: boolean) => void
+  /** расход всего открытого чата изменился: после загрузки и после каждого ответа */
+  onSpent?: (total: TurnSpent) => void
 }
 
 /**
@@ -158,6 +179,9 @@ export class ChatLog {
 
   /** Текст последнего сообщения пользователя: стрелка вверх в пустом поле ввода возвращает его. */
   lastUserText = ''
+
+  /** Расход открытого чата: сумма строк расхода под ответами, включая ранние, ещё не показанные. */
+  spent: TurnSpent = NO_SPENT
 
   addUser(text: string, image = false, force = true, files: ChatAttachmentInfo[] = []): HTMLDivElement {
     if (text.trim()) this.lastUserText = text
@@ -710,6 +734,8 @@ export class ChatLog {
 
     const results = new Map<string, string>()
     for (const m of messages) if (m.role === 'tool' && m.tool_call_id) results.set(m.tool_call_id, m.content)
+    this.spent = messages.reduce((total, m) => (m.role === 'assistant' ? addSpent(total, m.spent) : total), NO_SPENT)
+    this.opts.onSpent?.(this.spent)
 
     let visible = messages.filter((m) => m.role !== 'tool')
     if (this.opts.compact) visible = visible.slice(-24)
@@ -878,6 +904,10 @@ export class ChatLog {
         this.attachOut(row, files)
         if (files && files.length > 0) this.pendingFiles = []
         this.attachSpent(row, message.spent)
+        if (message.role === 'assistant' && message.spent && message.spent.calls > 0) {
+          this.spent = addSpent(this.spent, message.spent)
+          this.opts.onSpent?.(this.spent)
+        }
         break
       }
       case 'file': {

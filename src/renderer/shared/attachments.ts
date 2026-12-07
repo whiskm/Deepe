@@ -31,7 +31,7 @@ const CSS = `
 .msg-usage:hover { color: rgba(205, 195, 245, 0.85); }
 :root[data-theme='light'] .msg-usage { color: rgba(60, 50, 110, 0.5); }
 :root[data-theme='light'] .msg-usage:hover { color: rgba(60, 50, 110, 0.85); }
-:root[data-usage='off'] .msg-usage { display: none; }
+:root[data-usage='off'] .msg-usage, :root[data-usage='off'] .session-spent { display: none; }
 /* «Копировать» у ответа и у блока кода: видны при наведении */
 .bubble-assistant { position: relative; }
 .bubble-assistant pre { position: relative; }

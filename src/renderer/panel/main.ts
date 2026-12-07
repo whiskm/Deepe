@@ -1,6 +1,6 @@
-import type { ChatAttachmentInfo, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, UpdateState } from '../../shared/api'
+import type { ChatAttachmentInfo, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
 import type { FieldDef, SectionDef } from '../../shared/schema'
-import { ChatLog } from '../shared/chat-log'
+import { ChatLog, costText } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { UNIT_LABEL, UNIT_SECONDS, bestUnit, readSpan, writeSpan, type TimeUnit } from '../../shared/duration'
 import { ImmersionBar } from '../shared/immersion-bar'
@@ -697,6 +697,21 @@ let stopBtn: HTMLButtonElement | null = null
 let attachmentBar: HTMLDivElement | null = null
 let historyOverlay: HTMLDivElement | null = null
 let sessionTitle: HTMLSpanElement | null = null
+let sessionSpent: HTMLSpanElement | null = null
+
+/** Расход открытого чата у его названия: сумма строк расхода под ответами. Скрыт вместе с ними. */
+function showSessionSpent(total: TurnSpent): void {
+  if (!sessionSpent) return
+  sessionSpent.hidden = total.calls < 1
+  if (total.calls < 1) return
+  const group = new Intl.NumberFormat('ru-RU')
+  const cache = total.tokensIn > 0 ? Math.round((total.cacheHit / total.tokensIn) * 100) : 0
+  sessionSpent.textContent = costText(total.costUsd)
+  sessionSpent.title =
+    `Расход этого чата: ${plural(total.calls, 'запрос', 'запроса', 'запросов')} к модели, ` +
+    `${group.format(total.tokensIn)} → ${group.format(total.tokensOut)} токенов, кэш ${cache}%.\n` +
+    'Сумма строк расхода под ответами. Все траты по дням: вкладка «Статистика».'
+}
 let attachmentInfo: { attached: boolean; items: ChatAttachmentInfo[] } = { attached: false, items: [] }
 let attachmentTray: AttachmentTray | null = null
 
@@ -770,7 +785,9 @@ function renderChat(): void {
   const historyBtn = el('button', 'tool-btn', 'История')
   historyBtn.addEventListener('click', () => void toggleHistory(historyBtn))
   sessionTitle = el('span', 'session-title')
-  toolbar.append(newBtn, historyBtn, sessionTitle)
+  sessionSpent = el('span', 'session-spent')
+  sessionSpent.hidden = true
+  toolbar.append(newBtn, historyBtn, sessionTitle, sessionSpent)
 
   const msgs = el('div', 'messages')
   const msgsWrap = el('div', 'messages-wrap')
@@ -785,7 +802,8 @@ function renderChat(): void {
       applyBusyUi()
       if (!value) window.setTimeout(() => composerInput?.focus(), 0)
     },
-    onSessionChange: () => void loadSession()
+    onSessionChange: () => void loadSession(),
+    onSpent: showSessionSpent
   })
 
   // вложения следующего сообщения: миниатюры с крестиком (src/renderer/shared/attachments.ts)
