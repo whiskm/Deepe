@@ -44,3 +44,4 @@ build/packed-data*/
 build/*-profile/
 build/anim-src/
 build/*profile*/
+plugins/dist/

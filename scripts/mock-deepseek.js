@@ -255,6 +255,8 @@ const server = http.createServer((req, res) => {
       reasoning_effort: payload.reasoning_effort ?? null,
       max_tokens: payload.max_tokens,
       tools: Array.isArray(payload.tools) ? payload.tools.map((x) => x.function && x.function.name) : [],
+      // MOCK_TOOL_DEFS=1: полные описания инструментов (проверка схем, которые уходят в API)
+      toolDefs: process.env.MOCK_TOOL_DEFS && Array.isArray(payload.tools) ? payload.tools : undefined,
       messages: messages.map((m) => ({ role: m.role, len: textOf(m).length, head: textOf(m).slice(0, 160), reasoning: typeof m.reasoning_content === 'string', tool_calls: (m.tool_calls || []).map((c) => c.function.name), image: Array.isArray(m.content) && m.content.some((x) => x.type === 'image_url') })),
       system: String((messages[0] && messages[0].content) || '').slice(0, 20000),
       last: textOf(messages[messages.length - 1]).slice(0, 4000),
@@ -311,6 +313,21 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    // «сделай N шагов»: N вызовов get_time в одном ходе (длинная задача не должна вытеснять разговор из истории)
+    const steps = /^сделай (\d+) шагов$/i.exec(userText.trim())
+    if (steps) {
+      let lastUser = messages.length - 1
+      while (lastUser >= 0 && messages[lastUser].role !== 'user') lastUser--
+      const done = messages.slice(lastUser).filter((m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0).length
+      if (done < Number(steps[1])) toolCalls(res, [['get_time', '{}']], thinking)
+      else answer(res, ['Сделала', ' ', steps[1], ' шагов.'])
+      return
+    }
+    // ссылки разных видов: markdown, голая, в угловых скобках, со скобками в адресе
+    if (/ссылк/i.test(userText)) {
+      reply(['Вот: ', '[DeepSeek](https://www.deepseek.com/)', ', ', 'https://example.com/a?b=1&c=2', ', ', '<https://angle.example.com/x>', ' и ', 'https://ru.wikipedia.org/wiki/Python_(язык)', '.'], 'none')
+      return
+    }
     // 65 шагов в обычном чате: инструмент за инструментом, ответ на 65-м (обычный чат упрётся в agent.maxSteps)
     if (/65 шагов/i.test(userText)) {
       const done = messages.filter((m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0).length

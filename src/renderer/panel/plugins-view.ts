@@ -3,8 +3,10 @@
  * обновление, удаление, папка), каталог (поиск, установка, обновление) и установка из файла.
  * Данные и операции — через IPC `plugins:*`; любое изменение приходит событием `plugins:changed`.
  */
-import type { CatalogEntry, InstalledPluginInfo, PluginFieldDef, PluginOp, PluginValue, PluginsView } from '../../shared/plugins'
+import { PERMISSIONS } from '../../shared/plugin-api'
+import type { CatalogEntry, InstalledPluginInfo, PluginFieldDef, PluginOp, PluginOpResult, PluginValue, PluginsView, StagedPlugin } from '../../shared/plugins'
 import { renderPluginSection } from '../shared/plugin-ui'
+import { renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import { buildImmersionSettings } from './immersion-settings'
 import { buildImmersionLimitCard } from './limits-settings'
 
@@ -93,6 +95,25 @@ export const PLUGINS_VIEW_CSS = `
 :root[data-theme='light'] .pl-upd { color:#177245; }
 :root[data-theme='light'] .pl-builtin { color:#5b5480; }
 :root[data-theme='light'] .pl-dialog { box-shadow:0 24px 64px rgba(60,40,120,.25); }
+.pl-official { background:rgba(96,165,250,.14); color:#93c5fd; }
+.pl-local { background:rgba(251,191,36,.14); color:#fcd34d; }
+:root[data-theme='light'] .pl-official { color:#1d4ed8; }
+:root[data-theme='light'] .pl-local { color:#92400e; }
+.pl-perms { display:grid; gap:4px; margin-top:8px; }
+.pl-perms-title { font-size:11.5px; color:var(--pl-dim); }
+.pl-perm { display:flex; gap:8px; align-items:flex-start; font-size:12px; color:var(--pl-text); line-height:1.35; }
+.pl-perm input { margin:2px 0 0; flex:0 0 auto; }
+.pl-perm .pl-perm-text { display:grid; gap:1px; }
+.pl-perm .pl-help { font-size:11px; }
+.pl-perm.off { opacity:.6; }
+.pl-risk { display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; vertical-align:1px; }
+.pl-risk-low { background:#4ade80; }
+.pl-risk-medium { background:#fbbf24; }
+.pl-risk-high { background:#f87171; }
+.pl-chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+.pl-chip { font-size:10.5px; padding:1px 7px; border-radius:999px; border:1px solid var(--pl-line); color:var(--pl-dim); }
+.pl-hint { font-size:11.5px; color:#fcd34d; margin-top:6px; }
+:root[data-theme='light'] .pl-hint { color:#92400e; }
 `
 
 const OP_LABEL: Record<PluginOp, string> = {
@@ -114,11 +135,6 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 function formatDate(ts: number): string {
   if (!ts) return ''
   return new Date(ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })
-}
-
-function formatVersionDate(info: InstalledPluginInfo): string {
-  const when = formatDate(info.updatedAt || info.installedAt)
-  return when ? ` · ${when}` : ''
 }
 
 let root: HTMLElement | null = null
@@ -156,6 +172,69 @@ function switchFor(info: InstalledPluginInfo): HTMLLabelElement {
   return wrap
 }
 
+function trustBadge(trust: 'official' | 'local'): HTMLElement {
+  const badge = el('span', trust === 'official' ? 'pl-ver pl-official' : 'pl-ver pl-local', trust === 'official' ? 'официальный' : 'локальный · песочница')
+  badge.title =
+    trust === 'official'
+      ? 'Из каталога Deepe: работает в главном процессе с правами приложения и получает все разрешения из манифеста'
+      : 'Из файла или чужого каталога: работает в изолированном окне без доступа к файлам и программам и получает только выданные разрешения'
+  return badge
+}
+
+function riskDot(risk: 'low' | 'medium' | 'high'): HTMLElement {
+  const dot = el('span', `pl-risk pl-risk-${risk}`)
+  dot.title = risk === 'high' ? 'высокий риск' : risk === 'medium' ? 'средний риск' : 'низкий риск'
+  return dot
+}
+
+/** Строка разрешения с переключателем: на карточке локального плагина и в окне установки. */
+function permissionToggle(perm: InstalledPluginInfo['permissions'][number], checked: boolean, onChange: (granted: boolean) => void, disabled = false): HTMLElement {
+  const row = el('label', 'pl-perm')
+  const chk = el('input')
+  chk.type = 'checkbox'
+  chk.checked = checked && !perm.officialOnly
+  chk.disabled = disabled || perm.officialOnly
+  const text = el('span', 'pl-perm-text')
+  const name = el('span')
+  name.append(riskDot(perm.risk), perm.label)
+  text.append(name, el('span', 'pl-help', perm.officialOnly ? `${perm.detail} Только для официальных плагинов.` : perm.detail))
+  row.append(chk, text)
+  if (perm.officialOnly) row.classList.add('off')
+  chk.addEventListener('change', () => onChange(chk.checked))
+  return row
+}
+
+/**
+ * Разрешения на карточке. Официальный плагин: список прав (выданы все). Локальный: переключатели,
+ * смена перезапускает плагин с новым набором.
+ */
+function permissionsBlock(info: InstalledPluginInfo): HTMLElement | null {
+  if (info.permissions.length === 0) return null
+  const box = el('div', 'pl-perms')
+  if (info.trust === 'official' || info.builtin) {
+    const chips = el('div', 'pl-chips')
+    for (const perm of info.permissions) {
+      const chip = el('span', 'pl-chip')
+      chip.append(riskDot(perm.risk), perm.label)
+      chip.title = perm.detail
+      chips.append(chip)
+    }
+    box.append(el('span', 'pl-perms-title', 'Права:'), chips)
+    return box
+  }
+  box.append(el('span', 'pl-perms-title', 'Разрешения (плагин перезапустится):'))
+  for (const perm of info.permissions) {
+    box.append(
+      permissionToggle(perm, perm.granted, (granted) => void window.deepe.pluginsSetPermission(info.id, perm.id, granted).then(showError), Boolean(view?.busy))
+    )
+  }
+  const missing = info.permissions.filter((p) => !p.granted && !p.officialOnly)
+  if (!info.enabled && missing.length > 0 && info.source === 'catalog') {
+    box.append(el('div', 'pl-hint', 'Плагин из стороннего каталога установлен выключенным: выдай нужные разрешения и включи его.'))
+  }
+  return box
+}
+
 function installedCard(info: InstalledPluginInfo): HTMLElement {
   const card = el('div', 'pl-card')
   const head = el('div', 'pl-head')
@@ -163,14 +242,16 @@ function installedCard(info: InstalledPluginInfo): HTMLElement {
   head.append(el('span', 'pl-ver', `v${info.version}`))
   if (info.hasUpdate && info.latestVersion) head.append(el('span', 'pl-ver pl-upd', `обновление v${info.latestVersion}`))
   if (info.builtin) head.append(el('span', 'pl-ver pl-builtin', 'встроенный'))
+  else head.append(trustBadge(info.trust))
   if (info.error) head.append(el('span', 'pl-ver pl-err', 'ошибка'))
   head.append(switchFor(info))
   card.append(head)
   if (info.description) card.append(el('div', 'pl-desc', info.description))
-  const meta = el('div', 'pl-meta', info.author)
-  if (info.error) meta.append(' · ' + info.error)
-  meta.append(formatVersionDate(info))
+  const when = formatDate(info.updatedAt || info.installedAt)
+  const meta = el('div', 'pl-meta', [info.author, info.error, when].filter(Boolean).join(' · '))
   card.append(meta)
+  const perms = permissionsBlock(info)
+  if (perms) card.append(perms)
   const actions = el('div', 'pl-actions')
   if (info.customSettings === 'immersion') {
     // «Погружение»: рядом с «Настройки» — подсказка про профили и их число
@@ -237,6 +318,90 @@ function confirmUninstall(info: InstalledPluginInfo): void {
   root?.append(overlay)
 }
 
+/** Файл выбран: плагин распакован и ждёт решения пользователя о разрешениях. */
+function afterFilePicked(result: PluginOpResult): void {
+  if (result.staged) openConsent(result.staged)
+  else if (!result.canceled) showError(result)
+}
+
+/**
+ * Окно установки плагина из файла: что за плагин и какие разрешения просит.
+ * Низкий риск отмечен заранее, средний и высокий: по выбору пользователя.
+ */
+function openConsent(staged: StagedPlugin): void {
+  if (dialogId) closeDialog()
+  const grants = new Set(staged.permissions.filter((p) => p.risk === 'low' && !p.officialOnly).map((p) => p.id))
+  const overlay = el('div', 'pl-overlay')
+  const dialog = el('div', 'pl-dialog')
+  const head = el('div', 'pl-dialog-head')
+  head.append(el('span', 'pl-name', staged.replaces ? `Обновить «${staged.name}»?` : `Установить «${staged.name}»?`))
+  head.append(trustBadge('local'))
+  const closeBtn = el('button', 'icon-btn', '✕')
+  closeBtn.title = 'Отмена'
+  head.append(closeBtn)
+  const body = el('div', 'pl-dialog-body')
+  body.append(el('div', 'pl-meta', `v${staged.version}${staged.author ? ` · ${staged.author}` : ''} · ${staged.id}`))
+  if (staged.description) body.append(el('div', 'pl-desc', staged.description))
+  if (staged.replaces) body.append(el('div', 'pl-desc', `Заменит установленную версию v${staged.replaces}. Настройки и данные плагина сохранятся.`))
+  body.append(
+    el(
+      'div',
+      'pl-desc',
+      staged.hasCode
+        ? 'Плагин из файла работает в песочнице: без доступа к файлам, программам и сети. Он получит только отмеченные разрешения, их можно поменять потом на карточке.'
+        : 'В плагине нет кода: только оформление (окна, скины, анимации, эмоции).'
+    )
+  )
+  if (staged.permissions.length > 0) {
+    const perms = el('div', 'pl-perms')
+    perms.append(el('span', 'pl-perms-title', 'Плагин просит:'))
+    for (const perm of staged.permissions) {
+      perms.append(
+        permissionToggle(perm, grants.has(perm.id), (granted) => {
+          if (granted) grants.add(perm.id)
+          else grants.delete(perm.id)
+        })
+      )
+    }
+    body.append(perms)
+  } else if (staged.hasCode) {
+    body.append(el('div', 'pl-desc', 'Разрешений не просит.'))
+  }
+  const actions = el('div', 'pl-dialog-actions')
+  actions.append(toolBtn('Отмена', () => cancel()))
+  actions.append(el('span', 'grow'))
+  const install = toolBtn(staged.replaces ? 'Обновить' : 'Установить', () => {
+    install.disabled = true
+    finish()
+    void window.deepe.pluginsInstallStaged(staged.token, [...grants]).then(showError)
+  })
+  actions.append(install)
+  dialog.append(head, body, actions)
+  overlay.append(dialog)
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      cancel()
+    }
+  }
+  const finish = (): void => {
+    document.removeEventListener('keydown', onKey, true)
+    overlay.remove()
+  }
+  const cancel = (): void => {
+    finish()
+    void window.deepe.pluginsDiscardStaged(staged.token)
+  }
+  closeBtn.addEventListener('click', cancel)
+  overlay.addEventListener('mousedown', (e) => {
+    if (e.target === overlay) cancel()
+  })
+  document.addEventListener('keydown', onKey, true)
+  // в body: перерисовка вкладки (plugins:changed) не должна закрыть окно и оставить плагин неустановленным
+  document.body.append(overlay)
+}
+
 function catalogRow(entry: CatalogEntry): HTMLElement {
   const installed = findInstalled(entry.id)
   const row = el('div', 'pl-cat-row')
@@ -244,8 +409,20 @@ function catalogRow(entry: CatalogEntry): HTMLElement {
   head.append(el('span', 'pl-name', entry.name))
   head.append(el('span', 'pl-ver', `v${entry.version}`))
   if (entry.builtin) head.append(el('span', 'pl-ver pl-builtin', 'встроенный'))
+  else if (entry.trust) head.append(trustBadge(entry.trust))
   row.append(head)
   if (entry.description) row.append(el('div', 'pl-desc', entry.description))
+  if (entry.permissions && entry.permissions.length > 0) {
+    const chips = el('div', 'pl-chips')
+    for (const id of entry.permissions) {
+      const info = PERMISSIONS[id]
+      const chip = el('span', 'pl-chip')
+      chip.append(riskDot(info.risk), info.label)
+      chip.title = info.detail
+      chips.append(chip)
+    }
+    row.append(chips)
+  }
   const actions = el('div', 'pl-actions')
   if (installed) {
     if (installed.builtin) {
@@ -440,7 +617,8 @@ function openDialog(id: string): void {
   head.append(close)
   const body = el('div', 'pl-dialog-body')
   const visible = info.settings.schema.filter((f) => !f.hidden)
-  if (visible.length === 0 && !info.hasSettingsSection && !info.customSettings) {
+  const settingsViews = info.views.filter((v) => v.slot === 'settings')
+  if (visible.length === 0 && !info.hasSettingsSection && !info.customSettings && settingsViews.length === 0) {
     body.append(el('div', 'pl-desc', 'У плагина нет настроек.'))
   } else {
     for (const field of visible) {
@@ -449,13 +627,21 @@ function openDialog(id: string): void {
   }
   // секции интерфейса плагина (host.ui.settingsSection) — здесь же, в диалоге самого плагина
   const sectionSlot = el('div')
-  body.append(sectionSlot)
+  // HTML-окна плагина в настройках (слот settings): пересоздаются только при смене набора окон
+  const frameSlot = el('div', 'plugin-frames')
+  body.append(sectionSlot, frameSlot)
   refreshDialogSections = () => { void window.deepe.pluginsUi().then((ui) => {
     if (dialogId !== id || !body.isConnected) return
     sectionSlot.replaceChildren()
     const mine = ui.sections.filter((s) => s.pluginId === info.id)
     if (mine.length > 0) sectionSlot.append(el('div', 'pl-desc', 'Ещё от плагина:'))
     for (const section of mine) sectionSlot.append(renderPluginSection(section))
+    const views = ui.views.filter((v) => v.pluginId === info.id && v.slot === 'settings')
+    const key = viewKey(views)
+    if (frameSlot.dataset['key'] !== key) {
+      frameSlot.dataset['key'] = key
+      frameSlot.replaceChildren(...views.map((v) => renderPluginFrameBlock(v)))
+    }
   }) }
   refreshDialogSections()
   // встроенный расширенный редактор настроек (манифест customSettings):
@@ -567,7 +753,7 @@ function render(): void {
 
   const toolbar = el('div', 'pl-toolbar')
   toolbar.append(toolBtn('⟳ Обновить каталог', () => void window.deepe.pluginsRefresh().then(showError)))
-  toolbar.append(toolBtn('Установить из файла…', () => void window.deepe.pluginsInstallFile().then(showError)))
+  toolbar.append(toolBtn('Установить из файла…', () => void window.deepe.pluginsInstallFile().then(afterFilePicked)))
   toolbar.append(el('span', 'pl-state grow'))
   toolbar.append(el('span', 'pl-state', `Папка плагинов: ${v.dir}`))
   root.append(toolbar)
@@ -575,10 +761,11 @@ function render(): void {
   note.textContent = 'Плагины расширяют Дипи: добавляют инструменты модели, реакции на события чата и свои настройки.'
   root.append(note)
   const warn = el('p', 'pl-note')
-  warn.append('⚠️ Плагины исполняются в главном процессе ')
-  const bold = document.createElement('b')
-  bold.textContent = 'с правами Deepe'
-  warn.append(bold, ' (доступ к файлам и сети). Ставь только те, которым доверяешь.')
+  const official = document.createElement('b')
+  official.textContent = 'Официальные'
+  const local = document.createElement('b')
+  local.textContent = 'Плагины из файла и чужих каталогов'
+  warn.append(official, ' плагины из каталога Deepe работают с правами приложения. ', local, ' работают в песочнице: без доступа к файлам и программам, только с разрешениями, которые ты выдал. Разрешения меняются на карточке плагина.')
   root.append(warn)
 
   const alert = el('div', 'pl-alert')

@@ -478,6 +478,35 @@ body {
   color: #8f89ad;
 }
 
+/* быстрые наборы внутри раздела («Экономно», «Обычно», «Подробно»): текущий подсвечен */
+.section-presets {
+  padding: 0 12px;
+  margin: 0 0 10px;
+}
+
+.section .preset-notice {
+  margin: 0 12px 10px;
+}
+
+.section-presets .tool-btn.active {
+  color: #fff;
+  border-color: rgba(167, 139, 250, 0.75);
+  background: rgba(139, 92, 246, 0.42);
+}
+
+:root[data-theme='light'] .section-presets .tool-btn.active {
+  color: #fff;
+  background: #7c3aed;
+  border-color: #7c3aed;
+}
+
+/* светлая тема: тёмный текст уведомления, иначе он сливается с фоном */
+:root[data-theme='light'] .preset-notice {
+  color: #1f5135;
+  background: rgba(34, 197, 94, 0.1);
+  border-color: rgba(22, 163, 74, 0.35);
+}
+
 .update-card {
   margin-bottom: 12px;
 }
@@ -1126,6 +1155,29 @@ input[type='checkbox']:checked::after {
   font-size: 11px;
   color: #8f89ad;
   text-align: right;
+}
+
+/* расход открытого чата у названия: подробности во всплывающей подсказке */
+.session-spent {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: #b9b0de;
+  background: rgba(139, 92, 246, 0.12);
+  border: 1px solid rgba(139, 92, 246, 0.22);
+  cursor: default;
+}
+
+.session-spent[hidden] {
+  display: none;
+}
+
+:root[data-theme='light'] .session-spent {
+  color: #5b21b6;
+  background: rgba(124, 58, 237, 0.07);
+  border-color: rgba(124, 58, 237, 0.2);
 }
 
 .msg-system {

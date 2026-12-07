@@ -4,12 +4,13 @@ import { ChatLog } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { ImmersionBar } from '../shared/immersion-bar'
 import { PLUGIN_UI_CSS, renderPluginWidget } from '../shared/plugin-ui'
-import { applyTheme, characterName } from '../shared/ui'
+import { PLUGIN_VIEWS_CSS, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
+import { applyTheme, characterName, recallLast } from '../shared/ui'
 import { API_KEYS_URL } from '../../shared/keys'
 
 {
   const style = document.createElement('style')
-  style.textContent = PLUGIN_UI_CSS
+  style.textContent = PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
 
@@ -79,7 +80,17 @@ async function renderWidgets(): Promise<void> {
   const revision = ++widgetRevision
   const ui = await window.deepe.pluginsUi()
   if (revision !== widgetRevision || !slot.isConnected) return
-  slot.replaceChildren(...ui.widgets.map(renderPluginWidget))
+  // HTML-окна слота composer пересоздаются только при смене набора: иначе окно теряет состояние
+  const views = ui.views.filter((v) => v.slot === 'composer')
+  const key = viewKey(views)
+  let frames = slot.querySelector<HTMLDivElement>(':scope > .plugin-frames')
+  if (!frames || frames.dataset['key'] !== key) {
+    frames = document.createElement('div')
+    frames.className = 'plugin-frames'
+    frames.dataset['key'] = key
+    frames.append(...views.map((v) => renderPluginFrameBlock(v, false)))
+  }
+  slot.replaceChildren(...ui.widgets.map(renderPluginWidget), frames)
 }
 
 window.deepe.onPluginsUiChanged(() => void renderWidgets())
@@ -192,7 +203,7 @@ input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
     void send()
-  }
+  } else if (recallLast(e, input, log.lastUserText)) e.preventDefault()
 })
 
 input.addEventListener('blur', () => setTyping(false))

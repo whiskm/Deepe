@@ -1,7 +1,11 @@
-import type { ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage } from '../../shared/api'
+import type { ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage, TurnSpent } from '../../shared/api'
 import { ensureAttachmentStyles, fileTags } from './attachments'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
 import { maskApiKeyInText } from '../../shared/keys'
+import { plural } from '../../shared/plural'
+
+/** Сколько последних сообщений большое окно показывает сразу. */
+const PAGE = 200
 
 type ChipStatus = 'start' | 'done' | 'denied'
 
@@ -15,6 +19,51 @@ function sizeText(size: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} МБ`
 }
 
+const groupNumber = new Intl.NumberFormat('ru-RU')
+
+/** «$0.0004»: мелкие суммы с пятью знаками, чтобы не превращались в $0.000 */
+export function costText(usd: number): string {
+  return usd >= 0.01 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(5)}`
+}
+
+/** «12 400 → 310 ток. · кэш 86% · $0.0004 · 3 запроса» */
+export function spentText(spent: TurnSpent): string {
+  const parts = [`${groupNumber.format(spent.tokensIn)} → ${groupNumber.format(spent.tokensOut)} ток.`]
+  if (spent.tokensIn > 0) parts.push(`кэш ${Math.round((spent.cacheHit / spent.tokensIn) * 100)}%`)
+  parts.push(costText(spent.costUsd))
+  if (spent.calls > 1) parts.push(plural(spent.calls, 'запрос', 'запроса', 'запросов'))
+  return parts.join(' · ')
+}
+
+/** Сумма расходов: ответы хода хранят свой расход, чат складывает их. */
+function addSpent(total: TurnSpent, spent: TurnSpent | undefined): TurnSpent {
+  if (!spent || spent.calls < 1) return total
+  return {
+    tokensIn: total.tokensIn + spent.tokensIn,
+    tokensOut: total.tokensOut + spent.tokensOut,
+    cacheHit: total.cacheHit + spent.cacheHit,
+    costUsd: total.costUsd + spent.costUsd,
+    calls: total.calls + spent.calls
+  }
+}
+
+const NO_SPENT: TurnSpent = { tokensIn: 0, tokensOut: 0, cacheHit: 0, costUsd: 0, calls: 0 }
+
+/**
+ * Обновить пузырь новой разметкой, не трогая блоки, которые не изменились. Во время потока меняется
+ * только последний абзац: ссылки выше остаются теми же элементами и нажимаются, пока Дипи пишет.
+ */
+function patchHtml(target: HTMLElement, html: string): void {
+  const next = document.createElement('div')
+  next.innerHTML = html
+  const fresh = [...next.childNodes]
+  const old = [...target.childNodes]
+  let same = 0
+  while (same < fresh.length && same < old.length && old[same].isEqualNode(fresh[same])) same += 1
+  for (const node of old.slice(same)) node.remove()
+  target.append(...fresh.slice(same))
+}
+
 export interface ChatLogOptions {
   container: HTMLElement
   /** компактный диалог: короче подписи, меньше истории */
@@ -24,6 +73,8 @@ export interface ChatLogOptions {
   /** пришло событие другого диалога: окну нужно перечитать текущий */
   onSessionChange: (sessionId: string | null) => void
   onConfirmPending?: (pending: boolean) => void
+  /** расход всего открытого чата изменился: после загрузки и после каждого ответа */
+  onSpent?: (total: TurnSpent) => void
 }
 
 /**
@@ -47,6 +98,38 @@ export class ChatLog {
   constructor(private readonly opts: ChatLogOptions) {
     ensureAttachmentStyles()
     bindLinks(opts.container)
+    opts.container.addEventListener('click', (e) => this.onCopyClick(e))
+    this.jump.type = 'button'
+    this.jump.className = 'chat-jump'
+    this.jump.title = 'К последнему сообщению'
+    this.jump.hidden = true
+    this.jump.addEventListener('click', () => this.el.scrollTo({ top: this.el.scrollHeight, behavior: 'smooth' }))
+    opts.container.addEventListener('scroll', () => this.scheduleJump(), { passive: true })
+  }
+
+  /** Кнопка «вниз»: видна, когда лента прокручена вверх; число показывает новые сообщения ниже. */
+  private readonly jump = document.createElement('button')
+  private unseen = 0
+  private jumpFrame = 0
+
+  private scheduleJump(): void {
+    if (this.jumpFrame) return
+    this.jumpFrame = requestAnimationFrame(() => {
+      this.jumpFrame = 0
+      this.updateJump()
+    })
+  }
+
+  private updateJump(): void {
+    // окно кладёт ленту в .messages-wrap; кнопка встаёт туда, когда лента уже в документе
+    const host = this.el.parentElement
+    if (host?.classList.contains('messages-wrap') && this.jump.parentElement !== host) host.append(this.jump)
+    const away = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight > 160
+    if (!away) this.unseen = 0
+    this.jump.hidden = !away
+    this.jump.textContent = this.unseen > 0 ? `↓ ${this.unseen}` : '↓'
+    this.jump.classList.toggle('fresh', this.unseen > 0)
+    this.jump.title = this.unseen > 0 ? `Новых сообщений ниже: ${this.unseen}` : 'К последнему сообщению'
   }
 
   private get el(): HTMLElement {
@@ -57,9 +140,20 @@ export class ChatLog {
     return this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 80
   }
 
+  /** Идёт render(): узлы добавляются без чтения раскладки, прокрутка один раз в конце. */
+  private bulk = false
+
   private append(node: HTMLElement, force = false): void {
+    if (this.bulk) {
+      // чтение scrollHeight на каждом сообщении пересчитывало раскладку всего чата: 600 сообщений открывались 5 с
+      this.el.append(node)
+      return
+    }
     const stick = force || this.nearBottom()
     this.el.querySelector('.chat-empty')?.remove()
+    // новое в ленте проявляется плавно; при открытии чата (bulk) без анимации
+    node.classList.add('chat-enter')
+    node.addEventListener('animationend', () => node.classList.remove('chat-enter'), { once: true })
     // индикатор «думает» всегда последний
     if (this.thinkingEl && this.thinkingEl.parentElement === this.el && node !== this.thinkingEl) {
       this.el.insertBefore(node, this.thinkingEl)
@@ -67,6 +161,8 @@ export class ChatLog {
       this.el.append(node)
     }
     if (stick) this.scrollToBottom()
+    else if (node.classList.contains('msg') && node !== this.thinkingEl) this.unseen += 1
+    this.scheduleJump()
   }
 
   scrollToBottom(): void {
@@ -81,7 +177,14 @@ export class ChatLog {
 
   /* ----------------------------- элементы ----------------------------- */
 
+  /** Текст последнего сообщения пользователя: стрелка вверх в пустом поле ввода возвращает его. */
+  lastUserText = ''
+
+  /** Расход открытого чата: сумма строк расхода под ответами, включая ранние, ещё не показанные. */
+  spent: TurnSpent = NO_SPENT
+
   addUser(text: string, image = false, force = true, files: ChatAttachmentInfo[] = []): HTMLDivElement {
+    if (text.trim()) this.lastUserText = text
     const row = document.createElement('div')
     row.className = 'msg msg-user'
     const bubble = document.createElement('div')
@@ -126,8 +229,54 @@ export class ChatLog {
     bubble.className = 'bubble-assistant'
     bubble.innerHTML = mdToHtml(content)
     row.append(bubble)
+    this.addCopy(row, bubble, content)
     this.append(row)
     return row
+  }
+
+  /** Исходный markdown ответов: «Копировать» отдаёт его, а не текст пузыря без разметки. */
+  private sourceText = new WeakMap<HTMLElement, string>()
+
+  private addCopy(row: HTMLDivElement, bubble: HTMLElement, text: string): void {
+    this.sourceText.set(row, text)
+    if (bubble.querySelector(':scope > .msg-copy')) return
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'msg-copy'
+    button.title = 'Копировать ответ'
+    button.textContent = '⧉'
+    bubble.append(button)
+  }
+
+  private onCopyClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement | null
+    const code = target?.closest('.code-copy') as HTMLElement | null
+    const whole = target?.closest('.msg-copy') as HTMLElement | null
+    const button = code ?? whole
+    if (!button) return
+    e.preventDefault()
+    const row = button.closest('.msg') as HTMLElement | null
+    const text = code ? (code.parentElement?.querySelector('code')?.textContent ?? '') : row ? (this.sourceText.get(row) ?? '') : ''
+    if (!text) return
+    window.deepe.copyText(text)
+    button.classList.add('copied')
+    button.textContent = '✓'
+    window.setTimeout(() => {
+      button.classList.remove('copied')
+      button.textContent = '⧉'
+    }, 1200)
+  }
+
+  /** Строка расхода под итоговым ответом: токены, доля кэша, стоимость, запросы (скрыта при tokens.showUsage = false). */
+  private attachSpent(row: HTMLDivElement | null, spent: TurnSpent | undefined): void {
+    if (!row || !spent || spent.calls < 1) return
+    row.querySelector('.msg-usage')?.remove()
+    const line = document.createElement('div')
+    line.className = 'msg-usage'
+    line.textContent = spentText(spent)
+    line.title = 'Токены запроса → токены ответа. Кэш: какая часть запроса взята из кэша DeepSeek и стоила в 50 раз дешевле.'
+    row.classList.add('msg-with-usage')
+    row.append(line)
   }
 
   /* ------------------------- файлы от Дипи (send_file) ------------------------- */
@@ -261,17 +410,51 @@ export class ChatLog {
     this.thinkingEl = null
   }
 
+  /** Вызовы в плашке: подряд идущие вызовы одного инструмента собираются в одну («✓ время ×12»). */
+  private chipCalls = new WeakMap<HTMLElement, { name: string; calls: Map<string, { status: ChipStatus; args: string; output?: string }> }>()
+
   private chip(id: string, name: string, args: string, status: ChipStatus, output?: string): void {
-    const text = `${status === 'start' ? '⚙' : status === 'denied' ? '✕' : '✓'} ${toolSummary(name, args, this.opts.compact ? 46 : 60)}`
     let chip = id ? this.chips.get(id) : undefined
     if (!chip) {
-      chip = document.createElement('div')
+      // последняя в ленте плашка того же инструмента принимает и этот вызов
+      let last = this.el.lastElementChild as HTMLElement | null
+      if (last && last === this.thinkingEl) last = last.previousElementSibling as HTMLElement | null
+      const group = last ? this.chipCalls.get(last) : undefined
+      if (last && group?.name === name) chip = last
+      else {
+        chip = document.createElement('div')
+        this.chipCalls.set(chip, { name, calls: new Map() })
+        this.append(chip)
+      }
       if (id) this.chips.set(id, chip)
-      this.append(chip)
     }
-    chip.className = `tool-chip ${status}`
-    chip.textContent = text
-    chip.title = output ? `${toolLabel(name)}\n\n${output}` : toolSummary(name, args, 400)
+    const group = this.chipCalls.get(chip)
+    if (!group) return
+    group.calls.set(id || `#${group.calls.size}`, { status, args, output })
+    this.paintChip(chip, group.name, [...group.calls.values()])
+  }
+
+  private paintChip(chip: HTMLElement, name: string, calls: Array<{ status: ChipStatus; args: string; output?: string }>): void {
+    const icon = (st: ChipStatus): string => (st === 'start' ? '⚙' : st === 'denied' ? '✕' : '✓')
+    const status: ChipStatus = calls.some((c) => c.status === 'start') ? 'start' : calls.every((c) => c.status === 'denied') ? 'denied' : 'done'
+    const last = calls[calls.length - 1]
+    const max = this.opts.compact ? 46 : 60
+    const entering = chip.classList.contains('chat-enter')
+    chip.className = `tool-chip ${status}${entering ? ' chat-enter' : ''}`
+    if (calls.length === 1) {
+      chip.textContent = `${icon(status)} ${toolSummary(name, last.args, max)}`
+      chip.title = last.output ? `${toolLabel(name)}\n\n${last.output}` : toolSummary(name, last.args, 400)
+      return
+    }
+    // «✓ читаю файл ×3 · notes.txt»: число вызовов и последний из них
+    const label = toolLabel(name)
+    const summary = toolSummary(name, last.args, 400)
+    const rest = summary.startsWith(label) ? summary.slice(label.length).replace(/^[:\s]+/, '') : summary
+    const text = `${icon(status)} ${label} ×${calls.length}${rest ? ` · ${rest}` : ''}`
+    chip.textContent = text.length > max + 6 ? `${text.slice(0, max + 5)}…` : text
+    const lines = calls.slice(-30).map((c) => `${icon(c.status)} ${toolSummary(name, c.args, 120)}`)
+    if (calls.length > 30) lines.unshift(`… и ещё ${calls.length - 30} раньше`)
+    chip.title = `${label}: ${plural(calls.length, 'вызов', 'вызова', 'вызовов')} подряд\n\n${lines.join('\n')}${last.output ? `\n\nПоследний ответ:\n${last.output}` : ''}`
   }
 
   private ensureStreaming(): HTMLDivElement {
@@ -287,7 +470,27 @@ export class ChatLog {
     return bubble
   }
 
+  /** Отрисовка потока не чаще раза в кадр: на длинном ответе markdown на каждый кусок грузил процессор. */
+  private streamFrame = 0
+  private streamStick = false
+
+  private scheduleStreamRender(stick: boolean): void {
+    this.streamStick = this.streamStick || stick
+    if (this.streamFrame) return
+    this.streamFrame = requestAnimationFrame(() => {
+      this.streamFrame = 0
+      const bubble = this.streamingBubble
+      if (bubble) patchHtml(bubble, mdToHtml(this.streamingText))
+      if (this.streamStick) this.scrollToBottom()
+      this.streamStick = false
+    })
+  }
+
   private finalize(content: string, hasTools: boolean): HTMLDivElement | null {
+    if (this.streamFrame) {
+      cancelAnimationFrame(this.streamFrame)
+      this.streamFrame = 0
+    }
     if (!this.streamingBubble) return this.addAssistant(content)
     const bubble = this.streamingBubble
     this.streamingBubble = null
@@ -295,8 +498,9 @@ export class ChatLog {
     this.streamingText = ''
     const row = bubble.parentElement as HTMLDivElement | null
     if (text.trim()) {
-      bubble.innerHTML = mdToHtml(text)
+      patchHtml(bubble, mdToHtml(text))
       bubble.classList.remove('streaming')
+      if (row) this.addCopy(row, bubble, text)
       return row
     }
     if (hasTools) {
@@ -517,6 +721,7 @@ export class ChatLog {
 
   render(messages: StoredChatMessage[], busy: boolean, sessionId: string | null): void {
     this.el.innerHTML = ''
+    this.lastUserText = ''
     this.chips.clear()
     this.cards.clear()
     this.shownFiles.clear()
@@ -529,12 +734,75 @@ export class ChatLog {
 
     const results = new Map<string, string>()
     for (const m of messages) if (m.role === 'tool' && m.tool_call_id) results.set(m.tool_call_id, m.content)
+    this.spent = messages.reduce((total, m) => (m.role === 'assistant' ? addSpent(total, m.spent) : total), NO_SPENT)
+    this.opts.onSpent?.(this.spent)
 
     let visible = messages.filter((m) => m.role !== 'tool')
     if (this.opts.compact) visible = visible.slice(-24)
+    // длинный чат: последние PAGE сообщений, ранние по кнопке (3000 сообщений: 21 000 узлов и 280 МБ окна)
+    this.earlier = visible.length > PAGE ? visible.slice(0, -PAGE) : []
+    this.earlierResults = results
+    if (this.earlier.length > 0) visible = visible.slice(-PAGE)
     if (visible.length === 0) {
       this.el.append(this.opts.emptyState())
     }
+    this.renderEarlierButton()
+    this.bulk = true
+    try {
+      this.renderMessages(visible, results, busy)
+    } finally {
+      this.bulk = false
+    }
+    if (busy) this.showThinking()
+    this.scrollToBottom()
+    this.unseen = 0
+    this.scheduleJump()
+  }
+
+  /** Сообщения выше показанных: открываются кнопкой порциями по PAGE. */
+  private earlier: StoredChatMessage[] = []
+  private earlierResults = new Map<string, string>()
+  private earlierButton: HTMLButtonElement | null = null
+
+  private renderEarlierButton(): void {
+    this.earlierButton?.remove()
+    this.earlierButton = null
+    if (this.earlier.length === 0) return
+    const button = document.createElement('button')
+    button.className = 'chat-earlier'
+    button.textContent = `Показать ранние сообщения (${this.earlier.length})`
+    button.addEventListener('click', () => this.showEarlier())
+    this.el.prepend(button)
+    this.earlierButton = button
+  }
+
+  private showEarlier(): void {
+    const button = this.earlierButton
+    if (!button || this.earlier.length === 0) return
+    const batch = this.earlier.slice(-PAGE)
+    this.earlier = this.earlier.slice(0, -PAGE)
+    const count = this.el.children.length
+    const height = this.el.scrollHeight
+    const top = this.el.scrollTop
+    this.bulk = true
+    try {
+      this.renderMessages(batch, this.earlierResults, false)
+    } finally {
+      this.bulk = false
+    }
+    // новые узлы встали в конец: переносим их под кнопку, экран остаётся на том же сообщении
+    const added = [...this.el.children].slice(count)
+    const anchor = button.nextSibling
+    for (const node of added) this.el.insertBefore(node, anchor)
+    if (this.earlier.length > 0) button.textContent = `Показать ранние сообщения (${this.earlier.length})`
+    else {
+      button.remove()
+      this.earlierButton = null
+    }
+    this.el.scrollTop = top + (this.el.scrollHeight - height)
+  }
+
+  private renderMessages(visible: StoredChatMessage[], results: Map<string, string>, busy: boolean): void {
     for (const m of visible) {
       if (m.notice) {
         this.systemBubble('bubble-notice', m.content)
@@ -550,10 +818,9 @@ export class ChatLog {
           this.chip(call.id, call.function.name, call.function.arguments, status, result?.slice(0, 600))
         }
         this.attachOut(row, m.out ?? null)
+        this.attachSpent(row, m.spent)
       }
     }
-    if (busy) this.showThinking()
-    this.scrollToBottom()
   }
 
   /* ----------------------------- события ----------------------------- */
@@ -623,10 +890,9 @@ export class ChatLog {
         this.hideThinking()
         const stick = this.nearBottom()
         // сначала пузырь (новый пузырь обнуляет текст), потом кусок: иначе первый кусок ответа терялся
-        const bubble = this.ensureStreaming()
+        this.ensureStreaming()
         this.streamingText += String(payload.text ?? '')
-        bubble.textContent = this.streamingText
-        if (stick) this.scrollToBottom()
+        this.scheduleStreamRender(stick)
         break
       }
       case 'assistant': {
@@ -637,6 +903,11 @@ export class ChatLog {
         const files = message.role === 'assistant' ? message.out ?? null : null
         this.attachOut(row, files)
         if (files && files.length > 0) this.pendingFiles = []
+        this.attachSpent(row, message.spent)
+        if (message.role === 'assistant' && message.spent && message.spent.calls > 0) {
+          this.spent = addSpent(this.spent, message.spent)
+          this.opts.onSpent?.(this.spent)
+        }
         break
       }
       case 'file': {

@@ -1,6 +1,6 @@
-import type { ChatAttachmentInfo, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, UpdateState } from '../../shared/api'
+import type { ChatAttachmentInfo, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
 import type { FieldDef, SectionDef } from '../../shared/schema'
-import { ChatLog } from '../shared/chat-log'
+import { ChatLog, costText } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { UNIT_LABEL, UNIT_SECONDS, bestUnit, readSpan, writeSpan, type TimeUnit } from '../../shared/duration'
 import { ImmersionBar } from '../shared/immersion-bar'
@@ -8,15 +8,18 @@ import { IMMERSION_SETTINGS_CSS } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, renderPlugins } from './plugins-view'
 import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
+import { PLUGIN_VIEWS_CSS, createPluginFrame, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import type { PluginsView } from '../../shared/plugins'
 import { LIMIT_LABELS, limitText, resetText } from '../../shared/limits'
+import { findApiKey } from '../../shared/keys'
+import { plural } from '../../shared/plural'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + PLUGIN_UI_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
-import { applyTheme, characterName } from '../shared/ui'
+import { applyTheme, characterName, recallLast } from '../shared/ui'
 
 const content = document.getElementById('content') as HTMLDivElement
 const statusLine = document.getElementById('statusLine') as HTMLDivElement
@@ -44,7 +47,17 @@ async function renderPluginWidgets(): Promise<void> {
   const revision = ++widgetRevision
   const ui = await window.deepe.pluginsUi()
   if (revision !== widgetRevision || !slot.isConnected) return
-  slot.replaceChildren(...ui.widgets.map(renderPluginWidget))
+  // HTML-окна под полем ввода (слот composer) перерисовываются, только если их набор изменился:
+  // иначе окно плагина теряло бы состояние при каждом обновлении блоков
+  const views = ui.views.filter((v) => v.slot === 'composer')
+  const key = viewKey(views)
+  let frames = slot.querySelector<HTMLDivElement>(':scope > .plugin-frames')
+  if (!frames || frames.dataset['key'] !== key) {
+    frames = el('div', 'plugin-frames')
+    frames.dataset['key'] = key
+    frames.append(...views.map((v) => renderPluginFrameBlock(v, false)))
+  }
+  slot.replaceChildren(...ui.widgets.map(renderPluginWidget), frames)
 }
 
 function immersionPluginOn(): boolean {
@@ -497,6 +510,34 @@ window.deepe.onSettingsChanges((list) => {
   }
 })
 
+/** Кнопки быстрых наборов раздела («Экономно», «Обычно», «Подробно»): совпадающий с текущими значениями подсвечен. */
+function sectionPresets(section: SectionDef): HTMLElement {
+  const row = el('div', 'preset-row section-presets')
+  for (const preset of section.presets ?? []) {
+    const button = el('button', 'tool-btn', preset.label)
+    button.title = preset.hint
+    const active = Object.entries(preset.values).every(([key, value]) => values[key] === value)
+    if (active) button.classList.add('active')
+    button.addEventListener('click', () => {
+      void (async () => {
+        let bundle: SettingsBundle | null = null
+        for (const [key, value] of Object.entries(preset.values)) bundle = await window.deepe.setSetting(key, value)
+        if (!bundle) return
+        values = bundle.values
+        const top = content.scrollTop
+        renderSettings()
+        content.scrollTop = top
+        const card = content.querySelector<HTMLElement>(`[data-section="${CSS.escape(section.id)}"]`)
+        const notice = el('div', 'preset-notice', `Режим «${preset.label}»: ${preset.hint.charAt(0).toLowerCase()}${preset.hint.slice(1)}`)
+        card?.querySelector('.section-presets')?.after(notice)
+        window.setTimeout(() => notice.remove(), 4000)
+      })()
+    })
+    row.append(button)
+  }
+  return row
+}
+
 function renderSettings(): void {
   content.innerHTML = ''
 
@@ -573,6 +614,7 @@ function renderSettings(): void {
       if (section.badge) head.append(el('div', 'badge', section.badge))
       card.append(head)
       if (section.description) card.append(el('div', 'section-desc', section.description))
+      if (section.presets && !q) card.append(sectionPresets(section))
       if (section.id === 'hotkeys') {
         const errors = el('div', 'hotkey-errors')
         errors.id = 'hotkeyErrors'
@@ -655,6 +697,21 @@ let stopBtn: HTMLButtonElement | null = null
 let attachmentBar: HTMLDivElement | null = null
 let historyOverlay: HTMLDivElement | null = null
 let sessionTitle: HTMLSpanElement | null = null
+let sessionSpent: HTMLSpanElement | null = null
+
+/** Расход открытого чата у его названия: сумма строк расхода под ответами. Скрыт вместе с ними. */
+function showSessionSpent(total: TurnSpent): void {
+  if (!sessionSpent) return
+  sessionSpent.hidden = total.calls < 1
+  if (total.calls < 1) return
+  const group = new Intl.NumberFormat('ru-RU')
+  const cache = total.tokensIn > 0 ? Math.round((total.cacheHit / total.tokensIn) * 100) : 0
+  sessionSpent.textContent = costText(total.costUsd)
+  sessionSpent.title =
+    `Расход этого чата: ${plural(total.calls, 'запрос', 'запроса', 'запросов')} к модели, ` +
+    `${group.format(total.tokensIn)} → ${group.format(total.tokensOut)} токенов, кэш ${cache}%.\n` +
+    'Сумма строк расхода под ответами. Все траты по дням: вкладка «Статистика».'
+}
 let attachmentInfo: { attached: boolean; items: ChatAttachmentInfo[] } = { attached: false, items: [] }
 let attachmentTray: AttachmentTray | null = null
 
@@ -727,10 +784,32 @@ function renderChat(): void {
   })
   const historyBtn = el('button', 'tool-btn', 'История')
   historyBtn.addEventListener('click', () => void toggleHistory(historyBtn))
+  const saveBtn = el('button', 'tool-btn', 'Сохранить')
+  saveBtn.title = 'Сохранить чат в файл Markdown: реплики, действия Дипи, имена файлов'
+  saveBtn.addEventListener('click', () => {
+    if (!currentSessionId || saveBtn.disabled) return
+    saveBtn.disabled = true
+    void window.deepe.chatExport(currentSessionId).then((res) => {
+      saveBtn.disabled = false
+      if (!res.ok) log?.addNotice(res.error ?? 'Не удалось сохранить чат')
+      else if (!res.canceled) {
+        saveBtn.textContent = '✓ Сохранено'
+        saveBtn.title = res.path ?? ''
+        window.setTimeout(() => {
+          saveBtn.textContent = 'Сохранить'
+          saveBtn.title = 'Сохранить чат в файл Markdown: реплики, действия Дипи, имена файлов'
+        }, 2500)
+      }
+    })
+  })
   sessionTitle = el('span', 'session-title')
-  toolbar.append(newBtn, historyBtn, sessionTitle)
+  sessionSpent = el('span', 'session-spent')
+  sessionSpent.hidden = true
+  toolbar.append(newBtn, historyBtn, saveBtn, sessionTitle, sessionSpent)
 
   const msgs = el('div', 'messages')
+  const msgsWrap = el('div', 'messages-wrap')
+  msgsWrap.append(msgs)
   log = new ChatLog({
     container: msgs,
     compact: false,
@@ -741,7 +820,8 @@ function renderChat(): void {
       applyBusyUi()
       if (!value) window.setTimeout(() => composerInput?.focus(), 0)
     },
-    onSessionChange: () => void loadSession()
+    onSessionChange: () => void loadSession(),
+    onSpent: showSessionSpent
   })
 
   // вложения следующего сообщения: миниатюры с крестиком (src/renderer/shared/attachments.ts)
@@ -758,16 +838,22 @@ function renderChat(): void {
   const keySet = String(values['model.apiKey'] ?? '').length > 0
   input.placeholder = keySet ? `Сообщение для ${characterName(values)}…` : 'Вставь сюда API-ключ DeepSeek (sk-…)'
   log.hasKey = keySet
-  input.addEventListener('input', () => {
+  const fit = (): void => {
     input.style.height = 'auto'
     input.style.height = `${Math.min(110, input.scrollHeight)}px`
+  }
+  input.addEventListener('input', () => {
+    fit()
+    saveDraft(input.value)
     window.deepe.typing(input.value.trim().length > 0)
   })
+  input.value = readDraft()
+  if (input.value) requestAnimationFrame(fit)
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault()
       void doSend()
-    }
+    } else if (log && recallLast(e, input, log.lastUserText)) e.preventDefault()
   })
   input.addEventListener('blur', () => window.deepe.typing(false))
   composerInput = input
@@ -788,10 +874,10 @@ function renderChat(): void {
     immersionBar = new ImmersionBar()
     immersionBar.root.classList.add('panel-immersion')
     immersionBar.setBusy(busy)
-    view.append(toolbar, msgs, attachmentBar, composer, immersionBar.root)
+    view.append(toolbar, msgsWrap, attachmentBar, composer, immersionBar.root)
   } else {
     immersionBar = null
-    view.append(toolbar, msgs, attachmentBar, composer)
+    view.append(toolbar, msgsWrap, attachmentBar, composer)
   }
   // виджеты плагинов (host.ui.widget) — под тумблером «Погружения»
   pluginWidgetsSlot = el('div', 'plugin-widgets')
@@ -874,6 +960,27 @@ async function toggleHistory(anchor: HTMLElement): Promise<void> {
   filter.focus()
 }
 
+const DRAFT_KEY = 'deepe.panel.draft'
+
+/** Недописанное сообщение: переживает переход на другие вкладки и закрытие окна. Ключ API не сохраняется. */
+function readDraft(): string {
+  try {
+    return localStorage.getItem(DRAFT_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function saveDraft(text: string): void {
+  try {
+    // похожее на ключ (sk-… или один длинный токен) на диск не пишется
+    if (text.trim() && !/\bsk-[A-Za-z0-9_-]{6,}/.test(text) && !findApiKey(text, false)) localStorage.setItem(DRAFT_KEY, text)
+    else localStorage.removeItem(DRAFT_KEY)
+  } catch {
+    // хранилище недоступно: черновик живёт только до перехода на другую вкладку
+  }
+}
+
 async function doSend(): Promise<void> {
   if (!composerInput || !log || busy) return
   const text = composerInput.value.trim()
@@ -881,12 +988,14 @@ async function doSend(): Promise<void> {
   window.deepe.typing(false)
   composerInput.value = ''
   composerInput.style.height = 'auto'
+  saveDraft('')
   if (text) log.echoUser(text, attachmentInfo.attached)
   const result = await window.deepe.chatSend(text)
   if (!result.ok) {
     log.cancelEcho()
     log.addError(result.error ?? 'Не удалось отправить сообщение')
     if (composerInput) composerInput.value = text
+    saveDraft(text)
   }
 }
 
@@ -936,7 +1045,7 @@ function sectionCard(title: string, extra?: HTMLElement): { card: HTMLElement; h
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
 
 function heatmapCard(data: HeatmapData): HTMLElement {
-  const { card } = sectionCard(`Активность по часам · ${data.requests.days} дней`)
+  const { card } = sectionCard(`Активность по часам · ${plural(data.requests.days, 'день', 'дня', 'дней')}`)
   const grid = el('div', 'heatmap')
   grid.append(el('div', 'hm-corner'))
   for (let h = 0; h < 24; h++) grid.append(el('div', 'hm-hour', h % 3 === 0 ? String(h) : ''))
@@ -993,16 +1102,16 @@ async function renderStats(): Promise<void> {
   const grid = el('div', 'stat-grid')
   const avg = data.month.requests > 0 ? data.month.cost / data.month.requests : 0
   grid.append(
-    statCard('Потрачено сегодня', formatUsd(data.today.cost), `${data.today.requests} запросов`),
-    statCard('За неделю', formatUsd(data.week.cost), `${data.week.requests} запросов`),
+    statCard('Потрачено сегодня', formatUsd(data.today.cost), plural(data.today.requests, 'запрос', 'запроса', 'запросов')),
+    statCard('За неделю', formatUsd(data.week.cost), plural(data.week.requests, 'запрос', 'запроса', 'запросов')),
     statCard('За месяц', formatUsd(data.month.cost), avg > 0 ? `≈ ${formatUsd(avg)} за запрос` : undefined),
-    statCard('За всё время', formatUsd(data.all.cost), `${data.all.requests} запросов`),
+    statCard('За всё время', formatUsd(data.all.cost), plural(data.all.requests, 'запрос', 'запроса', 'запросов')),
     statCard(
       'Баланс DeepSeek',
       balance.ok ? `${balance.total} ${balance.currency}` : '—',
       balance.ok ? (balance.available ? 'доступен' : 'недостаточно средств') : balance.error === 'no-key' ? 'ключ не задан' : 'нет связи или ключ неверный'
     ),
-    statCard('На экране сегодня', duration(activity.awakeMs), `${activity.wakeups} пробуждений · ПК ${duration(activity.pilotMs)}`)
+    statCard('На экране сегодня', duration(activity.awakeMs), `${plural(activity.wakeups, 'пробуждение', 'пробуждения', 'пробуждений')} · ПК ${duration(activity.pilotMs)}`)
   )
   content.append(grid)
 
@@ -1140,6 +1249,7 @@ function render(): void {
   else if (currentView === 'stats') void renderStats().catch((err) => console.error('[panel] stats failed', err))
   else if (currentView === 'plugins') void renderPlugins(content, () => currentView !== 'plugins').catch((err) => console.error('[panel] plugins failed', err))
   else if (String(currentView).startsWith('plugin:')) void renderPluginTab(String(currentView))
+  else if (String(currentView).startsWith('pluginview:')) void renderPluginViewTab(String(currentView))
   else renderChat()
 }
 
@@ -1215,19 +1325,22 @@ function syncPluginTabs(): void {
   void window.deepe.pluginsUi().then((ui) => {
     if (revision !== tabListRevision) return
     for (const old of bar.querySelectorAll('.tab[data-plugin]')) old.remove()
-    for (const tab of ui.tabs) {
+    const entries = [
+      ...ui.tabs.map((t) => ({ view: `plugin:${t.pluginId}:${t.id}`, pluginId: t.pluginId, title: t.title })),
+      ...ui.views.filter((v) => v.slot === 'tab').map((v) => ({ view: `pluginview:${v.pluginId}:${v.id}`, pluginId: v.pluginId, title: v.title }))
+    ]
+    for (const tab of entries) {
       const btn = el('button', 'tab')
-      btn.dataset.view = `plugin:${tab.pluginId}:${tab.id}`
+      btn.dataset.view = tab.view
       btn.dataset.plugin = tab.pluginId
       btn.textContent = tab.title
       btn.classList.toggle('active', currentView === btn.dataset.view)
-      btn.addEventListener('click', () => setView(btn.dataset.view as PanelView))
+      btn.addEventListener('click', () => setView(tab.view as PanelView))
       bar.append(btn)
     }
     // открытая вкладка исчезла вместе с плагином — возвращаемся в чат
-    if (String(currentView).startsWith('plugin:')) {
-      if (!ui.tabs.some(t => 'plugin:' + t.pluginId + ':' + t.id === currentView)) setView('chat')
-    }
+    const open = String(currentView)
+    if ((open.startsWith('plugin:') || open.startsWith('pluginview:')) && !entries.some((t) => t.view === open)) setView('chat')
   })
 }
 
@@ -1247,6 +1360,22 @@ async function renderPluginTab(view: string): Promise<void> {
   head.append(el('div', 'section-title', tab.title))
   box.append(head)
   box.append(renderPluginControls(tab.controls, (id, op, value) => window.deepe.pluginsUiCall(tab.pluginId, id, op, value), () => undefined))
+  content.append(box)
+}
+
+/** Вкладка с HTML-окном плагина: фрейм на всю ширину, высота по содержимому окна. */
+async function renderPluginViewTab(view: string): Promise<void> {
+  const revision = ++renderToken
+  const ui = await window.deepe.pluginsUi()
+  if (revision !== renderToken || currentView !== view) return
+  const info = ui.views.find((v) => v.slot === 'tab' && `pluginview:${v.pluginId}:${v.id}` === view)
+  content.innerHTML = ''
+  if (!info) {
+    setView('chat')
+    return
+  }
+  const box = el('div', 'plugin-tab-view plugin-tab-frame')
+  box.append(createPluginFrame(info))
   content.append(box)
 }
 

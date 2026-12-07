@@ -1,4 +1,6 @@
-// Integration tests for the real plugin manager. Only Electron and host services are replaced.
+// Integration tests for the real plugin manager (API 2). Only Electron and host services are replaced.
+// Local plugins run in a sandboxed window and are covered by scripts/check-plugin-sandbox.cjs;
+// here plugins are installed as official, so their code runs in this process.
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
@@ -8,6 +10,7 @@ const { createHash } = require('node:crypto')
 const Module = require('node:module')
 const ts = require('typescript')
 const JSZip = require('jszip')
+const { buildPlugin, zip } = require('./build-plugins.cjs')
 const root = path.resolve(__dirname, '..')
 
 test('plugin manager', async t => {
@@ -16,31 +19,45 @@ test('plugin manager', async t => {
   const realLoad = Module._load
   const realFetch = global.fetch
   const tsLoader = require.extensions['.ts']
-  const electron = { app: { getAppPath: () => root, getPath: () => profile, getVersion: () => '0.19.0' },
-    powerMonitor: { getSystemIdleTime: () => 0 } }
+  const noop = () => {}
+  const electron = {
+    app: { getAppPath: () => root, getPath: () => profile, getVersion: () => '0.20.0', isPackaged: false },
+    shell: { openPath: async () => '' },
+    Notification: class { show() {} static isSupported() { return false } },
+    ipcMain: { on: noop, handle: noop, removeHandler: noop, removeAllListeners: noop },
+    session: { fromPartition: () => { throw new Error('no sandbox in node tests') }, defaultSession: {} },
+    protocol: { handle: noop },
+    BrowserWindow: class { constructor() { throw new Error('no sandbox in node tests') } }
+  }
   Module._load = function (id, ...args) { return id === 'electron' ? electron : realLoad.call(this, id, ...args) }
   require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(require('node:fs').readFileSync(file, 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, file)
 
-  const manager = require('../src/main/plugins.ts')
+  const manager = require('../src/main/plugins/index.ts')
+  const { animationCss } = require('../src/main/plugins/host.ts')
   const abilities = require('../src/shared/abilities.ts')
   const animations = require('../src/shared/animations.ts')
   const { compareVersions } = require('../src/shared/plugins.ts')
   let intercept = null
   let url = ''
   let mode = false
+  let armed = false
   await manager.initPlugins({
     getSetting: () => url,
+    setSetting: noop,
     setUserInterceptor: fn => { intercept = fn },
-    turnDelegate: () => {},
+    turnDelegate: on => { armed = on },
     immersionConfig: () => ({ enabled: mode, profiles: [] }),
     immersionSetEnabled: async enabled => { mode = enabled; return { enabled, profiles: [] } },
+    immersionRecover: () => 0,
     abilityRegister: abilities.registerPluginAbility,
     abilityUnregister: abilities.unregisterPluginAbility,
     chibiAnimAdd: animations.registerPluginAnimation,
     chibiAnimRemove: animations.unregisterPluginAnimation,
     moodRegister: animations.registerPluginMood,
     moodUnregister: animations.unregisterPluginMood,
+    capture: async () => ({ data: Buffer.from('png'), mime: 'image/png' }),
+    send: () => true,
     canAsk: () => false
   })
   t.after(async () => {
@@ -56,43 +73,69 @@ test('plugin manager', async t => {
   const src = path.join(tmp, 'source')
   const get = () => manager.pluginsView().installed.find(p => p.id === id)
   const catalog = manager.pluginsView().catalog
-  const install = async () => { const result = await manager.installFromPath(src); assert.equal(result.ok, true, result.error) }
-  const manifest = { id, name: 'Sample', api: 1, version: '1.0.0', settings: [{ key: 'count', type: 'number', label: 'Count', default: 0 }] }
+  const install = async () => { const result = await manager.installFromPath(src, { trust: 'official' }); assert.equal(result.ok, true, result.error) }
+  const manifest = {
+    id, name: 'Sample', api: 2, version: '1.0.0',
+    permissions: ['app.control', 'chat.intercept', 'tools'],
+    settings: [{ key: 'count', type: 'number', label: 'Count', default: 0 }]
+  }
   await fs.mkdir(src)
   await fs.writeFile(path.join(src, 'manifest.json'), JSON.stringify(manifest))
   const code = [
-    "module.exports = host => {",
+    "module.exports = async host => {",
     "  const version = require('./value');",
-    "  host.app.register({ name: 'sample_action', title: 'Sample', description: 'Test action', run: () => version });",
-    "  host.chibi.addAnimation({ name: 'sample-wave', kind: 'reaction', ru: 'Взмах', css: '.pafx-sample-wave { opacity: .8 }' });",
-    "  host.moods.register({ name: 'sample-mood', ru: 'Настроение', reaction: 'sample-wave' });",
-    "  host.chat.intercept(async () => version);",
-    "  host.tools.register({ name: 'sample_version', description: 'version', parameters: { type: 'object' } }, () => version);",
+    "  await host.app.register({ name: 'sample_action', title: 'Sample', description: 'Test action' }, () => version);",
+    "  await host.chibi.addAnimation({ name: 'sample-wave', kind: 'reaction', ru: 'Взмах', css: '.pafx-sample-wave { opacity: .8 }' });",
+    "  await host.moods.register({ name: 'sample-mood', ru: 'Настроение', reaction: 'sample-wave' });",
+    "  await host.chat.intercept(async () => version);",
+    "  await host.tools.register({ name: 'sample_version', description: 'version', parameters: { type: 'object' } }, () => version);",
+    "  await host.tools.register({ name: 'sample_screen', description: 'screen', parameters: { type: 'object' } }, () => host.screen.capture().then(() => 'ok', e => e.message));",
+    "  await host.tools.register({ name: 'sample_store', description: 'store', parameters: { type: 'object' } }, async a => { await host.storage.set('k', a.v ?? null); return JSON.stringify(await host.storage.get('k')) });",
     "  for (const kind of ['widget','settingsSection','panelTab'])",
-    "    host.ui[kind]({ id: 'same', title: kind, controls: [{ kind: 'button', label: kind, run: () => kind }] });",
+    "    await host.ui[kind]({ id: 'same', title: kind, controls: [{ kind: 'button', label: kind, run: () => kind }] });",
     "}"
   ].join('\n')
   await fs.writeFile(path.join(src, 'index.js'), code)
   await fs.writeFile(path.join(src, 'value.js'), "module.exports = 'first'")
 
-  await t.test('three offline catalog packages match the source files and their SHA-256 and activate', async () => {
+  await t.test('catalog packages are built from the current sources and activate offline', async () => {
     assert.equal(catalog.length, 3)
     for (const entry of catalog) {
       const bytes = await fs.readFile(path.join(root, 'plugins/packages', entry.id + '-' + entry.version + '.zip'))
       assert.equal(createHash('sha256').update(bytes).digest('base64'), entry.sha256)
-      const zip = await JSZip.loadAsync(bytes)
-      const dir = path.join(root, 'plugins/src', entry.id)
-      for (const file of await fs.readdir(dir)) assert.deepEqual(await zip.file(file).async('nodebuffer'), await fs.readFile(path.join(dir, file)))
+      // пересборка исходников даёт тот же архив: пакеты не устарели относительно plugins/src
+      const built = await buildPlugin(path.join(root, 'plugins/src', entry.id))
+      assert.equal(createHash('sha256').update(await zip(built.files)).digest('base64'), entry.sha256, `${entry.id}: run pnpm plugins:build`)
+      const packed = JSON.parse(await (await JSZip.loadAsync(bytes)).file('manifest.json').async('string'))
+      assert.equal(packed.api, 2)
+      assert.deepEqual(entry.permissions, packed.permissions)
       const r = await manager.installFromCatalog(entry.id)
       assert.ok(r.ok, r.error)
     }
+    for (const entry of catalog) {
+      const info = manager.pluginsView().installed.find(p => p.id === entry.id)
+      assert.equal(info.trust, 'official')
+      assert.equal(info.error, '', `${entry.id}: ${info.error}`)
+      assert.ok(info.permissions.every(p => p.granted), 'official plugins get every permission they declare')
+    }
     assert.equal(manager.pluginTools().filter(t => t.name.startsWith('window_')).length, 4)
     assert.ok(manager.pluginTools().some(t => t.name === 'curiosity'))
+    assert.match(await manager.pluginRunTool('curiosity', { action: 'add', text: 'Что читаешь?' }), /Добавила/)
+    assert.equal(armed, true, 'immersion plugin owns the chat turn while enabled')
     await manager.setPluginEnabled('deepe.immersion', false)
+    assert.equal(armed, false)
+  })
+  await t.test('an api 1 plugin is refused with a hint', async () => {
+    const old = path.join(tmp, 'old')
+    await fs.mkdir(old)
+    await fs.writeFile(path.join(old, 'manifest.json'), JSON.stringify({ ...manifest, id: 'sample.old', api: 1 }))
+    const r = await manager.installFromPath(old)
+    assert.equal(r.ok, false)
+    assert.match(r.error, /API 1/)
   })
   await t.test('widget, settings section and panel tab dispatch independently', async () => {
     await install()
-    const ui = manager.pluginsUiView()
+    const ui = await manager.pluginsUiView()
     for (const [group, kind] of [['widgets', 'widget'], ['sections', 'settingsSection'], ['tabs', 'panelTab']]) {
       const block = ui[group].find(x => x.pluginId === id)
       assert.equal((await manager.pluginUiCall(id, block.controls[0].id, 'run')).value, kind)
@@ -100,11 +143,40 @@ test('plugin manager', async t => {
     assert.ok(get().hasSettingsSection)
     assert.equal(await intercept({ text: 'test', signal: new AbortController().signal }), 'first')
   })
+  await t.test('a permission missing from the manifest is refused even for an official plugin', async () => {
+    assert.match(await manager.pluginRunTool('sample_screen', {}), /не выдано разрешение «Снимок экрана»/)
+  })
+  await t.test('plugin storage keeps JSON values', async () => {
+    assert.equal(await manager.pluginRunTool('sample_store', { v: { a: [1, 2] } }), '{"a":[1,2]}')
+    const stored = JSON.parse(await fs.readFile(path.join(profile, 'plugin-data', id, 'storage.json'), 'utf8'))
+    assert.deepEqual(stored.k, { a: [1, 2] })
+  })
   await t.test('registered actions, moods and animations reach the application registries', async () => {
     assert.equal(await abilities.runAbility('sample_action', {}, 'agent'), 'first')
     assert.ok(abilities.appControlParameters().properties.action.enum.includes('sample_action'))
     assert.equal(animations.moodToReaction('sample-mood'), 'sample-wave')
     assert.equal(animations.buildShowcase(['sample-wave']).items[0].kind, 'reaction')
+  })
+  await t.test('contributions without code: moods, animations and skins from the examples', async () => {
+    for (const example of ['example.moods', 'example.night']) {
+      const r = await manager.installFromPath(path.join(root, 'plugins/examples', example))
+      assert.ok(r.ok, r.error)
+    }
+    assert.equal(animations.moodToReaction('inlove'), 'hearts-rain')
+    const skin = manager.skinOptions().find(s => s.value === 'example.night:night')
+    assert.equal(skin.base, 'deepe-plugin://example.night/skins/night/')
+    assert.equal(skin.preview, 'deepe-plugin://example.night/preview.webp')
+    assert.ok((await manager.setPluginEnabled('example.night', false)).ok)
+    assert.equal(manager.skinOptions().length, 0)
+  })
+  await t.test('animation CSS of a local plugin cannot reach the network', () => {
+    const local = { trust: 'local', granted: new Set(), manifest: { id: 'Sample.Css' } }
+    assert.equal(animationCss(local, '.pafx-a { background: url("https://evil.example/x.png") }'), '.pafx-a { background: url(about:invalid) }')
+    assert.equal(animationCss(local, '.pafx-a { background: url(deepe-plugin://sample.css/a.png) }'), '.pafx-a { background: url(deepe-plugin://sample.css/a.png) }')
+    assert.equal(animationCss(local, '.pafx-a { background: url(data:image/png;base64,AA==) }'), '.pafx-a { background: url(data:image/png;base64,AA==) }')
+    assert.equal(animationCss(local, '@import "https://evil.example/a.css";'), null)
+    assert.equal(animationCss(local, '.pafx-a { background: u\\72l(https://evil.example) }'), null)
+    assert.equal(animationCss({ ...local, granted: new Set(['network']) }, '@import "https://ok.example/a.css";'), '@import "https://ok.example/a.css";')
   })
   await t.test('version comparisons distinguish prereleases, stable releases and build metadata', () => {
     assert.equal(compareVersions('1.2', '1.2.0'), 0)
@@ -120,8 +192,8 @@ test('plugin manager', async t => {
     assert.equal(get().settings.values.count, 42)
   })
   await t.test('failed activation restores the previous files, tools, settings and chat handler', async () => {
-    await fs.writeFile(path.join(src, 'index.js'), "module.exports = h => { h.chat.intercept(async () => 'unused'); throw Error('activation failed') }")
-    assert.equal((await manager.installFromPath(src)).ok, false)
+    await fs.writeFile(path.join(src, 'index.js'), "module.exports = async h => { await h.chat.intercept(async () => 'unused'); throw Error('activation failed') }")
+    assert.equal((await manager.installFromPath(src, { trust: 'official' })).ok, false)
     assert.equal(await manager.pluginRunTool('sample_version', {}), 'second')
     assert.equal(await intercept({ text: 'test', signal: new AbortController().signal }), 'second')
     assert.equal(get().settings.values.count, 42)
@@ -133,16 +205,19 @@ test('plugin manager', async t => {
     assert.equal(animations.moodToReaction('sample-mood'), null)
     assert.equal(animations.buildShowcase(['sample-wave']).items.length, 0)
     assert.equal(await manager.pluginRunTool('sample_version', {}), null)
-    assert.equal(manager.pluginsUiView().tabs.some(t => t.pluginId === id), false)
+    assert.equal((await manager.pluginsUiView()).tabs.some(t => t.pluginId === id), false)
   })
   await t.test('catalog refresh replaces old entries, enforces archive identity, and handles an empty URL', async () => {
     url = 'https://catalog.invalid/catalog.json'
     const first = catalog[0]
     const bytes = await fs.readFile(path.join(root, 'plugins/packages', first.id + '-' + first.version + '.zip'))
-    const entry = { ...first, id: 'sample.catalog', url: 'https://catalog.invalid/package.zip' }
+    const entry = { ...first, id: 'sample.catalog', url: 'https://catalog.invalid/package.zip', permissions: ['tools', 'root.access'] }
     let rows = [entry]
     global.fetch = async address => String(address) === url ? Response.json({ plugins: rows }) : new Response(bytes)
-    await manager.refreshPluginCatalog()
+    const refreshed = await manager.refreshPluginCatalog()
+    const listed = refreshed.catalog.find(x => x.id === entry.id)
+    assert.deepEqual(listed.permissions, ['tools'], 'unknown permissions are dropped from catalog entries')
+    assert.equal(listed.trust, 'local', 'a custom catalog installs local plugins')
     const bad = await manager.installFromCatalog(entry.id)
     assert.equal(bad.ok, false)
     assert.match(bad.error, /ID|версия/)
@@ -151,7 +226,7 @@ test('plugin manager', async t => {
     url = ''
     assert.deepEqual((await manager.refreshPluginCatalog()).catalog, catalog)
   })
-  await t.test('rapid setting changes survive save; uninstall + reinstall restores retained settings', async () => {
+  await t.test('rapid setting changes survive save; uninstall keeps settings on request and drops plugin data', async () => {
     await fs.writeFile(path.join(src, 'index.js'), code)
     for (let i = 0; i < 45; i++) manager.setPluginSetting(id, 'count', i)
     assert.ok((await manager.uninstallPlugin(id, true)).ok)
@@ -161,5 +236,6 @@ test('plugin manager', async t => {
     assert.equal(get().settings.values.count, 44)
     assert.ok((await manager.uninstallPlugin(id, false)).ok)
     assert.equal(intercept, null)
+    await assert.rejects(fs.access(path.join(profile, 'plugin-data', id)), 'storage removed with the plugin')
   })
 })

@@ -3,6 +3,7 @@ import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
 import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult } from './immersion'
 import type { PluginOpResult, PluginUiView, PluginsView, PluginValue } from './plugins'
+import type { JsonValue } from './plugin-api'
 
 export type { ShowcaseItem }
 export type { PluginsView, PluginOpResult } from './plugins'
@@ -129,6 +130,17 @@ export interface OutFileInfo {
   kind: 'image' | 'text' | 'binary'
 }
 
+/** Расход хода обычного чата: все запросы к модели до итогового ответа (строка «Расход под ответом»). */
+export interface TurnSpent {
+  tokensIn: number
+  tokensOut: number
+  /** токены запроса, взятые из кэша DeepSeek */
+  cacheHit: number
+  costUsd: number
+  /** сколько запросов к модели было в ходе */
+  calls: number
+}
+
 interface StoredChatMessageBase {
   content: string
   reasoning?: string
@@ -140,6 +152,8 @@ interface StoredChatMessageBase {
   mood?: string
   immersion?: { taskId: string; number: number; kind: 'ask' | 'question' | 'reply' | 'final' }
   notice?: boolean
+  /** у итогового ответа хода: сколько он стоил */
+  spent?: TurnSpent
   ts: number
 }
 
@@ -278,6 +292,8 @@ export interface DeepeApi {
   menuClose(): void
   quit(): void
   openExternal(url: string): void
+  /** Текст в буфер обмена (кнопки «Копировать» в чате). */
+  copyText(text: string): void
   chatList(): Promise<ChatSessionMeta[]>
   chatNew(): Promise<ChatSessionMeta>
   chatLoad(id: string): Promise<ChatView>
@@ -289,6 +305,8 @@ export interface DeepeApi {
   chatSaveFile(id: string): Promise<{ ok: boolean; canceled?: boolean; error?: string }>
   /** «Показать в папке» на карточке файла Дипи */
   chatShowFile(id: string): Promise<{ ok: boolean; error?: string }>
+  /** «Сохранить» у чата: разговор в файл Markdown через диалог «Сохранить как». Отмена — ok и canceled */
+  chatExport(id: string): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>
   /** choice — для карточки настройки: навсегда или на время */
   chatConfirm(id: string, approved: boolean, choice?: ConfirmChoice): void
   /** действующие изменения настроек, сделанные Дипи */
@@ -386,4 +404,13 @@ export interface DeepeApi {
   pluginsRefresh(): Promise<PluginsView>
   /** любое изменение в плагинах: установка, обновление, настройки, каталог */
   onPluginsChanged(cb: (view: PluginsView) => void): void
+  /** установка из файла, второй шаг: выбранные разрешения */
+  pluginsInstallStaged(token: string, grants: string[]): Promise<PluginOpResult>
+  pluginsDiscardStaged(token: string): Promise<PluginsView>
+  /** выдать или забрать разрешение локального плагина */
+  pluginsSetPermission(id: string, permission: string, granted: boolean): Promise<PluginOpResult>
+  /** вызов из HTML-окна плагина: deepe.call(method, data) */
+  pluginsViewCall(pluginId: string, viewId: string, method: string, data: JsonValue): Promise<{ ok: boolean; error?: string; data?: JsonValue }>
+  /** сообщение плагина его HTML-окнам (host.ui.post) */
+  onPluginsViewMessage(cb: (msg: { pluginId: string; view: string | null; message: JsonValue }) => void): void
 }

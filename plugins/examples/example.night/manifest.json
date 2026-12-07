@@ -1,0 +1,12 @@
+{
+  "api": 2,
+  "id": "example.night",
+  "name": "Ночная Дипи",
+  "version": "1.0.0",
+  "description": "Пример скина: Дипи спит в ночном свете. Скин заменяет только позу сна и буквы «z», остальные позы стандартные.",
+  "author": "whiskm",
+  "minApp": "0.20.0",
+  "contributes": {
+    "skins": [{ "id": "night", "name": "Ночная", "path": "skins/night", "preview": "preview.webp" }]
+  }
+}

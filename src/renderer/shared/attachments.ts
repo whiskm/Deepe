@@ -26,6 +26,45 @@ const CSS = `
 .msg.msg-with-files { flex-direction: column; align-items: flex-start; }
 .msg.msg-with-files .out-files { width: 100%; }
 .msg.msg-with-files .out-file { max-width: 100%; }
+.msg.msg-with-usage { flex-direction: column; align-items: flex-start; }
+.msg-usage { margin: 3px 0 0 6px; font-size: 10.5px; line-height: 1.3; color: rgba(205, 195, 245, 0.5); font-variant-numeric: tabular-nums; cursor: default; }
+.msg-usage:hover { color: rgba(205, 195, 245, 0.85); }
+:root[data-theme='light'] .msg-usage { color: rgba(60, 50, 110, 0.5); }
+:root[data-theme='light'] .msg-usage:hover { color: rgba(60, 50, 110, 0.85); }
+:root[data-usage='off'] .msg-usage, :root[data-usage='off'] .session-spent { display: none; }
+/* «Копировать» у ответа и у блока кода: видны при наведении */
+.bubble-assistant { position: relative; }
+.bubble-assistant pre { position: relative; }
+.msg-copy, .code-copy { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; padding: 0; border-radius: 6px; cursor: pointer;
+  font: inherit; font-size: 12px; line-height: 20px; text-align: center; user-select: none; opacity: 0; transition: opacity 0.15s, background 0.15s, color 0.15s;
+  border: 1px solid rgba(139, 92, 246, 0.3); background: rgba(30, 22, 60, 0.92); color: rgba(221, 214, 254, 0.8); }
+.msg-assistant:hover .msg-copy, .bubble-assistant pre:hover .code-copy, .msg-copy:focus-visible, .code-copy:focus-visible { opacity: 1; }
+.bubble-assistant pre:hover ~ .msg-copy { opacity: 0; }
+.msg-copy:hover, .code-copy:hover { background: rgba(76, 50, 150, 0.95); color: #fff; }
+.msg-copy.copied, .code-copy.copied { opacity: 1; color: #86efac; border-color: rgba(74, 222, 128, 0.5); }
+.bubble-assistant.streaming .msg-copy { display: none; }
+:root[data-theme='light'] .msg-copy, :root[data-theme='light'] .code-copy { background: rgba(255, 255, 255, 0.95); color: #5b21b6; }
+:root[data-theme='light'] .msg-copy:hover, :root[data-theme='light'] .code-copy:hover { background: #ede9fe; }
+:root[data-theme='light'] .msg-copy.copied, :root[data-theme='light'] .code-copy.copied { color: #15803d; }
+@keyframes chatEnter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+.chat-enter { animation: chatEnter 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) { .chat-enter, .chat-jump { animation: none; } .msg-copy, .code-copy { transition: none; } }
+.chat-earlier { align-self: center; margin: 2px auto 10px; padding: 5px 12px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 11.5px;
+  border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.1); color: rgba(221, 214, 254, 0.85); transition: background 0.15s, color 0.15s; }
+.chat-earlier:hover { background: rgba(139, 92, 246, 0.2); color: #ede9fe; }
+:root[data-theme='light'] .chat-earlier { color: #5b21b6; background: rgba(139, 92, 246, 0.08); }
+/* лента в обёртке: кнопка «вниз» стоит над ней и не прокручивается вместе с сообщениями */
+.messages-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.messages-wrap > .messages { flex: 1 1 auto; min-height: 0; }
+.chat-jump { position: absolute; right: 14px; bottom: 10px; z-index: 2; min-width: 30px; height: 30px; padding: 0 10px; border-radius: 15px; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 600; color: #e9e3ff; background: rgba(40, 30, 72, 0.94); border: 1px solid rgba(167, 139, 250, 0.45);
+  box-shadow: 0 4px 14px rgba(8, 3, 24, 0.35); animation: chatEnter 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.chat-jump[hidden] { display: none; }
+.chat-jump:hover { background: rgba(76, 52, 140, 0.96); }
+.chat-jump.fresh { color: #fff; background: #7c3aed; border-color: #a78bfa; }
+:root[data-theme='light'] .chat-jump { color: #5b21b6; background: rgba(255, 255, 255, 0.97); border-color: rgba(124, 58, 237, 0.35); box-shadow: 0 4px 14px rgba(60, 40, 120, 0.18); }
+:root[data-theme='light'] .chat-jump:hover { background: #f3eeff; }
+:root[data-theme='light'] .chat-jump.fresh { color: #fff; background: #7c3aed; border-color: #7c3aed; }
 .out-file { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px; border-radius: 8px;
   border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font-size: 11.5px; }
 .out-file-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;

@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, desktopCapturer, nativeImage, screen } from 'electron'
-import { exec, execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
@@ -16,16 +16,20 @@ import { closeAppWindow, knownWindow, listAppWindows, noteDeepeAction, openedByD
 import { animationCatalog } from '../shared/animations'
 import { installFromCatalog, pluginRunTool, pluginToolCatalog, pluginTools, pluginsView, reserveToolNames, setPluginEnabled, setPluginSetting, uninstallPlugin } from './plugins'
 import type { PluginValue } from '../shared/plugins'
+import { PERMISSIONS } from '../shared/plugin-api'
 
 export interface ToolDef {
   name: string
   description: string
   parameters: Record<string, unknown>
   dangerous?: boolean
-  run: (args: Record<string, unknown>) => Promise<string>
+  /** signal: пользователь нажал «Остановить»; долгие инструменты (команды) по нему завершаются */
+  run: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<string>
 }
 
 const MAX_RESULT = 20000
+/** Сколько вывода команды хранить, байт. */
+const MAX_OUTPUT = 2 * 1024 * 1024
 const IS_WIN = process.platform === 'win32'
 
 const BLOCKED = [
@@ -248,7 +252,13 @@ async function isReadable(target: string): Promise<boolean> {
   return startsWithPath(await realPath(target), await realPath(installDir()))
 }
 
-function truncate(text: string, limit = MAX_RESULT): string {
+/** Предел ответа инструмента для модели: настройка «Расход токенов → Ответ инструмента не длиннее». */
+function resultLimit(): number {
+  const n = Number(get<number>('tokens.toolResultChars') ?? MAX_RESULT)
+  return Number.isFinite(n) ? Math.min(60000, Math.max(2000, n)) : MAX_RESULT
+}
+
+function truncate(text: string, limit = resultLimit()): string {
   if (text.length <= limit) return text
   return `${text.slice(0, limit)}\n\n… обрезано, всего ${text.length} символов`
 }
@@ -328,24 +338,84 @@ function runProcess(
   args: string[],
   command: string,
   cwd: string,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<string> {
   return new Promise((resolvePromise) => {
-    const options = { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' as const }
-    const done = (error: (Error & { code?: number | string | null; killed?: boolean }) | null, stdout: string, stderr: string): void => {
+    // своя группа процессов (Linux, macOS): остановка завершает и то, что запустила команда.
+    // spawn, а не exec: exec не передаёт detached
+    const options = { cwd, windowsHide: true, detached: !IS_WIN }
+    const child = file ? spawn(file, args, options) : spawn(command, { ...options, shell: true })
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    let size = 0
+    const collect = (into: Buffer[]) => (chunk: Buffer): void => {
+      // вывод сверх 2 МБ не хранится: модель всё равно видит только начало (truncate)
+      if (size >= MAX_OUTPUT) return
+      size += chunk.length
+      into.push(chunk)
+    }
+    child.stdout?.on('data', collect(out))
+    child.stderr?.on('data', collect(err))
+    let stopped: 'timeout' | 'user' | null = null
+    let finished = false
+    const done = (code: number | null, failure?: Error): void => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      const stdout = Buffer.concat(out).toString('utf8')
+      const stderr = Buffer.concat(err).toString('utf8')
       const parts: string[] = []
-      if (stdout && stdout.trim()) parts.push(stdout.trim())
-      if (stderr && stderr.trim()) parts.push(`stderr:\n${stderr.trim()}`)
-      if (error) parts.push(error.killed ? `остановлено по таймауту (${Math.round(timeoutMs / 1000)} с)` : `код выхода: ${error.code ?? 'ошибка'}`)
+      if (stdout.trim()) parts.push(stdout.trim())
+      if (stderr.trim()) parts.push(`stderr:\n${stderr.trim()}`)
+      if (stopped === 'user') parts.push('остановлено пользователем')
+      else if (stopped === 'timeout') parts.push(`остановлено по таймауту (${Math.round(timeoutMs / 1000)} с)`)
+      else if (failure) parts.push(`не удалось запустить: ${failure.message}`)
+      else if (code !== 0) parts.push(`код выхода: ${code ?? 'ошибка'}`)
       resolvePromise(truncate(parts.join('\n\n') || '(пустой вывод)'))
     }
-    if (file) execFile(file, args, options, done)
-    else exec(command, options, done)
+    child.on('error', (e) => done(null, e))
+    child.on('close', (code) => done(code))
+    // остановленная команда: запущенное из неё может держать вывод открытым, ждать его не нужно
+    child.on('exit', (code) => {
+      if (stopped) done(code)
+    })
+    const stop = (why: 'timeout' | 'user'): void => {
+      if (stopped || finished) return
+      stopped = why
+      // «Остановить» завершает и то, что запустила команда. Таймаут завершает только саму оболочку:
+      // программа с окном, открытая без start, остаётся у пользователя, как раньше
+      if (why === 'user') killTree(child.pid, () => child.kill())
+      else child.kill()
+      // оболочка уже вышла, вывод держит фоновый процесс («cmd &»): ответ сразу
+      if (child.exitCode !== null || child.signalCode !== null) done(child.exitCode)
+    }
+    const timer = setTimeout(() => stop('timeout'), timeoutMs)
+    const onAbort = (): void => stop('user')
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
 
-function runShell(command: string, cwd: string, timeoutMs: number, kind: 'cmd' | 'powershell'): Promise<string> {
-  if (!IS_WIN) return runProcess(null, [], command, cwd, timeoutMs)
+/** Завершить команду вместе с тем, что она запустила (сервер, сборка). */
+function killTree(pid: number | undefined, fallback: () => void): void {
+  if (!pid) return fallback()
+  if (IS_WIN) {
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, (err) => {
+      if (err) fallback()
+    })
+    return
+  }
+  try {
+    process.kill(-pid, 'SIGKILL')
+  } catch {
+    fallback()
+  }
+}
+
+function runShell(command: string, cwd: string, timeoutMs: number, kind: 'cmd' | 'powershell', signal?: AbortSignal): Promise<string> {
+  if (!IS_WIN) return runProcess(null, [], command, cwd, timeoutMs, signal)
   if (kind === 'powershell') {
     const script = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`
     return runProcess(
@@ -353,11 +423,12 @@ function runShell(command: string, cwd: string, timeoutMs: number, kind: 'cmd' |
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
       '',
       cwd,
-      timeoutMs
+      timeoutMs,
+      signal
     )
   }
   // chcp 65001: иначе cmd отдаёт вывод в CP866 и русские имена превращаются в «кракозябры»
-  return runProcess(null, [], `chcp 65001>nul & ${command}`, cwd, timeoutMs)
+  return runProcess(null, [], `chcp 65001>nul & ${command}`, cwd, timeoutMs, signal)
 }
 
 
@@ -715,6 +786,17 @@ function pluginsTool(action: string, id: string): string {
       lines.push(`Состояние: ${p.enabled ? (p.error ? `включён, но не загрузился: ${p.error}` : 'включён') : 'выключен — его инструменты тебе недоступны, пока плагин не включит пользователь'}`)
       if (p.hasUpdate && p.latestVersion) lines.push(`Доступно обновление: v${p.latestVersion}`)
       if (p.aiDescription) lines.push(`Что делает: ${p.aiDescription}`)
+      if (!p.builtin) lines.push(p.trust === 'official' ? 'Доверие: официальный (каталог Deepe), все разрешения манифеста.' : 'Доверие: локальный, работает в песочнице.')
+      if (p.permissions.length > 0) {
+        const granted = p.permissions.filter((x) => x.granted).map((x) => x.label)
+        const denied = p.permissions.filter((x) => !x.granted).map((x) => x.label)
+        lines.push(`Разрешения: ${granted.length ? `выданы ${granted.join(', ')}` : 'ни одно не выдано'}${denied.length ? `; не выданы ${denied.join(', ')} (выдаёт пользователь на карточке плагина)` : ''}.`)
+      }
+      const extras = [
+        p.views.length ? `окна ${p.views.map((v) => `«${v.title}»`).join(', ')}` : '',
+        p.skins.length ? `скины ${p.skins.map((v) => `«${v.name}»`).join(', ')} (настройка character.skin)` : ''
+      ].filter(Boolean)
+      if (extras.length) lines.push(`Ещё добавляет: ${extras.join('; ')}.`)
       if (p.enabled && !p.error) {
         const tools = pluginToolCatalog().filter((t) => t.plugin === p.id)
         if (tools.length > 0) lines.push(`Инструменты этого плагина, которые тебе доступны: ${tools.map((t) => t.name).join(', ')}. Используй их по назначению.`)
@@ -730,6 +812,8 @@ function pluginsTool(action: string, id: string): string {
         `${c.name} (${c.id}) v${c.version} — не установлен`,
         c.aiDescription || c.description ? `Что делает: ${c.aiDescription || c.description}` : '',
         c.author ? `Автор: ${c.author}` : '',
+        c.trust === 'local' ? 'Из стороннего каталога: будет работать в песочнице.' : '',
+        c.permissions?.length ? `Просит разрешения: ${c.permissions.map((x) => PERMISSIONS[x].label).join(', ')}.` : '',
         c.homepage ? `Подробнее: ${c.homepage}` : '',
         'Установить: plugin_control install <id> — пользователь подтвердит карточкой.'
       ].filter(Boolean).join('\n')
@@ -755,7 +839,13 @@ export function pluginControlConfirmText(rawArgs: string): string {
   const c = view.catalog.find((x) => x.id.toLowerCase() === q) ?? view.catalog.find((x) => x.name.toLowerCase().includes(q))
   const name = (p ?? c)?.name ?? String(args.id ?? '')
   const ver = (p ?? c) ? ` v${(p ?? c)!.version}` : ''
-  if (action === 'install') return `Установить плагин «${name}»${ver} из каталога? Его код будет выполняться с правами Deepe.`
+  if (action === 'install') {
+    const perms = (c?.permissions ?? []).map((id) => PERMISSIONS[id].label)
+    const asks = perms.length > 0 ? ` Просит: ${perms.join(', ')}.` : ''
+    // плагин стороннего каталога ставится выключенным, если просит разрешения: их выдают на карточке
+    if (c?.trust === 'local') return `Установить плагин «${name}»${ver} из стороннего каталога? Он будет работать в песочнице.${asks}${perms.length > 0 ? ' Разрешения выдаются на его карточке.' : ''}`
+    return `Установить плагин «${name}»${ver} из каталога Deepe? Его код будет выполняться с правами Deepe.${asks}`
+  }
   if (action === 'uninstall') return `Удалить плагин «${name}»? Его файлы и настройки будут стёрты безвозвратно.`
   if (action === 'disable') return `Выключить плагин «${name}»? Его инструменты станут недоступны.`
   if (action === 'enable') return `Включить плагин «${name}»? У Дипи появятся его инструменты.`
@@ -1048,7 +1138,8 @@ export const TOOLS: ToolDef[] = [
     name: 'shell_run',
     description:
       'Выполнить команду Windows. По умолчанию cmd.exe; командлеты вида Get-ChildItem запускаются в PowerShell. Возвращает stdout и stderr. ' +
-      'Просмотр и чтение (dir, type, git status, ipconfig) выполняются сразу; скачивание, установка, запуск программ и скриптов, удаление, перезапись файлов и изменение системы требуют подтверждения пользователя.',
+      'Просмотр и чтение (dir, type, git status, ipconfig) выполняются сразу; скачивание, установка, запуск программ и скриптов, удаление, перезапись файлов и изменение системы требуют подтверждения пользователя. ' +
+      'Программу с окном открывай через start: иначе команда ждёт, пока её закроют.',
     dangerous: true,
     parameters: {
       type: 'object',
@@ -1060,7 +1151,7 @@ export const TOOLS: ToolDef[] = [
       required: ['command'],
       additionalProperties: false
     },
-    run: async (args) => {
+    run: async (args, signal) => {
       const command = String(args.command ?? '').trim()
       if (!command) return 'Пустая команда.'
       const mode = String(get<string>('agent.shellMode') ?? 'readonly')
@@ -1089,7 +1180,7 @@ export const TOOLS: ToolDef[] = [
       }
       const kind = args.shell === 'powershell' || args.shell === 'cmd' ? args.shell : isPowerShellCommand(command) ? 'powershell' : 'cmd'
       const timeoutMs = Math.min(600, Math.max(5, Number(get<number>('agent.commandTimeoutSec') ?? 60))) * 1000
-      return runShell(command, cwd, timeoutMs, kind)
+      return runShell(command, cwd, timeoutMs, kind, signal)
     }
   },
   {
@@ -1497,7 +1588,7 @@ export function toolIsDangerous(name: string): boolean {
 /** Действия, после которых может открыться окно программы. */
 const OPENS_WINDOWS = new Set(['shell_run', 'ui_click', 'ui_key', 'ui_type'])
 
-export async function runTool(name: string, rawArgs: string): Promise<string> {
+export async function runTool(name: string, rawArgs: string, signal?: AbortSignal): Promise<string> {
   let args: Record<string, unknown> = {}
   try {
     const parsed = rawArgs.trim() ? (JSON.parse(rawArgs) as unknown) : {}
@@ -1520,7 +1611,7 @@ export async function runTool(name: string, rawArgs: string): Promise<string> {
   const opens = OPENS_WINDOWS.has(name)
   if (opens) noteDeepeAction()
   try {
-    return truncate(await tool.run(args))
+    return truncate(await tool.run(args, signal))
   } catch (err) {
     return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
   } finally {

@@ -475,7 +475,9 @@ const MESSAGE_CHARS = 6000
 
 function advisorHistory(task: Task): ChatMessage[] {
   const all = readSession(task.record.sessionId)
-  const before = conversation(all.slice(0, Math.max(0, all.findIndex((m) => m.immersion?.taskId === task.record.id))))
+  // вопрос задачи ещё не в истории (findIndex = -1): участники видят всю переписку, а не пустую
+  const startIndex = all.findIndex((m) => m.immersion?.taskId === task.record.id)
+  const before = conversation(all.slice(0, startIndex >= 0 ? startIndex : all.length))
   const picked: ChatMessage[] = []
   let left = HISTORY_CHARS
   // с конца: последние реплики важнее; длинные итоговые ответы прошлых задач не съедают бюджет участника

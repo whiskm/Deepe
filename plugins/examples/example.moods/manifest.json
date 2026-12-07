@@ -1,0 +1,21 @@
+{
+  "api": 2,
+  "id": "example.moods",
+  "name": "Сердечки",
+  "version": "1.0.0",
+  "description": "Пример плагина без кода: новая эмоция «влюблена» и анимация с сердечками. Дипи сама выбирает эмоцию по ответу.",
+  "author": "whiskm",
+  "minApp": "0.20.0",
+  "contributes": {
+    "animations": [
+      {
+        "name": "hearts-rain",
+        "kind": "effect",
+        "dur": 2200,
+        "ru": "сердечки поднимаются вокруг Дипи: нежность, благодарность, симпатия",
+        "css": ".pafx-hearts-rain::before, .pafx-hearts-rain::after { content: '❤'; position: absolute; bottom: 20%; font-size: 28px; color: #f472b6; animation: pafx-hearts-up 2.2s ease-out forwards; } .pafx-hearts-rain::before { left: 30%; } .pafx-hearts-rain::after { left: 62%; animation-delay: 0.35s; font-size: 22px; } @keyframes pafx-hearts-up { from { transform: translateY(0) scale(0.6); opacity: 0; } 20% { opacity: 1; } to { transform: translateY(-160px) scale(1.2); opacity: 0; } }"
+      }
+    ],
+    "moods": [{ "name": "inlove", "ru": "влюблена, тронута, нежность", "reaction": "hearts-rain" }]
+  }
+}

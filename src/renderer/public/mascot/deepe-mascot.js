@@ -266,6 +266,12 @@
   const FS = `#version 300 es
   precision mediump float; in vec2 vUV; uniform sampler2D uTex; uniform float uAlpha; uniform vec3 uTint; out vec4 o;
   void main(){ vec4 c = texture(uTex, vUV); c.rgb *= uTint; o = c * uAlpha; }`;
+  // перетекание поз: две позы нарисованы каждая в свою текстуру (с заплаткой глаз), здесь смешиваются.
+  // Смесь премультиплицированных цветов: где обе позы непрозрачны, просвета нет.
+  const FS_MIX = `#version 300 es
+  precision mediump float; in vec2 vUV; uniform sampler2D uA; uniform sampler2D uB; uniform float uMix; out vec4 o;
+  void main(){ o = mix(texture(uA, vUV), texture(uB, vUV), uMix); }`;
+  const IDENT = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
   function mat3mul(a, b) {
     const r = new Float32Array(9);
@@ -452,6 +458,10 @@
     'run-right':  { pose: 'walk-r1', loop: true, walk2: 'right', run: true },
     'run-left':   { pose: 'walk-l1', loop: true, walk2: 'left', run: true },
   };
+  /** Сколько секунд одна поза перетекает в другую (разные тела). Дольше 0,25 с переход виден как двоение. */
+  const XFADE = 0.18;
+  /** То же для смены выражения лица на том же теле. */
+  const XFADE_FACE = 0.12;
   /** Во сколько раз бег быстрее ходьбы (и цикл кадров, и walkVelocity()). */
   const RUN_RATE = 1.75;
   /** Наибольший наклон на весу при перетаскивании, градусы: иначе от сильного рывка Дипи вылетала за окно. */
@@ -543,6 +553,8 @@
       this.P = { extras: {} }; this._events = {};
       this._imm = null;
       this._raf = 0; this._last = 0; this.manual = !!o.manual; this.speed = 1;
+      // предел кадров в секунду (0: частота экрана) и во сне, где Дипи почти неподвижна
+      this.maxFps = o.maxFps || 0; this.sleepFps = o.sleepFps || 0;
       this._resize = this._resize.bind(this); this._frame = this._frame.bind(this);
       if (typeof ResizeObserver !== 'undefined') { this._ro = new ResizeObserver(this._resize); this._ro.observe(el); }
       this._resize();
@@ -619,7 +631,7 @@
     pause() { cancelAnimationFrame(this._raf); this._raf = 0; return this; }
     resume() { if (!this._raf && !this.manual) { this._last = performance.now(); this._raf = requestAnimationFrame(this._frame); } return this; }
     destroy() {
-      this.pause(); this._ro && this._ro.disconnect();
+      this.pause(); this._ro && this._ro.disconnect(); this._xfadeFree();
       this._onMove && window.removeEventListener('pointermove', this._onMove);
       { const seen = new Set(); for (const t of this.tex.values()) if (!seen.has(t.t)) { seen.add(t.t); this.gl.deleteTexture(t.t); } }
       if (this.procTex) for (const t of Object.values(this.procTex)) this.gl.deleteTexture(t.t);
@@ -947,25 +959,42 @@
           if (Math.hypot(a0[0] - b0[0], a0[1] - b0[1]) > 8) { this._headTurn(from, pose, a0, b0); return; }
         }
         if (sameBody || mode === 'cut') {
-          // одно тело, другое лицо: глаза переключаются мгновенно (как настоящий взгляд),
-          // а голова плавно доезжает до своего места в новой позе — без «двойных глаз».
+          // одно тело, другое лицо: выражение меняется за XFADE_FACE через закрытые глаза (как моргание).
+          // Без текстур перетекания или в режиме cut — мгновенно.
           const a = (this.rig.rigs[from] || {}).headShift || [0, 0], b = (this.rig.rigs[pose] || {}).headShift || [0, 0];
-          const dx = a[0] - b[0], dy = a[1] - b[1];
+          const dx = a[0] - b[0];
           // голову не «доводим» деформацией: это тянуло шею, рот и концы волос
           this.sp.ahoge.kick(-dx * 5);
-          this.layers = [{ pose, a: 1 }];
+          if (mode === 'cut' || this._xfadeOk === false) { this.layers = [{ pose, a: 1 }]; return; }
+          const A = { pose: from, a: 1, closed: true }, B = { pose, a: 0, closed: true };
+          this.layers = [A, B]; this._pending = pose;
+          this._tween(XFADE_FACE, (u) => { const e = easeInOut(u); A.a = 1 - e; B.a = e; }, () => {
+            this._pending = null; this.layers = [{ pose, a: 1 }];
+          }, 'trans');
           return;
         }
-        // разные тела: «сжатие» → в нижней точке мгновенная смена позы (без растворения,
-        // чтобы не было двойных глаз) → голова доезжает до места, тело распрямляется с отскоком.
+        // разные тела: лёгкое приседание и перетекание одной позы в другую за XFADE секунд.
+        // Глаза на время перетекания закрыты в обеих позах (как моргание): иначе были бы видны два лица.
+        // Без текстур перетекания (WebGL без framebuffer) — прежняя смена в нижней точке приседания.
         const a = (this.rig.rigs[from] || {}).headShift || [0, 0], b = (this.rig.rigs[pose] || {}).headShift || [0, 0];
-        const dx = clamp((a[0] - b[0]) * 0.7, -20, 20), dy = clamp((a[1] - b[1]) * 0.7, -20, 20);
-        this.sp.sy.kick(-1.7); this.sp.sx.kick(1.15); this.sp.ahoge.kick(-90);
+        const dx = clamp((a[0] - b[0]) * 0.7, -20, 20);
         this._pending = pose;
-        this._tween(0.07, () => {}, () => {
+        if (this._xfadeOk === false) {
+          this.sp.sy.kick(-1.7); this.sp.sx.kick(1.15); this.sp.ahoge.kick(-90);
+          this._tween(0.07, () => {}, () => {
+            this._pending = null;
+            this.layers = [{ pose, a: 1 }];
+            this.sp.ahoge.kick(-dx * 4);
+          }, 'trans');
+          return;
+        }
+        this.sp.sy.kick(-0.9); this.sp.sx.kick(0.6); this.sp.ahoge.kick(-50);
+        const A = { pose: from, a: 1, closed: true }, B = { pose, a: 0, closed: true };
+        this.layers = [A, B];
+        this._tween(XFADE, (u) => { const e = easeInOut(u); A.a = 1 - e; B.a = e; }, () => {
           this._pending = null;
           this.layers = [{ pose, a: 1 }];
-          this.sp.ahoge.kick(-dx * 4);
+          this.sp.ahoge.kick(-dx * 3);
         }, 'trans');
       };
       if (this.tex.has(pose) && this.meshes.has(pose)) go();
@@ -1308,10 +1337,14 @@
 
     // ───────── главный цикл
     _frame(now) {
+      // следующий кадр заказывается первым: pause() из onTick его отменяет
+      this._raf = requestAnimationFrame(this._frame);
+      // экран 144 Гц не перерисовывает Дипи 144 раза в секунду; переход позы во сне идёт на полной частоте
+      const fps = this.state === 'sleep' && this.sleepFps > 0 && this.layers.length < 2 ? this.sleepFps : this.maxFps;
+      if (fps > 0 && now - this._last < 750 / fps) return;
       const dt = Math.min(0.05, (now - this._last) / 1000) * this.speed; this._last = now;
       this._step(dt); this._render();
       if (this.o.onTick) { try { this.o.onTick(dt, this); } catch (e) { console.error(e); } }
-      this._raf = requestAnimationFrame(this._frame);
     }
     _step(dt) {
       if (!this.rig) return;
@@ -1327,6 +1360,8 @@
       // твины
       for (const w of this.tw) { w.t += dt; w.fn(clamp(w.t / w.dur, 0, 1)); }
       { const fin = this.tw.filter(w => w.t >= w.dur); if (fin.length) { this.tw = this.tw.filter(w => w.t < w.dur); for (const w of fin) w.done && w.done(); } }
+      // текстуры перетекания живут, пока идут переходы: через 4 с без них освобождаются
+      if (this._xf && this.layers.length < 2 && t - (this._xfadeUsed || 0) > 4) this._xfadeFree();
 
       // базовое «живое» движение
       const brPh = (t / sty.brT) * Math.PI * 2;
@@ -1641,6 +1676,14 @@
       // «Погружение»: киты-помощники позади Дипи
       if (this._imm) this._immDraw();
 
+      // перетекание двух поз: каждая в своей текстуре, потом смесь (см. FS_MIX)
+      if (this.layers.length === 2 && this._xfadeOk !== false && this._renderXfade(P, root)) {
+        gl.useProgram(this.prog); gl.uniformMatrix3fv(this.loc.uView, false, this.uView); gl.uniform1i(this.loc.uTex, 0);
+        gl.uniform3f(this.loc.uTint, 1, 1, 1);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        this._drawFx(root, 1);
+        return;
+      }
       // позы: аддитивное смешивание премультиплицированных цветов → честный кроссфейд без «просвета»
       const n = this.layers.length;
       gl.blendFunc(gl.ONE, n > 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
@@ -1670,6 +1713,80 @@
       }
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       this._drawFx(root, 1);
+    }
+    /** Текстура размером с холст для одной позы перетекания; i — 0 или 1. */
+    _xfadeTarget(i) {
+      const gl = this.gl, w = this.canvas.width, h = this.canvas.height;
+      const all = this._xf || (this._xf = []);
+      let f = all[i];
+      if (f && f.w === w && f.h === h) return f;
+      if (f) { gl.deleteTexture(f.t); gl.deleteFramebuffer(f.fb); }
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (!ok) { gl.deleteTexture(t); gl.deleteFramebuffer(fb); throw new Error('framebuffer incomplete'); }
+      f = all[i] = { t, fb, w, h };
+      return f;
+    }
+    /** Освободить текстуры перетекания: между переходами они не нужны (2 × размер холста в видеопамяти). */
+    _xfadeFree() {
+      if (!this._xf) return;
+      for (const f of this._xf) if (f) { this.gl.deleteTexture(f.t); this.gl.deleteFramebuffer(f.fb); }
+      this._xf = null;
+    }
+    /** Нарисовать перетекание двух поз. false — нечего рисовать или WebGL не умеет: тогда обычная отрисовка. */
+    _renderXfade(P, root) {
+      const gl = this.gl;
+      const draw = [];
+      for (const L of this.layers) {
+        const m = this.meshes.get(L.pose), tx = this.tex.get(L.pose);
+        if (!m || !tx) { this._ensure(L.pose).catch(() => {}); return false; }
+        draw.push({ L, m, tx });
+      }
+      try {
+        if (!this.progMix) {
+          const sh = (t, src) => { const x = gl.createShader(t); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+          const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS_MIX));
+          gl.bindAttribLocation(p, this.loc.aPos, 'aPos'); gl.bindAttribLocation(p, this.loc.aUV, 'aUV'); gl.linkProgram(p);
+          if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+          this.progMix = p;
+          this.locMix = { uView: gl.getUniformLocation(p, 'uView'), uModel: gl.getUniformLocation(p, 'uModel'), uA: gl.getUniformLocation(p, 'uA'), uB: gl.getUniformLocation(p, 'uB'), uMix: gl.getUniformLocation(p, 'uMix') };
+        }
+        const targets = [this._xfadeTarget(0), this._xfadeTarget(1)];
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        for (const [i, d] of draw.entries()) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, targets[i].fb);
+          gl.viewport(0, 0, targets[i].w, targets[i].h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+          d.tx.used = this.time;
+          const L = d.L;
+          const PP = (L.hx || L.hy || L.fx || L.fy) ? Object.assign({}, P, { headX: P.headX + (L.hx || 0), headY: P.headY + (L.hy || 0), faceX: P.faceX + (L.fx || 0), faceY: P.faceY + (L.fy || 0) }) : P;
+          this._drawMesh(d.m, d.tx, PP, root, 1);
+          if (L.closed && d.m.patch && this.tex.has(d.m.patchName)) this._drawMesh(d.m.patch, this.tex.get(d.m.patchName), PP, root, 1);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        gl.useProgram(this.progMix);
+        gl.uniformMatrix3fv(this.locMix.uView, false, IDENT); gl.uniformMatrix3fv(this.locMix.uModel, false, S(2, 2));
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, targets[0].t); gl.uniform1i(this.locMix.uA, 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, targets[1].t); gl.uniform1i(this.locMix.uB, 1);
+        const sum = draw[0].L.a + draw[1].L.a;
+        gl.uniform1f(this.locMix.uMix, sum > 0 ? draw[1].L.a / sum : 1);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.bindVertexArray(this.quad.vao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.bindVertexArray(null);
+        gl.activeTexture(gl.TEXTURE0);
+        this._xfadeUsed = this.time;
+        return true;
+      } catch (err) {
+        console.warn('DeepeMascot: перетекание поз недоступно, смена без него', err);
+        this._xfadeOk = false; this._xfadeFree();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, this.canvas.width, this.canvas.height); gl.activeTexture(gl.TEXTURE0);
+        return false;
+      }
     }
     _rootM(rootY) {
       const P = this.P, rig = this.rig.rigs.idle;

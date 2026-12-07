@@ -17,7 +17,11 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/preload/index.ts') }
+        input: {
+          index: resolve(__dirname, 'src/preload/index.ts'),
+          // песочница локальных плагинов: отдельный preload без API окон Deepe
+          'plugin-runner': resolve(__dirname, 'src/preload/plugin-runner.ts')
+        }
       }
     }
   },

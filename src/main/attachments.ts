@@ -2,6 +2,7 @@ import { nativeImage, type NativeImage } from 'electron'
 import { promises as fs } from 'node:fs'
 import { basename, extname } from 'node:path'
 import { get } from './settings'
+import { plural } from '../shared/plural'
 import type { Screenshot } from './tools'
 
 /**
@@ -132,6 +133,6 @@ export async function readAttachment(path: string): Promise<Attachment | string>
 /** Подпись для окна чата и истории. */
 export function infoOf(a: Attachment): AttachmentInfo {
   if (a.kind === 'image') return { name: a.name, kind: 'image', note: `${a.shot.width}×${a.shot.height}`, thumb: a.thumb }
-  const chars = a.chars.toLocaleString('ru-RU')
-  return { name: a.name, kind: 'text', note: a.truncated ? `${chars} символов, в сообщение вошло ${a.text.length.toLocaleString('ru-RU')}` : `${chars} символов` }
+  const chars = plural(a.chars, 'символ', 'символа', 'символов')
+  return { name: a.name, kind: 'text', note: a.truncated ? `${chars}, в сообщение вошло ${a.text.length.toLocaleString('ru-RU')}` : chars }
 }

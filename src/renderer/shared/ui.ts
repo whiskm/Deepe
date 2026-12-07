@@ -11,6 +11,32 @@ export function escapeHtml(value: string): string {
 
 const PH = '\u0001'
 
+/** Ссылка в чате: только http, https и mailto. javascript: и прочее остаётся текстом. */
+function linkHtml(url: string, label: string): string {
+  return `<a href="${escapeHtml(url)}" title="${escapeHtml(url)}">${escapeHtml(label)}</a>`
+}
+
+function countOf(text: string, ch: string): number {
+  return text.split(ch).length - 1
+}
+
+/** Голый адрес без хвоста: знаки препинания и закрывающая скобка без пары внутри адреса остаются текстом. */
+function trimUrl(url: string): string {
+  let out = url
+  for (;;) {
+    const last = out[out.length - 1]
+    if (/[.,;:!?'*~…]/.test(last)) out = out.slice(0, -1)
+    else if (last === ')' && countOf(out, '(') < countOf(out, ')')) out = out.slice(0, -1)
+    else if (last === ']' && countOf(out, '[') < countOf(out, ']')) out = out.slice(0, -1)
+    else return out
+  }
+}
+
+/** [текст](адрес), адрес со скобками одного уровня и необязательным "заголовком", как в CommonMark. */
+const MD_LINK = /\[([^\]\n]+)\]\(\s*<?((?:https?:\/\/|mailto:)(?:[^\s()<>]|\([^\s()<>]*\))+)>?(?:\s+"[^"\n]*")?\s*\)/g
+/** голый адрес: после начала строки или любого знака, кроме букв, цифр и частей другого адреса */
+const BARE_URL = /(^|[^\w/@&=%#.\-\u0001])((?:https?:\/\/|www\.)[^\s<>"«»`\u0001]+)/g
+
 function inline(line: string): string {
   const tokens: string[] = []
   const keep = (html: string): string => {
@@ -19,13 +45,20 @@ function inline(line: string): string {
   }
   let out = line
   // код и ссылки прячем первыми, чтобы внутри них не срабатывало форматирование
-  out = out.replace(/`([^`\n]+)`/g, (_m, code: string) => keep(`<code>${escapeHtml(code)}</code>`))
-  out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) =>
-    keep(`<a href="${escapeHtml(url)}" title="${escapeHtml(url)}">${escapeHtml(label)}</a>`)
-  )
-  out = out.replace(/(^|[\s(«"])(https?:\/\/[^\s<>"»]+[^\s<>"».,;:!?)\]])/g, (_m, pre: string, url: string) =>
-    `${pre}${keep(`<a href="${escapeHtml(url)}" title="${escapeHtml(url)}">${escapeHtml(url)}</a>`)}`
-  )
+  out = out.replace(/`([^`\n]+)`/g, (_m, code: string) => {
+    // в коде один адрес: он остаётся кодом и открывается по клику
+    const url = /^\s*(https?:\/\/\S+?)\s*$/.exec(code)?.[1]
+    return keep(url ? `<code>${linkHtml(url, url)}</code>` : `<code>${escapeHtml(code)}</code>`)
+  })
+  out = out.replace(MD_LINK, (_m, label: string, url: string) => keep(linkHtml(url, label)))
+  out = out.replace(/<((?:https?:\/\/|mailto:)[^\s<>]+)>/g, (_m, url: string) => keep(linkHtml(url, url)))
+  out = out.replace(BARE_URL, (_m, pre: string, raw: string) => {
+    const url = trimUrl(raw)
+    const tail = raw.slice(url.length)
+    if (/^www\.$/i.test(url) || !/[a-z0-9]\.[a-z]/i.test(url)) return `${pre}${raw}`
+    const href = /^www\./i.test(url) ? `https://${url}` : url
+    return `${pre}${keep(linkHtml(href, url))}${tail}`
+  })
   out = escapeHtml(out)
   out = out.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
   out = out.replace(/__([^_\n]+?)__/g, '<strong>$1</strong>')
@@ -47,7 +80,7 @@ function splitRow(line: string): string[] {
 export function mdToHtml(text: string): string {
   const blocks: string[] = []
   const source = text.replace(/\r\n?/g, '\n').replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, (_m, code: string) => {
-    blocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`)
+    blocks.push(`<pre><button class="code-copy" type="button" title="Копировать код">⧉</button><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`)
     return `\n\u0000${blocks.length - 1}\u0000\n`
   })
 
@@ -142,6 +175,16 @@ export function mdToHtml(text: string): string {
   flushParagraph()
   closeList()
   return html.join('')
+}
+
+/** Стрелка вверх в пустом поле ввода: последнее сообщение пользователя снова в поле, его можно поправить. */
+export function recallLast(e: KeyboardEvent, input: HTMLTextAreaElement, last: string): boolean {
+  if (e.key !== 'ArrowUp' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return false
+  if (input.value !== '' || !last) return false
+  input.value = last
+  input.setSelectionRange(last.length, last.length)
+  input.dispatchEvent(new Event('input'))
+  return true
 }
 
 /** Клик по ссылке в сообщении открывает браузер, окно Deepe никуда не уходит. */
@@ -271,6 +314,8 @@ export function confirmDetails(name: string, args: string): Array<[string, strin
 export function applyTheme(values: Record<string, string | number | boolean>): void {
   const theme = String(values['ui.theme'] ?? 'dark') === 'light' ? 'light' : 'dark'
   document.documentElement.dataset.theme = theme
+  // строка расхода под ответами Дипи (Расход токенов → Расход под ответом)
+  document.documentElement.dataset.usage = values['tokens.showUsage'] === false ? 'off' : 'on'
 }
 
 export function characterName(values: Record<string, string | number | boolean>): string {

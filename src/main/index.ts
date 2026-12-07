@@ -1,10 +1,12 @@
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, protocol, screen, shell } from 'electron'
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, powerMonitor, protocol, screen, session, shell } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
+  { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+  // файлы плагинов: HTML-окна, скины и страница песочницы (src/main/plugins/protocol.ts)
+  { scheme: 'deepe-plugin', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ])
 import { get, getValues, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
 import { getState, loadState, saveState } from './state'
@@ -50,7 +52,8 @@ import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMasco
 import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, registerPluginAbility, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, unregisterPluginAbility, type Args, type Pace, type Source, type Target } from '../shared/abilities'
-import { SCHEMA } from '../shared/schema'
+import { SCHEMA, fieldByKey, setFieldOptions } from '../shared/schema'
+import type { JsonValue } from '../shared/plugin-api'
 import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { coversPoint, initCover, restack, stopCover } from './cover'
 import { activeChanges, applyChange, endOfTask, forgetActive, formatValue, historyText, initSelfSettings, revertChanges } from './selfsettings'
@@ -59,20 +62,27 @@ import { dropUpdateToken, getApiKey, hasApiKey, saveApiKey } from './secrets'
 import { computeState, checkBudget, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, recordSpend, summary } from './ledger'
-import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, togglePilot } from './pilot'
+import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, setShieldFactory, togglePilot } from './pilot'
 import { input } from './input'
 import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
 import { imageAttachment, maxFiles, readAttachment } from './attachments'
 import { cleanupOutFiles, saveOutFile, showOutFile } from './outFiles'
+import { exportChat } from './chatExport'
 import { streamCompletion } from './llm'
 import { estimateCost } from './pricing'
 import {
   emitPluginEvent,
   initPlugins,
+  discardStaged,
+  guardViewNetwork,
   installFromCatalog,
-  installFromPath,
+  installStaged,
   openPluginFolder,
+  pluginViewCall,
+  servePluginFiles,
+  setPluginPermission,
+  stagePluginFile,
   pluginMenuEntries,
   pluginMenuRun,
   pluginUiCall,
@@ -83,6 +93,7 @@ import {
   setPluginEnabled,
   setPluginSetting,
   setPluginsChangeListener,
+  skinOptions,
   setPluginsNoteListener,
   stopPlugins,
   uninstallPlugin,
@@ -136,6 +147,8 @@ let pickingFiles = false
 /** Дипи спрятали по просьбе («спрячься»): «Любопытство» её не будит */
 let hiddenOnPurpose = false
 let lastHover = false
+/** Последнее смещение курсора, отправленное Дипи (startCursorLoop). */
+let lastCursor = ''
 let capturing = false
 let attaching = false
 let popupOpenedAt = 0
@@ -147,6 +160,14 @@ const webPrefs = {
   sandbox: true,
   backgroundThrottling: false
 }
+
+/** Окна чата: спрятанное окно не тратит процессор на таймеры и отрисовку (Дипи рисуется всегда). */
+const chatWebPrefs = { ...webPrefs, backgroundThrottling: true }
+
+/** Спрятанная большая панель через столько минут закрывается совсем: окно Chromium держит около 100 МБ. */
+const PANEL_RELEASE_MS = 10 * 60 * 1000
+let panelRelease: NodeJS.Timeout | null = null
+let pendingPanelSection: string | null = null
 
 function devUrl(): string | undefined {
   return process.env['ELECTRON_RENDERER_URL']
@@ -334,6 +355,8 @@ function createChibi(): BrowserWindow {
   })
   const pet = chibi
   pet.webContents.on('did-finish-load', () => {
+    // новая страница (смена скина) ещё не знает, где курсор
+    lastCursor = ''
     pet.webContents.send('chibi:plugin-anim', { add: pluginAnimationsList().map(({ name, css }) => ({ name, css: css ?? '' })) })
   })
   loadPage(chibi, 'chibi')
@@ -406,6 +429,11 @@ function createShield(): BrowserWindow {
   shield.setAlwaysOnTop(true, 'screen-saver')
   // щит только рисует рамку; ввод пользователя блокирует helper, клики Deepe проходят насквозь
   shield.setIgnoreMouseEvents(true)
+  const own = shield
+  // рамка создаётся при входе в управление ПК: состояние, отправленное до загрузки страницы, повторяем
+  own.webContents.on('did-finish-load', () => {
+    if (isPilotActive() && !own.isDestroyed()) own.webContents.send('shield:state', { active: true })
+  })
   loadPage(shield, 'shield')
   attachShield(shield)
   shield.on('closed', () => {
@@ -432,14 +460,29 @@ function createPanel(): BrowserWindow {
     skipTaskbar: false,
     backgroundColor: '#00000000',
     alwaysOnTop: Boolean(get('system.alwaysOnTopPanel')),
-    webPreferences: webPrefs
+    webPreferences: chatWebPrefs
   })
   loadPage(panel, 'panel')
+  const own = panel
+  own.on('hide', () => {
+    if (panelRelease) clearTimeout(panelRelease)
+    panelRelease = setTimeout(() => {
+      panelRelease = null
+      // пока идёт задача, панель остаётся: в ней могут ждать карточки подтверждения
+      if (!own.isDestroyed() && !own.isVisible() && !working) own.destroy()
+    }, PANEL_RELEASE_MS)
+  })
+  own.on('show', () => {
+    if (panelRelease) clearTimeout(panelRelease)
+    panelRelease = null
+  })
   // окно подняли кликом: Дипи, если она под ним, снова прямо под ним, а не под другими окнами
   panel.on('focus', () => restack())
   panel.on('show', () => restack())
   panel.webContents.on('did-finish-load', () => {
     panel?.webContents.send('panel:view', pendingPanelView)
+    if (pendingPanelSection) panel?.webContents.send('panel:section', pendingPanelSection)
+    pendingPanelSection = null
   })
   // крестик и Alt+F4 прячут панель, а не уничтожают её
   panel.on('close', (e) => {
@@ -469,7 +512,7 @@ function createPopup(): BrowserWindow {
     show: false,
     alwaysOnTop: true,
     backgroundColor: '#00000000',
-    webPreferences: webPrefs
+    webPreferences: chatWebPrefs
   })
   popup.setAlwaysOnTop(true, 'screen-saver')
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -632,8 +675,11 @@ function goSleep(): void {
 
 /** Настройки на нужном блоке: «Управлять профилями…» у поля ввода, инструмент open_settings. */
 function openSettingsSection(section: string): void {
+  // окно, которое ещё грузится, получит раздел при загрузке: сообщение до неё потерялось бы
+  const loading = !panel || panel.isDestroyed() || panel.webContents.isLoading()
+  if (loading) pendingPanelSection = section
   openPanel('settings')
-  panel?.webContents.send('panel:section', section)
+  if (!loading) panel?.webContents.send('panel:section', section)
 }
 
 /** Профиль погружения чата: запись в index.json и рассылка окнам, где этот чат открыт. */
@@ -646,11 +692,23 @@ function setChatProfile(sessionId: string, profileId: string): { ok: boolean; pr
 
 function openPanel(view: PanelView = 'chat'): void {
   pendingPanelView = view
-  if (!panel || panel.isDestroyed()) createPanel()
-  positionChatForOpen(panel!, 14)
-  panel!.show()
-  panel!.focus()
-  panel!.webContents.send('panel:view', view)
+  // панель создаётся при первом открытии и показывается после первой отрисовки: без пустой рамки.
+  // Вкладку новое окно берёт из pendingPanelView при загрузке. Повтор вкладки в ready-to-show под
+  // нагрузкой приходил после переключения на другую вкладку и возвращал окно на прежнюю.
+  const fresh = !panel || panel.isDestroyed()
+  const win = fresh ? createPanel() : panel!
+  positionChatForOpen(win, 14)
+  if (fresh) {
+    win.once('ready-to-show', () => {
+      if (win.isDestroyed()) return
+      win.show()
+      win.focus()
+    })
+    return
+  }
+  win.show()
+  win.focus()
+  if (!win.webContents.isLoading()) win.webContents.send('panel:view', view)
 }
 
 /** Аварийный возврат: остановить задачу и снять блокировку ввода. */
@@ -1717,50 +1775,92 @@ function deliverMessage(text: string): boolean {
   return true
 }
 
+/** Данные из окна плагина: только то, что переживает JSON. */
+function toJsonValue(value: unknown): JsonValue {
+  try {
+    return JSON.parse(JSON.stringify(value ?? null)) as JsonValue
+  } catch {
+    return null
+  }
+}
+
+/** Ключи, которые плагины не видят: адрес и ключ API. Текст памяти: только через разрешение memory. */
+const PLUGIN_HIDDEN_KEYS = new Set(['model.apiKey', 'model.baseUrl', 'memory.notes'])
+
+/**
+ * Настройка приложения для плагина с разрешением app.settings. Локальный плагин не видит секреты
+ * и пароли и меняет только то, что может предложить сама Дипи, кроме защитных настроек.
+ */
+function pluginSettingRead(key: string, trust: 'official' | 'local' = 'official'): string | number | boolean | undefined {
+  const field = fieldByKey(key)
+  if (trust === 'local' && (!field || PLUGIN_HIDDEN_KEYS.has(key) || field.type === 'password')) return undefined
+  const v = get(key)
+  return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? v : undefined
+}
+
+function pluginSettingWrite(key: string, value: string | number | boolean, trust: 'official' | 'local' = 'official'): void {
+  const field = fieldByKey(key)
+  if (!field) throw new Error(`Нет такой настройки: ${key}`)
+  if (trust === 'local' && (field.agent !== 'ask' || PLUGIN_HIDDEN_KEYS.has(key))) {
+    throw new Error(`«${field.label}» локальный плагин менять не может: её меняет только пользователь`)
+  }
+  setValue(key, value)
+  applySettings()
+  broadcastSettings()
+}
+
+/** Варианты настройки «Скин»: скины включённых плагинов. true: список изменился. */
+function syncSkinOptions(): boolean {
+  return setFieldOptions('character.skin', [
+    { value: '', label: 'Дипи (стандартный)' },
+    ...skinOptions().map((s) => ({ value: s.value, label: `${s.name} · ${s.pluginName}` }))
+  ])
+}
+
 /** Система плагинов: каталог, установка, настройки; изменения рассылаются окнам и заметками в чат. */
 function startPlugins(): Promise<void> {
-  setPluginsChangeListener((view) => broadcast('plugins:changed', view))
+  setPluginsChangeListener((view) => {
+    broadcast('plugins:changed', view)
+    // окна настроек видят новые варианты скина, чиби: сменившийся скин
+    if (syncSkinOptions()) broadcastSettings()
+  })
   // Дипи не остаётся в неведении: смена состояния плагинов приходит заметкой в чат и в контекст
   setPluginsNoteListener((text) => postSystemNotice(text))
   return initPlugins({
     canAsk: () => canApproach(),
     send: (text) => deliverMessage(text),
     capture: () => captureScreenNow(),
-    getSetting: (key) => get(key),
-    setSetting: (key, value) => setValue(key, value),
+    getSetting: (key, trust) => pluginSettingRead(key, trust),
+    setSetting: (key, value, trust) => pluginSettingWrite(key, value, trust),
     getStoredSetting: (key) => {
       const v = rawStored(key)
       return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? v : undefined
     },
     memoryFacts: (n) => memoryFacts().slice(0, n),
-    /* окна и UIA (хелпер v5) — для внешних плагинов управления окнами, например «Пилот+» */
+    idleSeconds: () => powerMonitor.getSystemIdleTime(),
+    /* окна и UIA (хелпер v5): ядро отдаёт сырые данные, текст ответа модели пишет плагин («Пилот+») */
     windowFocus: async (query) => {
       const out = await input.focusWindow(query)
       return {
+        missing: out.missing,
         ok: out.ok,
         name: out.result?.window?.title || '',
         rect: out.result?.rect,
         client: out.result?.client,
         focused: out.result?.focused,
-        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason === 'no-focus' ? `Окно «${query}» найдено, но Windows не дала фокус — кликни по его заголовку сам.` : out.result?.reason
+        reason: out.result?.reason
       }
     },
     windowRect: async (query) => {
       const out = await input.windowRect(query)
-      return {
-        ok: out.ok,
-        name: out.result?.window?.title || '',
-        rect: out.result?.rect,
-        client: out.result?.client,
-        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason
-      }
+      return { missing: out.missing, ok: out.ok, name: out.result?.window?.title || '', rect: out.result?.rect, client: out.result?.client, reason: out.result?.reason }
     },
     windowElements: async (query, depth, wake) => {
       const out = await input.uiaElements(query, depth, wake)
       return {
+        missing: out.missing,
         ok: out.ok,
-        error: out.missing ? 'Управление ПК недоступно: helper не запущен.' : out.result?.reason === 'no-window' ? `Окно «${query}» не найдено.` : out.result?.reason === 'uia-failed' ? 'Не удалось прочитать элементы окна (UI Automation).' : undefined,
-        count: out.result?.count ?? 0,
+        reason: out.result?.reason,
         elements: out.result?.elements ?? [],
         calib: out.result?.calibDx !== undefined && out.result?.calibDy !== undefined ? [out.result.calibDx, out.result.calibDy] : undefined
       }
@@ -1768,24 +1868,29 @@ function startPlugins(): Promise<void> {
     windowClickElement: async (query, kind, needle, button, force, wake) => {
       const out = await input.uiaClick(query, kind, needle, button, force, wake)
       const r = out.result
-      let text: string
-      if (out.missing) text = 'Управление ПК недоступно: helper не запущен.'
-      else if (r?.invoked) text = `Клик по элементу ${r.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}» выполнен через UIA-паттерн (${r.method ?? 'invoke'}) — «изнутри», без мыши. Проверь результат screen_capture.`
-      else if (r?.reason === 'no-window') text = `Окно «${query}» не найдено.`
-      else if (r?.reason === 'no-element') text = `В окне «${query}» нет элемента ${kind === 'name' ? `с именем «${needle}»` : `типа «${needle}»`}. Посмотри список window_elements.`
-      else if (r?.reason === 'no-rect') text = `Элемент ${kind === 'name' ? `«${needle}»` : `типа «${needle}»`} не имеет ни прямоугольника, ни UIA-паттерна — кликнуть нечем. Попробуй window_click по координатам.`
-      else if (r?.reason === 'invoke-failed') text = `UIA-паттерн элемента ${kind === 'name' ? `«${needle}»` : `типа «${needle}»`} не сработал (${String(r.message ?? '')}). Попробуй window_click по координатам.`
-      else text = describeInput(`Клик по элементу ${r?.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}»`, out)
-      return { ok: out.ok, error: r?.reason, changed: r?.changed, element: r?.element, elementType: r?.elementType, elementRect: r?.elementRect, invoked: r?.invoked, method: r?.method, text }
+      return {
+        missing: out.missing,
+        ok: out.ok,
+        reason: r?.reason,
+        message: r?.message !== undefined ? String(r.message) : undefined,
+        changed: r?.changed,
+        element: r?.element,
+        elementType: r?.elementType,
+        elementRect: r?.elementRect,
+        invoked: r?.invoked,
+        method: r?.method,
+        summary: describeInput(`Клик по элементу ${r?.element ? `«${r.element}»` : `«${needle}»`} в окне «${query}»`, out)
+      }
     },
     windowClick: async (query, x, y, button, count, force) => {
       const rc = await input.windowRect(query)
-      if (rc.missing) return { ok: false, error: 'helper', text: 'Управление ПК недоступно: helper не запущен.' }
-      if (!rc.result?.ok || !rc.result.client) return { ok: false, error: 'no-window', text: `Окно «${query}» не найдено (поиск по заголовку или классу).` }
+      if (rc.missing) return { missing: true, ok: false, reason: 'helper', summary: '' }
+      if (!rc.result?.ok || !rc.result.client) return { missing: false, ok: false, reason: 'no-window', summary: '' }
       const [cx, cy] = rc.result.client
-      const out = await input.clickPhysical(cx + Math.round(x), cy + Math.round(y), button, count, force)
+      const point: [number, number] = [cx + Math.round(x), cy + Math.round(y)]
+      const out = await input.clickPhysical(point[0], point[1], button, count, force)
       const name = rc.result.window?.title || query
-      return { ok: out.ok, error: out.result?.reason, changed: out.result?.changed, text: describeInput(`Клик (${Math.round(x)}, ${Math.round(y)}) в окне «${name}»`, out) }
+      return { missing: out.missing, ok: out.ok, reason: out.result?.reason, changed: out.result?.changed, point, summary: describeInput(`Клик (${Math.round(x)}, ${Math.round(y)}) в окне «${name}»`, out) }
     },
     /* режим управления ПК и общая память кликов */
     pilotActive: () => isPilotActive(),
@@ -1858,27 +1963,7 @@ function startPlugins(): Promise<void> {
       onImmersionToggled(cfg.enabled)
       return { enabled: cfg.enabled, profiles: cfg.profiles.map((p) => ({ id: p.id, name: p.name })) }
     },
-    immersionChatProfile: async () => {
-      loadImmersionConfig()
-      return sessionProfileId(activeSession() ?? ensureSession().id)
-    },
-    immersionSetChatProfile: async (profileId) => {
-      loadImmersionConfig()
-      return setChatProfile(activeSession() ?? ensureSession().id, profileId).profileId
-    },
-    immersionStatus: () => immersionStatus(),
-    immersionStatusText: () => immersionSettingsText(),
     immersionRecover: () => recoverInterruptedTasks(),
-    immersionPlain: () => {
-      const sessionId = takePlainAnswer()
-      if (!sessionId) return { ok: false, error: 'Нет задачи, которой нужен обычный ответ' }
-      try {
-        answerLastPlainly(sessionId)
-        return { ok: true }
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) }
-      }
-    },
     /* универсальные возможности плагинов */
     setUserInterceptor: (next) => setUserInterceptor(next),
     addSystemExtension: (id, text) => addSystemExtension(id, text),
@@ -1886,6 +1971,8 @@ function startPlugins(): Promise<void> {
     runTool: (name, args) => runTool(name, JSON.stringify(args ?? {})),
     runAbility: (action, args) => runAbility(action, (args ?? {}) as Args, 'agent'),
     pluginsUiChanged: () => broadcast('plugins:ui-changed'),
+    pluginsViewMessage: (pluginId, view, message) => broadcast('plugins:view-message', { pluginId, view, message }),
+    pluginsChanged: () => broadcast('plugins:ui-changed'),
     /* персонаж, эмоции, действия плагинов */
     chibiMode: (mode) => chibiMode(mode),
     chibiShowcase: (names, seconds) => showAnimations(names, seconds),
@@ -2030,7 +2117,14 @@ function startCursorLoop(): void {
       chibi.webContents.send('hover', over)
     }
 
-    if (!get('character.followCursor')) return
+    if (!get('character.followCursor')) {
+      lastCursor = ''
+      return
+    }
+    // курсор и Дипи на месте: взгляду нечего обновлять, лишние 18 сообщений в секунду не нужны
+    const key = `${dx},${dy}`
+    if (key === lastCursor) return
+    lastCursor = key
     chibi.webContents.send('cursor', { dx, dy, dist })
   }, 55)
 }
@@ -2397,6 +2491,7 @@ function registerIpc(): void {
   // карточка файла Дипи: «Сохранить» и «Показать в папке» — только по id, путь в окно не отдаётся
   ipcMain.handle('chat:saveFile', (e, id: string) => saveOutFile(BrowserWindow.fromWebContents(e.sender), String(id ?? '')))
   ipcMain.handle('chat:showFile', (_e, id: string) => showOutFile(String(id ?? '')))
+  ipcMain.handle('chat:export', (e, id: string) => exportChat(BrowserWindow.fromWebContents(e.sender), String(id ?? '')))
   ipcMain.handle('immersion:get', () => getImmersionConfig())
   ipcMain.handle('immersion:profile', (_e, raw: unknown) => {
     const op = parseProfileOp(raw)
@@ -2544,6 +2639,10 @@ function registerIpc(): void {
     if (typeof filePath === 'string' && filePath) shell.showItemInFolder(filePath)
   })
   ipcMain.on('shell:openExternal', (_e, url: string) => openExternalSafe(String(url ?? '')))
+  // окна чата пишут в буфер обмена только текст, до 1 млн символов
+  ipcMain.on('clipboard:write', (_e, text: unknown) => {
+    clipboard.writeText(String(text ?? '').slice(0, 1_000_000)).catch((err: unknown) => console.error('[clipboard] cannot write', err))
+  })
   ipcMain.handle('pilot:state', () => ({ active: isPilotActive() }))
   ipcMain.on('pilot:toggle', () => togglePilot())
 
@@ -2562,8 +2661,20 @@ function registerIpc(): void {
     }
     const picked = panel && !panel.isDestroyed() ? await dialog.showOpenDialog(panel, options) : await dialog.showOpenDialog(options)
     if (picked.canceled || picked.filePaths.length === 0) return { ok: true, canceled: true, view: pluginsView() }
-    return installFromPath(picked.filePaths[0]).then(pluginResult)
+    // первый шаг: окно покажет, какие разрешения просит плагин, и завершит установку plugins:installStaged
+    const staged = await stagePluginFile(picked.filePaths[0])
+    return staged.ok ? { ok: true, staged: staged.staged, view: pluginsView() } : { ok: false, error: staged.error, view: pluginsView() }
   })
+  ipcMain.handle('plugins:installStaged', (_e, token: string, grants: unknown) =>
+    installStaged(String(token ?? ''), Array.isArray(grants) ? grants : []).then(pluginResult))
+  ipcMain.handle('plugins:discardStaged', async (_e, token: string) => {
+    await discardStaged(String(token ?? ''))
+    return pluginsView()
+  })
+  ipcMain.handle('plugins:setPermission', (_e, id: string, permission: string, granted: boolean) =>
+    setPluginPermission(String(id ?? ''), String(permission ?? ''), Boolean(granted)).then(pluginResult))
+  ipcMain.handle('plugins:view-call', (_e, pluginId: string, viewId: string, method: string, data: unknown) =>
+    pluginViewCall(String(pluginId ?? ''), String(viewId ?? ''), String(method ?? ''), toJsonValue(data)))
   ipcMain.handle('plugins:update', (_e, id: string) => updatePlugin(String(id ?? '')).then(pluginResult))
   ipcMain.handle('plugins:uninstall', (_e, id: string, keepData: boolean) => uninstallPlugin(String(id ?? ''), Boolean(keepData)).then(pluginResult))
   ipcMain.handle('plugins:setEnabled', (_e, id: string, enabled: boolean) => setPluginEnabled(String(id ?? ''), Boolean(enabled)).then(pluginResult))
@@ -2623,6 +2734,12 @@ function registerIpc(): void {
 /** Ссылки из чата открываются в браузере; окна Deepe никогда не уходят на чужие страницы. */
 function guardNavigation(): void {
   app.on('web-contents-created', (_e, contents) => {
+    // песочницы плагинов живут в своих сессиях: им не открываем ни окон, ни ссылок в браузере
+    if (contents.session !== session.defaultSession) {
+      contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      contents.on('will-navigate', (event) => event.preventDefault())
+      return
+    }
     contents.setWindowOpenHandler(({ url }) => {
       openExternalSafe(url)
       return { action: 'deny' }
@@ -2645,6 +2762,8 @@ if (!gotLock) {
   app.whenReady().then(() => {
     app.setAppUserModelId('com.whiskm.deepe')
     registerMascotProtocol()
+    servePluginFiles()
+    guardViewNetwork()
     loadSettings()
     initLimits()
     loadState()
@@ -2683,9 +2802,9 @@ if (!gotLock) {
     registerIpc()
 
     createChibi()
-    createPanel()
+    // большая панель и рамка управления ПК создаются, когда понадобятся (около 100 МБ каждое окно)
     createPopup()
-    createShield()
+    setShieldFactory(() => createShield())
     startTopmostGuard()
     registerAbilityHandlers()
     setAnimationHandler((names, seconds) => showAnimations(names, seconds))
@@ -2746,7 +2865,11 @@ if (!gotLock) {
     startCursorLoop()
     startCover()
     startKeepAway()
-    void startPlugins().catch(err => console.error('[plugins] startup failed', err))
+    void startPlugins()
+      .then(() => {
+        if (syncSkinOptions()) broadcastSettings()
+      })
+      .catch(err => console.error('[plugins] startup failed', err))
 
     // окна, которые меняют размеры экрана (второй монитор, масштаб), не должны терять персонажа
     screen.on('display-removed', () => applySettings())

@@ -33,6 +33,19 @@ export interface FieldDef {
    * Без поля меняет только пользователь в Настройках (API-ключ, адрес API, токен, текст памяти).
    */
   agent?: 'ask' | 'guarded'
+  /**
+   * select: варианты приходят во время работы (скины плагинов, setFieldOptions). Сохранённое значение
+   * не сбрасывается, пока его варианта нет: плагин могли выключить, а при включении выбор вернётся.
+   */
+  dynamic?: boolean
+}
+
+/** Быстрый набор значений раздела: кнопка над его полями. */
+export interface SectionPreset {
+  id: string
+  label: string
+  hint: string
+  values: Record<string, string | number | boolean>
 }
 
 export interface SectionDef {
@@ -40,6 +53,7 @@ export interface SectionDef {
   title: string
   description?: string
   badge?: string
+  presets?: SectionPreset[]
   fields: FieldDef[]
 }
 
@@ -50,6 +64,7 @@ export const SCHEMA: SectionDef[] = [
     description: 'Размер и живость. Арт не перекрашивается и не искажается. Площадь виджета ограничена 5% экрана.',
     fields: [
       { key: 'character.name', label: 'Имя', type: 'text', default: 'Deepe', help: 'Показывается в заголовках окон', agent: 'ask' },
+      { key: 'character.skin', label: 'Скин', type: 'select', default: '', options: [{ value: '', label: 'Дипи (стандартный)' }], dynamic: true, help: 'Скины добавляют плагины. Если плагин скина выключен, Дипи выглядит как обычно', agent: 'ask' },
       { key: 'character.scale', label: 'Общий размер', type: 'range', min: 0.5, max: 1.8, step: 0.05, default: 1, help: 'Ограничивается автоматически, чтобы не занимать больше 5% экрана', agent: 'ask' },
       { key: 'character.opacity', label: 'Непрозрачность', type: 'range', min: 0.3, max: 1, step: 0.05, default: 1, agent: 'ask' },
       { key: 'character.accentColor', label: 'Акцентный цвет', type: 'color', default: '#C4B5FD', help: 'Аура и индикатор лимита', agent: 'ask' },
@@ -60,7 +75,20 @@ export const SCHEMA: SectionDef[] = [
       { key: 'character.followCursor', label: 'Следить взглядом за курсором', type: 'boolean', default: true, agent: 'ask' },
       { key: 'character.reactToMessages', label: 'Реагировать на сообщения', type: 'boolean', default: true, help: 'Модель сама выбирает эмоцию: на обычные вопросы реакции нет, на обиду плачет, на испуг пугается. Стоит ~10 токенов на ответ', agent: 'ask' },
       { key: 'character.reactToClicks', label: 'Радоваться клику', type: 'boolean', default: true, help: 'Диалог по клику открывается в любом случае', agent: 'ask' },
-      { key: 'character.shadow', label: 'Тень под персонажем', type: 'boolean', default: false, agent: 'ask' }
+      { key: 'character.shadow', label: 'Тень под персонажем', type: 'boolean', default: false, agent: 'ask' },
+      {
+        key: 'character.fps',
+        label: 'Частота кадров',
+        type: 'select',
+        default: '60',
+        options: [
+          { value: '30', label: '30 в секунду: экономия батареи' },
+          { value: '60', label: '60 в секунду' },
+          { value: '0', label: 'Как у экрана' }
+        ],
+        help: 'Сколько раз в секунду рисуется Дипи. Во сне всегда не больше 30',
+        agent: 'ask'
+      }
     ]
   },
   {
@@ -132,9 +160,44 @@ export const SCHEMA: SectionDef[] = [
       ], help: 'Шаги, где модель смотрит на снимок экрана (вопрос по скрину, управление ПК). Там ошибки дороже всего, поэтому по умолчанию «Максимум»', agent: 'ask' },
       { key: 'model.temperature', label: 'Температура', type: 'range', min: 0, max: 2, step: 0.05, default: 0.7, agent: 'ask' },
       { key: 'model.maxTokens', label: 'Максимум токенов ответа', type: 'number', min: 256, max: 65536, step: 256, default: 8192, agent: 'ask' },
-      { key: 'model.historyMessages', label: 'Помнить сообщений', type: 'number', min: 4, max: 100, step: 2, default: 30, help: 'Сколько последних сообщений отправлять модели', agent: 'ask' },
-      { key: 'model.compactAfter', label: 'Сжимать историю после', type: 'number', min: 20, max: 400, step: 10, default: 60, help: 'Старые сообщения сворачиваются в краткую сводку', agent: 'ask' },
       { key: 'model.systemPrompt', label: 'Характер (системный промпт)', type: 'textarea', default: 'Ты Deepe — мини-копия AI-агента, живущая на ПК пользователя. Отвечай коротко, живо и по делу. Ты умеешь работать с файлами, командами, интернетом и экраном.', agent: 'guarded' }
+    ]
+  },
+  {
+    id: 'tokens',
+    presets: [
+      {
+        id: 'economy',
+        label: 'Экономно',
+        hint: 'Помнит 12 реплик, из прошлых действий видит только названия инструментов, ответ инструмента до 8 000 символов',
+        values: { 'model.historyMessages': 12, 'tokens.summary': true, 'tokens.pastTools': 'none', 'tokens.toolResultChars': 8000 }
+      },
+      {
+        id: 'normal',
+        label: 'Обычно',
+        hint: 'Значения по умолчанию: 30 реплик, прошлые действия сокращены до 800 символов, ответ инструмента до 20 000 символов',
+        values: { 'model.historyMessages': 30, 'tokens.summary': true, 'tokens.pastTools': 'brief', 'tokens.pastToolChars': 800, 'tokens.toolResultChars': 20000 }
+      },
+      {
+        id: 'detailed',
+        label: 'Подробно',
+        hint: 'Помнит 80 реплик и прошлые действия целиком, ответ инструмента до 40 000 символов. Дороже на длинных чатах',
+        values: { 'model.historyMessages': 80, 'tokens.summary': true, 'tokens.pastTools': 'full', 'tokens.toolResultChars': 40000 }
+      }
+    ],
+    title: 'Расход токенов',
+    description: 'Сколько текста уходит модели в каждом запросе. Меньше текста: дешевле и быстрее, но Дипи помнит меньше.',
+    fields: [
+      { key: 'model.historyMessages', label: 'Помнить реплик', type: 'number', min: 4, max: 200, step: 2, default: 30, help: 'Сколько последних реплик (ваших сообщений и ответов Дипи) видит модель. Шаги инструментов не считаются. Окно сдвигается порциями: начало запроса совпадает с прошлым и оплачивается по цене кэша DeepSeek, в 50 раз дешевле', agent: 'ask' },
+      { key: 'tokens.summary', label: 'Сводка старой части', type: 'boolean', default: true, help: 'То, что вышло из окна, сворачивается в краткую сводку: один дешёвый запрос раз в несколько ответов. Без сводки старое забывается', agent: 'ask' },
+      { key: 'tokens.pastTools', label: 'Действия в прошлых ответах', type: 'select', default: 'brief', options: [
+        { value: 'brief', label: 'Сокращённо' },
+        { value: 'full', label: 'Полностью' },
+        { value: 'none', label: 'Только названия инструментов' }
+      ], help: 'Что модель видит из прошлых действий Дипи. Ответы инструментов (страницы, файлы, вывод команд) оплачиваются заново в каждом запросе, пока они в окне', agent: 'ask' },
+      { key: 'tokens.pastToolChars', label: 'Сокращать прошлые действия до, символов', type: 'number', min: 100, max: 20000, step: 100, default: 800, help: 'Для «Сокращённо»: начало и конец ответа инструмента', agent: 'ask' },
+      { key: 'tokens.toolResultChars', label: 'Ответ инструмента не длиннее, символов', type: 'number', min: 2000, max: 60000, step: 1000, default: 20000, help: 'Длинный вывод команды, страница или список обрезаются до этого размера', agent: 'ask' },
+      { key: 'tokens.showUsage', label: 'Расход под ответом', type: 'boolean', default: true, help: 'Под каждым ответом Дипи: токены запроса и ответа, доля из кэша, стоимость и число запросов к модели', agent: 'ask' }
     ]
   },
   {
@@ -280,7 +343,7 @@ export const SCHEMA: SectionDef[] = [
   {
     id: 'plugins',
     title: 'Плагины',
-    description: 'Каталог плагинов на вкладке «Плагины». Плагины исполняются с правами Deepe — ставь только те, которым доверяешь.',
+    description: 'Каталог плагинов на вкладке «Плагины». Плагины каталога Deepe работают с правами приложения. Плагины другого каталога работают в песочнице с разрешениями, которые ты выдал.',
     fields: [
       { key: 'plugins.catalogUrl', label: 'Адрес каталога плагинов', type: 'text', default: 'https://raw.githubusercontent.com/whiskm/deepe/main/plugins/catalog.json', help: 'Пусто — только каталог, встроенный в Deepe. Обычный каталог лежит в репозитории Deepe' }
     ]
@@ -295,6 +358,16 @@ export function defaultsFromSchema(): Record<string, string | number | boolean> 
   const out: Record<string, string | number | boolean> = {}
   for (const f of allFields()) out[f.key] = f.default
   return out
+}
+
+/** Заменить варианты поля select с dynamic (скины плагинов). true: варианты изменились. */
+export function setFieldOptions(key: string, options: Array<{ value: string; label: string }>): boolean {
+  const field = fieldByKey(key)
+  if (!field || field.type !== 'select' || !field.dynamic) return false
+  const next = options.map((o) => ({ value: o.value, label: o.label }))
+  if (JSON.stringify(field.options ?? []) === JSON.stringify(next)) return false
+  field.options = next
+  return true
 }
 
 export function fieldByKey(key: string): FieldDef | undefined {

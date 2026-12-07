@@ -133,6 +133,9 @@ export async function copyOutFile(source: string): Promise<CopyResult> {
   const target = resolve(dir, `${prefix}${name}`)
   try {
     await fs.copyFile(source, target)
+    // Windows при копировании сохраняет дату изменения исходника: старый файл иначе удалился бы при следующем запуске
+    const now = new Date()
+    await fs.utimes(target, now, now).catch(() => undefined)
     const stat = await fs.stat(target)
     const file: OutFileInfo = {
       id,
@@ -208,6 +211,14 @@ export async function showOutFile(id: string): Promise<{ ok: boolean; error?: st
   }
 }
 
+/** Когда файл отправлен: время из id (newOutId), без id: null. */
+function sentAt(stored: string): number | null {
+  const dash = stored.indexOf('-')
+  if (dash <= 8) return null
+  const time = parseInt(stored.slice(0, dash - 8), 36)
+  return Number.isFinite(time) && time > 1.5e12 && time < Date.now() + 86_400_000 ? time : null
+}
+
 /** Удалить исходящие файлы старше OUT_KEEP_DAYS дней. Вызывается при старте приложения. */
 export async function cleanupOutFiles(): Promise<void> {
   const dir = outDir()
@@ -222,7 +233,8 @@ export async function cleanupOutFiles(): Promise<void> {
     const full = join(dir, name)
     try {
       const stat = await fs.stat(full)
-      if (stat.isFile() && stat.mtimeMs < cutoff) await fs.rm(full)
+      // время отправки берётся из id: у старых копий дата изменения бывает датой исходника
+      if (stat.isFile() && (sentAt(name) ?? stat.mtimeMs) < cutoff) await fs.rm(full)
     } catch {
       // файл исчез или занят — пропускаем
     }
