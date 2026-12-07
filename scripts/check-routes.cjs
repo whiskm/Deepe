@@ -1,9 +1,12 @@
-// Unit tests for the window channels table (src/main/apiRoutes.ts) and the window.deepe client
-// (src/shared/api-client.ts): every channel has a rule for the phone, and the phone cannot reach
-// what the remote plan forbids. Run: node --test scripts/check-routes.cjs
+// Unit tests for the window channels table (src/main/apiRoutes.ts), the window.deepe client
+// (src/shared/api-client.ts) and the panel files for the phone (src/main/remoteBundle.ts): every
+// channel has a rule for the phone, and the phone cannot reach what the remote plan forbids.
+// Run: node --test scripts/check-routes.cjs
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { readFileSync } = require('node:fs')
+const { mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
+const { join } = require('node:path')
+const { tmpdir } = require('node:os')
 const ts = require('typescript')
 
 const tsLoader = require.extensions['.ts']
@@ -11,6 +14,7 @@ require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(readF
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, file)
 const routes = require('../src/main/apiRoutes.ts')
 const client = require('../src/shared/api-client.ts')
+const bundle = require('../src/main/remoteBundle.ts')
 if (tsLoader) require.extensions['.ts'] = tsLoader
 else delete require.extensions['.ts']
 
@@ -97,4 +101,26 @@ test('a channel cannot be registered twice', () => {
   routes.resetRoutesForTests()
   routes.routeInvoke('chat:list', () => [])
   assert.throws(() => routes.routeInvoke('chat:list', () => []), /уже зарегистрирован/)
+})
+
+test('panel bundle: files the panel loads, the bridge, nothing outside out/renderer', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'deepe-bundle-'))
+  for (const dir of ['panel', 'assets', 'mascot', 'web-bridge']) mkdirSync(join(root, dir))
+  writeFileSync(join(root, 'panel/index.html'), '<script type="module" src="../assets/panel-A.js"></script><link rel="stylesheet" href="../assets/panel-B.css"><a href="https://x.ru">x</a><img src="../../secret.png">')
+  writeFileSync(join(root, 'assets/panel-A.js'), 'import{a}from"./ui-C.js";import("./lazy-D.js");const u="./not-a-module.txt"')
+  writeFileSync(join(root, 'assets/ui-C.js'), 'import{b}from"./panel-A.js"')
+  writeFileSync(join(root, 'assets/lazy-D.js'), 'export const d=1')
+  writeFileSync(join(root, 'assets/panel-B.css'), '.a{background:url(./bg.png)}.b{background:url("data:image/png;base64,AA")}')
+  writeFileSync(join(root, 'assets/bg.png'), 'png')
+  writeFileSync(join(root, 'assets/chibi-E.js'), 'chibi only')
+  writeFileSync(join(root, 'mascot/idle.png'), 'sprite')
+  writeFileSync(join(root, 'web-bridge/bridge.js'), 'bridge')
+  writeFileSync(join(tmpdir(), 'secret.png'), 'outside')
+  const first = await bundle.panelBundle(root)
+  assert.deepEqual(first.files, ['assets/bg.png', 'assets/lazy-D.js', 'assets/panel-A.js', 'assets/panel-B.css', 'assets/ui-C.js', 'panel/index.html', 'web-bridge/bridge.js'])
+  assert.match(first.version, /^[0-9a-f]{16}$/)
+  assert.equal((await bundle.panelBundle(root)).version, first.version, 'same files, same version')
+  writeFileSync(join(root, 'assets/ui-C.js'), 'import{b}from"./panel-A.js";//changed')
+  assert.notEqual((await bundle.panelBundle(root)).version, first.version, 'a changed file changes the version')
+  await assert.rejects(bundle.panelBundle(join(root, 'mascot')), /Панель не собрана/)
 })

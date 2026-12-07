@@ -31,6 +31,7 @@ export type PluginPermission =
   | 'app.control'
   | 'network'
   | 'immersion'
+  | 'remote'
 
 export type PermissionRisk = 'low' | 'medium' | 'high'
 
@@ -59,7 +60,8 @@ export const PERMISSIONS: Record<PluginPermission, PermissionInfo> = {
   'app.settings': { label: 'Настройки приложения', detail: 'Читает и меняет настройки Deepe (кроме API-ключа и паролей).', risk: 'high' },
   'app.control': { label: 'Действия Дипи', detail: 'Запускает действия приложения (ходьба, сон, показ окон) и добавляет свои.', risk: 'medium' },
   network: { label: 'Интернет', detail: 'Отправляет запросы в интернет.', risk: 'high' },
-  immersion: { label: 'Движок «Погружения»', detail: 'Управляет режимом «Погружение» в ядре.', risk: 'high', officialOnly: true }
+  immersion: { label: 'Движок «Погружения»', detail: 'Управляет режимом «Погружение» в ядре.', risk: 'high', officialOnly: true },
+  remote: { label: 'Удалённое подключение', detail: 'Даёт телефону панель Deepe: чат, задачи Дипи, настройки и плагины.', risk: 'high', officialOnly: true }
 }
 
 export const PERMISSION_IDS = Object.keys(PERMISSIONS) as PluginPermission[]
@@ -272,6 +274,28 @@ export interface ImmersionInfo {
   profiles: Array<{ id: string; name: string }>
 }
 
+/** Телефон, с которого пришёл вызов (раздел host.remote). */
+export interface RemoteCaller {
+  deviceId: string
+  name: string
+}
+
+/** Файл для скачивания на телефон: файл Дипи из send_file или экспорт с токеном на 10 минут. */
+export type RemoteFileRef = { kind: 'out'; id: string } | { kind: 'download'; token: string }
+
+/** Файлы панели для телефона: пути через «/» от root (папка out/renderer). */
+export interface RemotePanelBundle {
+  version: string
+  root: string
+  files: string[]
+}
+
+export interface RemotePluginFile {
+  /** MIME-тип с кодировкой */
+  type: string
+  data: Uint8Array
+}
+
 /* ---------------------------------- хост ---------------------------------- */
 
 export interface PluginLifecycle {
@@ -416,6 +440,25 @@ export interface DeepeHost {
     setEnabled(enabled: boolean): Promise<ImmersionInfo>
     recover(): Promise<number>
   }
+  /** разрешение remote (только официальный плагин «Удалённое подключение») */
+  remote: {
+    /** канал панели от телефона; запрещённый канал даёт ошибку «Меняется только на ПК» */
+    invoke(channel: string, args: JsonValue[], from: RemoteCaller): Promise<JsonValue | null>
+    /** канал без ответа */
+    send(channel: string, args: JsonValue[], from: RemoteCaller): Promise<void>
+    /** события окон панели: общая рассылка ядра, chat:event и update:state */
+    onEvent(handler: (channel: string, args: JsonValue[]) => void): void
+    offEvent(handler: (channel: string, args: JsonValue[]) => void): void
+    bundle(): Promise<RemotePanelBundle>
+    /** путь к файлу на ПК или null, если файла нет или токен истёк */
+    filePath(ref: RemoteFileRef): Promise<string | null>
+    /** файл HTML-окна другого включённого плагина (до 8 МБ) */
+    pluginFile(pluginId: string, path: string): Promise<RemotePluginFile | null>
+    /** папка входящих файлов с телефона (userData/remote-inbox), создаётся при вызове */
+    inbox(): Promise<string>
+    /** приложить файлы из папки входящих к следующему сообщению; ответ: что не прикрепилось */
+    attach(paths: string[]): Promise<string[]>
+  }
 }
 
 /** Методы хоста, которые можно вызвать из песочницы: путь «раздел.метод». */
@@ -434,7 +477,9 @@ export const HOST_METHODS = [
   'ui.widget', 'ui.settingsSection', 'ui.panelTab', 'ui.menuItem', 'ui.refresh', 'ui.handle', 'ui.post',
   'chibi.mode', 'chibi.play', 'chibi.addAnimation', 'chibi.removeAnimation',
   'moods.register', 'moods.unregister',
-  'immersion.arm', 'immersion.disarm', 'immersion.config', 'immersion.setEnabled', 'immersion.recover'
+  'immersion.arm', 'immersion.disarm', 'immersion.config', 'immersion.setEnabled', 'immersion.recover',
+  'remote.invoke', 'remote.send', 'remote.onEvent', 'remote.offEvent', 'remote.bundle', 'remote.filePath',
+  'remote.pluginFile', 'remote.inbox', 'remote.attach'
 ] as const
 
 export type HostMethod = (typeof HOST_METHODS)[number]

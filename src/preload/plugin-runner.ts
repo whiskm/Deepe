@@ -200,6 +200,18 @@ const host: RemoteHost = {
     config: rpc('immersion.config'),
     setEnabled: rpc('immersion.setEnabled'),
     recover: rpc('immersion.recover')
+  },
+  // разрешение remote выдаётся только официальным плагинам: из песочницы хост ответит отказом
+  remote: {
+    invoke: rpc('remote.invoke'),
+    send: rpc('remote.send'),
+    onEvent: fire('remote.onEvent'),
+    offEvent: fire('remote.offEvent'),
+    bundle: rpc('remote.bundle'),
+    filePath: rpc('remote.filePath'),
+    pluginFile: rpc('remote.pluginFile'),
+    inbox: rpc('remote.inbox'),
+    attach: rpc('remote.attach')
   }
 }
 

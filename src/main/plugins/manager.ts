@@ -46,7 +46,7 @@ import { debug, isActive, newInstance, notifyViewChange, registry, type PluginHo
 import { startSandbox } from './sandbox'
 import { defaultsFromSchema, loadState, persistEntry, pluginsDir, pluginValues, saveState, state, stateWrites, storedGrants, storedTrust } from './state'
 
-export { emitPluginEvent, resetPluginSettings, setPluginSetting } from './host'
+export { emitPluginEvent, emitRemoteEvent, resetPluginSettings, setPluginSetting } from './host'
 export type { PluginHostAdapters } from './registry'
 
 /* ---------------------------------- состояние ---------------------------------- */

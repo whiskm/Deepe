@@ -87,11 +87,13 @@ writeFileSync(join(profile, 'plugins', 'state.json'), JSON.stringify({
   removed: {}
 }))
 
-// установка из файла: системный диалог выбора подменён, «выбран» плагин, который просит три разрешения
+// установка из файла: системный диалог выбора подменён, «выбран» плагин, который просит четыре разрешения
 const consentDir = join(profile, 'incoming', 'sample.consent')
 mkdirSync(consentDir, { recursive: true })
-writeFileSync(join(consentDir, 'manifest.json'), JSON.stringify({ api: 2, id: 'sample.consent', name: 'Consent smoke', version: '1.0.0', permissions: ['tools', 'screen', 'immersion'] }))
-writeFileSync(join(consentDir, 'index.js'), 'module.exports = async (host) => { await host.storage.set("perms", host.permissions.slice().sort()) }')
+writeFileSync(join(consentDir, 'manifest.json'), JSON.stringify({ api: 2, id: 'sample.consent', name: 'Consent smoke', version: '1.0.0', permissions: ['tools', 'screen', 'immersion', 'remote'] }))
+writeFileSync(join(consentDir, 'index.js'), 'module.exports = async (host) => {' +
+  ' const remote = await host.remote.invoke("chat:list", [], { deviceId: "d", name: "n" }).then(() => "ok", (e) => String(e && e.message));' +
+  ' await host.storage.set("remote", remote); await host.storage.set("perms", host.permissions.slice().sort()) }')
 require('electron').dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [consentDir] })
 
 require(join(root, 'out/main/index.js'))
@@ -217,12 +219,13 @@ async function main() {
     return { title: d.querySelector('.pl-name').textContent, perms: [...d.querySelectorAll('.pl-perm')].map(r => [r.textContent.slice(0, 20), r.querySelector('input').checked, r.querySelector('input').disabled]) }
   })()`), 'consent dialog did not open')
   assert.equal(consent.title, 'Установить «Consent smoke»?')
-  assert.deepEqual(consent.perms.map(p => p.slice(1)), [[true, false], [false, false], [false, true]])
+  assert.deepEqual(consent.perms.map(p => p.slice(1)), [[true, false], [false, false], [false, true], [false, true]])
   await evaluate(`(() => { const inputs = document.querySelectorAll('body > .pl-overlay .pl-perm input'); inputs[1].click(); inputs[2].click() })()`)
   await evaluate(`[...document.querySelectorAll('body > .pl-overlay .tool-btn')].find(b => b.textContent === 'Установить').click()`)
   const consentStorage = join(profile, 'plugin-data', 'sample.consent', 'storage.json')
   const consentPerms = await waitFor(() => existsSync(consentStorage) && JSON.parse(readFileSync(consentStorage, 'utf8')).perms, 'consent plugin did not start')
-  assert.deepEqual(consentPerms, ['screen', 'tools'], 'granted exactly what was ticked; immersion is official-only')
+  assert.deepEqual(consentPerms, ['screen', 'tools'], 'granted exactly what was ticked; immersion and remote are official-only')
+  assert.match(JSON.parse(readFileSync(consentStorage, 'utf8')).remote, /Удалённое подключение/, 'a local plugin cannot call the phone channels')
   // плагин пишет хранилище при запуске, а установка ещё идёт: менеджер выполняет одну операцию за раз
   await waitFor(() => evaluate('window.deepe.pluginsList().then((l) => !l.busy)'), 'consent install never finished')
 

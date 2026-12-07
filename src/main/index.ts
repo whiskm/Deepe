@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, powerMonitor, protocol, screen, session, shell } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { extname, join, normalize } from 'node:path'
+import { basename, extname, join, normalize } from 'node:path'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -69,12 +69,14 @@ import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keep
 import { imageAttachment, maxFiles, readAttachment } from './attachments'
 import { cleanupOutFiles, outFilePath, saveOutFile, showOutFile } from './outFiles'
 import { exportChat, exportChatToDir } from './chatExport'
-import { bindIpc, phoneRoute, PHONE_DENIED, routeInvoke, routeSend } from './apiRoutes'
-import { addDownload, inboxFile } from './remoteFiles'
+import { bindIpc, callRoute, phoneRoute, PHONE_DENIED, routeInvoke, routeSend } from './apiRoutes'
+import { addDownload, downloadPath, inboxFile, remoteInboxDir } from './remoteFiles'
+import { panelBundle } from './remoteBundle'
 import { streamCompletion } from './llm'
 import { estimateCost } from './pricing'
 import {
   emitPluginEvent,
+  emitRemoteEvent,
   initPlugins,
   discardStaged,
   guardViewNetwork,
@@ -189,6 +191,8 @@ function broadcast(channel: string, ...args: unknown[]): void {
   for (const w of BrowserWindow.getAllWindows()) {
     if (!w.isDestroyed()) w.webContents.send(channel, ...args)
   }
+  // панель на телефоне: события окна персонажа ей не нужны
+  if (!channel.startsWith('chibi:')) emitRemoteEvent(channel, args)
 }
 
 function broadcastSettings(): void {
@@ -276,12 +280,14 @@ function sendChatEvent(channel: string, payload: unknown): void {
     if (!current || current.id === data.id) pendingConfirm = null
   }
   if (type === 'done' || type === 'error') pendingConfirm = null
-  // задача с телефона: над Дипи подпись, пока ход идёт
+  // задача с телефона: Дипи просыпается или выходит из укрытия, над ней подпись, пока ход идёт
+  if (type === 'start' && data.origin === 'phone') wake()
   if (type === 'start') setChibiBadge(data.origin === 'phone' ? '📱 Задача с телефона' : '')
   if (type === 'done' || type === 'error') setChibiBadge('')
   for (const win of [panel, popup]) {
     if (win && !win.isDestroyed()) win.webContents.send('chat:event', event)
   }
+  emitRemoteEvent('chat:event', [event])
   // плагины слышат события чата: chat:event (общее) и chat:<тип>
   emitPluginEvent('chat:event', event)
   if (type) emitPluginEvent(`chat:${type}`, payload)
@@ -801,8 +807,8 @@ function reportAttachErrors(errors: string[]): void {
   if (errors.length > 0) sendChatEvent('chat:notice', { message: errors.join(' ') })
 }
 
-/** Файлы по путям → вложения следующего сообщения (пределы из «Файлы в чате»). */
-async function attachPaths(paths: string[]): Promise<void> {
+/** Файлы по путям → вложения следующего сообщения (пределы из «Файлы в чате»). Ответ: что не прикрепилось. */
+async function attachPaths(paths: string[]): Promise<string[]> {
   const errors: string[] = []
   for (const path of paths) {
     if (attachmentRoom() <= 0) {
@@ -814,6 +820,20 @@ async function attachPaths(paths: string[]): Promise<void> {
     else errors.push(...addAttachments([att]))
   }
   reportAttachErrors(errors)
+  return errors
+}
+
+/** Вложения с телефона: только файлы из папки входящих (userData/remote-inbox). */
+async function attachInboxFiles(paths: string[]): Promise<string[]> {
+  const valid: string[] = []
+  const errors: string[] = []
+  for (const path of paths) {
+    const file = await inboxFile(path)
+    if (file) valid.push(file)
+    else errors.push(`Файл с телефона не найден: ${basename(String(path))}`)
+  }
+  reportAttachErrors(errors)
+  return valid.length > 0 ? [...errors, ...(await attachPaths(valid))] : errors
 }
 
 /** Ctrl+V картинки: первая картинка из буфера обмена (асинхронный clipboard Electron 45). */
@@ -2002,7 +2022,13 @@ function startPlugins(): Promise<void> {
     moodRegister: (mood) => registerPluginMood(mood),
     moodUnregister: (name) => unregisterPluginMood(String(name)),
     abilityRegister: (def) => registerPluginAbility(def as never),
-    abilityUnregister: (name) => unregisterPluginAbility(String(name))
+    abilityUnregister: (name) => unregisterPluginAbility(String(name)),
+    /* удалённое подключение: телефон вызывает те же каналы, что окна ПК */
+    remoteCall: (channel, args, device, via) => callRoute(channel, args, device, via),
+    remoteBundle: () => panelBundle(join(__dirname, '../renderer')),
+    remoteFilePath: async (ref) => (ref.kind === 'out' ? (await outFilePath(ref.id))?.path ?? null : downloadPath(ref.token)),
+    remoteInbox: async () => remoteInboxDir(),
+    remoteAttach: (paths) => attachInboxFiles(paths)
   })
 }
 
@@ -2885,6 +2911,7 @@ if (!gotLock) {
       for (const win of [panel, popup]) {
         if (win && !win.isDestroyed()) win.webContents.send('update:state', state)
       }
+      emitRemoteEvent('update:state', [state])
       rebuildTray()
     })
 
