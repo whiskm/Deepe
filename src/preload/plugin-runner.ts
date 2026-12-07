@@ -185,7 +185,9 @@ const host: RemoteHost = {
     menuItem: rpc('ui.menuItem'),
     refresh: rpc('ui.refresh'),
     handle: fire('ui.handle'),
-    post: rpc('ui.post')
+    post: rpc('ui.post'),
+    openWindow: rpc('ui.openWindow'),
+    closeWindow: rpc('ui.closeWindow')
   },
   chibi: {
     mode: rpc('chibi.mode'),
@@ -200,6 +202,18 @@ const host: RemoteHost = {
     config: rpc('immersion.config'),
     setEnabled: rpc('immersion.setEnabled'),
     recover: rpc('immersion.recover')
+  },
+  // разрешение remote выдаётся только официальным плагинам: из песочницы хост ответит отказом
+  remote: {
+    invoke: rpc('remote.invoke'),
+    send: rpc('remote.send'),
+    onEvent: fire('remote.onEvent'),
+    offEvent: fire('remote.offEvent'),
+    bundle: rpc('remote.bundle'),
+    filePath: rpc('remote.filePath'),
+    pluginFile: rpc('remote.pluginFile'),
+    inbox: rpc('remote.inbox'),
+    attach: rpc('remote.attach')
   }
 }
 

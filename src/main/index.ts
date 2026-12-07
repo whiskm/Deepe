@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, powerMonitor, protocol, screen, session, shell } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { extname, join, normalize } from 'node:path'
+import { basename, extname, join, normalize } from 'node:path'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -67,12 +67,16 @@ import { input } from './input'
 import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
 import { imageAttachment, maxFiles, readAttachment } from './attachments'
-import { cleanupOutFiles, saveOutFile, showOutFile } from './outFiles'
-import { exportChat } from './chatExport'
+import { cleanupOutFiles, outFilePath, saveOutFile, showOutFile } from './outFiles'
+import { exportChat, exportChatToDir } from './chatExport'
+import { bindIpc, callRoute, phoneRoute, PHONE_DENIED, routeInvoke, routeSend } from './apiRoutes'
+import { addDownload, downloadPath, inboxFile, remoteInboxDir } from './remoteFiles'
+import { panelBundle } from './remoteBundle'
 import { streamCompletion } from './llm'
 import { estimateCost } from './pricing'
 import {
   emitPluginEvent,
+  emitRemoteEvent,
   initPlugins,
   discardStaged,
   guardViewNetwork,
@@ -83,6 +87,7 @@ import {
   servePluginFiles,
   setPluginPermission,
   stagePluginFile,
+  stagedPluginId,
   pluginMenuEntries,
   pluginMenuRun,
   pluginUiCall,
@@ -105,7 +110,7 @@ import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerP
 import { memoryFacts, onMemoryChange } from './memory'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
-import type { AppStatus, ChibiMenuEntry, ChibiMenuIcon, ConfirmChoice, PanelView, Presence } from '../shared/api'
+import type { AppStatus, ChibiMenuEntry, ChibiMenuIcon, ConfirmChoice, PanelView, PluginOpResult, Presence, RemoteDownloadRef, SettingsBundle } from '../shared/api'
 import {
   besideChibi,
   chibiFromSaved,
@@ -186,6 +191,8 @@ function broadcast(channel: string, ...args: unknown[]): void {
   for (const w of BrowserWindow.getAllWindows()) {
     if (!w.isDestroyed()) w.webContents.send(channel, ...args)
   }
+  // панель на телефоне: события окна персонажа ей не нужны
+  if (!channel.startsWith('chibi:')) emitRemoteEvent(channel, args)
 }
 
 function broadcastSettings(): void {
@@ -219,6 +226,14 @@ function toolToState(name: string): string {
     default:
       return 'thinking'
   }
+}
+
+/** Подпись над Дипи, например «📱 Задача с телефона». Пустая строка убирает её. */
+let chibiBadgeText = ''
+function setChibiBadge(text: string): void {
+  if (chibiBadgeText === text) return
+  chibiBadgeText = text
+  if (chibi && !chibi.isDestroyed()) chibi.webContents.send('chibi:badge', text)
 }
 
 function chibiMode(mode: string): void {
@@ -265,9 +280,14 @@ function sendChatEvent(channel: string, payload: unknown): void {
     if (!current || current.id === data.id) pendingConfirm = null
   }
   if (type === 'done' || type === 'error') pendingConfirm = null
+  // задача с телефона: Дипи просыпается или выходит из укрытия, над ней подпись, пока ход идёт
+  if (type === 'start' && data.origin === 'phone') wake()
+  if (type === 'start') setChibiBadge(data.origin === 'phone' ? '📱 Задача с телефона' : '')
+  if (type === 'done' || type === 'error') setChibiBadge('')
   for (const win of [panel, popup]) {
     if (win && !win.isDestroyed()) win.webContents.send('chat:event', event)
   }
+  emitRemoteEvent('chat:event', [event])
   // плагины слышат события чата: chat:event (общее) и chat:<тип>
   emitPluginEvent('chat:event', event)
   if (type) emitPluginEvent(`chat:${type}`, payload)
@@ -787,8 +807,8 @@ function reportAttachErrors(errors: string[]): void {
   if (errors.length > 0) sendChatEvent('chat:notice', { message: errors.join(' ') })
 }
 
-/** Файлы по путям → вложения следующего сообщения (пределы из «Файлы в чате»). */
-async function attachPaths(paths: string[]): Promise<void> {
+/** Файлы по путям → вложения следующего сообщения (пределы из «Файлы в чате»). Ответ: что не прикрепилось. */
+async function attachPaths(paths: string[]): Promise<string[]> {
   const errors: string[] = []
   for (const path of paths) {
     if (attachmentRoom() <= 0) {
@@ -800,6 +820,20 @@ async function attachPaths(paths: string[]): Promise<void> {
     else errors.push(...addAttachments([att]))
   }
   reportAttachErrors(errors)
+  return errors
+}
+
+/** Вложения с телефона: только файлы из папки входящих (userData/remote-inbox). */
+async function attachInboxFiles(paths: string[]): Promise<string[]> {
+  const valid: string[] = []
+  const errors: string[] = []
+  for (const path of paths) {
+    const file = await inboxFile(path)
+    if (file) valid.push(file)
+    else errors.push(`Файл с телефона не найден: ${basename(String(path))}`)
+  }
+  reportAttachErrors(errors)
+  return valid.length > 0 ? [...errors, ...(await attachPaths(valid))] : errors
 }
 
 /** Ctrl+V картинки: первая картинка из буфера обмена (асинхронный clipboard Electron 45). */
@@ -1818,6 +1852,53 @@ function syncSkinOptions(): boolean {
 }
 
 /** Система плагинов: каталог, установка, настройки; изменения рассылаются окнам и заметками в чат. */
+/* ---------- отдельные окна HTML-окон плагинов (слот window, host.ui.openWindow) ---------- */
+
+const pluginWindows = new Map<string, BrowserWindow>()
+
+function openPluginWindow(view: { pluginId: string; viewId: string; title: string }, options: { width: number; height: number; onTop: boolean }): boolean {
+  const key = `${view.pluginId}/${view.viewId}`
+  const existing = pluginWindows.get(key)
+  if (existing && !existing.isDestroyed()) {
+    existing.setAlwaysOnTop(options.onTop)
+    if (existing.isMinimized()) existing.restore()
+    existing.show()
+    existing.focus()
+    return true
+  }
+  const light = get('ui.theme') === 'light'
+  const win = new BrowserWindow({
+    icon: iconPath('icon.png'),
+    title: view.title,
+    width: options.width,
+    height: options.height,
+    minWidth: 320,
+    minHeight: 240,
+    alwaysOnTop: options.onTop,
+    autoHideMenuBar: true,
+    show: false,
+    backgroundColor: light ? '#f7f5fd' : '#17142a',
+    webPreferences: chatWebPrefs
+  })
+  win.setMenu(null)
+  pluginWindows.set(key, win)
+  win.once('ready-to-show', () => win.show())
+  win.on('closed', () => {
+    if (pluginWindows.get(key) === win) pluginWindows.delete(key)
+  })
+  loadPage(win, 'plugin-window', { plugin: view.pluginId, view: view.viewId })
+  return true
+}
+
+function closePluginWindows(pluginId: string, viewId: string | null): void {
+  for (const [key, win] of pluginWindows) {
+    if (key === `${pluginId}/${viewId}` || (viewId === null && key.startsWith(`${pluginId}/`))) {
+      pluginWindows.delete(key)
+      if (!win.isDestroyed()) win.destroy()
+    }
+  }
+}
+
 function startPlugins(): Promise<void> {
   setPluginsChangeListener((view) => {
     broadcast('plugins:changed', view)
@@ -1973,6 +2054,8 @@ function startPlugins(): Promise<void> {
     pluginsUiChanged: () => broadcast('plugins:ui-changed'),
     pluginsViewMessage: (pluginId, view, message) => broadcast('plugins:view-message', { pluginId, view, message }),
     pluginsChanged: () => broadcast('plugins:ui-changed'),
+    pluginWindowOpen: (view, options) => openPluginWindow(view, options),
+    pluginWindowClose: (pluginId, viewId) => closePluginWindows(pluginId, viewId),
     /* персонаж, эмоции, действия плагинов */
     chibiMode: (mode) => chibiMode(mode),
     chibiShowcase: (names, seconds) => showAnimations(names, seconds),
@@ -1988,7 +2071,13 @@ function startPlugins(): Promise<void> {
     moodRegister: (mood) => registerPluginMood(mood),
     moodUnregister: (name) => unregisterPluginMood(String(name)),
     abilityRegister: (def) => registerPluginAbility(def as never),
-    abilityUnregister: (name) => unregisterPluginAbility(String(name))
+    abilityUnregister: (name) => unregisterPluginAbility(String(name)),
+    /* удалённое подключение: телефон вызывает те же каналы, что окна ПК */
+    remoteCall: (channel, args, device, via) => callRoute(channel, args, device, via),
+    remoteBundle: () => panelBundle(join(__dirname, '../renderer')),
+    remoteFilePath: async (ref) => (ref.kind === 'out' ? (await outFilePath(ref.id))?.path ?? null : downloadPath(ref.token)),
+    remoteInbox: async () => remoteInboxDir(),
+    remoteAttach: (paths) => attachInboxFiles(paths)
   })
 }
 
@@ -2391,9 +2480,57 @@ function exportsDir(): string {
   return dir
 }
 
+function exportSettingsFile(): { ok: boolean; path?: string; error?: string } {
+  try {
+    const stamp = new Date().toISOString().slice(0, 10)
+    const file = join(exportsDir(), `deepe-settings-${stamp}.json`)
+    const values = getValues()
+    delete values['model.apiKey']
+    writeFileSync(file, JSON.stringify({ app: 'deepe', version: 2, exportedAt: Date.now(), values }, null, 2), 'utf8')
+    return { ok: true, path: file }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+function exportStatsFile(): { ok: boolean; path?: string; rows?: number; error?: string } {
+  try {
+    const stamp = new Date().toISOString().slice(0, 10)
+    const file = join(exportsDir(), `deepe-stats-${stamp}.csv`)
+    const rows = exportCsv(file)
+    return { ok: true, path: file, rows }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+function importSettingsFile(file: string): { ok: boolean; count?: number; bundle?: SettingsBundle; error?: string } {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as unknown
+    // лимиты под паролем импорт не меняет
+    const count = importValues(parsed, limitsEditable() ? undefined : isLimitKey)
+    forgetActive('импорт настроек')
+    applySettings()
+    return { ok: true, count, bundle: bundle() }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/** Ответ экспорта с токеном скачивания для телефона. */
+function withDownload<T extends { ok: boolean; path?: string }>(result: T): T & { download?: RemoteDownloadRef } {
+  return result.ok && result.path ? { ...result, download: addDownload(result.path) } : result
+}
+
+/** Первый шаг установки плагина из файла: окно покажет разрешения и завершит установку plugins:installStaged. */
+async function stagePluginResult(file: string): Promise<PluginOpResult> {
+  const staged = await stagePluginFile(file)
+  return staged.ok ? { ok: true, staged: staged.staged, view: pluginsView() } : { ok: false, error: staged.error, view: pluginsView() }
+}
+
 function registerIpc(): void {
-  ipcMain.handle('settings:get', () => bundle())
-  ipcMain.handle('settings:set', (_e, key: string, value: string | number | boolean) => {
+  routeInvoke('settings:get', () => bundle())
+  routeInvoke('settings:set', (_ctx, key: string, value: string | number | boolean) => {
     // лимиты под паролем: без разблокировки значение не меняется, окно получает прежнее
     if (isLimitKey(String(key)) && !limitsEditable()) return bundle()
     setValue(key, value)
@@ -2402,7 +2539,7 @@ function registerIpc(): void {
     if (isLimitKey(String(key))) broadcastLimits(computeState())
     return bundle()
   })
-  ipcMain.handle('settings:reset', () => {
+  routeInvoke('settings:reset', () => {
     forgetActive('сброс настроек')
     // лимиты под паролем сброс всех настроек не трогает
     const kept = limitsEditable() ? [] : Object.entries(getValues()).filter(([key]) => isLimitKey(key))
@@ -2412,7 +2549,7 @@ function registerIpc(): void {
     broadcastLimits(computeState())
     return bundle()
   })
-  ipcMain.handle('settings:applyPreset', (_e, name: string) => {
+  routeInvoke('settings:applyPreset', (_ctx, name: string) => {
     const preset = PRESETS[String(name)]
     if (preset) {
       for (const [key, value] of Object.entries(preset)) {
@@ -2424,8 +2561,8 @@ function registerIpc(): void {
     }
     return bundle()
   })
-  ipcMain.handle('settings:hotkeyErrors', () => [...hotkeyErrors])
-  ipcMain.handle('app:status', (): AppStatus => {
+  routeInvoke('settings:hotkeyErrors', () => [...hotkeyErrors])
+  routeInvoke('app:status', (): AppStatus => {
     const d = screen.getPrimaryDisplay()
     return {
       presence,
@@ -2436,12 +2573,13 @@ function registerIpc(): void {
     }
   })
 
-  ipcMain.handle('chat:list', () => listSessions())
-  ipcMain.handle('chat:new', () => createSession())
-  ipcMain.handle('chat:load', (_e, id: string) => loadView(String(id)))
-  ipcMain.handle('chat:delete', (_e, id: string) => deleteSession(String(id)))
-  ipcMain.handle('chat:send', async (_e, text: string) => {
+  routeInvoke('chat:list', () => listSessions())
+  routeInvoke('chat:new', () => createSession())
+  routeInvoke('chat:load', (_ctx, id: string) => loadView(String(id)))
+  routeInvoke('chat:delete', (_ctx, id: string) => deleteSession(String(id)))
+  routeInvoke('chat:send', async (ctx, text: string) => {
     const value = String(text ?? '')
+    const origin = ctx.origin === 'phone' ? ('phone' as const) : undefined
     touchActivity()
     // ключ, вставленный прямо в чат, сохраняем и в историю/модель не отправляем
     const pastedKey = findApiKey(value, hasApiKey())
@@ -2453,7 +2591,7 @@ function registerIpc(): void {
     if (command?.action === 'input_diag' && !isBusy()) {
       try {
         const report = await inputDiagnosticsReport()
-        const result = sendLocalExchange(value.trim(), report)
+        const result = sendLocalExchange(value.trim(), report, origin)
         return { ok: true, sessionId: result.sessionId, local: true }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -2462,7 +2600,7 @@ function registerIpc(): void {
     if (command && !isBusy()) {
       try {
         const reply = (await runQuickCommand(command)) || command.reply
-        const result = sendLocalExchange(value.trim(), reply)
+        const result = sendLocalExchange(value.trim(), reply, origin)
         return { ok: true, sessionId: result.sessionId, local: true }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -2471,7 +2609,7 @@ function registerIpc(): void {
     if (isBusy()) return { ok: false, error: 'Deepe ещё не закончила' }
     if (!hasApiKey()) {
       // без ключа модель недоступна: Дипи сама объясняет, что делать (быстрые команды выше работают и без ключа)
-      const result = sendLocalExchange(value.trim() || 'Снимок экрана', NEED_KEY_REPLY)
+      const result = sendLocalExchange(value.trim() || 'Снимок экрана', NEED_KEY_REPLY, origin)
       return { ok: true, sessionId: result.sessionId, local: true }
     }
     // мгновенная реакция на явную похвалу или ругань; тогда тег эмоции из ответа второй раз не играет
@@ -2481,29 +2619,29 @@ function registerIpc(): void {
       chibiMode(turnReaction)
     }
     try {
-      const result = sendMessage(value)
+      const result = sendMessage(value, { origin })
       return { ok: true, sessionId: result.sessionId }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   })
-  ipcMain.handle('chat:current', () => currentView())
+  routeInvoke('chat:current', () => currentView())
   // карточка файла Дипи: «Сохранить» и «Показать в папке» — только по id, путь в окно не отдаётся
-  ipcMain.handle('chat:saveFile', (e, id: string) => saveOutFile(BrowserWindow.fromWebContents(e.sender), String(id ?? '')))
-  ipcMain.handle('chat:showFile', (_e, id: string) => showOutFile(String(id ?? '')))
-  ipcMain.handle('chat:export', (e, id: string) => exportChat(BrowserWindow.fromWebContents(e.sender), String(id ?? '')))
-  ipcMain.handle('immersion:get', () => getImmersionConfig())
-  ipcMain.handle('immersion:profile', (_e, raw: unknown) => {
+  routeInvoke('chat:saveFile', (ctx, id: string) => saveOutFile(ctx.win, String(id ?? '')))
+  routeInvoke('chat:showFile', (_ctx, id: string) => showOutFile(String(id ?? '')))
+  routeInvoke('chat:export', (ctx, id: string) => exportChat(ctx.win, String(id ?? '')))
+  routeInvoke('immersion:get', () => getImmersionConfig())
+  routeInvoke('immersion:profile', (_ctx, raw: unknown) => {
     const op = parseProfileOp(raw)
     return op ? applyProfileOp(op) : { ok: false, error: 'Неизвестное действие с профилем' }
   })
-  ipcMain.handle('immersion:limits', (_e, raw: unknown) => setImmersionLimits(raw))
-  ipcMain.handle('immersion:profileUsage', (_e, id: string) => sessionsWithProfile(String(id)))
-  ipcMain.handle('immersion:chatProfile', (_e, sessionId?: string) => sessionProfileId(String(sessionId || activeSession() || ensureSession().id)))
-  ipcMain.handle('immersion:setChatProfile', (_e, sessionId: string, profileId: string) =>
+  routeInvoke('immersion:limits', (_ctx, raw: unknown) => setImmersionLimits(raw))
+  routeInvoke('immersion:profileUsage', (_ctx, id: string) => sessionsWithProfile(String(id)))
+  routeInvoke('immersion:chatProfile', (_ctx, sessionId?: string) => sessionProfileId(String(sessionId || activeSession() || ensureSession().id)))
+  routeInvoke('immersion:setChatProfile', (_ctx, sessionId: string, profileId: string) =>
     setChatProfile(String(sessionId || activeSession() || ensureSession().id), String(profileId))
   )
-  ipcMain.handle('immersion:toggle', async (_e, enabled: boolean) => {
+  routeInvoke('immersion:toggle', async (_ctx, enabled: boolean) => {
     const plugin = pluginsView().installed.find(p => p.id === 'deepe.immersion' && p.enabled && !p.error)
     if (!plugin) return getImmersionConfig()
     if (plugin.settings.values.enabled !== Boolean(enabled)) setPluginSetting(plugin.id, 'enabled', Boolean(enabled))
@@ -2511,9 +2649,9 @@ function registerIpc(): void {
     onImmersionToggled(cfg.enabled)
     return cfg
   })
-  ipcMain.handle('immersion:models', (_e, force: boolean) => listModels(Boolean(force)))
-  ipcMain.handle('immersion:status', () => immersionStatus())
-  ipcMain.handle('immersion:plain', () => {
+  routeInvoke('immersion:models', (_ctx, force: boolean) => listModels(Boolean(force)))
+  routeInvoke('immersion:status', () => immersionStatus())
+  routeInvoke('immersion:plain', () => {
     const sessionId = takePlainAnswer()
     if (!sessionId) return { ok: false, error: 'Нет задачи, которой нужен обычный ответ' }
     try {
@@ -2523,8 +2661,8 @@ function registerIpc(): void {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   })
-  ipcMain.on('chat:stop', () => stopGeneration())
-  ipcMain.on('chat:confirm', (_e, id: string, approved: boolean, choice?: ConfirmChoice) => {
+  routeSend('chat:stop', () => stopGeneration())
+  routeSend('chat:confirm', (_ctx, id: string, approved: boolean, choice?: ConfirmChoice) => {
     const durations = ['permanent', 'task', 'minutes', 'restart']
     const clean =
       choice && durations.includes(String(choice.duration))
@@ -2532,14 +2670,14 @@ function registerIpc(): void {
         : undefined
     resolveConfirmation(String(id), Boolean(approved), clean)
   })
-  ipcMain.handle('selfsettings:list', () => activeChanges())
-  ipcMain.handle('selfsettings:revert', (_e, target?: string) => revertChanges(typeof target === 'string' && target ? target : undefined))
-  ipcMain.on('chat:clearAttachment', () => setAttachment(null))
-  ipcMain.on('chat:pickFiles', (e) => void pickFiles(BrowserWindow.fromWebContents(e.sender)))
-  ipcMain.on('chat:attachPaths', (_e, paths: unknown) => void attachPaths(stringList(paths)))
-  ipcMain.on('chat:pasteImage', () => void pasteImage())
-  ipcMain.on('chat:removeAttachment', (_e, index: unknown) => removeAttachment(Number(index)))
-  ipcMain.on('chibi:dropFiles', (_e, paths: unknown) => {
+  routeInvoke('selfsettings:list', () => activeChanges())
+  routeInvoke('selfsettings:revert', (_ctx, target?: string) => revertChanges(typeof target === 'string' && target ? target : undefined))
+  routeSend('chat:clearAttachment', () => setAttachment(null))
+  routeSend('chat:pickFiles', (ctx) => void pickFiles(ctx.win))
+  routeSend('chat:attachPaths', (_ctx, paths: unknown) => void attachPaths(stringList(paths)))
+  routeSend('chat:pasteImage', () => void pasteImage())
+  routeSend('chat:removeAttachment', (_ctx, index: unknown) => removeAttachment(Number(index)))
+  routeSend('chibi:dropFiles', (_ctx, paths: unknown) => {
     touchActivity()
     if (presence !== 'awake') wake()
     void attachPaths(stringList(paths)).then(() => {
@@ -2548,62 +2686,51 @@ function registerIpc(): void {
       else openPopup()
     })
   })
-  ipcMain.on('chat:typing', (_e, active: boolean) => {
+  routeSend('chat:typing', (_ctx, active: boolean) => {
     touchActivity()
     if (active && presence === 'asleep') wake()
     if (working || isPilotActive() || presence !== 'awake') return
     chibiMode(active ? 'listening' : 'awake')
   })
-  ipcMain.on('chat:captureScreen', () => void attachScreenshot('chat'))
-  ipcMain.handle('balance:get', (_e, force: boolean) => fetchBalance(Boolean(force)))
-  ipcMain.handle('limits:state', () => computeState())
-  ipcMain.handle('limits:setPassword', (_e, password: string, current?: string) => {
+  routeSend('chat:captureScreen', () => void attachScreenshot('chat'))
+  routeInvoke('balance:get', (_ctx, force: boolean) => fetchBalance(Boolean(force)))
+  routeInvoke('limits:state', () => computeState())
+  routeInvoke('limits:setPassword', (_ctx, password: string, current?: string) => {
     const result = setPassword(String(password ?? ''), current === undefined ? undefined : String(current))
     broadcastLimits(computeState())
     return result
   })
-  ipcMain.handle('limits:reset', (_e, password: string, what: unknown) => {
+  routeInvoke('limits:reset', (_ctx, password: string, what: unknown) => {
     const target: LimitId | 'all' = what === 'chat' || what === 'week' || what === 'immersion' ? what : 'all'
     const result = resetCounters(String(password ?? ''), target)
     if (result.ok) broadcastLimits(result.state)
     return result
   })
-  ipcMain.handle('limits:unlock', (_e, password: unknown) => {
+  routeInvoke('limits:unlock', (_ctx, password: unknown) => {
     const result = unlockLimits(typeof password === 'string' ? password : null)
     broadcastLimits(result.state)
     return result
   })
-  ipcMain.handle('stats:summary', () => ({
+  routeInvoke('stats:summary', () => ({
     ...summary(),
     byModel: byModel(monthStart()),
     recent: recent(5),
     limits: computeState(),
     modes: modeBreakdown()
   }))
-  ipcMain.handle('stats:daily', (_e, days: number) => dailyTotals(Math.min(60, Math.max(7, Number(days) || 14))))
-  ipcMain.handle('stats:heatmap', (_e, days: number) => ({
+  routeInvoke('stats:daily', (_ctx, days: number) => dailyTotals(Math.min(60, Math.max(7, Number(days) || 14))))
+  routeInvoke('stats:heatmap', (_ctx, days: number) => ({
     requests: hourlyHeatmap(Math.min(90, Math.max(7, Number(days) || 28))),
     awake: activityHourly(Math.min(90, Math.max(7, Number(days) || 28)))
   }))
-  ipcMain.handle('update:state', () => getUpdateState())
-  ipcMain.handle('update:check', () => checkUpdate(true))
-  ipcMain.handle('update:download', () => downloadUpdate())
-  ipcMain.on('update:install', () => installUpdate())
+  routeInvoke('update:state', () => getUpdateState())
+  routeInvoke('update:check', () => checkUpdate(true))
+  routeInvoke('update:download', () => downloadUpdate())
+  routeSend('update:install', () => installUpdate())
 
-  ipcMain.handle('stats:activity', () => activityStats())
-  ipcMain.handle('settings:export', () => {
-    try {
-      const stamp = new Date().toISOString().slice(0, 10)
-      const file = join(exportsDir(), `deepe-settings-${stamp}.json`)
-      const values = getValues()
-      delete values['model.apiKey']
-      writeFileSync(file, JSON.stringify({ app: 'deepe', version: 2, exportedAt: Date.now(), values }, null, 2), 'utf8')
-      return { ok: true, path: file }
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) }
-    }
-  })
-  ipcMain.handle('settings:import', async () => {
+  routeInvoke('stats:activity', () => activityStats())
+  routeInvoke('settings:export', () => exportSettingsFile())
+  routeInvoke('settings:import', async () => {
     try {
       const parent = panel && !panel.isDestroyed() ? panel : undefined
       const options: Electron.OpenDialogOptions = {
@@ -2614,43 +2741,29 @@ function registerIpc(): void {
       }
       const picked = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
       if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true }
-      const parsed = JSON.parse(readFileSync(picked.filePaths[0], 'utf8').replace(/^﻿/, '')) as unknown
-      // лимиты под паролем импорт не меняет
-      const count = importValues(parsed, limitsEditable() ? undefined : isLimitKey)
-      forgetActive('импорт настроек')
-      applySettings()
-      return { ok: true, count, bundle: bundle() }
+      return importSettingsFile(picked.filePaths[0])
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   })
-  ipcMain.handle('stats:export', () => {
-    try {
-      const stamp = new Date().toISOString().slice(0, 10)
-      const file = join(exportsDir(), `deepe-stats-${stamp}.csv`)
-      const rows = exportCsv(file)
-      return { ok: true, path: file, rows }
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) }
-    }
-  })
+  routeInvoke('stats:export', () => exportStatsFile())
   // было ipcMain.handle, а preload шлёт send: кнопки «показать в папке» молчали
-  ipcMain.on('shell:showItem', (_e, filePath: string) => {
+  routeSend('shell:showItem', (_ctx, filePath: string) => {
     if (typeof filePath === 'string' && filePath) shell.showItemInFolder(filePath)
   })
-  ipcMain.on('shell:openExternal', (_e, url: string) => openExternalSafe(String(url ?? '')))
+  routeSend('shell:openExternal', (_ctx, url: string) => openExternalSafe(String(url ?? '')))
   // окна чата пишут в буфер обмена только текст, до 1 млн символов
-  ipcMain.on('clipboard:write', (_e, text: unknown) => {
+  routeSend('clipboard:write', (_ctx, text: unknown) => {
     clipboard.writeText(String(text ?? '').slice(0, 1_000_000)).catch((err: unknown) => console.error('[clipboard] cannot write', err))
   })
-  ipcMain.handle('pilot:state', () => ({ active: isPilotActive() }))
-  ipcMain.on('pilot:toggle', () => togglePilot())
+  routeInvoke('pilot:state', () => ({ active: isPilotActive() }))
+  routeSend('pilot:toggle', () => togglePilot())
 
   /* ---------- плагины ---------- */
   const pluginResult = (r: { ok: boolean; error?: string }) => ({ ok: r.ok, error: r.error, view: pluginsView() })
-  ipcMain.handle('plugins:list', () => pluginsView())
-  ipcMain.handle('plugins:install', (_e, id: string) => installFromCatalog(String(id ?? '')).then(pluginResult))
-  ipcMain.handle('plugins:installFile', async () => {
+  routeInvoke('plugins:list', () => pluginsView())
+  routeInvoke('plugins:install', (_ctx, id: string) => installFromCatalog(String(id ?? '')).then(pluginResult))
+  routeInvoke('plugins:installFile', async () => {
     const options: Electron.OpenDialogOptions = {
       title: 'Установить плагин',
       properties: ['openFile', 'openDirectory'],
@@ -2661,74 +2774,98 @@ function registerIpc(): void {
     }
     const picked = panel && !panel.isDestroyed() ? await dialog.showOpenDialog(panel, options) : await dialog.showOpenDialog(options)
     if (picked.canceled || picked.filePaths.length === 0) return { ok: true, canceled: true, view: pluginsView() }
-    // первый шаг: окно покажет, какие разрешения просит плагин, и завершит установку plugins:installStaged
-    const staged = await stagePluginFile(picked.filePaths[0])
-    return staged.ok ? { ok: true, staged: staged.staged, view: pluginsView() } : { ok: false, error: staged.error, view: pluginsView() }
+    return stagePluginResult(picked.filePaths[0])
   })
-  ipcMain.handle('plugins:installStaged', (_e, token: string, grants: unknown) =>
+  routeInvoke('plugins:installStaged', (_ctx, token: string, grants: unknown) =>
     installStaged(String(token ?? ''), Array.isArray(grants) ? grants : []).then(pluginResult))
-  ipcMain.handle('plugins:discardStaged', async (_e, token: string) => {
+  routeInvoke('plugins:discardStaged', async (_ctx, token: string) => {
     await discardStaged(String(token ?? ''))
     return pluginsView()
   })
-  ipcMain.handle('plugins:setPermission', (_e, id: string, permission: string, granted: boolean) =>
+  routeInvoke('plugins:setPermission', (_ctx, id: string, permission: string, granted: boolean) =>
     setPluginPermission(String(id ?? ''), String(permission ?? ''), Boolean(granted)).then(pluginResult))
-  ipcMain.handle('plugins:view-call', (_e, pluginId: string, viewId: string, method: string, data: unknown) =>
+  routeInvoke('plugins:view-call', (_ctx, pluginId: string, viewId: string, method: string, data: unknown) =>
     pluginViewCall(String(pluginId ?? ''), String(viewId ?? ''), String(method ?? ''), toJsonValue(data)))
-  ipcMain.handle('plugins:update', (_e, id: string) => updatePlugin(String(id ?? '')).then(pluginResult))
-  ipcMain.handle('plugins:uninstall', (_e, id: string, keepData: boolean) => uninstallPlugin(String(id ?? ''), Boolean(keepData)).then(pluginResult))
-  ipcMain.handle('plugins:setEnabled', (_e, id: string, enabled: boolean) => setPluginEnabled(String(id ?? ''), Boolean(enabled)).then(pluginResult))
-  ipcMain.handle('plugins:setSetting', (_e, id: string, key: string, value: string | number | boolean) => {
+  routeInvoke('plugins:update', (_ctx, id: string) => updatePlugin(String(id ?? '')).then(pluginResult))
+  routeInvoke('plugins:uninstall', (_ctx, id: string, keepData: boolean) => uninstallPlugin(String(id ?? ''), Boolean(keepData)).then(pluginResult))
+  routeInvoke('plugins:setEnabled', (_ctx, id: string, enabled: boolean) => setPluginEnabled(String(id ?? ''), Boolean(enabled)).then(pluginResult))
+  routeInvoke('plugins:setSetting', (_ctx, id: string, key: string, value: string | number | boolean) => {
     const r = setPluginSetting(String(id ?? ''), String(key ?? ''), value)
     return { ok: r.ok, error: r.error, view: pluginsView() }
   })
-  ipcMain.handle('plugins:resetSettings', (_e, id: string) => {
+  routeInvoke('plugins:resetSettings', (_ctx, id: string) => {
     const r = resetPluginSettings(String(id ?? ''))
     return { ok: r.ok, error: r.error, view: pluginsView() }
   })
-  ipcMain.on('plugins:openFolder', (_e, id: string) => openPluginFolder(String(id ?? '')))
-  ipcMain.handle('plugins:refresh', () => refreshPluginCatalog())
+  routeSend('plugins:openFolder', (_ctx, id: string) => openPluginFolder(String(id ?? '')))
+  routeInvoke('plugins:refresh', () => refreshPluginCatalog())
   // декларативный интерфейс плагинов: виджеты, секции настроек, пункты меню
-  ipcMain.handle('plugins:ui', () => pluginsUiView())
-  ipcMain.handle('plugins:ui-call', (_e, pluginId: string, controlId: string, op: 'set' | 'run', value?: string | number | boolean) =>
+  routeInvoke('plugins:ui', () => pluginsUiView())
+  routeInvoke('plugins:ui-call', (_ctx, pluginId: string, controlId: string, op: 'set' | 'run', value?: string | number | boolean) =>
     pluginUiCall(String(pluginId ?? ''), String(controlId ?? ''), op === 'run' ? 'run' : 'set', value)
   )
-  ipcMain.handle('plugins:menu-run', (_e, pluginId: string, id: string) => pluginMenuRun(String(pluginId ?? ''), String(id ?? '')))
+  routeInvoke('plugins:menu-run', (_ctx, pluginId: string, id: string) => pluginMenuRun(String(pluginId ?? ''), String(id ?? '')))
 
-  ipcMain.on('presence:activity', () => touchActivity())
-  ipcMain.on('presence:wake', () => wake())
-  ipcMain.on('presence:sleep', () => goSleep())
-  ipcMain.on('app:quit', () => app.quit())
-  ipcMain.on('panel:open', (_e, view: PanelView) => openPanel(view))
-  ipcMain.on('panel:settings', (_e, section: string) => openSettingsSection(String(section)))
-  ipcMain.on('panel:close', () => panel?.hide())
-  ipcMain.on('chibi:walk-speed', (e, velocity: unknown, supported: unknown, stopped: unknown) => {
-    if (!chibi || chibi.isDestroyed() || e.sender !== chibi.webContents) return
+  routeSend('presence:activity', () => touchActivity())
+  routeSend('presence:wake', () => wake())
+  routeSend('presence:sleep', () => goSleep())
+  routeSend('app:quit', () => app.quit())
+  routeSend('panel:open', (_ctx, view: PanelView) => openPanel(view))
+  routeSend('panel:settings', (_ctx, section: string) => openSettingsSection(String(section)))
+  routeSend('panel:close', () => panel?.hide())
+  routeSend('chibi:walk-speed', (ctx, velocity: unknown, supported: unknown, stopped: unknown) => {
+    if (!chibi || chibi.isDestroyed() || ctx.sender !== chibi.webContents) return
     if (process.env['DEEPE_DEBUG_WALK']) console.log('[walk] speed', velocity, supported, stopped === true ? 'stopped' : '', chibi.getBounds().width)
     setWalkSpeed(chibi, Number(velocity) || 0, supported === true, stopped === true)
   })
 
-  ipcMain.on('chibi:click', () => {
+  routeSend('chibi:click', () => {
     touchActivity()
     emitPluginEvent('contact', { text: '' })
     if (presence !== 'awake') wake()
     togglePopup()
   })
-  ipcMain.on('chibi:menu', () => showChibiMenu())
-  ipcMain.on('menu:ready', (_e, width: number, height: number) => placeChibiMenu(Number(width), Number(height)))
-  ipcMain.on('menu:pick', (_e, id: string) => pickChibiMenu(String(id)))
-  ipcMain.on('menu:close', () => hideChibiMenu())
-  ipcMain.on('popup:close', () => hidePopup())
-  ipcMain.on('chat:window', (_e, to: unknown) => switchChatWindow(to === 'popup' ? 'popup' : 'panel'))
-  ipcMain.on('window:dragStart', (_e, offsetX: number, offsetY: number) => {
+  routeSend('chibi:menu', () => showChibiMenu())
+  routeSend('menu:ready', (_ctx, width: number, height: number) => placeChibiMenu(Number(width), Number(height)))
+  routeSend('menu:pick', (_ctx, id: string) => pickChibiMenu(String(id)))
+  routeSend('menu:close', () => hideChibiMenu())
+  routeSend('popup:close', () => hidePopup())
+  routeSend('chat:window', (_ctx, to: unknown) => switchChatWindow(to === 'popup' ? 'popup' : 'panel'))
+  routeSend('window:dragStart', (_ctx, offsetX: number, offsetY: number) => {
     touchActivity()
     // взяли мышкой посреди прогулки: останавливаемся
     stopWalk('drag')
     movedDuringDrag = false
     dragOffset = { x: Math.round(offsetX), y: Math.round(offsetY) }
   })
-  ipcMain.on('window:dragMove', () => moveDrag())
-  ipcMain.on('window:dragEnd', () => stopDrag(true))
+  routeSend('window:dragMove', () => moveDrag())
+  routeSend('window:dragEnd', () => stopDrag(true))
+
+  /* ---------- телефон: без окон Windows «Открыть» и «Сохранить» (правила в apiRoutes.ts) ---------- */
+  const outDownload = async (id: string) =>
+    (await outFilePath(String(id ?? '')))
+      ? { ok: true, download: { kind: 'out' as const, id: String(id) } }
+      : { ok: false, error: 'Файл не найден: возможно, его уже удалили из папки чата.' }
+  phoneRoute('chat:saveFile', (_ctx, id: string) => outDownload(id))
+  phoneRoute('chat:showFile', (_ctx, id: string) => outDownload(id))
+  phoneRoute('chat:export', async (_ctx, id: string) => withDownload(await exportChatToDir(exportsDir(), String(id ?? ''))))
+  phoneRoute('settings:export', () => withDownload(exportSettingsFile()))
+  phoneRoute('stats:export', () => withDownload(exportStatsFile()))
+  phoneRoute('settings:import', async (_ctx, path: string) => {
+    const file = await inboxFile(path)
+    return file ? importSettingsFile(file) : { ok: false, error: 'Файл с телефона не найден' }
+  })
+  phoneRoute('plugins:installFile', async (_ctx, path: string) => {
+    const file = await inboxFile(path)
+    return file ? stagePluginResult(file) : { ok: false, error: 'Файл с телефона не найден', view: pluginsView() }
+  })
+  phoneRoute('plugins:installStaged', (ctx, token: string, grants: unknown) => {
+    // плагин удалённого подключения с телефона не переустанавливается: связь оборвалась бы
+    if (ctx.via && stagedPluginId(String(token ?? '')) === ctx.via) return { ok: false, error: PHONE_DENIED, view: pluginsView() }
+    return installStaged(String(token ?? ''), Array.isArray(grants) ? grants : []).then(pluginResult)
+  })
+
+  bindIpc(ipcMain, (sender) => BrowserWindow.fromWebContents(sender))
 }
 
 /** Ссылки из чата открываются в браузере; окна Deepe никогда не уходят на чужие страницы. */
@@ -2823,6 +2960,7 @@ if (!gotLock) {
       for (const win of [panel, popup]) {
         if (win && !win.isDestroyed()) win.webContents.send('update:state', state)
       }
+      emitRemoteEvent('update:state', [state])
       rebuildTray()
     })
 

@@ -2,7 +2,7 @@
  * Общее состояние системы плагинов: установленные плагины, адаптеры приложения и слушатели.
  * Менеджер (manager.ts), хост (host.ts) и песочница (sandbox.ts) работают с одним и тем же реестром.
  */
-import type { JsonValue, PluginLifecycle, PluginPermission, ToolRun, ToolSpec, UiControl } from '../../shared/plugin-api'
+import type { JsonValue, PluginLifecycle, PluginPermission, RemoteFileRef, RemotePanelBundle, ToolRun, ToolSpec, UiControl } from '../../shared/plugin-api'
 import type { PluginManifest, PluginTrust, PluginValue, PluginsView } from '../../shared/plugins'
 
 /** Окно, результат или ошибка хелпера для плагинов: ядро отдаёт сырые данные, текст пишет плагин. */
@@ -86,6 +86,10 @@ export interface PluginHostAdapters {
   pluginsUiChanged?(): void
   /** сообщение HTML-окнам плагина */
   pluginsViewMessage?(pluginId: string, view: string | null, message: JsonValue): void
+  /** отдельное окно для HTML-окна плагина со слотом window */
+  pluginWindowOpen?(view: { pluginId: string; viewId: string; title: string }, options: { width: number; height: number; onTop: boolean }): boolean
+  /** закрыть окна плагина: одно (viewId) или все (null) */
+  pluginWindowClose?(pluginId: string, viewId: string | null): void
   chibiMode?(mode: string): void
   chibiShowcase?(names: string[], seconds: number): string
   chibiAnimAdd?(info: { name: string; kind: 'reaction' | 'loop' | 'effect'; dur?: number; ru: string; css?: string }): boolean
@@ -96,6 +100,13 @@ export interface PluginHostAdapters {
   abilityUnregister?(name: string): void
   /** плагины включились или выключились: скины, вкладки и меню пересобираются */
   pluginsChanged?(): void
+  /** вызов канала панели с телефона (apiRoutes.callRoute): via это id плагина-посредника */
+  remoteCall?(channel: string, args: unknown[], device: { id: string; name: string }, via: string): Promise<unknown>
+  remoteBundle?(): Promise<RemotePanelBundle>
+  remoteFilePath?(ref: RemoteFileRef): Promise<string | null>
+  remoteInbox?(): Promise<string>
+  /** пути только из папки входящих; ответ: что не прикрепилось */
+  remoteAttach?(paths: string[]): Promise<string[]>
 }
 
 export interface PluginMenuItem {
@@ -141,7 +152,11 @@ export interface PluginInstance {
   viewHandlers: Map<string, (data: JsonValue, view: string) => JsonValue | void | Promise<JsonValue | void>>
   ui: { widgets: Map<string, PluginUiBlock>; sections: Map<string, PluginUiBlock>; menuItems: Map<string, PluginMenuItem>; tabs: Map<string, PluginUiBlock> }
   extras: { animations: Set<string>; moods: Set<string>; abilities: Set<string> }
+  /** слушатели событий окон панели (host.remote.onEvent) */
+  remoteHandlers: Set<RemoteEventHandler>
 }
+
+export type RemoteEventHandler = (channel: string, args: JsonValue[]) => void
 
 export const registry = {
   plugins: new Map<string, PluginInstance>(),
@@ -175,7 +190,8 @@ export function newInstance(manifest: PluginManifest, init: Pick<PluginInstance,
     handlers: new Map(),
     viewHandlers: new Map(),
     ui: { widgets: new Map(), sections: new Map(), menuItems: new Map(), tabs: new Map() },
-    extras: { animations: new Set(), moods: new Set(), abilities: new Set() }
+    extras: { animations: new Set(), moods: new Set(), abilities: new Set() },
+    remoteHandlers: new Set()
   }
 }
 

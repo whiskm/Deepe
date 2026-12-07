@@ -17,13 +17,16 @@ import {
   type JsonValue,
   type PluginEventName,
   type PluginPermission,
+  type RemoteCaller,
+  type RemoteFileRef,
   type UiBlock,
   type UiControl,
   type WindowInfo
 } from '../../shared/plugin-api'
 import type { PluginValue } from '../../shared/plugins'
 import { setAbilityHandler, type Args, type Tier } from '../../shared/abilities'
-import { debug, isActive, notifyViewChange, registry, type EventHandler, type HelperClick, type HelperWindow, type PluginInstance, type PluginUiBlock } from './registry'
+import { pluginFile } from './protocol'
+import { debug, isActive, notifyViewChange, registry, type EventHandler, type HelperClick, type HelperWindow, type PluginInstance, type PluginUiBlock, type RemoteEventHandler } from './registry'
 import { coercePluginValue, persistEntry, pluginDataDir, pluginValues } from './state'
 
 /* ---------------------------------- разрешения ---------------------------------- */
@@ -115,6 +118,47 @@ function storageKey(key: unknown): string {
 /** Значение должно пережить JSON: функции и циклы не сохраняются. */
 function toJson(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value ?? null)) as JsonValue
+}
+
+/* ---------------------------------- удалённое подключение ---------------------------------- */
+
+/** Файл HTML-окна плагина для телефона: больше не нужно, окна плагинов маленькие. */
+const REMOTE_PLUGIN_FILE_LIMIT = 8 * 1024 * 1024
+
+function remoteCaller(from: RemoteCaller): { id: string; name: string } {
+  const id = String(from?.deviceId ?? '').trim().slice(0, 64)
+  if (!id) throw new Error('Не указано устройство, с которого пришёл вызов')
+  return { id, name: String(from?.name ?? '').trim().slice(0, 80) || 'Телефон' }
+}
+
+function remoteArgs(args: unknown): unknown[] {
+  if (!Array.isArray(args)) throw new Error('Аргументы канала должны быть списком')
+  return args
+}
+
+function remoteFileRef(ref: RemoteFileRef): RemoteFileRef {
+  if (ref?.kind === 'out') return { kind: 'out', id: String(ref.id ?? '') }
+  if (ref?.kind === 'download') return { kind: 'download', token: String(ref.token ?? '') }
+  throw new Error('Неизвестный вид файла')
+}
+
+/**
+ * Событие окон панели плагинам с разрешением remote (host.remote.onEvent): они пересылают его
+ * на телефон. Значения копируются в JSON только если кто-то слушает.
+ */
+export function emitRemoteEvent(channel: string, args: readonly unknown[]): void {
+  let json: JsonValue[] | null = null
+  for (const p of registry.plugins.values()) {
+    if (!isActive(p) || !p.granted.has('remote') || p.remoteHandlers.size === 0) continue
+    json ??= args.map(toJson)
+    for (const handler of [...p.remoteHandlers]) {
+      try {
+        void Promise.resolve(handler(channel, json) as unknown).catch(err => console.error(`[plugins] ${p.manifest.id}: обработчик ${channel} упал`, err))
+      } catch (err) {
+        console.error(`[plugins] ${p.manifest.id}: обработчик ${channel} упал`, err)
+      }
+    }
+  }
 }
 
 /* ---------------------------------- события ---------------------------------- */
@@ -539,6 +583,20 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       post: async (message, view) => {
         alive(p, signal)
         registry.adapters?.pluginsViewMessage?.(id, view ? String(view) : null, toJson(message))
+      },
+      openWindow: async (viewId, options) => {
+        const view = p.manifest.contributes?.views?.find((v) => v.id === String(viewId) && v.slot === 'window')
+        if (!view || !p.dir) return false
+        const open = adapters().pluginWindowOpen
+        if (!open) throw unavailable('Окна плагинов')
+        const size = (value: unknown, fallback: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(Number(value) || fallback)))
+        return open(
+          { pluginId: id, viewId: view.id, title: `${p.manifest.name}: ${view.title}` },
+          { width: size(options?.width, 520, 320, 1600), height: size(options?.height, 640, 240, 1200), onTop: options?.onTop === true }
+        )
+      },
+      closeWindow: async (viewId) => {
+        registry.adapters?.pluginWindowClose?.(id, String(viewId))
       }
     },
 
@@ -590,6 +648,60 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       recover: async () => {
         need(p, 'immersion')
         return registry.adapters?.immersionRecover?.() ?? 0
+      }
+    },
+
+    remote: {
+      invoke: async (channel, args, from) => {
+        need(p, 'remote')
+        const call = adapters().remoteCall
+        if (!call) throw unavailable('Каналы панели')
+        return toJson(await call(String(channel), remoteArgs(args), remoteCaller(from), id))
+      },
+      send: async (channel, args, from) => {
+        need(p, 'remote')
+        const call = adapters().remoteCall
+        if (!call) throw unavailable('Каналы панели')
+        await call(String(channel), remoteArgs(args), remoteCaller(from), id)
+      },
+      onEvent: (handler) => {
+        need(p, 'remote')
+        alive(p, signal)
+        if (typeof handler !== 'function') throw new Error('Обработчик должен быть функцией')
+        p.remoteHandlers.add(handler as RemoteEventHandler)
+      },
+      offEvent: (handler) => {
+        p.remoteHandlers.delete(handler as RemoteEventHandler)
+      },
+      bundle: async () => {
+        need(p, 'remote')
+        const make = adapters().remoteBundle
+        if (!make) throw unavailable('Файлы панели')
+        return make()
+      },
+      filePath: async (ref) => {
+        need(p, 'remote')
+        return (await adapters().remoteFilePath?.(remoteFileRef(ref))) ?? null
+      },
+      pluginFile: async (pluginId, path) => {
+        need(p, 'remote')
+        const target = registry.plugins.get(String(pluginId))
+        // окно настроек самого удалённого подключения на телефоне не открывается
+        if (!target || target === p || !isActive(target)) return null
+        const file = await pluginFile(target, String(path ?? '').replace(/^\/+/, ''), REMOTE_PLUGIN_FILE_LIMIT)
+        return file ? { type: file.type, data: file.body } : null
+      },
+      inbox: async () => {
+        need(p, 'remote')
+        const dir = adapters().remoteInbox
+        if (!dir) throw unavailable('Папка входящих')
+        return dir()
+      },
+      attach: async (paths) => {
+        need(p, 'remote')
+        const attach = adapters().remoteAttach
+        if (!attach) throw unavailable('Вложения')
+        return attach(Array.isArray(paths) ? paths.map(String).slice(0, 50) : [])
       }
     }
   }
@@ -647,6 +759,7 @@ export function unregisterAll(p: PluginInstance): void {
   p.ui.sections.clear()
   p.ui.menuItems.clear()
   p.ui.tabs.clear()
+  p.remoteHandlers.clear()
   const a = registry.adapters
   const safely = (what: string, fn: () => void) => {
     try {
@@ -656,6 +769,7 @@ export function unregisterAll(p: PluginInstance): void {
     }
   }
   safely('дополнение промпта', () => a?.removeSystemExtension?.(`plugin:${p.manifest.id}`))
+  safely('окна плагина', () => a?.pluginWindowClose?.(p.manifest.id, null))
   for (const n of p.extras.animations) safely(`анимация ${n}`, () => a?.chibiAnimRemove?.(n))
   for (const n of p.extras.moods) safely(`эмоция ${n}`, () => a?.moodUnregister?.(n))
   for (const n of p.extras.abilities) safely(`действие ${n}`, () => a?.abilityUnregister?.(n))

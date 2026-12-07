@@ -1,6 +1,6 @@
 {
   "name": "deepe",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Deepe - chibi AI agent widget for Windows",
   "main": "out/main/index.js",
   "author": "whiskm",
@@ -16,6 +16,7 @@
     "mock": "node scripts/mock-deepseek.js",
     "test:plugins": "node --test scripts/check-plugins.cjs",
     "test:chat": "node --test scripts/check-chat.cjs",
+    "test:routes": "node --test scripts/check-routes.cjs",
     "plugins:build": "node scripts/build-plugins.cjs"
   },
   "devDependencies": {

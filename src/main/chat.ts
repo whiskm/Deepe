@@ -52,6 +52,8 @@ interface StoredMessageBase {
   notice?: boolean
   /** у итогового ответа хода: сколько стоили все запросы хода */
   spent?: TurnSpent
+  /** сообщение пользователя пришло с телефона (плагин «Удалённое подключение») */
+  origin?: 'phone'
   ts: number
 }
 
@@ -379,6 +381,13 @@ export interface ConfirmRequest {
   reason?: string
 }
 
+/** Сколько ждать ответа на подтверждение. С телефона дольше: уведомление надо заметить и открыть сайт. */
+const CONFIRM_TIMEOUT_MS = 120_000
+const PHONE_CONFIRM_TIMEOUT_MS = 600_000
+
+/** Кто начал текущий ход: окна ПК или телефон. Между ходами pc. */
+let turnOrigin: 'pc' | 'phone' = 'pc'
+
 export function requestConfirmation(sessionId: string, request: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolvePromise) => {
     const { id } = request
@@ -393,7 +402,8 @@ export function requestConfirmation(sessionId: string, request: ConfirmRequest, 
       emit('chat:confirmResolved', { sessionId, id, approved, reason })
       resolvePromise(approved)
     }
-    const timer = setTimeout(() => settle(false, 'timeout'), 120000)
+    const phone = turnOrigin === 'phone'
+    const timer = setTimeout(() => settle(false, 'timeout'), phone ? PHONE_CONFIRM_TIMEOUT_MS : CONFIRM_TIMEOUT_MS)
     const onAbort = (): void => settle(false, 'aborted')
     pendingConfirmations.set(id, (approved) => settle(approved, 'user'))
     signal.addEventListener('abort', onAbort, { once: true })
@@ -409,7 +419,8 @@ export function requestConfirmation(sessionId: string, request: ConfirmRequest, 
       kind: request.kind ?? 'tool',
       message: request.message,
       setting: request.setting,
-      reason: request.reason
+      reason: request.reason,
+      ...(phone ? { origin: 'phone' } : {})
     })
   })
 }
@@ -716,11 +727,15 @@ function maxTokensFor(effort: string | undefined): number {
   return effort === 'max' ? Math.max(configured, 32768) : configured
 }
 
+/** Пометка для модели в начале сообщения с телефона. Что она значит, объясняет строка промпта от плагина. */
+export const PHONE_MARK = '[с телефона]'
+
 export function toApiMessage(message: StoredMessage, withReasoning: boolean, withMood = false): ChatMessage {
   // тег эмоции возвращаем в историю: так модель видит, что ставила его раньше, и не забывает формат
   let content = withMood && message.role === 'assistant' && message.mood ? `[[mood:${message.mood}]] ${message.content}` : message.content
   // итоговый ответ «Погружения»: модель обычного чата знает, что он получен после консультации
   if (message.role === 'assistant' && message.immersion?.kind === 'final') content = `${IMMERSION_FINAL_NOTE} ${content}`
+  if (message.role === 'user' && message.origin === 'phone') content = `${PHONE_MARK} ${content}`
   // текст приложенных файлов: модель видит его и в следующих шагах, лента показывает только подписи
   if (message.role === 'user' && message.files?.length) {
     const block = filesBlock(message.files)
@@ -994,6 +1009,8 @@ async function compactIfNeeded(
 
 export interface TurnState {
   sessionId: string
+  /** ход начат сообщением с телефона: события несут origin, подтверждение ждёт дольше */
+  origin?: 'phone'
   startedAt: number
   /** done или error уже отправлены: второй раз не шлём */
   closed: boolean
@@ -1004,7 +1021,7 @@ export interface TurnState {
 export function closeTurn(turn: TurnState, channel: 'chat:done' | 'chat:error', payload: Record<string, unknown>): void {
   if (turn.closed) return
   turn.closed = true
-  emit(channel, { sessionId: turn.sessionId, ...payload })
+  emit(channel, { sessionId: turn.sessionId, ...payload, ...(turn.origin ? { origin: turn.origin } : {}) })
 }
 
 export function noticeOnce(turn: TurnState, message: string): void {
@@ -1376,9 +1393,10 @@ async function runLoop(
   closeTurn(turn, 'chat:done', { usage: lastUsage, note: 'Достигнут лимит шагов' })
 }
 
-export function sendLocalExchange(text: string, reply: string): { sessionId: string } {
+export function sendLocalExchange(text: string, reply: string, origin?: 'phone'): { sessionId: string } {
   const session = ensureSession()
   const userMessage: StoredMessage = { role: 'user', content: text, ts: Date.now() }
+  if (origin) userMessage.origin = origin
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
   const assistantMessage: StoredMessage = { role: 'assistant', content: reply, out: null, ts: Date.now() }
@@ -1434,7 +1452,8 @@ export function activeSession(): string | null {
   return activeSessionId
 }
 
-export function sendMessage(text: string): { sessionId: string } {
+/** Сообщение пользователя: из окон ПК или с телефона (`origin: 'phone'`). Дальше путь одинаковый. */
+export function sendMessage(text: string, options: { origin?: 'phone' } = {}): { sessionId: string } {
   let trimmed = text.trim()
   if (!trimmed && pendingAttachments.length === 0) throw new Error('Пустое сообщение')
   if (busy) throw new Error('Deepe ещё не закончила')
@@ -1461,26 +1480,28 @@ export function sendMessage(text: string): { sessionId: string } {
   const shown = files.filter((f) => f.name !== SHOT_NAME || attached.length > 1)
   if (shown.length > 0) userMessage.files = shown
   if (delegated?.tag) userMessage.immersion = delegated.tag
+  if (options.origin) userMessage.origin = options.origin
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
   if (!delegated && userInterceptor) {
     // плагин перехватил сообщение: ответит сам; null — обычный цикл
-    startInterceptedTurn(session.id, apiKey, images, trimmed)
+    startInterceptedTurn(session.id, apiKey, images, trimmed, options.origin)
   } else {
-    startTurn(session.id, apiKey, images, trimmed, delegated)
+    startTurn(session.id, apiKey, images, trimmed, delegated, options.origin)
   }
   return { sessionId: session.id }
 }
 
 /** Ход, который выполняет плагин-перехватчик (host.chat.intercept). null — обычный цикл чата. */
-function startInterceptedTurn(sessionId: string, apiKey: string, images: Screenshot[], trimmed: string): void {
+function startInterceptedTurn(sessionId: string, apiKey: string, images: Screenshot[], trimmed: string, origin?: 'phone'): void {
   resetInputMemory()
-  emit('chat:start', { sessionId, immersion: false })
+  turnOrigin = origin ?? 'pc'
+  emit('chat:start', { sessionId, immersion: false, ...(origin ? { origin } : {}) })
   busy = true
   onBusyChange(true)
   const controller = new AbortController()
   abortController = controller
-  const turn: TurnState = { sessionId, startedAt: Date.now(), closed: false, budgetApproved: false, notices: new Set() }
+  const turn: TurnState = { sessionId, origin, startedAt: Date.now(), closed: false, budgetApproved: false, notices: new Set() }
   const baseUrl = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com')
   const model = String(get<string>('model.chatModel') ?? 'deepseek-flash')
   let failure: string | undefined
@@ -1517,6 +1538,7 @@ function startInterceptedTurn(sessionId: string, apiKey: string, images: Screens
       if (abortController === controller) abortController = null
       exitPilot('turn-end')
       closeTurn(turn, 'chat:done', { aborted: controller.signal.aborted })
+      turnOrigin = 'pc'
       onBusyChange(false)
     })
 }
@@ -1535,11 +1557,19 @@ export function answerLastPlainly(sessionId: string): void {
   startTurn(sessionId, apiKey, [], last.content, null)
 }
 
-function startTurn(sessionId: string, apiKey: string, images: Screenshot[], trimmed: string, delegated: DelegatedTurn | null): void {
+function startTurn(
+  sessionId: string,
+  apiKey: string,
+  images: Screenshot[],
+  trimmed: string,
+  delegated: DelegatedTurn | null,
+  origin?: 'phone'
+): void {
   // новый ход: память «безрезультатных кликов» чистая (защита от циклов)
   resetInputMemory()
+  turnOrigin = origin ?? 'pc'
   const session = { id: sessionId }
-  emit('chat:start', { sessionId: session.id, immersion: Boolean(delegated) })
+  emit('chat:start', { sessionId: session.id, immersion: Boolean(delegated), ...(origin ? { origin } : {}) })
 
   busy = true
   onBusyChange(true)
@@ -1547,6 +1577,7 @@ function startTurn(sessionId: string, apiKey: string, images: Screenshot[], trim
   abortController = controller
   const turn: TurnState = {
     sessionId: session.id,
+    origin,
     startedAt: Date.now(),
     closed: false,
     budgetApproved: false,
@@ -1578,6 +1609,7 @@ function startTurn(sessionId: string, apiKey: string, images: Screenshot[], trim
       }
       // при остановке цикл выходит молча: закрываем ход, чтобы окна сняли «думает» и кнопки
       closeTurn(turn, 'chat:done', { aborted: controller.signal.aborted })
+      turnOrigin = 'pc'
       onBusyChange(false)
     })
 }

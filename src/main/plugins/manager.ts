@@ -46,7 +46,7 @@ import { debug, isActive, newInstance, notifyViewChange, registry, type PluginHo
 import { startSandbox } from './sandbox'
 import { defaultsFromSchema, loadState, persistEntry, pluginsDir, pluginValues, saveState, state, stateWrites, storedGrants, storedTrust } from './state'
 
-export { emitPluginEvent, resetPluginSettings, setPluginSetting } from './host'
+export { emitPluginEvent, emitRemoteEvent, resetPluginSettings, setPluginSetting } from './host'
 export type { PluginHostAdapters } from './registry'
 
 /* ---------------------------------- состояние ---------------------------------- */
@@ -93,7 +93,7 @@ function validateContributes(c: PluginContributes | undefined): string | null {
     if (!v || !CONTRIB_ID.test(String(v.id)) || viewIds.has(v.id)) return 'Неверный или повторяющийся id окна в contributes.views'
     viewIds.add(v.id)
     if (typeof v.title !== 'string' || !v.title.trim()) return `У окна ${v.id} нет title`
-    if (!['tab', 'settings', 'composer'].includes(v.slot)) return `У окна ${v.id} неверный slot (tab, settings или composer)`
+    if (!['tab', 'settings', 'composer', 'window'].includes(v.slot)) return `У окна ${v.id} неверный slot (tab, settings, composer или window)`
     if (!safeRelative(v.html) || !/\.html?$/i.test(v.html)) return `У окна ${v.id} неверный путь html`
   }
   const skins = c.skins ?? []
@@ -858,6 +858,11 @@ async function dropStage(token: string): Promise<void> {
  * Первый шаг установки из файла: распаковать и прочитать манифест. Окно показывает, какие
  * разрешения просит плагин, и завершает установку installStaged с выбранными разрешениями.
  */
+/** id плагина, подготовленного к установке по токену; null, если токена нет. */
+export function stagedPluginId(token: string): string | null {
+  return staged.get(String(token ?? ''))?.manifest.id ?? null
+}
+
 export async function stagePluginFile(path: string): Promise<{ ok: true; staged: StagedPlugin } | { ok: false; error: string }> {
   for (const [token, s] of staged) if (Date.now() - s.at > 10 * 60 * 1000) await dropStage(token)
   const stat = await fs.stat(path).catch(() => null)

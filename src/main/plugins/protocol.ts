@@ -124,18 +124,35 @@ async function handle(request: Request): Promise<Response> {
         return notFound()
     }
   }
-  if (!relative || relative.split('/').some(part => part === '..' || part.startsWith('.'))) return notFound()
+  const file = await pluginFile(p, relative)
+  return file ? respond(p, file.body, file.type) : notFound()
+}
+
+export interface PluginFile {
+  type: string
+  body: Buffer
+}
+
+/**
+ * Файл из папки плагина по пути внутри неё: без `..`, скрытых файлов и неизвестных типов.
+ * Для телефона (`host.remote.pluginFile`) отдаются и общие файлы окон `__deepe__/view.js` и `view.css`.
+ */
+export async function pluginFile(p: PluginInstance, relative: string, maxBytes = 64 * 1024 * 1024): Promise<PluginFile | null> {
+  if (!p.dir) return null
+  if (relative === '__deepe__/view.js') return { type: MIME['.js'], body: Buffer.from(VIEW_JS) }
+  if (relative === '__deepe__/view.css') return { type: MIME['.css'], body: Buffer.from(VIEW_CSS) }
+  if (!relative || relative.split('/').some(part => part === '..' || part.startsWith('.'))) return null
   const root = normalize(p.dir + sep)
   const file = normalize(join(root, relative))
-  if (!file.startsWith(root)) return notFound()
+  if (!file.startsWith(root)) return null
   const type = MIME[extname(file).toLowerCase()]
-  if (!type) return notFound()
+  if (!type) return null
   try {
     const stat = await fs.stat(file)
-    if (!stat.isFile() || stat.size > 64 * 1024 * 1024) return notFound()
-    return respond(p, await fs.readFile(file), type)
+    if (!stat.isFile() || stat.size > maxBytes) return null
+    return { type, body: await fs.readFile(file) }
   } catch {
-    return notFound()
+    return null
   }
 }
 

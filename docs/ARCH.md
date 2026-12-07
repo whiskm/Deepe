@@ -19,7 +19,8 @@ main (Node)
 ├─ window: popup     — компактный диалог рядом с персонажем
 ├─ window: panel     — чат/настройки/статистика (показывается по клику)
 ├─ window: shield    — оверлей на весь экран в pilot-режиме
-└─ window: picker    — выделение области для скриншота
+├─ window: picker    — выделение области для скриншота
+└─ window: plugin-window: HTML-окно плагина со слотом window (host.ui.openWindow), по одному на окно плагина
 ```
 
 - `chibi` остаётся поверх окон. После четырёх минут видимого сна окно скрывается, разбудить Deepe можно в трее.
@@ -36,9 +37,32 @@ main (Node)
 
 ## IPC
 
-Один типизированный контракт (`shared/ipc.ts`), каналы по доменам:
-`settings:*`, `chat:*`, `agent:*`, `screen:*`, `balance:*`, `limits:*`, `stats:*`, `win:*`.
-Рендерер не имеет доступа к Node напрямую (`contextIsolation: true`, `nodeIntegration: false`, preload с whitelist).
+- `src/shared/api-client.ts`: `createDeepeApi(transport)` строит `window.deepe`, список всех методов и их каналов.
+  Preload окон (`src/preload/index.ts`) даёт ему транспорт `ipcRenderer`, мост телефона (`src/renderer/web-bridge`)
+  даёт транспорт сайта удалённого подключения. Методы и каналы одни на ПК и телефоне.
+- `src/main/apiRoutes.ts`: таблица каналов в main. `routeInvoke` и `routeSend` регистрируют обработчик с контекстом
+  `{ origin: 'pc' | 'phone', win, sender, device, via }`, `bindIpc` подключает таблицу к `ipcMain`, `callRoute` вызывает
+  канал с телефона. Каждый канал обязан иметь правило для телефона (`src/shared/phoneRules.ts`): `allow`, `deny`
+  или `phone` (свой обработчик без окон Windows «Открыть» и «Сохранить»). Тест `pnpm test:routes` сверяет таблицу
+  с `api-client`.
+- Рендерер не имеет доступа к Node напрямую (`contextIsolation: true`, `nodeIntegration: false`, preload с whitelist).
+
+## Удалённое подключение (ядро, этап 1)
+
+План целиком: `docs/REMOTE_PLAN.md`. Сеть, сервер и сайт живут в официальном плагине `deepe.remote`; ядро даёт:
+
+- разрешение `remote` (только официальным) и раздел `host.remote`: `invoke`/`send` каналов панели от имени телефона,
+  `onEvent` (общая рассылка `broadcast()` без `chibi:*`, `chat:event`, `update:state`), `bundle` (файлы панели и
+  `web-bridge/bridge.js` с версией по содержимому, `src/main/remoteBundle.ts`), `filePath` (файл Дипи или экспорт по
+  токену на 10 минут, `src/main/remoteFiles.ts`), `pluginFile` (окна других плагинов), `inbox` и `attach` (вложения
+  только из `userData/remote-inbox`);
+- пометку `origin: 'phone'` у сообщения: модель видит `[с телефона]`, лента показывает «📱 с телефона», над Дипи
+  подпись «📱 Задача с телефона», Дипи просыпается; подтверждение такой задачи ждёт 10 минут вместо 2;
+- запреты: окна, мышь и меню ПК, выход, буфер обмена ПК, а также выключение, удаление и настройка плагина,
+  через который пришёл вызов (`PLUGIN_ID_CHANNELS`);
+- мост панели `out/renderer/web-bridge/bridge.js` (обычный скрипт, собирается esbuild в `electron.vite.config.ts`):
+  берёт оболочку сайта `window.parent.deepeShell` (`src/shared/web-shell.ts`), ставит `data-remote="phone"`.
+  На телефоне скрыты кнопки окон ПК (`.pc-only`), кнопки от 44 px, карточка плагина-посредника только для чтения.
 
 ## Агентное ядро
 
@@ -120,7 +144,7 @@ IPC `clipboard:write`: буфер обмена доступен только mai
 | `manager.ts` | проверка манифеста, установка (каталог, файл через окно согласия), включение, обновление, удаление, каталог, интерфейс плагинов для окон |
 | `host.ts` | `makeHost`: объект `host` с проверкой разрешения в каждом методе, хранилище, события, снятие регистраций |
 | `sandbox.ts` | песочница локального плагина: скрытое окно `sandbox: true`, своя сессия `plugin:<id>`, мост IPC `plugin-runner:*` |
-| `protocol.ts` | протокол `deepe-plugin://<id>/…`: файлы включённых плагинов с CSP, служебные `/__deepe__/*`, фильтр сети окон |
+| `protocol.ts` | протокол `deepe-plugin://<id>/…`: файлы включённых плагинов с CSP, служебные `/__deepe__/*`, фильтр сети окон; `pluginFile` для телефона |
 | `runtime.ts` | страница и скрипты песочницы, `view.js` и `view.css` для HTML-окон |
 | `registry.ts`, `state.ts` | общее состояние, адаптеры приложения, state.json |
 
@@ -134,7 +158,7 @@ IPC `clipboard:write`: буфер обмена доступен только mai
   `{ __deepeSignal: id }`. Проверка разрешений идёт в main, поэтому песочница отвечает только за
   отсутствие Node, файлов и сети. Сеть сессии плагина закрыта `webRequest`, кроме `deepe-plugin:`
   и разрешения `network`.
-- HTML-окна (`contributes.views`) показываются во фреймах `sandbox="allow-scripts allow-forms"`
+- HTML-окна (`contributes.views`, слоты `tab`, `settings`, `composer`, `window`) показываются во фреймах `sandbox="allow-scripts allow-forms"`
   без `allow-same-origin` (`src/renderer/shared/plugin-views.ts`). Мост postMessage сверяет
   источник с фреймом, вызов идёт в main (`plugins:view-call`) и в `host.ui.handle` плагина.
   Сеть фреймов режут CSP протокола и `guardViewNetwork` в сессии по умолчанию.
@@ -220,6 +244,9 @@ ledger: append-only { ts, model, kind, tokensIn, tokensOut, cacheHit, costUsd, t
   --enable-unsafe-swiftshader --use-angle=swiftshader <скрипт>`. Без флагов swiftshader WebGL персонажа не запускается.
 - Плагины: `pnpm test:plugins` (менеджер, каталог, официальные плагины, примеры без кода) и
   `scripts/check-plugin-sandbox.cjs` в Electron (песочница, окна, скин, установка с окном согласия).
+- Каналы окон: `pnpm test:routes` (правило телефона у каждого канала, запреты, файлы панели для телефона).
+- Удалённое подключение: `scripts/check-remote.cjs` в Electron (пробный официальный плагин как телефон: задача с
+  пометкой, отказы, файлы, окно плагина, панель во фрейме сайта на 390 px с `bridge.js`).
 
 ## Риски
 

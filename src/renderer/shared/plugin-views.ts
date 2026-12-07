@@ -20,8 +20,8 @@ export const PLUGIN_VIEWS_CSS = `
 :root[data-theme='light'] .plugin-frame-title { color: #2e2a45; }
 `
 
-/** Наибольшая высота фрейма по слоту: под полем ввода окно не должно вытеснять чат. */
-const MAX_HEIGHT: Record<PluginViewSlot, number> = { composer: 240, settings: 900, tab: 20000 }
+/** Наибольшая высота фрейма по слоту: под полем ввода окно не должно вытеснять чат. Слот window занимает всё окно. */
+const MAX_HEIGHT: Record<PluginViewSlot, number> = { composer: 240, settings: 900, tab: 20000, window: 20000 }
 
 interface FrameEntry {
   frame: HTMLIFrameElement
@@ -75,6 +75,7 @@ function onMessage(event: MessageEvent): void {
     return
   }
   if (msg.deepe === 'height') {
+    if (entry.view.slot === 'window') return
     const height = Math.max(24, Math.min(MAX_HEIGHT[entry.view.slot], Math.ceil(msg.height)))
     entry.frame.style.height = `${height}px`
     return
@@ -126,7 +127,7 @@ export function createPluginFrame(view: PluginViewInfo): HTMLIFrameElement {
   frame.setAttribute('sandbox', 'allow-scripts allow-forms')
   frame.setAttribute('referrerpolicy', 'no-referrer')
   frame.title = `${view.pluginName}: ${view.title}`
-  frame.style.height = `${view.height}px`
+  if (view.slot !== 'window') frame.style.height = `${view.height}px`
   frame.dataset['plugin'] = view.pluginId
   frame.dataset['view'] = view.id
   const entry: FrameEntry = { frame, view, attached: false }

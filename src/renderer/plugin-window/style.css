@@ -1,0 +1,31 @@
+:root {
+  --bg: #17142a;
+  --text: #ece8ff;
+  --muted: #a59fc8;
+  color-scheme: dark;
+}
+:root[data-theme='light'] {
+  --bg: #f7f5fd;
+  --text: #2e2a45;
+  --muted: #6b6590;
+  color-scheme: light;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.4 'Segoe UI', system-ui, sans-serif;
+}
+.plugin-window {
+  height: 100%;
+}
+.plugin-window .plugin-frame {
+  height: 100%;
+}
+.plugin-window-empty {
+  padding: 24px 16px;
+  color: var(--muted);
+  text-align: center;
+}

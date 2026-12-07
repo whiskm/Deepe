@@ -32,6 +32,8 @@ const CSS = `
 :root[data-theme='light'] .msg-usage { color: rgba(60, 50, 110, 0.5); }
 :root[data-theme='light'] .msg-usage:hover { color: rgba(60, 50, 110, 0.85); }
 :root[data-usage='off'] .msg-usage, :root[data-usage='off'] .session-spent { display: none; }
+/* сообщение с телефона: подпись внизу пузыря */
+.msg-origin { display: block; margin-top: 3px; font-size: 10px; line-height: 1.2; opacity: 0.78; text-align: right; user-select: none; }
 /* «Копировать» у ответа и у блока кода: видны при наведении */
 .bubble-assistant { position: relative; }
 .bubble-assistant pre { position: relative; }

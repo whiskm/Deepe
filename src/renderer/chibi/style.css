@@ -199,6 +199,43 @@ body {
   display: none;
 }
 
+/* подпись над Дипи: «📱 Задача с телефона», пока идёт задача с телефона */
+.chibi-badge {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: translate(-50%, -110%);
+  max-width: 140%;
+  padding: calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale));
+  border-radius: 999px;
+  background: rgba(24, 26, 32, 0.86);
+  color: #f4f5f7;
+  font: 600 calc(11px * var(--ui-scale)) / 1.3 system-ui, 'Segoe UI', sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  animation: chibi-badge-in 220ms ease-out;
+}
+
+.chibi-badge[hidden] {
+  display: none;
+}
+
+@keyframes chibi-badge-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -90%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chibi-badge {
+    animation: none;
+  }
+}
+
 .gauge-bar {
   width: calc(46px * var(--ui-scale));
   height: calc(3px * var(--ui-scale));

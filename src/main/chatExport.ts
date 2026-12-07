@@ -1,4 +1,4 @@
-/** «Сохранить чат»: диалог «Сохранить как» и запись файла. Текст файла собирает `chatMarkdown.ts`. */
+/** «Сохранить чат»: диалог «Сохранить как» и запись файла (на телефоне: в папку экспорта). Текст файла собирает `chatMarkdown.ts`. */
 import { app, dialog, type BrowserWindow } from 'electron'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
@@ -13,8 +13,8 @@ export interface ChatExportResult {
   error?: string
 }
 
-/** Диалог «Сохранить как» и запись файла. Отмена: ok и canceled. */
-export async function exportChat(win: BrowserWindow | null, id: string): Promise<ChatExportResult> {
+/** Текст файла и имя по умолчанию; ошибка словами, если чата нет или он пуст. */
+function prepare(id: string): { ok: true; text: string; fileName: string } | { ok: false; error: string } {
   const meta = listSessions().find((s) => s.id === id)
   if (!meta) return { ok: false, error: 'Чат не найден: возможно, его уже удалили.' }
   const messages = readSession(id)
@@ -22,17 +22,36 @@ export async function exportChat(win: BrowserWindow | null, id: string): Promise
     return { ok: false, error: 'В этом чате ещё нет сообщений.' }
   }
   const name = String(get<string>('character.name') ?? '').trim() || 'Deepe'
-  const text = chatToMarkdown(meta.title, messages, name)
+  return { ok: true, text: chatToMarkdown(meta.title, messages, name), fileName: exportFileName(meta.title, Date.now()) }
+}
+
+/** Диалог «Сохранить как» и запись файла. Отмена: ok и canceled. */
+export async function exportChat(win: BrowserWindow | null, id: string): Promise<ChatExportResult> {
+  const prepared = prepare(id)
+  if (!prepared.ok) return prepared
   const options = {
     title: 'Сохранить чат',
-    defaultPath: join(app.getPath('documents'), exportFileName(meta.title, Date.now())),
+    defaultPath: join(app.getPath('documents'), prepared.fileName),
     filters: [{ name: 'Markdown', extensions: ['md'] }]
   }
   try {
     const result = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return { ok: true, canceled: true }
-    await fs.writeFile(result.filePath, text, 'utf8')
+    await fs.writeFile(result.filePath, prepared.text, 'utf8')
     return { ok: true, path: result.filePath }
+  } catch (err) {
+    return { ok: false, error: `Не удалось сохранить чат: ${err instanceof Error ? err.message : String(err)}` }
+  }
+}
+
+/** Запись без диалога в папку `dir`: для телефона, который потом скачивает файл. */
+export async function exportChatToDir(dir: string, id: string): Promise<ChatExportResult> {
+  const prepared = prepare(id)
+  if (!prepared.ok) return prepared
+  try {
+    const path = join(dir, prepared.fileName)
+    await fs.writeFile(path, prepared.text, 'utf8')
+    return { ok: true, path }
   } catch (err) {
     return { ok: false, error: `Не удалось сохранить чат: ${err instanceof Error ? err.message : String(err)}` }
   }

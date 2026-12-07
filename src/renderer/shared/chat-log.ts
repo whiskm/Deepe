@@ -77,6 +77,16 @@ export interface ChatLogOptions {
   onSpent?: (total: TurnSpent) => void
 }
 
+/** Подпись «📱 с телефона» внизу пузыря сообщения, отправленного с телефона. */
+function markPhone(bubble: HTMLElement): void {
+  if (bubble.querySelector('.msg-origin')) return
+  const mark = document.createElement('span')
+  mark.className = 'msg-origin'
+  mark.textContent = '📱 с телефона'
+  mark.title = 'Сообщение отправлено с телефона через удалённое подключение'
+  bubble.append(mark)
+}
+
 /**
  * Лента сообщений для панели и компактного диалога: одна логика событий агента
  * для обоих окон (раньше копии расходились: дубли чипов, пропавшие карточки и т.д.).
@@ -183,13 +193,14 @@ export class ChatLog {
   /** Расход открытого чата: сумма строк расхода под ответами, включая ранние, ещё не показанные. */
   spent: TurnSpent = NO_SPENT
 
-  addUser(text: string, image = false, force = true, files: ChatAttachmentInfo[] = []): HTMLDivElement {
+  addUser(text: string, image = false, force = true, files: ChatAttachmentInfo[] = [], origin?: 'phone'): HTMLDivElement {
     if (text.trim()) this.lastUserText = text
     const row = document.createElement('div')
     row.className = 'msg msg-user'
     const bubble = document.createElement('div')
     bubble.className = 'bubble-user'
     this.fillUser(bubble, text, image, files)
+    if (origin === 'phone') markPhone(bubble)
     row.append(bubble)
     this.append(row, force)
     return row
@@ -808,7 +819,7 @@ export class ChatLog {
         this.systemBubble('bubble-notice', m.content)
         continue
       }
-      if (m.role === 'user') this.addUser(m.content, Boolean(m.image), true, m.files ?? [])
+      if (m.role === 'user') this.addUser(m.content, Boolean(m.image), true, m.files ?? [], m.origin)
       else if (m.role === 'assistant') {
         const row = this.addAssistant(m.content)
         for (const call of m.tool_calls ?? []) {
@@ -879,8 +890,9 @@ export class ChatLog {
           // своё сообщение уже в ленте: дорисовываем подписи вложений, которые знает только main
           const bubble = echo.row.querySelector<HTMLElement>('.bubble-user')
           if (bubble && (message.files?.length || message.image)) this.fillUser(bubble, echo.text, Boolean(message.image), message.files ?? [])
+          if (bubble && message.origin === 'phone') markPhone(bubble)
           this.localEcho = null
-        } else this.addUser(message.content, Boolean(message.image), true, message.files ?? [])
+        } else this.addUser(message.content, Boolean(message.image), true, message.files ?? [], message.origin)
         break
       }
       case 'reasoning':
