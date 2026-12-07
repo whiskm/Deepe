@@ -93,6 +93,19 @@ let onLimitsChange: (state: ReturnType<typeof computeState>) => void = () => {}
 
 const INTERRUPTED_TOOL = 'Выполнение инструмента прервано (пользователь остановил задачу).'
 
+/**
+ * Ответ инструмента или пометка об остановке. «Остановить» не ждёт команду на 10 минут или зависший
+ * инструмент плагина: ход заканчивается сразу, команда по сигналу завершается (shell_run).
+ */
+function untilStopped(work: Promise<string>, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) return Promise.resolve(INTERRUPTED_TOOL)
+  return new Promise((resolve) => {
+    const onAbort = (): void => resolve(INTERRUPTED_TOOL)
+    signal.addEventListener('abort', onAbort, { once: true })
+    void work.then(resolve, (err: unknown) => resolve(`Ошибка инструмента: ${err instanceof Error ? err.message : String(err)}`)).finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
 /** Файлы, фото и снимок экрана, приложенные к следующему сообщению (src/main/attachments.ts). */
 let pendingAttachments: Attachment[] = []
 const SHOT_NAME = 'Снимок экрана'
@@ -1148,7 +1161,7 @@ export async function executeToolCalls(
       name: toolName,
       args: callArgs
     })
-    let output = await runTool(toolName, callArgs)
+    let output = await untilStopped(runTool(toolName, callArgs, signal), signal)
     // исходящие файлы (send_file): событие чата и привязка к ответу Дипи в этом ходе
     for (const file of takeTurnFiles()) {
       emit('chat:file', { sessionId, file })
