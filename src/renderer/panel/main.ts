@@ -510,6 +510,34 @@ window.deepe.onSettingsChanges((list) => {
   }
 })
 
+/** Кнопки быстрых наборов раздела («Экономно», «Обычно», «Подробно»): совпадающий с текущими значениями подсвечен. */
+function sectionPresets(section: SectionDef): HTMLElement {
+  const row = el('div', 'preset-row section-presets')
+  for (const preset of section.presets ?? []) {
+    const button = el('button', 'tool-btn', preset.label)
+    button.title = preset.hint
+    const active = Object.entries(preset.values).every(([key, value]) => values[key] === value)
+    if (active) button.classList.add('active')
+    button.addEventListener('click', () => {
+      void (async () => {
+        let bundle: SettingsBundle | null = null
+        for (const [key, value] of Object.entries(preset.values)) bundle = await window.deepe.setSetting(key, value)
+        if (!bundle) return
+        values = bundle.values
+        const top = content.scrollTop
+        renderSettings()
+        content.scrollTop = top
+        const card = content.querySelector<HTMLElement>(`[data-section="${CSS.escape(section.id)}"]`)
+        const notice = el('div', 'preset-notice', `Режим «${preset.label}»: ${preset.hint.charAt(0).toLowerCase()}${preset.hint.slice(1)}`)
+        card?.querySelector('.section-presets')?.after(notice)
+        window.setTimeout(() => notice.remove(), 4000)
+      })()
+    })
+    row.append(button)
+  }
+  return row
+}
+
 function renderSettings(): void {
   content.innerHTML = ''
 
@@ -586,6 +614,7 @@ function renderSettings(): void {
       if (section.badge) head.append(el('div', 'badge', section.badge))
       card.append(head)
       if (section.description) card.append(el('div', 'section-desc', section.description))
+      if (section.presets && !q) card.append(sectionPresets(section))
       if (section.id === 'hotkeys') {
         const errors = el('div', 'hotkey-errors')
         errors.id = 'hotkeyErrors'

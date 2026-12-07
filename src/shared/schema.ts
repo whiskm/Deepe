@@ -40,11 +40,20 @@ export interface FieldDef {
   dynamic?: boolean
 }
 
+/** Быстрый набор значений раздела: кнопка над его полями. */
+export interface SectionPreset {
+  id: string
+  label: string
+  hint: string
+  values: Record<string, string | number | boolean>
+}
+
 export interface SectionDef {
   id: string
   title: string
   description?: string
   badge?: string
+  presets?: SectionPreset[]
   fields: FieldDef[]
 }
 
@@ -156,6 +165,26 @@ export const SCHEMA: SectionDef[] = [
   },
   {
     id: 'tokens',
+    presets: [
+      {
+        id: 'economy',
+        label: 'Экономно',
+        hint: 'Помнит 12 реплик, из прошлых действий видит только названия инструментов, ответ инструмента до 8 000 символов',
+        values: { 'model.historyMessages': 12, 'tokens.summary': true, 'tokens.pastTools': 'none', 'tokens.toolResultChars': 8000 }
+      },
+      {
+        id: 'normal',
+        label: 'Обычно',
+        hint: 'Значения по умолчанию: 30 реплик, прошлые действия сокращены до 800 символов, ответ инструмента до 20 000 символов',
+        values: { 'model.historyMessages': 30, 'tokens.summary': true, 'tokens.pastTools': 'brief', 'tokens.pastToolChars': 800, 'tokens.toolResultChars': 20000 }
+      },
+      {
+        id: 'detailed',
+        label: 'Подробно',
+        hint: 'Помнит 80 реплик и прошлые действия целиком, ответ инструмента до 40 000 символов. Дороже на длинных чатах',
+        values: { 'model.historyMessages': 80, 'tokens.summary': true, 'tokens.pastTools': 'full', 'tokens.toolResultChars': 40000 }
+      }
+    ],
     title: 'Расход токенов',
     description: 'Сколько текста уходит модели в каждом запросе. Меньше текста: дешевле и быстрее, но Дипи помнит меньше.',
     fields: [
