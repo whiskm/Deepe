@@ -22,6 +22,8 @@
     "examples/**/*.ts"
   ],
   "exclude": [
-    "src/deepe.remote/server/**"
+    "src/deepe.remote/server/**",
+    "src/deepe.remote/pc/**",
+    "src/deepe.remote/index.ts"
   ]
 }

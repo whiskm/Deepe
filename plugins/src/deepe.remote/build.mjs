@@ -4,7 +4,7 @@
 //
 // Файлы оболочки сайта входят прямо в worker.js через модуль 'deepe-remote:assets'.
 // Сайт появится на этапе 4 (web/, сборка vite в web/dist); до этого сервер отдаёт страницу-заглушку.
-// Сборку вызывает и scripts/build-plugins.cjs перед упаковкой плагина (функция build).
+// Сборку вызывает и scripts/build-plugins.cjs перед упаковкой плагина (функция build, список EXTERNAL).
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { dirname, extname, join, relative, sep } from 'node:path'
@@ -13,6 +13,8 @@ import * as esbuild from 'esbuild'
 
 const here = dirname(fileURLToPath(import.meta.url))
 export const WORKER = join(here, 'server', 'worker.js')
+/** index.js плагина работает в главном процессе Deepe: Electron и модули Node даёт его require. */
+export const EXTERNAL = ['electron', 'node:*']
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

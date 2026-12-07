@@ -84,8 +84,9 @@ export const VIEW_JS = `'use strict';
     }
   });
   var last = 0;
+  // высота по body: scrollHeight у html не бывает меньше самого фрейма, и окно не сжималось бы под содержимое
   function measure() {
-    var h = Math.ceil(document.documentElement.scrollHeight);
+    var h = Math.ceil(document.body ? document.body.scrollHeight : document.documentElement.scrollHeight);
     if (Math.abs(h - last) < 2) return;
     last = h;
     send({ deepe: 'height', height: h });
@@ -102,7 +103,9 @@ export const VIEW_JS = `'use strict';
     get info() { return info; }
   });
   window.addEventListener('DOMContentLoaded', function () {
-    new ResizeObserver(measure).observe(document.documentElement);
+    var observer = new ResizeObserver(measure);
+    observer.observe(document.documentElement);
+    if (document.body) observer.observe(document.body);
     measure();
     send({ deepe: 'ready' });
   });

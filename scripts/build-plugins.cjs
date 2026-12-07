@@ -9,10 +9,13 @@
 //   index.ts (или index.js)  → index.js: один файл CommonJS со всеми импортами (SDK, свои модули)
 //   *.ts рядом с HTML-окнами → *.js: скрипт окна (IIFE, без импортов наружу)
 //   остальные файлы (manifest.json, html, css, картинки, rig.json) копируются как есть
+//   build.mjs (если есть) запускается первым: его build() готовит файлы (например server/worker.js),
+//                            EXTERNAL: модули, которые index.js берёт у главного процесса ('electron', 'node:*')
 // Архив детерминированный: те же исходники дают тот же sha256.
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { createHash } = require('node:crypto')
+const { pathToFileURL } = require('node:url')
 const esbuild = require('esbuild')
 const JSZip = require('jszip')
 
@@ -21,7 +24,7 @@ const pluginsRoot = path.join(root, 'plugins')
 const ZIP_DATE = new Date('2000-01-01T00:00:00Z')
 const RAW_BASE = 'https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/'
 /** не попадают в архив: исходники TS, настройки редактора, служебные файлы */
-const SKIP = /(^|\/)(tsconfig\.json|\.DS_Store|Thumbs\.db|node_modules)$|\.d\.ts$|^\./
+const SKIP = /(^|\/)(tsconfig\.json|\.DS_Store|Thumbs\.db|node_modules)$|\.d\.ts$|\.jsonc$|^build\.mjs$|^\./
 
 async function walk(dir, prefix = '') {
   const out = []
@@ -46,6 +49,14 @@ async function buildPlugin(dir) {
   const manifest = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8'))
   if (!/^[a-z0-9][a-z0-9._-]+$/i.test(manifest.id ?? '') || !/^[0-9][0-9a-z.+-]*$/i.test(manifest.version ?? '')) {
     throw new Error(`${dir}: некорректный id или версия в manifest.json`)
+  }
+  // своя сборка плагина: файлы, которых нет в исходниках, и внешние модули главного процесса
+  let external = []
+  const custom = path.join(dir, 'build.mjs')
+  if (await exists(custom)) {
+    const mod = await import(pathToFileURL(custom).href)
+    if (typeof mod.build === 'function') await mod.build()
+    if (Array.isArray(mod.EXTERNAL)) external = mod.EXTERNAL.map(String)
   }
   const files = new Map()
   const main = manifest.main ?? 'index.js'
@@ -72,8 +83,9 @@ async function buildPlugin(dir) {
   if (await exists(mainTs)) {
     const out = await esbuild.build({
       entryPoints: [mainTs], absWorkingDir: root, bundle: true, write: false, format: 'cjs', platform: 'neutral', target: 'es2022',
-      // плагин не тянет модули Node: официальный работает в главном процессе, локальный: в песочнице без Node
-      mainFields: ['module', 'main'], charset: 'utf8', legalComments: 'none', logLevel: 'silent',
+      // плагин не тянет модули Node: официальный работает в главном процессе, локальный: в песочнице без Node.
+      // Исключение: EXTERNAL из build.mjs официального плагина, их даёт require главного процесса
+      mainFields: ['module', 'main'], external, charset: 'utf8', legalComments: 'none', logLevel: 'silent',
       banner: { js: `// ${manifest.id} ${manifest.version}: собрано scripts/build-plugins.cjs из ${path.basename(mainTs)}` }
     })
     files.set(main, Buffer.from(out.outputFiles[0].contents))

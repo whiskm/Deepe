@@ -8,7 +8,7 @@ const fs = require('node:fs')
 
 /**
  * Журнал фактических запросов для сверки в приёмке «Погружения»:
- * MOCK_LOG=путь — по строке JSON на запрос (роль, model, thinking, reasoning_effort, состав сообщений).
+ * MOCK_LOG=путь: по строке JSON на запрос (роль, model, thinking, reasoning_effort, состав сообщений: длина, начало и конец текста).
  */
 const LOG = process.env.MOCK_LOG || ''
 function journal(entry) {
@@ -257,7 +257,7 @@ const server = http.createServer((req, res) => {
       tools: Array.isArray(payload.tools) ? payload.tools.map((x) => x.function && x.function.name) : [],
       // MOCK_TOOL_DEFS=1: полные описания инструментов (проверка схем, которые уходят в API)
       toolDefs: process.env.MOCK_TOOL_DEFS && Array.isArray(payload.tools) ? payload.tools : undefined,
-      messages: messages.map((m) => ({ role: m.role, len: textOf(m).length, head: textOf(m).slice(0, 160), reasoning: typeof m.reasoning_content === 'string', tool_calls: (m.tool_calls || []).map((c) => c.function.name), image: Array.isArray(m.content) && m.content.some((x) => x.type === 'image_url') })),
+      messages: messages.map((m) => ({ role: m.role, len: textOf(m).length, head: textOf(m).slice(0, 160), tail: textOf(m).slice(-600), reasoning: typeof m.reasoning_content === 'string', tool_calls: (m.tool_calls || []).map((c) => c.function.name), image: Array.isArray(m.content) && m.content.some((x) => x.type === 'image_url') })),
       system: String((messages[0] && messages[0].content) || '').slice(0, 20000),
       last: textOf(messages[messages.length - 1]).slice(0, 4000),
       error: invalid

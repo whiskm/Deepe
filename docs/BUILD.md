@@ -26,6 +26,12 @@ pnpm typecheck    # проверка типов
 После `pnpm build` команда `pnpm exec electron scripts/check-sleep-wake.cjs` проверяет
 на Windows первый кадр сна с zZz, скрытие через четыре минуты и открытие диалога
 первым кликом после пробуждения из трея. Проверка использует временный профиль.
+Плеер персонажа ждёт WebGL2. В Linux без видеокарты (Xvfb в контейнере) Chromium его блокирует,
+поэтому там нужны флаги программного рендера:
+`xvfb-run -a pnpm exec electron --no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist scripts/check-sleep-wake.cjs`.
+
+`pnpm exec electron scripts/check-remote-plugin.cjs` собирает плагин «Удалённое подключение» во временный
+профиль, запускает его сервер под `wrangler dev` и проверяет плагин клиентом телефона на Node, около 10 с.
 
 ## Сборка приложения
 
