@@ -583,6 +583,20 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       post: async (message, view) => {
         alive(p, signal)
         registry.adapters?.pluginsViewMessage?.(id, view ? String(view) : null, toJson(message))
+      },
+      openWindow: async (viewId, options) => {
+        const view = p.manifest.contributes?.views?.find((v) => v.id === String(viewId) && v.slot === 'window')
+        if (!view || !p.dir) return false
+        const open = adapters().pluginWindowOpen
+        if (!open) throw unavailable('Окна плагинов')
+        const size = (value: unknown, fallback: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(Number(value) || fallback)))
+        return open(
+          { pluginId: id, viewId: view.id, title: `${p.manifest.name}: ${view.title}` },
+          { width: size(options?.width, 520, 320, 1600), height: size(options?.height, 640, 240, 1200), onTop: options?.onTop === true }
+        )
+      },
+      closeWindow: async (viewId) => {
+        registry.adapters?.pluginWindowClose?.(id, String(viewId))
       }
     },
 
@@ -755,6 +769,7 @@ export function unregisterAll(p: PluginInstance): void {
     }
   }
   safely('дополнение промпта', () => a?.removeSystemExtension?.(`plugin:${p.manifest.id}`))
+  safely('окна плагина', () => a?.pluginWindowClose?.(p.manifest.id, null))
   for (const n of p.extras.animations) safely(`анимация ${n}`, () => a?.chibiAnimRemove?.(n))
   for (const n of p.extras.moods) safely(`эмоция ${n}`, () => a?.moodUnregister?.(n))
   for (const n of p.extras.abilities) safely(`действие ${n}`, () => a?.abilityUnregister?.(n))

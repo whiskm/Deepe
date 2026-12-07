@@ -72,8 +72,8 @@ export function isPermission(value: unknown): value is PluginPermission {
 
 /* ---------------------------------- вклад плагина ---------------------------------- */
 
-/** Где показывается HTML-окно плагина. */
-export type PluginViewSlot = 'tab' | 'settings' | 'composer'
+/** Где показывается HTML-окно плагина. window: отдельное окно, его открывает host.ui.openWindow. */
+export type PluginViewSlot = 'tab' | 'settings' | 'composer' | 'window'
 
 export interface PluginViewContribution {
   /** уникален в пределах плагина: латиница, цифры, дефис */
@@ -421,6 +421,12 @@ export interface DeepeHost {
     handle(method: string, handler: (data: JsonValue, view: string) => JsonValue | void | Promise<JsonValue | void>): void
     /** сообщение всем открытым HTML-окнам плагина (или одному по id) */
     post(message: JsonValue, view?: string): Promise<void>
+    /**
+     * Открыть HTML-окно со слотом window отдельным окном (уже открытое выходит вперёд).
+     * Размер по умолчанию 520 × 640, onTop: поверх других окон. false: такого окна нет в манифесте.
+     */
+    openWindow(viewId: string, options?: { width?: number; height?: number; onTop?: boolean }): Promise<boolean>
+    closeWindow(viewId: string): Promise<void>
   }
   chibi: {
     mode(name: string): Promise<void>
@@ -475,6 +481,7 @@ export const HOST_METHODS = [
   'app.getSetting', 'app.setSetting', 'app.storedSetting', 'app.run', 'app.register', 'app.unregister',
   'system.idleSeconds', 'notify',
   'ui.widget', 'ui.settingsSection', 'ui.panelTab', 'ui.menuItem', 'ui.refresh', 'ui.handle', 'ui.post',
+  'ui.openWindow', 'ui.closeWindow',
   'chibi.mode', 'chibi.play', 'chibi.addAnimation', 'chibi.removeAnimation',
   'moods.register', 'moods.unregister',
   'immersion.arm', 'immersion.disarm', 'immersion.config', 'immersion.setEnabled', 'immersion.recover',

@@ -185,7 +185,9 @@ const host: RemoteHost = {
     menuItem: rpc('ui.menuItem'),
     refresh: rpc('ui.refresh'),
     handle: fire('ui.handle'),
-    post: rpc('ui.post')
+    post: rpc('ui.post'),
+    openWindow: rpc('ui.openWindow'),
+    closeWindow: rpc('ui.closeWindow')
   },
   chibi: {
     mode: rpc('chibi.mode'),

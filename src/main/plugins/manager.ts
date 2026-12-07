@@ -93,7 +93,7 @@ function validateContributes(c: PluginContributes | undefined): string | null {
     if (!v || !CONTRIB_ID.test(String(v.id)) || viewIds.has(v.id)) return 'Неверный или повторяющийся id окна в contributes.views'
     viewIds.add(v.id)
     if (typeof v.title !== 'string' || !v.title.trim()) return `У окна ${v.id} нет title`
-    if (!['tab', 'settings', 'composer'].includes(v.slot)) return `У окна ${v.id} неверный slot (tab, settings или composer)`
+    if (!['tab', 'settings', 'composer', 'window'].includes(v.slot)) return `У окна ${v.id} неверный slot (tab, settings, composer или window)`
     if (!safeRelative(v.html) || !/\.html?$/i.test(v.html)) return `У окна ${v.id} неверный путь html`
   }
   const skins = c.skins ?? []

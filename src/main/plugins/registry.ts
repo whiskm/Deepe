@@ -86,6 +86,10 @@ export interface PluginHostAdapters {
   pluginsUiChanged?(): void
   /** сообщение HTML-окнам плагина */
   pluginsViewMessage?(pluginId: string, view: string | null, message: JsonValue): void
+  /** отдельное окно для HTML-окна плагина со слотом window */
+  pluginWindowOpen?(view: { pluginId: string; viewId: string; title: string }, options: { width: number; height: number; onTop: boolean }): boolean
+  /** закрыть окна плагина: одно (viewId) или все (null) */
+  pluginWindowClose?(pluginId: string, viewId: string | null): void
   chibiMode?(mode: string): void
   chibiShowcase?(names: string[], seconds: number): string
   chibiAnimAdd?(info: { name: string; kind: 'reaction' | 'loop' | 'effect'; dur?: number; ru: string; css?: string }): boolean

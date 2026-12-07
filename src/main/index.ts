@@ -1852,6 +1852,53 @@ function syncSkinOptions(): boolean {
 }
 
 /** Система плагинов: каталог, установка, настройки; изменения рассылаются окнам и заметками в чат. */
+/* ---------- отдельные окна HTML-окон плагинов (слот window, host.ui.openWindow) ---------- */
+
+const pluginWindows = new Map<string, BrowserWindow>()
+
+function openPluginWindow(view: { pluginId: string; viewId: string; title: string }, options: { width: number; height: number; onTop: boolean }): boolean {
+  const key = `${view.pluginId}/${view.viewId}`
+  const existing = pluginWindows.get(key)
+  if (existing && !existing.isDestroyed()) {
+    existing.setAlwaysOnTop(options.onTop)
+    if (existing.isMinimized()) existing.restore()
+    existing.show()
+    existing.focus()
+    return true
+  }
+  const light = get('ui.theme') === 'light'
+  const win = new BrowserWindow({
+    icon: iconPath('icon.png'),
+    title: view.title,
+    width: options.width,
+    height: options.height,
+    minWidth: 320,
+    minHeight: 240,
+    alwaysOnTop: options.onTop,
+    autoHideMenuBar: true,
+    show: false,
+    backgroundColor: light ? '#f7f5fd' : '#17142a',
+    webPreferences: chatWebPrefs
+  })
+  win.setMenu(null)
+  pluginWindows.set(key, win)
+  win.once('ready-to-show', () => win.show())
+  win.on('closed', () => {
+    if (pluginWindows.get(key) === win) pluginWindows.delete(key)
+  })
+  loadPage(win, 'plugin-window', { plugin: view.pluginId, view: view.viewId })
+  return true
+}
+
+function closePluginWindows(pluginId: string, viewId: string | null): void {
+  for (const [key, win] of pluginWindows) {
+    if (key === `${pluginId}/${viewId}` || (viewId === null && key.startsWith(`${pluginId}/`))) {
+      pluginWindows.delete(key)
+      if (!win.isDestroyed()) win.destroy()
+    }
+  }
+}
+
 function startPlugins(): Promise<void> {
   setPluginsChangeListener((view) => {
     broadcast('plugins:changed', view)
@@ -2007,6 +2054,8 @@ function startPlugins(): Promise<void> {
     pluginsUiChanged: () => broadcast('plugins:ui-changed'),
     pluginsViewMessage: (pluginId, view, message) => broadcast('plugins:view-message', { pluginId, view, message }),
     pluginsChanged: () => broadcast('plugins:ui-changed'),
+    pluginWindowOpen: (view, options) => openPluginWindow(view, options),
+    pluginWindowClose: (pluginId, viewId) => closePluginWindows(pluginId, viewId),
     /* персонаж, эмоции, действия плагинов */
     chibiMode: (mode) => chibiMode(mode),
     chibiShowcase: (names, seconds) => showAnimations(names, seconds),

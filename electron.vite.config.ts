@@ -35,7 +35,8 @@ export default defineConfig({
           panel: resolve(__dirname, 'src/renderer/panel/index.html'),
           popup: resolve(__dirname, 'src/renderer/popup/index.html'),
           menu: resolve(__dirname, 'src/renderer/menu/index.html'),
-          shield: resolve(__dirname, 'src/renderer/shield/index.html')
+          shield: resolve(__dirname, 'src/renderer/shield/index.html'),
+          'plugin-window': resolve(__dirname, 'src/renderer/plugin-window/index.html')
         }
       }
     }

@@ -9,10 +9,11 @@ export function preloadPath(): string {
   return join(__dirname, '../preload/index.js')
 }
 
-export function loadPage(win: BrowserWindow, page: string): void {
+export function loadPage(win: BrowserWindow, page: string, query?: Record<string, string>): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
-  if (devUrl) void win.loadURL(`${devUrl}/${page}/index.html`)
-  else void win.loadFile(join(__dirname, `../renderer/${page}/index.html`))
+  const search = query ? `?${new URLSearchParams(query).toString()}` : ''
+  if (devUrl) void win.loadURL(`${devUrl}/${page}/index.html${search}`)
+  else void win.loadFile(join(__dirname, `../renderer/${page}/index.html`), { query })
 }
 
 /** Монитор, на котором стоит окно (по центру), или основной. */
