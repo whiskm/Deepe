@@ -773,6 +773,8 @@ function renderChat(): void {
   toolbar.append(newBtn, historyBtn, sessionTitle)
 
   const msgs = el('div', 'messages')
+  const msgsWrap = el('div', 'messages-wrap')
+  msgsWrap.append(msgs)
   log = new ChatLog({
     container: msgs,
     compact: false,
@@ -836,10 +838,10 @@ function renderChat(): void {
     immersionBar = new ImmersionBar()
     immersionBar.root.classList.add('panel-immersion')
     immersionBar.setBusy(busy)
-    view.append(toolbar, msgs, attachmentBar, composer, immersionBar.root)
+    view.append(toolbar, msgsWrap, attachmentBar, composer, immersionBar.root)
   } else {
     immersionBar = null
-    view.append(toolbar, msgs, attachmentBar, composer)
+    view.append(toolbar, msgsWrap, attachmentBar, composer)
   }
   // виджеты плагинов (host.ui.widget) — под тумблером «Погружения»
   pluginWidgetsSlot = el('div', 'plugin-widgets')

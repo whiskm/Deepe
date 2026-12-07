@@ -78,6 +78,37 @@ export class ChatLog {
     ensureAttachmentStyles()
     bindLinks(opts.container)
     opts.container.addEventListener('click', (e) => this.onCopyClick(e))
+    this.jump.type = 'button'
+    this.jump.className = 'chat-jump'
+    this.jump.title = 'К последнему сообщению'
+    this.jump.hidden = true
+    this.jump.addEventListener('click', () => this.el.scrollTo({ top: this.el.scrollHeight, behavior: 'smooth' }))
+    opts.container.addEventListener('scroll', () => this.scheduleJump(), { passive: true })
+  }
+
+  /** Кнопка «вниз»: видна, когда лента прокручена вверх; число показывает новые сообщения ниже. */
+  private readonly jump = document.createElement('button')
+  private unseen = 0
+  private jumpFrame = 0
+
+  private scheduleJump(): void {
+    if (this.jumpFrame) return
+    this.jumpFrame = requestAnimationFrame(() => {
+      this.jumpFrame = 0
+      this.updateJump()
+    })
+  }
+
+  private updateJump(): void {
+    // окно кладёт ленту в .messages-wrap; кнопка встаёт туда, когда лента уже в документе
+    const host = this.el.parentElement
+    if (host?.classList.contains('messages-wrap') && this.jump.parentElement !== host) host.append(this.jump)
+    const away = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight > 160
+    if (!away) this.unseen = 0
+    this.jump.hidden = !away
+    this.jump.textContent = this.unseen > 0 ? `↓ ${this.unseen}` : '↓'
+    this.jump.classList.toggle('fresh', this.unseen > 0)
+    this.jump.title = this.unseen > 0 ? `Новых сообщений ниже: ${this.unseen}` : 'К последнему сообщению'
   }
 
   private get el(): HTMLElement {
@@ -109,6 +140,8 @@ export class ChatLog {
       this.el.append(node)
     }
     if (stick) this.scrollToBottom()
+    else if (node.classList.contains('msg') && node !== this.thinkingEl) this.unseen += 1
+    this.scheduleJump()
   }
 
   scrollToBottom(): void {
@@ -696,6 +729,8 @@ export class ChatLog {
     }
     if (busy) this.showThinking()
     this.scrollToBottom()
+    this.unseen = 0
+    this.scheduleJump()
   }
 
   /** Сообщения выше показанных: открываются кнопкой порциями по PAGE. */
