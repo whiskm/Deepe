@@ -206,7 +206,8 @@ esbuild собирает `index.ts` с импортами в один CommonJS-�
 (под полем ввода в панели и маленьком окне, до 240 px), `window` (отдельное окно, его открывает
 `host.ui.openWindow(viewId, { width, height, onTop })`; по умолчанию 520 × 640, повторный вызов
 поднимает открытое окно, `closeWindow` и выключение плагина закрывают его). `height` задаёт
-начальную высоту, дальше окно подстраивается под содержимое; окно слота `window` занимает всё окно.
+начальную высоту, дальше окно подстраивается под содержимое (растёт и уменьшается, высота берётся у `body`);
+окно слота `window` занимает всё окно.
 
 ```html
 <!doctype html>
@@ -274,7 +275,9 @@ CSS локального плагина без `network` не может гру�
 - `pnpm build && pnpm exec electron scripts/check-plugin-sandbox.cjs`: песочница в настоящем
   Electron (нет Node и сети, отказ без разрешения, окна, скин, установка с окном согласия);
 - `pnpm build && pnpm exec electron scripts/check-remote.cjs`: разрешение `remote`, окно слота
-  `window` и панель на телефоне с мостом `bridge.js`.
+  `window` и панель на телефоне с мостом `bridge.js`;
+- `pnpm build && pnpm exec electron scripts/check-remote-plugin.cjs`: плагин «Удалённое подключение»
+  против своего сервера под `wrangler dev`.
 
 Отладка: `DEEPE_DEBUG_PLUGINS=1` пишет работу менеджера в stderr, `host.log` пишет с префиксом
 `[plugin:<id>]`. `DEEPE_DEBUG_CURIOSITY=1`, `DEEPE_CURIOSITY_SEC=5` и
