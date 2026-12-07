@@ -311,17 +311,50 @@ export class ChatLog {
     this.thinkingEl = null
   }
 
+  /** Вызовы в плашке: подряд идущие вызовы одного инструмента собираются в одну («✓ время ×12»). */
+  private chipCalls = new WeakMap<HTMLElement, { name: string; calls: Map<string, { status: ChipStatus; args: string; output?: string }> }>()
+
   private chip(id: string, name: string, args: string, status: ChipStatus, output?: string): void {
-    const text = `${status === 'start' ? '⚙' : status === 'denied' ? '✕' : '✓'} ${toolSummary(name, args, this.opts.compact ? 46 : 60)}`
     let chip = id ? this.chips.get(id) : undefined
     if (!chip) {
-      chip = document.createElement('div')
+      // последняя в ленте плашка того же инструмента принимает и этот вызов
+      let last = this.el.lastElementChild as HTMLElement | null
+      if (last && last === this.thinkingEl) last = last.previousElementSibling as HTMLElement | null
+      const group = last ? this.chipCalls.get(last) : undefined
+      if (last && group?.name === name) chip = last
+      else {
+        chip = document.createElement('div')
+        this.chipCalls.set(chip, { name, calls: new Map() })
+        this.append(chip)
+      }
       if (id) this.chips.set(id, chip)
-      this.append(chip)
     }
+    const group = this.chipCalls.get(chip)
+    if (!group) return
+    group.calls.set(id || `#${group.calls.size}`, { status, args, output })
+    this.paintChip(chip, group.name, [...group.calls.values()])
+  }
+
+  private paintChip(chip: HTMLElement, name: string, calls: Array<{ status: ChipStatus; args: string; output?: string }>): void {
+    const icon = (st: ChipStatus): string => (st === 'start' ? '⚙' : st === 'denied' ? '✕' : '✓')
+    const status: ChipStatus = calls.some((c) => c.status === 'start') ? 'start' : calls.every((c) => c.status === 'denied') ? 'denied' : 'done'
+    const last = calls[calls.length - 1]
+    const max = this.opts.compact ? 46 : 60
     chip.className = `tool-chip ${status}`
-    chip.textContent = text
-    chip.title = output ? `${toolLabel(name)}\n\n${output}` : toolSummary(name, args, 400)
+    if (calls.length === 1) {
+      chip.textContent = `${icon(status)} ${toolSummary(name, last.args, max)}`
+      chip.title = last.output ? `${toolLabel(name)}\n\n${last.output}` : toolSummary(name, last.args, 400)
+      return
+    }
+    // «✓ читаю файл ×3 · notes.txt»: число вызовов и последний из них
+    const label = toolLabel(name)
+    const summary = toolSummary(name, last.args, 400)
+    const rest = summary.startsWith(label) ? summary.slice(label.length).replace(/^[:\s]+/, '') : summary
+    const text = `${icon(status)} ${label} ×${calls.length}${rest ? ` · ${rest}` : ''}`
+    chip.textContent = text.length > max + 6 ? `${text.slice(0, max + 5)}…` : text
+    const lines = calls.slice(-30).map((c) => `${icon(c.status)} ${toolSummary(name, c.args, 120)}`)
+    if (calls.length > 30) lines.unshift(`… и ещё ${calls.length - 30} раньше`)
+    chip.title = `${label}: ${plural(calls.length, 'вызов', 'вызова', 'вызовов')} подряд\n\n${lines.join('\n')}${last.output ? `\n\nПоследний ответ:\n${last.output}` : ''}`
   }
 
   private ensureStreaming(): HTMLDivElement {
