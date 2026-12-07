@@ -32,6 +32,20 @@ const CSS = `
 :root[data-theme='light'] .msg-usage { color: rgba(60, 50, 110, 0.5); }
 :root[data-theme='light'] .msg-usage:hover { color: rgba(60, 50, 110, 0.85); }
 :root[data-usage='off'] .msg-usage { display: none; }
+/* «Копировать» у ответа и у блока кода: видны при наведении */
+.bubble-assistant { position: relative; }
+.bubble-assistant pre { position: relative; }
+.msg-copy, .code-copy { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; padding: 0; border-radius: 6px; cursor: pointer;
+  font: inherit; font-size: 12px; line-height: 20px; text-align: center; user-select: none; opacity: 0; transition: opacity 0.15s, background 0.15s, color 0.15s;
+  border: 1px solid rgba(139, 92, 246, 0.3); background: rgba(30, 22, 60, 0.92); color: rgba(221, 214, 254, 0.8); }
+.msg-assistant:hover .msg-copy, .bubble-assistant pre:hover .code-copy, .msg-copy:focus-visible, .code-copy:focus-visible { opacity: 1; }
+.bubble-assistant pre:hover ~ .msg-copy { opacity: 0; }
+.msg-copy:hover, .code-copy:hover { background: rgba(76, 50, 150, 0.95); color: #fff; }
+.msg-copy.copied, .code-copy.copied { opacity: 1; color: #86efac; border-color: rgba(74, 222, 128, 0.5); }
+.bubble-assistant.streaming .msg-copy { display: none; }
+:root[data-theme='light'] .msg-copy, :root[data-theme='light'] .code-copy { background: rgba(255, 255, 255, 0.95); color: #5b21b6; }
+:root[data-theme='light'] .msg-copy:hover, :root[data-theme='light'] .code-copy:hover { background: #ede9fe; }
+:root[data-theme='light'] .msg-copy.copied, :root[data-theme='light'] .code-copy.copied { color: #15803d; }
 .chat-earlier { align-self: center; margin: 2px auto 10px; padding: 5px 12px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 11.5px;
   border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.1); color: rgba(221, 214, 254, 0.85); transition: background 0.15s, color 0.15s; }
 .chat-earlier:hover { background: rgba(139, 92, 246, 0.2); color: #ede9fe; }

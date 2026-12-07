@@ -2631,6 +2631,10 @@ function registerIpc(): void {
     if (typeof filePath === 'string' && filePath) shell.showItemInFolder(filePath)
   })
   ipcMain.on('shell:openExternal', (_e, url: string) => openExternalSafe(String(url ?? '')))
+  // окна чата пишут в буфер обмена только текст, до 1 млн символов
+  ipcMain.on('clipboard:write', (_e, text: unknown) => {
+    clipboard.writeText(String(text ?? '').slice(0, 1_000_000)).catch((err: unknown) => console.error('[clipboard] cannot write', err))
+  })
   ipcMain.handle('pilot:state', () => ({ active: isPilotActive() }))
   ipcMain.on('pilot:toggle', () => togglePilot())
 

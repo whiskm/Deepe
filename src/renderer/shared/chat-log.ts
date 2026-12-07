@@ -77,6 +77,7 @@ export class ChatLog {
   constructor(private readonly opts: ChatLogOptions) {
     ensureAttachmentStyles()
     bindLinks(opts.container)
+    opts.container.addEventListener('click', (e) => this.onCopyClick(e))
   }
 
   private get el(): HTMLElement {
@@ -164,8 +165,42 @@ export class ChatLog {
     bubble.className = 'bubble-assistant'
     bubble.innerHTML = mdToHtml(content)
     row.append(bubble)
+    this.addCopy(row, bubble, content)
     this.append(row)
     return row
+  }
+
+  /** Исходный markdown ответов: «Копировать» отдаёт его, а не текст пузыря без разметки. */
+  private sourceText = new WeakMap<HTMLElement, string>()
+
+  private addCopy(row: HTMLDivElement, bubble: HTMLElement, text: string): void {
+    this.sourceText.set(row, text)
+    if (bubble.querySelector(':scope > .msg-copy')) return
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'msg-copy'
+    button.title = 'Копировать ответ'
+    button.textContent = '⧉'
+    bubble.append(button)
+  }
+
+  private onCopyClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement | null
+    const code = target?.closest('.code-copy') as HTMLElement | null
+    const whole = target?.closest('.msg-copy') as HTMLElement | null
+    const button = code ?? whole
+    if (!button) return
+    e.preventDefault()
+    const row = button.closest('.msg') as HTMLElement | null
+    const text = code ? (code.parentElement?.querySelector('code')?.textContent ?? '') : row ? (this.sourceText.get(row) ?? '') : ''
+    if (!text) return
+    window.deepe.copyText(text)
+    button.classList.add('copied')
+    button.textContent = '✓'
+    window.setTimeout(() => {
+      button.classList.remove('copied')
+      button.textContent = '⧉'
+    }, 1200)
   }
 
   /** Строка расхода под итоговым ответом: токены, доля кэша, стоимость, запросы (скрыта при tokens.showUsage = false). */
@@ -400,6 +435,7 @@ export class ChatLog {
     if (text.trim()) {
       patchHtml(bubble, mdToHtml(text))
       bubble.classList.remove('streaming')
+      if (row) this.addCopy(row, bubble, text)
       return row
     }
     if (hasTools) {

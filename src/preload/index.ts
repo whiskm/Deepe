@@ -91,6 +91,7 @@ const api: DeepeApi = {
   menuClose: () => ipcRenderer.send('menu:close'),
   quit: () => ipcRenderer.send('app:quit'),
   openExternal: (url) => ipcRenderer.send('shell:openExternal', url),
+  copyText: (text) => ipcRenderer.send('clipboard:write', String(text)),
   chatList: () => ipcRenderer.invoke('chat:list') as Promise<ChatSessionMeta[]>,
   chatNew: () => ipcRenderer.invoke('chat:new') as Promise<ChatSessionMeta>,
   chatLoad: (id) => ipcRenderer.invoke('chat:load', id) as Promise<ChatView>,

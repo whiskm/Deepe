@@ -80,7 +80,7 @@ function splitRow(line: string): string[] {
 export function mdToHtml(text: string): string {
   const blocks: string[] = []
   const source = text.replace(/\r\n?/g, '\n').replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, (_m, code: string) => {
-    blocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`)
+    blocks.push(`<pre><button class="code-copy" type="button" title="Копировать код">⧉</button><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`)
     return `\n\u0000${blocks.length - 1}\u0000\n`
   })
 

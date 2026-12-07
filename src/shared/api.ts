@@ -292,6 +292,8 @@ export interface DeepeApi {
   menuClose(): void
   quit(): void
   openExternal(url: string): void
+  /** Текст в буфер обмена (кнопки «Копировать» в чате). */
+  copyText(text: string): void
   chatList(): Promise<ChatSessionMeta[]>
   chatNew(): Promise<ChatSessionMeta>
   chatLoad(id: string): Promise<ChatView>
