@@ -761,7 +761,7 @@ function pluginsTool(action: string, id: string): string {
     if (view.installed.length === 0) return 'Плагины не установлены. Что доступно: plugins catalog.'
     const lines = view.installed.map((p) => {
       const state = p.enabled ? (p.error ? 'включён, но не загрузился' : 'включён') : 'выключен'
-      const upd = p.hasUpdate ? `, есть обновление до v${p.latestVersion}` : ''
+      const upd = p.hasUpdate ? `, есть обновление до v${p.latestVersion}${p.updateNeedsApp ? ` (нужна Deepe ${p.updateNeedsApp})` : ''}` : ''
       return `- ${p.name} (${p.id}) v${p.version}: ${state}${upd}. ${p.aiDescription} Настройки: ${settingsLine(p)}`
     })
     return `Установленные плагины (${view.installed.length}):\n${lines.join('\n')}\nПодробно об одном — plugins info <id>. Каталог (включая неустановленные) — plugins catalog.`
@@ -773,7 +773,8 @@ function pluginsTool(action: string, id: string): string {
       const state = inst
         ? (inst.enabled ? 'установлен, включён' : 'установлен, выключен') + (inst.hasUpdate ? `, есть обновление до v${inst.latestVersion}` : '')
         : 'не установлен'
-      return `- ${c.name} (${c.id}) v${c.version} — ${state}. ${c.aiDescription || c.description || ''}`
+      const needs = c.needsApp ? ` (нужна Deepe ${c.needsApp}: установить или обновить нельзя, пока пользователь не обновит Deepe)` : ''
+      return `- ${c.name} (${c.id}) v${c.version}: ${state}${needs}. ${c.aiDescription || c.description || ''}`
     })
     return `Каталог плагинов (${view.catalog.length}):\n${lines.join('\n')}\nУстановить: plugin_control install <id> (пользователь подтвердит карточкой). Подробно — plugins info <id>.`
   }
@@ -784,7 +785,7 @@ function pluginsTool(action: string, id: string): string {
     if (p) {
       const lines = [`${p.name} (${p.id}) v${p.version}${p.builtin ? ', встроенный' : ''}`]
       lines.push(`Состояние: ${p.enabled ? (p.error ? `включён, но не загрузился: ${p.error}` : 'включён') : 'выключен — его инструменты тебе недоступны, пока плагин не включит пользователь'}`)
-      if (p.hasUpdate && p.latestVersion) lines.push(`Доступно обновление: v${p.latestVersion}`)
+      if (p.hasUpdate && p.latestVersion) lines.push(`Доступно обновление: v${p.latestVersion}${p.updateNeedsApp ? `, но ему нужна Deepe ${p.updateNeedsApp}` : ''}`)
       if (p.aiDescription) lines.push(`Что делает: ${p.aiDescription}`)
       if (!p.builtin) lines.push(p.trust === 'official' ? 'Доверие: официальный (каталог Deepe), все разрешения манифеста.' : 'Доверие: локальный, работает в песочнице.')
       if (p.permissions.length > 0) {
