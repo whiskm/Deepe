@@ -123,7 +123,11 @@ export class ChatLog {
 
   /* ----------------------------- элементы ----------------------------- */
 
+  /** Текст последнего сообщения пользователя: стрелка вверх в пустом поле ввода возвращает его. */
+  lastUserText = ''
+
   addUser(text: string, image = false, force = true, files: ChatAttachmentInfo[] = []): HTMLDivElement {
+    if (text.trim()) this.lastUserText = text
     const row = document.createElement('div')
     row.className = 'msg msg-user'
     const bubble = document.createElement('div')
@@ -660,6 +664,7 @@ export class ChatLog {
 
   render(messages: StoredChatMessage[], busy: boolean, sessionId: string | null): void {
     this.el.innerHTML = ''
+    this.lastUserText = ''
     this.chips.clear()
     this.cards.clear()
     this.shownFiles.clear()

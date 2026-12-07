@@ -19,7 +19,7 @@ import { plural } from '../../shared/plural'
   style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
-import { applyTheme, characterName } from '../shared/ui'
+import { applyTheme, characterName, recallLast } from '../shared/ui'
 
 const content = document.getElementById('content') as HTMLDivElement
 const statusLine = document.getElementById('statusLine') as HTMLDivElement
@@ -786,7 +786,7 @@ function renderChat(): void {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault()
       void doSend()
-    }
+    } else if (log && recallLast(e, input, log.lastUserText)) e.preventDefault()
   })
   input.addEventListener('blur', () => window.deepe.typing(false))
   composerInput = input

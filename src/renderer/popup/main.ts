@@ -5,7 +5,7 @@ import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachmen
 import { ImmersionBar } from '../shared/immersion-bar'
 import { PLUGIN_UI_CSS, renderPluginWidget } from '../shared/plugin-ui'
 import { PLUGIN_VIEWS_CSS, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
-import { applyTheme, characterName } from '../shared/ui'
+import { applyTheme, characterName, recallLast } from '../shared/ui'
 import { API_KEYS_URL } from '../../shared/keys'
 
 {
@@ -203,7 +203,7 @@ input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
     void send()
-  }
+  } else if (recallLast(e, input, log.lastUserText)) e.preventDefault()
 })
 
 input.addEventListener('blur', () => setTyping(false))

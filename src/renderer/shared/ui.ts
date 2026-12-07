@@ -177,6 +177,16 @@ export function mdToHtml(text: string): string {
   return html.join('')
 }
 
+/** Стрелка вверх в пустом поле ввода: последнее сообщение пользователя снова в поле, его можно поправить. */
+export function recallLast(e: KeyboardEvent, input: HTMLTextAreaElement, last: string): boolean {
+  if (e.key !== 'ArrowUp' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return false
+  if (input.value !== '' || !last) return false
+  input.value = last
+  input.setSelectionRange(last.length, last.length)
+  input.dispatchEvent(new Event('input'))
+  return true
+}
+
 /** Клик по ссылке в сообщении открывает браузер, окно Deepe никуда не уходит. */
 export function bindLinks(container: HTMLElement): void {
   container.addEventListener('click', (e) => {
