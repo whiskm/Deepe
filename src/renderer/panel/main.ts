@@ -784,10 +784,28 @@ function renderChat(): void {
   })
   const historyBtn = el('button', 'tool-btn', 'История')
   historyBtn.addEventListener('click', () => void toggleHistory(historyBtn))
+  const saveBtn = el('button', 'tool-btn', 'Сохранить')
+  saveBtn.title = 'Сохранить чат в файл Markdown: реплики, действия Дипи, имена файлов'
+  saveBtn.addEventListener('click', () => {
+    if (!currentSessionId || saveBtn.disabled) return
+    saveBtn.disabled = true
+    void window.deepe.chatExport(currentSessionId).then((res) => {
+      saveBtn.disabled = false
+      if (!res.ok) log?.addNotice(res.error ?? 'Не удалось сохранить чат')
+      else if (!res.canceled) {
+        saveBtn.textContent = '✓ Сохранено'
+        saveBtn.title = res.path ?? ''
+        window.setTimeout(() => {
+          saveBtn.textContent = 'Сохранить'
+          saveBtn.title = 'Сохранить чат в файл Markdown: реплики, действия Дипи, имена файлов'
+        }, 2500)
+      }
+    })
+  })
   sessionTitle = el('span', 'session-title')
   sessionSpent = el('span', 'session-spent')
   sessionSpent.hidden = true
-  toolbar.append(newBtn, historyBtn, sessionTitle, sessionSpent)
+  toolbar.append(newBtn, historyBtn, saveBtn, sessionTitle, sessionSpent)
 
   const msgs = el('div', 'messages')
   const msgsWrap = el('div', 'messages-wrap')

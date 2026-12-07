@@ -102,6 +102,8 @@ const api: DeepeApi = {
   chatSaveFile: (id) =>
     ipcRenderer.invoke('chat:saveFile', id) as Promise<{ ok: boolean; canceled?: boolean; error?: string }>,
   chatShowFile: (id) => ipcRenderer.invoke('chat:showFile', id) as Promise<{ ok: boolean; error?: string }>,
+  chatExport: (id) =>
+    ipcRenderer.invoke('chat:export', id) as Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>,
   chatClearAttachment: () => ipcRenderer.send('chat:clearAttachment'),
   chatPickFiles: () => ipcRenderer.send('chat:pickFiles'),
   chatAttachPaths: (paths) => ipcRenderer.send('chat:attachPaths', paths),

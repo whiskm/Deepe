@@ -305,6 +305,8 @@ export interface DeepeApi {
   chatSaveFile(id: string): Promise<{ ok: boolean; canceled?: boolean; error?: string }>
   /** «Показать в папке» на карточке файла Дипи */
   chatShowFile(id: string): Promise<{ ok: boolean; error?: string }>
+  /** «Сохранить» у чата: разговор в файл Markdown через диалог «Сохранить как». Отмена — ok и canceled */
+  chatExport(id: string): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>
   /** choice — для карточки настройки: навсегда или на время */
   chatConfirm(id: string, approved: boolean, choice?: ConfirmChoice): void
   /** действующие изменения настроек, сделанные Дипи */

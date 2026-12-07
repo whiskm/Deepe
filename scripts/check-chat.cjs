@@ -1,4 +1,5 @@
-// Unit tests for the chat history window (src/main/history.ts) and chat markdown links (src/renderer/shared/ui.ts).
+// Unit tests for the chat history window (src/main/history.ts), chat markdown links (src/renderer/shared/ui.ts)
+// and the saved chat file (src/main/chatMarkdown.ts).
 // Run: node --test scripts/check-chat.cjs
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
@@ -10,6 +11,7 @@ require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(readF
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, file)
 const history = require('../src/main/history.ts')
 const ui = require('../src/renderer/shared/ui.ts')
+const md = require('../src/main/chatMarkdown.ts')
 if (tsLoader) require.extensions['.ts'] = tsLoader
 else delete require.extensions['.ts']
 
@@ -124,4 +126,38 @@ test('links: no script URLs, quotes escaped', () => {
   const html = ui.mdToHtml('https://e.com/"onmouseover="x')
   assert.ok(!html.includes('"onmouseover="'))
   assert.deepEqual(hrefs('https://e.com/"onmouseover="x'), ['https://e.com/'])
+})
+
+test('saved chat: replies, grouped tool names, files, spend; no tool output or reasoning', () => {
+  const key = 'sk-' + 'a1b2c3d4e5f6a7b8c9d0e1f2'
+  const messages = [
+    user('Привет'),
+    say('Здравствуй!', { spent: { tokensIn: 100, tokensOut: 10, cacheHit: 0, costUsd: 0.0002, calls: 1 } }),
+    { ...user('Посмотри файл'), files: [{ name: 'отчёт.pdf' }], image: true },
+    say('Сейчас посмотрю', { tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] }),
+    result('c1', 'СЕКРЕТНЫЙ ВЫВОД ИНСТРУМЕНТА', 'read_file'),
+    call('c2'), result('c2', 'x'), call('c3'), result('c3', 'x'),
+    say(`Готово, ключ ${key} не нужен`, { out: [{ id: 'o1', name: 'итог.txt', size: 3, kind: 'text' }], reasoning: 'СКРЫТОЕ РАССУЖДЕНИЕ', spent: { tokensIn: 900, tokensOut: 90, cacheHit: 500, costUsd: 0.0011, calls: 4 } }),
+    { role: 'assistant', content: 'Задача прервана', notice: true, out: null, ts: ++ts0 }
+  ]
+  const text = md.chatToMarkdown('Мой: чат', messages, 'Дипи', ts0)
+  assert.match(text, /^# Мой: чат\n/)
+  assert.match(text, /Расход: \$0\.00130, 5 запросов к модели\./)
+  assert.match(text, /\*\*Вы\*\* · /)
+  assert.match(text, /\*\*Дипи\*\* · /)
+  assert.match(text, /📎 снимок экрана, отчёт\.pdf/)
+  assert.match(text, /Сейчас посмотрю\n\n_Действия: read_file, get_time ×2_\n\nГотово/)
+  assert.match(text, /📄 Файлы: итог\.txt/)
+  assert.match(text, /> Задача прервана/)
+  assert.ok(!text.includes('СЕКРЕТНЫЙ') && !text.includes('СКРЫТОЕ'), 'tool output and reasoning stay out')
+  assert.ok(!text.includes(key) && text.includes('sk-…e1f2'), 'API key masked')
+  // ответ Дипи из нескольких сообщений идёт под одной подписью
+  assert.equal(text.match(/\*\*Дипи\*\*/g).length, 2)
+})
+
+test('saved chat: file name without Windows-forbidden characters', () => {
+  const day = new Date(2026, 11, 7).getTime()
+  assert.equal(md.exportFileName('Отчёт: план/итоги?', day), 'Отчёт план итоги 2026-12-07.md')
+  assert.equal(md.exportFileName('  ...  ', day), 'Чат 2026-12-07.md')
+  assert.equal(md.exportFileName('x'.repeat(200), day).length, 80 + ' 2026-12-07.md'.length)
 })

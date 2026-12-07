@@ -68,6 +68,7 @@ import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWat
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
 import { imageAttachment, maxFiles, readAttachment } from './attachments'
 import { cleanupOutFiles, saveOutFile, showOutFile } from './outFiles'
+import { exportChat } from './chatExport'
 import { streamCompletion } from './llm'
 import { estimateCost } from './pricing'
 import {
@@ -2490,6 +2491,7 @@ function registerIpc(): void {
   // карточка файла Дипи: «Сохранить» и «Показать в папке» — только по id, путь в окно не отдаётся
   ipcMain.handle('chat:saveFile', (e, id: string) => saveOutFile(BrowserWindow.fromWebContents(e.sender), String(id ?? '')))
   ipcMain.handle('chat:showFile', (_e, id: string) => showOutFile(String(id ?? '')))
+  ipcMain.handle('chat:export', (e, id: string) => exportChat(BrowserWindow.fromWebContents(e.sender), String(id ?? '')))
   ipcMain.handle('immersion:get', () => getImmersionConfig())
   ipcMain.handle('immersion:profile', (_e, raw: unknown) => {
     const op = parseProfileOp(raw)
