@@ -4,6 +4,9 @@ import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './u
 import { maskApiKeyInText } from '../../shared/keys'
 import { plural } from '../../shared/plural'
 
+/** Сколько последних сообщений большое окно показывает сразу. */
+const PAGE = 200
+
 type ChipStatus = 'start' | 'done' | 'denied'
 
 const OUT_ICONS: Record<OutFileInfo['kind'], string> = { image: '🖼', text: '📄', binary: '📦' }
@@ -84,7 +87,15 @@ export class ChatLog {
     return this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 80
   }
 
+  /** Идёт render(): узлы добавляются без чтения раскладки, прокрутка один раз в конце. */
+  private bulk = false
+
   private append(node: HTMLElement, force = false): void {
+    if (this.bulk) {
+      // чтение scrollHeight на каждом сообщении пересчитывало раскладку всего чата: 600 сообщений открывались 5 с
+      this.el.append(node)
+      return
+    }
     const stick = force || this.nearBottom()
     this.el.querySelector('.chat-empty')?.remove()
     // индикатор «думает» всегда последний
@@ -591,9 +602,68 @@ export class ChatLog {
 
     let visible = messages.filter((m) => m.role !== 'tool')
     if (this.opts.compact) visible = visible.slice(-24)
+    // длинный чат: последние PAGE сообщений, ранние по кнопке (3000 сообщений: 21 000 узлов и 280 МБ окна)
+    this.earlier = visible.length > PAGE ? visible.slice(0, -PAGE) : []
+    this.earlierResults = results
+    if (this.earlier.length > 0) visible = visible.slice(-PAGE)
     if (visible.length === 0) {
       this.el.append(this.opts.emptyState())
     }
+    this.renderEarlierButton()
+    this.bulk = true
+    try {
+      this.renderMessages(visible, results, busy)
+    } finally {
+      this.bulk = false
+    }
+    if (busy) this.showThinking()
+    this.scrollToBottom()
+  }
+
+  /** Сообщения выше показанных: открываются кнопкой порциями по PAGE. */
+  private earlier: StoredChatMessage[] = []
+  private earlierResults = new Map<string, string>()
+  private earlierButton: HTMLButtonElement | null = null
+
+  private renderEarlierButton(): void {
+    this.earlierButton?.remove()
+    this.earlierButton = null
+    if (this.earlier.length === 0) return
+    const button = document.createElement('button')
+    button.className = 'chat-earlier'
+    button.textContent = `Показать ранние сообщения (${this.earlier.length})`
+    button.addEventListener('click', () => this.showEarlier())
+    this.el.prepend(button)
+    this.earlierButton = button
+  }
+
+  private showEarlier(): void {
+    const button = this.earlierButton
+    if (!button || this.earlier.length === 0) return
+    const batch = this.earlier.slice(-PAGE)
+    this.earlier = this.earlier.slice(0, -PAGE)
+    const count = this.el.children.length
+    const height = this.el.scrollHeight
+    const top = this.el.scrollTop
+    this.bulk = true
+    try {
+      this.renderMessages(batch, this.earlierResults, false)
+    } finally {
+      this.bulk = false
+    }
+    // новые узлы встали в конец: переносим их под кнопку, экран остаётся на том же сообщении
+    const added = [...this.el.children].slice(count)
+    const anchor = button.nextSibling
+    for (const node of added) this.el.insertBefore(node, anchor)
+    if (this.earlier.length > 0) button.textContent = `Показать ранние сообщения (${this.earlier.length})`
+    else {
+      button.remove()
+      this.earlierButton = null
+    }
+    this.el.scrollTop = top + (this.el.scrollHeight - height)
+  }
+
+  private renderMessages(visible: StoredChatMessage[], results: Map<string, string>, busy: boolean): void {
     for (const m of visible) {
       if (m.notice) {
         this.systemBubble('bubble-notice', m.content)
@@ -612,8 +682,6 @@ export class ChatLog {
         this.attachSpent(row, m.spent)
       }
     }
-    if (busy) this.showThinking()
-    this.scrollToBottom()
   }
 
   /* ----------------------------- события ----------------------------- */

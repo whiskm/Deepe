@@ -32,6 +32,10 @@ const CSS = `
 :root[data-theme='light'] .msg-usage { color: rgba(60, 50, 110, 0.5); }
 :root[data-theme='light'] .msg-usage:hover { color: rgba(60, 50, 110, 0.85); }
 :root[data-usage='off'] .msg-usage { display: none; }
+.chat-earlier { align-self: center; margin: 2px auto 10px; padding: 5px 12px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 11.5px;
+  border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.1); color: rgba(221, 214, 254, 0.85); transition: background 0.15s, color 0.15s; }
+.chat-earlier:hover { background: rgba(139, 92, 246, 0.2); color: #ede9fe; }
+:root[data-theme='light'] .chat-earlier { color: #5b21b6; background: rgba(139, 92, 246, 0.08); }
 .out-file { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px; border-radius: 8px;
   border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font-size: 11.5px; }
 .out-file-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;
