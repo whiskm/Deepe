@@ -223,6 +223,8 @@ async function main() {
   const consentStorage = join(profile, 'plugin-data', 'sample.consent', 'storage.json')
   const consentPerms = await waitFor(() => existsSync(consentStorage) && JSON.parse(readFileSync(consentStorage, 'utf8')).perms, 'consent plugin did not start')
   assert.deepEqual(consentPerms, ['screen', 'tools'], 'granted exactly what was ticked; immersion is official-only')
+  // плагин пишет хранилище при запуске, а установка ещё идёт: менеджер выполняет одну операцию за раз
+  await waitFor(() => evaluate('window.deepe.pluginsList().then((l) => !l.busy)'), 'consent install never finished')
 
   // выдать разрешение: плагин перезапускается и видит его
   const granted = await evaluate(`window.deepe.pluginsSetPermission(${JSON.stringify(id)}, 'chat.read', true)`)

@@ -674,10 +674,11 @@ function goSleep(): void {
 
 /** Настройки на нужном блоке: «Управлять профилями…» у поля ввода, инструмент open_settings. */
 function openSettingsSection(section: string): void {
-  const fresh = !panel || panel.isDestroyed()
-  if (fresh) pendingPanelSection = section
+  // окно, которое ещё грузится, получит раздел при загрузке: сообщение до неё потерялось бы
+  const loading = !panel || panel.isDestroyed() || panel.webContents.isLoading()
+  if (loading) pendingPanelSection = section
   openPanel('settings')
-  if (!fresh) panel?.webContents.send('panel:section', section)
+  if (!loading) panel?.webContents.send('panel:section', section)
 }
 
 /** Профиль погружения чата: запись в index.json и рассылка окнам, где этот чат открыт. */
@@ -690,18 +691,23 @@ function setChatProfile(sessionId: string, profileId: string): { ok: boolean; pr
 
 function openPanel(view: PanelView = 'chat'): void {
   pendingPanelView = view
-  // панель создаётся при первом открытии и показывается после первой отрисовки: без пустой рамки
+  // панель создаётся при первом открытии и показывается после первой отрисовки: без пустой рамки.
+  // Вкладку новое окно берёт из pendingPanelView при загрузке. Повтор вкладки в ready-to-show под
+  // нагрузкой приходил после переключения на другую вкладку и возвращал окно на прежнюю.
   const fresh = !panel || panel.isDestroyed()
   const win = fresh ? createPanel() : panel!
   positionChatForOpen(win, 14)
-  const reveal = (): void => {
-    if (win.isDestroyed()) return
-    win.show()
-    win.focus()
-    win.webContents.send('panel:view', view)
+  if (fresh) {
+    win.once('ready-to-show', () => {
+      if (win.isDestroyed()) return
+      win.show()
+      win.focus()
+    })
+    return
   }
-  if (fresh) win.once('ready-to-show', reveal)
-  else reveal()
+  win.show()
+  win.focus()
+  if (!win.webContents.isLoading()) win.webContents.send('panel:view', view)
 }
 
 /** Аварийный возврат: остановить задачу и снять блокировку ввода. */
