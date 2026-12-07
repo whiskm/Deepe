@@ -103,6 +103,12 @@ export interface ChatView {
 
 export type PanelView = 'chat' | 'settings' | 'stats' | 'plugins'
 
+/**
+ * Файл для скачивания на телефон. Его возвращают каналы сохранения и экспорта, когда вызов пришёл
+ * с телефона (src/main/apiRoutes.ts): out это файл Дипи по id, download это файл по токену на 10 минут.
+ */
+export type RemoteDownloadRef = { kind: 'out'; id: string } | { kind: 'download'; token: string }
+
 export interface ChatSessionMeta {
   id: string
   title: string
@@ -302,11 +308,11 @@ export interface DeepeApi {
   chatDelete(id: string): Promise<void>
   chatCurrent(): Promise<ChatView>
   /** «Сохранить» на карточке файла Дипи: диалог выбора места и копирование. Отмена — ok и canceled */
-  chatSaveFile(id: string): Promise<{ ok: boolean; canceled?: boolean; error?: string }>
+  chatSaveFile(id: string): Promise<{ ok: boolean; canceled?: boolean; error?: string; download?: RemoteDownloadRef }>
   /** «Показать в папке» на карточке файла Дипи */
-  chatShowFile(id: string): Promise<{ ok: boolean; error?: string }>
+  chatShowFile(id: string): Promise<{ ok: boolean; error?: string; download?: RemoteDownloadRef }>
   /** «Сохранить» у чата: разговор в файл Markdown через диалог «Сохранить как». Отмена — ok и canceled */
-  chatExport(id: string): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>
+  chatExport(id: string): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string; download?: RemoteDownloadRef }>
   /** choice — для карточки настройки: навсегда или на время */
   chatConfirm(id: string, approved: boolean, choice?: ConfirmChoice): void
   /** действующие изменения настроек, сделанные Дипи */
@@ -342,9 +348,9 @@ export interface DeepeApi {
   statsSummary(): Promise<StatsSummary>
   statsDaily(days: number): Promise<Array<{ date: string; cost: number; requests: number }>>
   statsHeatmap(days: number): Promise<HeatmapData>
-  statsExport(): Promise<{ ok: boolean; path?: string; rows?: number; error?: string }>
+  statsExport(): Promise<{ ok: boolean; path?: string; rows?: number; error?: string; download?: RemoteDownloadRef }>
   statsActivity(): Promise<{ awakeMs: number; pilotMs: number; wakeups: number }>
-  settingsExport(): Promise<{ ok: boolean; path?: string; error?: string }>
+  settingsExport(): Promise<{ ok: boolean; path?: string; error?: string; download?: RemoteDownloadRef }>
   settingsImport(): Promise<{ ok: boolean; count?: number; bundle?: SettingsBundle; error?: string; canceled?: boolean }>
   hotkeyErrors(): Promise<string[]>
   showItem(path: string): void

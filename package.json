@@ -16,6 +16,7 @@
     "mock": "node scripts/mock-deepseek.js",
     "test:plugins": "node --test scripts/check-plugins.cjs",
     "test:chat": "node --test scripts/check-chat.cjs",
+    "test:routes": "node --test scripts/check-routes.cjs",
     "plugins:build": "node scripts/build-plugins.cjs"
   },
   "devDependencies": {

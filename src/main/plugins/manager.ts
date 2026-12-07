@@ -858,6 +858,11 @@ async function dropStage(token: string): Promise<void> {
  * Первый шаг установки из файла: распаковать и прочитать манифест. Окно показывает, какие
  * разрешения просит плагин, и завершает установку installStaged с выбранными разрешениями.
  */
+/** id плагина, подготовленного к установке по токену; null, если токена нет. */
+export function stagedPluginId(token: string): string | null {
+  return staged.get(String(token ?? ''))?.manifest.id ?? null
+}
+
 export async function stagePluginFile(path: string): Promise<{ ok: true; staged: StagedPlugin } | { ok: false; error: string }> {
   for (const [token, s] of staged) if (Date.now() - s.at > 10 * 60 * 1000) await dropStage(token)
   const stat = await fs.stat(path).catch(() => null)

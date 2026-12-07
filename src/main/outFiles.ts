@@ -180,6 +180,18 @@ export interface SaveResult {
  * «Сохранить»: диалог выбора места и копирование. Отмена — тихо (ok, canceled).
  * Ошибка копирования или диалога возвращается текстом: окно показывает её в ленте.
  */
+/** Копия файла Дипи по id: путь и имя для скачивания на телефон; null, если файла нет. */
+export async function outFilePath(id: string): Promise<{ path: string; name: string } | null> {
+  const found = await fileOf(String(id ?? ''))
+  if (!found) return null
+  try {
+    await fs.access(found.path)
+    return found
+  } catch {
+    return null
+  }
+}
+
 export async function saveOutFile(win: BrowserWindow | null, id: string): Promise<SaveResult> {
   const found = await fileOf(id)
   if (!found) return { ok: false, error: 'Файл не найден: возможно, его уже удалили из папки чата.' }
