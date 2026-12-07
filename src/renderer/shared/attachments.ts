@@ -46,6 +46,9 @@ const CSS = `
 :root[data-theme='light'] .msg-copy, :root[data-theme='light'] .code-copy { background: rgba(255, 255, 255, 0.95); color: #5b21b6; }
 :root[data-theme='light'] .msg-copy:hover, :root[data-theme='light'] .code-copy:hover { background: #ede9fe; }
 :root[data-theme='light'] .msg-copy.copied, :root[data-theme='light'] .code-copy.copied { color: #15803d; }
+@keyframes chatEnter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+.chat-enter { animation: chatEnter 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) { .chat-enter { animation: none; } .msg-copy, .code-copy { transition: none; } }
 .chat-earlier { align-self: center; margin: 2px auto 10px; padding: 5px 12px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 11.5px;
   border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.1); color: rgba(221, 214, 254, 0.85); transition: background 0.15s, color 0.15s; }
 .chat-earlier:hover { background: rgba(139, 92, 246, 0.2); color: #ede9fe; }

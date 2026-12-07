@@ -99,6 +99,9 @@ export class ChatLog {
     }
     const stick = force || this.nearBottom()
     this.el.querySelector('.chat-empty')?.remove()
+    // новое в ленте проявляется плавно; при открытии чата (bulk) без анимации
+    node.classList.add('chat-enter')
+    node.addEventListener('animationend', () => node.classList.remove('chat-enter'), { once: true })
     // индикатор «думает» всегда последний
     if (this.thinkingEl && this.thinkingEl.parentElement === this.el && node !== this.thinkingEl) {
       this.el.insertBefore(node, this.thinkingEl)
@@ -375,7 +378,8 @@ export class ChatLog {
     const status: ChipStatus = calls.some((c) => c.status === 'start') ? 'start' : calls.every((c) => c.status === 'denied') ? 'denied' : 'done'
     const last = calls[calls.length - 1]
     const max = this.opts.compact ? 46 : 60
-    chip.className = `tool-chip ${status}`
+    const entering = chip.classList.contains('chat-enter')
+    chip.className = `tool-chip ${status}${entering ? ' chat-enter' : ''}`
     if (calls.length === 1) {
       chip.textContent = `${icon(status)} ${toolSummary(name, last.args, max)}`
       chip.title = last.output ? `${toolLabel(name)}\n\n${last.output}` : toolSummary(name, last.args, 400)
