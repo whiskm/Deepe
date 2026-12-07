@@ -136,7 +136,10 @@ export interface CatalogEntry {
   url?: string
   /** sha256 архива, base64 — проверяется перед распаковкой */
   sha256?: string
+  /** минимальная версия Deepe для этой версии плагина */
   minApp?: string
+  /** заполняет менеджер: minApp, если установленная Deepe старее (установка и обновление недоступны) */
+  needsApp?: string
   /** встроенный плагин: «переустановить» восстанавливает версию из приложения */
   builtin?: boolean
   /** откуда запись: локальный каталог приложения, удалённый или встроенный */
@@ -168,6 +171,8 @@ export interface InstalledPluginInfo {
   /** в каталоге есть более новая версия */
   hasUpdate: boolean
   latestVersion: string | null
+  /** обновлению нужна более новая Deepe: её версия, иначе null */
+  updateNeedsApp: string | null
   /** ошибка загрузки плагина (напр. несовместимый api) */
   error: string
   settings: PluginSettingsBundle

@@ -121,9 +121,8 @@ function validateManifest(m: Partial<PluginManifest> | null | undefined): string
   if (typeof m.id !== 'string' || !PLUGIN_ID_RE.test(m.id)) return 'неверный id плагина (латиница, цифры, точка, дефис)'
   if (typeof m.name !== 'string' || !m.name.trim()) return 'нет имени'
   if (typeof m.version !== 'string' || !/^[0-9][a-z0-9.+-]*$/i.test(m.version)) return 'нет версии'
-  if (m.minApp && compareVersions(app.getVersion(), String(m.minApp)) < 0) {
-    return `нужна Deepe ${m.minApp} (установлена ${app.getVersion()})`
-  }
+  const needs = requiredApp(m.minApp === undefined ? undefined : String(m.minApp))
+  if (needs) return needsAppError(needs)
   if (m.main !== undefined && (typeof m.main !== 'string' || !m.main || /[:*?\x22<>|]/.test(m.main) || m.main.includes('..') || m.main.includes('/') || m.main.includes('\\'))) return 'main должен быть именем файла в папке плагина'
   if (!validPluginId(m.id)) return 'id зарезервирован Windows или менеджером плагинов'
   if (m.permissions !== undefined) {
@@ -149,13 +148,32 @@ function validateManifest(m: Partial<PluginManifest> | null | undefined): string
   return null
 }
 
-async function readManifest(dir: string): Promise<PluginManifest | null> {
+/** Версия Deepe из minApp, если установленная старее; иначе null. */
+function requiredApp(minApp: string | undefined): string | null {
+  return minApp && compareVersions(app.getVersion(), minApp) < 0 ? minApp : null
+}
+
+function needsAppError(version: string): string {
+  return `Нужна Deepe ${version} (установлена ${app.getVersion()}). Обновите Deepe`
+}
+
+/** Прочитать и проверить manifest.json. Ошибка называет причину: нет файла, битый JSON или поле. */
+async function loadManifest(dir: string): Promise<PluginManifest> {
+  let text: string
   try {
-    const parsed = JSON.parse((await fs.readFile(join(dir, 'manifest.json'), 'utf8')).replace(/^﻿/, '')) as Partial<PluginManifest>
-    return validateManifest(parsed) ? null : (parsed as PluginManifest)
+    text = await fs.readFile(join(dir, 'manifest.json'), 'utf8')
   } catch {
-    return null
+    throw new Error('нет manifest.json')
   }
+  let parsed: Partial<PluginManifest> | null
+  try {
+    parsed = JSON.parse(text.replace(/^﻿/, '')) as Partial<PluginManifest> | null
+  } catch (err) {
+    throw new Error(`manifest.json не разобран: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  const problem = validateManifest(parsed)
+  if (problem) throw new Error(problem)
+  return parsed as PluginManifest
 }
 
 /** Файл кода плагина или null, если плагин только с contributes (скин, эмоции). */
@@ -515,7 +533,10 @@ function parseCatalog(raw: string, source: 'local' | 'remote'): Map<string, Cata
         typeof e.url !== 'string' || !/^https?:\/\//i.test(e.url) ||
         (e.sha256 !== undefined && typeof e.sha256 !== 'string')) continue
     const permissions = Array.isArray(e.permissions) ? [...new Set(e.permissions.filter(isPermission))] : undefined
-    result.set(e.id, { ...(e as CatalogEntry), permissions, source })
+    const entry: CatalogEntry = { ...(e as CatalogEntry), permissions, source }
+    if (typeof entry.minApp !== 'string') delete entry.minApp
+    delete entry.needsApp
+    result.set(e.id, entry)
   }
   return result
 }
@@ -589,7 +610,10 @@ function catalogEntries(): CatalogEntry[] {
       trust: 'official'
     })
   }
-  for (const entry of new Map([...localCatalog, ...remoteCatalog]).values()) out.push({ ...entry, trust: entryTrust(entry) })
+  for (const entry of new Map([...localCatalog, ...remoteCatalog]).values()) {
+    const needs = requiredApp(entry.minApp)
+    out.push(needs ? { ...entry, trust: entryTrust(entry), needsApp: needs } : { ...entry, trust: entryTrust(entry) })
+  }
   return out.sort((a, b) => a.name.localeCompare(b.name, 'ru'))
 }
 
@@ -597,6 +621,7 @@ function catalogEntries(): CatalogEntry[] {
 
 function toInfo(p: PluginInstance, entry?: CatalogEntry): InstalledPluginInfo {
   const latest = entry ? entry.version : null
+  const hasUpdate = Boolean(latest && compareVersions(latest, p.manifest.version) > 0)
   const values = pluginValues(p)
   const defaults = defaultsFromSchema(p.manifest.settings)
   const modified = Object.keys(defaults).some((k) => values[k] !== defaults[k])
@@ -610,8 +635,9 @@ function toInfo(p: PluginInstance, entry?: CatalogEntry): InstalledPluginInfo {
     homepage: p.manifest.homepage ?? '',
     builtin: p.builtin,
     enabled: p.enabled,
-    hasUpdate: Boolean(latest && compareVersions(latest, p.manifest.version) > 0),
+    hasUpdate,
     latestVersion: latest,
+    updateNeedsApp: hasUpdate ? entry?.needsApp ?? null : null,
     error: p.error,
     settings: { schema: p.manifest.settings ?? [], values, modified },
     source: p.source,
@@ -710,12 +736,7 @@ interface InstallOptions {
 }
 
 async function installDir(sourceDir: string, options: InstallOptions): Promise<string> {
-  const manifest = await readManifest(sourceDir)
-  if (!manifest) {
-    let raw: Partial<PluginManifest> | null = null
-    try { raw = JSON.parse(await fs.readFile(join(sourceDir, 'manifest.json'), 'utf8')) as Partial<PluginManifest> } catch { /* нет файла */ }
-    throw new Error(validateManifest(raw) ?? 'в папке нет корректного manifest.json')
-  }
+  const manifest = await loadManifest(sourceDir)
   if (manifest.api !== 2) throw new Error('Плагин написан для старого API 1: нужен "api": 2 (docs/PLUGINS-DEV.md)')
   if (builtins.has(manifest.id)) throw new Error(`«${manifest.id}» — встроенный плагин, установить так нельзя`)
   if ([...registry.plugins.keys()].some(id => id !== manifest.id && id.toLowerCase() === manifest.id.toLowerCase())) {
@@ -803,6 +824,9 @@ async function installCatalogPackage(entry: CatalogEntry): Promise<void> {
   const zipPath = join(pluginsDir(), '.tmp-download.zip')
   const tmp = join(pluginsDir(), '.tmp')
   const useLocal = local?.version === entry.version && local.sha256 && local.sha256 === entry.sha256 && existsSync(packaged)
+  // до скачивания: архив для новой Deepe всё равно не пройдёт проверку манифеста
+  const needs = requiredApp(entry.minApp)
+  if (needs) throw new Error(needsAppError(needs))
   await fs.mkdir(pluginsDir(), { recursive: true })
   try {
     if (useLocal) {
@@ -812,8 +836,10 @@ async function installCatalogPackage(entry: CatalogEntry): Promise<void> {
       await fs.writeFile(zipPath, await downloadZip(entry))
     }
     const dir = await zipToDir(useLocal ? packaged : zipPath, tmp)
-    const manifest = await readManifest(dir)
-    if (manifest?.id !== entry.id || manifest?.version !== entry.version) throw new Error('ID или версия архива не совпадает с каталогом')
+    const manifest = await loadManifest(dir)
+    if (manifest.id !== entry.id || manifest.version !== entry.version) {
+      throw new Error(`В архиве ${manifest.id} v${manifest.version}, а в каталоге ${entry.id} v${entry.version}`)
+    }
     const trust = entryTrust(entry)
     const previous = registry.plugins.get(entry.id)
     // локальному плагину из чужого каталога разрешения выдаёт пользователь: до этого он выключен
@@ -836,6 +862,7 @@ export async function installFromCatalog(id: string, silent?: boolean): Promise<
       statusNote(silent, `Установлен встроенный плагин «${entry.name}».`)
     })
   }
+  if (entry.needsApp) return { ok: false, error: needsAppError(entry.needsApp) }
   return runOp(id, 'install', async () => {
     await installCatalogPackage(entry)
     const p = registry.plugins.get(id)
@@ -878,11 +905,7 @@ export async function stagePluginFile(path: string): Promise<{ ok: true; staged:
     } else {
       return { ok: false, error: 'Файл должен быть zip-архивом или папкой плагина' }
     }
-    let raw: Partial<PluginManifest> | null = null
-    try { raw = JSON.parse((await fs.readFile(join(dir, 'manifest.json'), 'utf8')).replace(/^﻿/, '')) as Partial<PluginManifest> } catch { /* нет файла */ }
-    const problem = validateManifest(raw)
-    if (problem || !raw) throw new Error(problem ?? 'нет manifest.json')
-    const manifest = raw as PluginManifest
+    const manifest = await loadManifest(dir)
     if (manifest.api !== 2) throw new Error('Плагин написан для старого API 1: нужен "api": 2 (docs/PLUGINS-DEV.md)')
     staged.set(token, { dir, root, manifest, at: Date.now() })
     const previous = registry.plugins.get(manifest.id)
@@ -946,6 +969,7 @@ export async function updatePlugin(id: string): Promise<{ ok: boolean; error?: s
   const entry = catalogEntries().find((c) => c.id === id)
   if (!entry || !entry.url) return { ok: false, error: 'Обновления в каталоге нет' }
   if (compareVersions(entry.version, p.manifest.version) <= 0) return { ok: false, error: 'Установлена актуальная версия' }
+  if (entry.needsApp) return { ok: false, error: needsAppError(entry.needsApp) }
   return runOp(id, 'update', () => installCatalogPackage(entry))
 }
 
@@ -1091,9 +1115,11 @@ export async function initPlugins(hostAdapters: PluginHostAdapters): Promise<voi
   for (const entry of dirs) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue
     const dir = join(pluginsDir(), entry.name)
-    const manifest = await readManifest(dir)
-    if (!manifest) {
-      console.error('[plugins] папка без корректного manifest.json пропущена:', entry.name)
+    let manifest: PluginManifest
+    try {
+      manifest = await loadManifest(dir)
+    } catch (err) {
+      console.error('[plugins] папка пропущена:', entry.name, err instanceof Error ? err.message : err)
       continue
     }
     if (manifest.id !== entry.name || builtins.has(manifest.id)) continue

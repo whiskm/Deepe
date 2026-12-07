@@ -269,7 +269,8 @@ function installedCard(info: InstalledPluginInfo): HTMLElement {
     })
   }
   if (info.settings.schema.some(f => !f.hidden) || info.hasSettingsSection || info.customSettings) actions.append(toolBtn('Настройки', () => openDialog(info.id)))
-  if (info.hasUpdate) actions.append(toolBtn('Обновить', () => void window.deepe.pluginsUpdate(info.id).then(showError)))
+  if (info.updateNeedsApp) actions.append(needsAppNote(info.updateNeedsApp))
+  else if (info.hasUpdate) actions.append(toolBtn('Обновить', () => void window.deepe.pluginsUpdate(info.id).then(showError)))
   if (!info.builtin) {
     if (!onPhone()) actions.append(toolBtn('Папка', () => window.deepe.pluginsOpenFolder(info.id)))
     actions.append(toolBtn('Удалить', () => confirmUninstall(info), true))
@@ -409,6 +410,13 @@ function openConsent(staged: StagedPlugin): void {
   document.body.append(overlay)
 }
 
+/** Вместо кнопки установки или обновления: версия плагина написана для более новой Deepe. */
+function needsAppNote(version: string): HTMLElement {
+  const note = el('span', 'pl-state', `Нужна Deepe ${version}`)
+  note.title = `Эта версия плагина работает в Deepe ${version} и новее. Обновите Deepe.`
+  return note
+}
+
 function catalogRow(entry: CatalogEntry): HTMLElement {
   const installed = findInstalled(entry.id)
   const row = el('div', 'pl-cat-row')
@@ -435,10 +443,13 @@ function catalogRow(entry: CatalogEntry): HTMLElement {
     if (installed.builtin) {
       actions.append(el('span', 'pl-state', 'встроена в Deepe'))
     } else if (installed.hasUpdate) {
-      actions.append(toolBtn(`Обновить до v${entry.version}`, () => void window.deepe.pluginsUpdate(entry.id).then(showError)))
+      if (entry.needsApp) actions.append(needsAppNote(entry.needsApp))
+      else actions.append(toolBtn(`Обновить до v${entry.version}`, () => void window.deepe.pluginsUpdate(entry.id).then(showError)))
     } else {
       actions.append(el('span', 'pl-state', 'установлена'))
     }
+  } else if (entry.needsApp) {
+    actions.append(needsAppNote(entry.needsApp))
   } else {
     actions.append(toolBtn(entry.builtin ? 'Вернуть встроенную' : 'Установить', () => void window.deepe.pluginsInstall(entry.id).then(showError)))
   }

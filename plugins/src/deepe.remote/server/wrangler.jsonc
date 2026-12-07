@@ -1,0 +1,12 @@
+// Только для проверок на этом компьютере: `wrangler dev` (pnpm test:remote-server).
+// Настоящий Worker загружает плагин через API Cloudflare (pc/deploy.ts) с теми же привязками,
+// а PC_KEYS приходит из ключей ПК. В проверке PC_KEYS задаёт `--var`.
+{
+  "name": "deepe-remote",
+  "main": "worker.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-11-01",
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+  "vars": { "DEEPE_REMOTE_VERSION": "dev" }
+}

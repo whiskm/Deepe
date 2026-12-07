@@ -45,3 +45,5 @@ build/*-profile/
 build/anim-src/
 build/*profile*/
 plugins/dist/
+.wrangler/
+plugins/src/deepe.remote/server/worker.js

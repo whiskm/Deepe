@@ -220,9 +220,53 @@ test('plugin manager', async t => {
     assert.equal(listed.trust, 'local', 'a custom catalog installs local plugins')
     const bad = await manager.installFromCatalog(entry.id)
     assert.equal(bad.ok, false)
-    assert.match(bad.error, /ID|версия/)
+    assert.match(bad.error, new RegExp(`В архиве ${first.id} v${first.version}, а в каталоге sample\\.catalog v`))
     rows = []
     assert.equal((await manager.refreshPluginCatalog()).catalog.some(x => x.id === entry.id), false)
+    url = ''
+    assert.deepEqual((await manager.refreshPluginCatalog()).catalog, catalog)
+  })
+  await t.test('a plugin for a newer Deepe is refused before download, with the real reason', async () => {
+    url = 'https://catalog.invalid/catalog.json'
+    const first = catalog[0]
+    const archive = await JSZip.loadAsync(await fs.readFile(path.join(root, 'plugins/packages', first.id + '-' + first.version + '.zip')))
+    const packed = JSON.parse(await archive.file('manifest.json').async('string'))
+    archive.file('manifest.json', JSON.stringify({ ...packed, minApp: '9.0.0' }))
+    const newer = await archive.generateAsync({ type: 'nodebuffer' })
+    const sha256 = createHash('sha256').update(newer).digest('base64')
+    const downloads = []
+    let rows = []
+    global.fetch = async address => {
+      if (String(address) === url) return Response.json({ plugins: rows })
+      downloads.push(String(address))
+      return new Response(newer)
+    }
+    // каталог знает minApp: карточка помечена, архив не скачивается
+    rows = [{ ...first, id: 'sample.newer', url: 'https://catalog.invalid/newer.zip', sha256, minApp: '9.0.0' }]
+    assert.equal((await manager.refreshPluginCatalog()).catalog.find(x => x.id === 'sample.newer').needsApp, '9.0.0')
+    let r = await manager.installFromCatalog('sample.newer')
+    assert.equal(r.ok, false)
+    assert.match(r.error, /Нужна Deepe 9\.0\.0 \(установлена 0\.20\.0\)/)
+    assert.deepEqual(downloads, [])
+    // каталог не знает minApp: ошибка из манифеста архива
+    rows = [{ ...first, id: 'sample.archive', url: 'https://catalog.invalid/archive.zip', sha256, minApp: undefined }]
+    const listed = (await manager.refreshPluginCatalog()).catalog.find(x => x.id === 'sample.archive')
+    assert.equal(listed.needsApp, undefined)
+    r = await manager.installFromCatalog('sample.archive')
+    assert.equal(r.ok, false)
+    assert.match(r.error, /Нужна Deepe 9\.0\.0/)
+    assert.deepEqual(downloads, ['https://catalog.invalid/archive.zip'])
+    // обновление установленного плагина для новой Deepe: кнопки нет, вызов отклонён без скачивания
+    rows = [{ ...first, version: '9.9.9', url: 'https://catalog.invalid/update.zip', sha256, minApp: '9.0.0' }]
+    const info = (await manager.refreshPluginCatalog()).installed.find(p => p.id === first.id)
+    assert.equal(info.hasUpdate, true)
+    assert.equal(info.updateNeedsApp, '9.0.0')
+    r = await manager.updatePlugin(first.id)
+    assert.equal(r.ok, false)
+    assert.match(r.error, /Нужна Deepe 9\.0\.0/)
+    assert.equal(downloads.length, 1)
+    assert.equal(manager.pluginsView().installed.find(p => p.id === first.id).version, first.version)
+    rows = []
     url = ''
     assert.deepEqual((await manager.refreshPluginCatalog()).catalog, catalog)
   })

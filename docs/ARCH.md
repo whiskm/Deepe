@@ -47,7 +47,7 @@ main (Node)
   с `api-client`.
 - Рендерер не имеет доступа к Node напрямую (`contextIsolation: true`, `nodeIntegration: false`, preload с whitelist).
 
-## Удалённое подключение (ядро, этап 1)
+## Удалённое подключение (ядро и сервер, этапы 1 и 2)
 
 План целиком: `docs/REMOTE_PLAN.md`. Сеть, сервер и сайт живут в официальном плагине `deepe.remote`; ядро даёт:
 
@@ -63,6 +63,16 @@ main (Node)
 - мост панели `out/renderer/web-bridge/bridge.js` (обычный скрипт, собирается esbuild в `electron.vite.config.ts`):
   берёт оболочку сайта `window.parent.deepeShell` (`src/shared/web-shell.ts`), ставит `data-remote="phone"`.
   На телефоне скрыты кнопки окон ПК (`.pc-only`), кнопки от 44 px, карточка плагина-посредника только для чтения.
+
+Сервер (этап 2) лежит в исходниках плагина `plugins/src/deepe.remote`, в установщик Deepe не попадает:
+- `shared/protocol.ts`: типы HTTP, текстовых и двоичных кадров и сообщений внутри шифрования; у каждого типа проверка
+  `isX`, которая отклоняет лишние и неверные поля. `shared/crypto.ts`: WebCrypto (подписи, ECDH, HKDF, AES-GCM,
+  PBKDF2), код привязки, пароль для ПК, сертификат устройства, рукопожатие и канал со счётчиками. Оба модуля
+  работают в Node 22, Worker и браузере;
+- `server/index.ts` (Worker): `/api/health`, оболочка сайта, остальное `/api/*` в единственный Durable Object
+  `server/hub.ts` (привязка, сессии по подписи, пересылка двоичных кадров, состояние ПК, журнал) с SQLite из
+  `server/db.ts`. Соединения держит WebSocket Hibernation, ping отвечается без пробуждения;
+- сборка `build.mjs` (esbuild) даёт `server/worker.js` около 48 КиБ; `wrangler dev` нужен только для проверок.
 
 ## Агентное ядро
 
@@ -247,6 +257,9 @@ ledger: append-only { ts, model, kind, tokensIn, tokensOut, cacheHit, costUsd, t
 - Каналы окон: `pnpm test:routes` (правило телефона у каждого канала, запреты, файлы панели для телефона).
 - Удалённое подключение: `scripts/check-remote.cjs` в Electron (пробный официальный плагин как телефон: задача с
   пометкой, отказы, файлы, окно плагина, панель во фрейме сайта на 390 px с `bridge.js`).
+- Сервер удалённого подключения: `pnpm test:remote` (протокол, шифрование, части файлов) и
+  `pnpm test:remote-server` (worker.js под `wrangler dev`, клиенты ПК и телефона на Node: привязка, сессии,
+  пересылка с рукопожатием, сон ПК, отключение устройства, журнал, ограничения попыток, смена ПК).
 
 ## Риски
 

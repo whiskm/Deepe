@@ -99,10 +99,15 @@ plugins/src/deepe.remote/
   pc/power.ts            «Не давать ПК уснуть», сон, блокировка экрана
   shared/protocol.ts     типы сообщений и функции проверки
   shared/crypto.ts       WebCrypto: подписи, ECDH, HKDF, AES-GCM, код привязки (Node 22, Worker, браузер)
+  shared/bytes.ts        base64url, hex, UTF-8 без Buffer
+  shared/files.ts        части файлов по 256 КиБ: порядок, размер, подтверждения
   server/index.ts        Worker: оболочка сайта, /api/*, WebSocket в Hub
   server/hub.ts          class Hub extends DurableObject
   server/db.ts           схема SQLite и миграции
-  server/assets.ts       сгенерированный: файлы оболочки сайта (в .gitignore)
+  server/env.ts          привязки Worker: HUB, PC_KEYS, DEEPE_REMOTE_VERSION
+  server/assets.d.ts     тип модуля 'deepe-remote:assets': файлы оболочки входят в worker.js при сборке
+  server/wrangler.jsonc  только для `wrangler dev` в проверках
+  server/worker.js       сгенерированный: собранный Worker (в .gitignore)
   web/index.html         оболочка сайта
   web/main.ts            привязка, канал, загрузка панели, скачивание и выгрузка файлов
   web/style.css
@@ -111,7 +116,8 @@ plugins/src/deepe.remote/
   views/main.html, views/main.ts   окно настроек плагина на ПК
   views/pair.html, views/pair.ts   окно «Новое устройство»
   build.mjs              сборка оболочки, Worker и плагина
-tests/remote/*.test.ts
+tests/remote/*.test.ts   модульные тесты (pnpm test:remote)
+tests/remote/server.check.ts   сервер под wrangler dev и клиенты на Node (pnpm test:remote-server)
 docs/guide/remote.md
 ```
 
@@ -209,8 +215,8 @@ interface RemoteHost {
 
 | Пакет | Где | Зачем |
 |---|---|---|
-| `@cloudflare/workers-types` | dev | Типы `DurableObject`, `WebSocketPair`, `SqlStorage` для строгой типизации без `any` |
-| `wrangler` | dev | `wrangler dev` запускает Worker и Durable Object локально для проверок. В установщик не попадает |
+| `@cloudflare/workers-types` 5.20261119.1 | dev | Типы `DurableObject`, `WebSocketPair`, `SqlStorage` для строгой типизации без `any` |
+| `wrangler` 4.166.0 | dev | `wrangler dev` запускает Worker и Durable Object локально для проверок. В установщик не попадает |
 | `esbuild` | dev | Сборка Worker и плагина. Уже стоит через vite, становится прямой зависимостью той же версии |
 | `qrcode-generator` | внутри архива плагина | QR-код адреса для телефона. Около 20 КБ, своих зависимостей нет. В установщик Deepe не попадает |
 
@@ -218,7 +224,7 @@ Web Push делается на `node:crypto` без библиотеки: шиф
 
 ### 5.5. Сборка
 
-- `plugins/src/deepe.remote/build.mjs` собирает оболочку сайта через vite, пишет `server/assets.ts`, затем собирает Worker esbuild в `server/worker.js` (ESM, es2022).
+- `plugins/src/deepe.remote/build.mjs` собирает Worker esbuild в `server/worker.js` (ESM, es2022). Файлы оболочки сайта из `web/dist` (сборка vite, этап 4) входят в него модулем `deepe-remote:assets`: плагин esbuild создаёт модуль в памяти, файла на диске нет. Пока сайта нет, сервер отдаёт страницу-заглушку. Сейчас worker.js весит около 48 КиБ.
 - `scripts/build-plugins.cjs` вызывает `build.mjs` плагина, если файл есть. Затем пакует архив как обычно и считает sha256 для `plugins/catalog.json`.
 - Архив плагина содержит `index.js`, `server/worker.js`, `views/*` и `manifest.json`. Предел Worker на Free 3 МБ после сжатия, оболочка займёт около 60 КБ.
 
@@ -258,7 +264,7 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
        "compatibility_date": "2026-11-01",
        "bindings": [
          { "type": "durable_object_namespace", "name": "HUB", "class_name": "Hub" },
-         { "type": "plain_text", "name": "PC_KEYS", "text": "<открытые ключи ПК, JWK>" },
+         { "type": "plain_text", "name": "PC_KEYS", "text": "{\"sign\":\"<ключ>\",\"ecdh\":\"<ключ>\"}" },
          { "type": "plain_text", "name": "DEEPE_REMOTE_VERSION", "text": "<версия плагина>" }
        ],
        "migrations": { "new_tag": "v1", "new_sqlite_classes": ["Hub"] }
@@ -343,7 +349,7 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 5. ПК расшифровывает пароль и сравнивает хеш за постоянное время (`timingSafeEqual`).
    - Неверный пароль: отказ без окна, счётчик растёт, телефон видит «Неверный пароль».
    - 5 неверных паролей за час: плагин выключает «Принимать новые устройства». Над Дипи появляется пузырь «Кто-то 5 раз ввёл неверный пароль удалённого подключения».
-6. Пароль верный: телефон показывает 6-значный код. Код равен первым 4 байтам `SHA-256(ключ подписи телефона || ECDH телефона || ключ подписи ПК || ECDH ПК || pairingId)` по модулю 1 000 000.
+6. Пароль верный: телефон показывает 6-значный код. Код равен первым 4 байтам `SHA-256(ключ подписи телефона || ECDH телефона || ключ подписи ПК || ECDH ПК || pairingId)` по модулю 1 000 000. Ключи берутся как 65 байт без сжатия, `pairingId` как строка из 32 hex.
 7. На ПК открывается окно «Новое устройство» (`host.ui.openWindow('pair')`) поверх всех окон: имя, страна из `CF-IPCountry`, время, поле для кода, «Разрешить» и «Отклонить».
 8. ПК считает код сам из своих ключей и полученных ключей телефона. Код совпал: ПК записывает устройство в свой список и подписывает сертификат `{ deviceId, name, signKey, ecdhKey, addedAt }`.
 9. Сервер проверяет подпись ключом ПК и сохраняет устройство. Телефон получает «Готово» и запоминает ключи ПК.
@@ -351,12 +357,23 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 Совпадение кода доказывает две вещи. До ПК дошли ключи именно этого телефона. Телефон получил настоящие ключи ПК, потому что они входят в код.
 Сервер принимает не больше 10 запросов привязки в час, сверх этого ответ 429.
 
+Как это сделано на сервере (этап 2):
+- Открытые ключи везде передаются как 65 байт без сжатия в base64url. `PC_KEYS` это JSON `{ sign, ecdh }` в том же виде.
+- Id устройства и ПК: первые 16 байт `SHA-256(ключ подписи)` в hex. Сервер сам считает id из ключа, поэтому чужой ключ не получит чужой id.
+- Состояния привязки: `pending` → `code` (пароль верный) → `accepted` или `rejected`. Из `pending` ПК может ответить и `wrong_password`, `closed`, `rejected`. Через 5 минут незавершённая привязка становится `expired`.
+- Сертификат при `accepted` сервер проверяет ключом ПК из `PC_KEYS` и сверяет ключи сертификата с ключами из запроса привязки.
+- ПК, подключившийся позже, получает все привязки в состоянии `pending` моложе 5 минут. ПК отбрасывает повтор по `pairingId`.
+- Привязано не больше 20 устройств.
+- Если `PC_KEYS` сменились (сервер загружен с другого ПК), Hub при старте стирает устройства, сессии и привязки прошлого ПК.
+
 ### 7.5. Сессии на сервере
 
-- Устройство просит вызов: `POST /api/session/challenge` с `{ deviceId }` возвращает 32 случайных байта, они живут 60 с.
-- Устройство подписывает `"deepe-session" || challenge || deviceId` и отправляет `POST /api/session`.
+- Устройство просит вызов: `POST /api/session/challenge` с `{ id }` (id устройства или ПК) возвращает 38 байт: 6 байт времени, 16 случайных байт и 16 байт HMAC-SHA256 от времени, случайных байт и id. Вызов живёт 60 с. Сервер их не хранит, а проверяет HMAC своим ключом из `meta`: так поток вызовов не пишет в базу.
+- Устройство подписывает `"deepe-session" || challenge || id` и отправляет `POST /api/session` с `{ id, challenge, sig }`. Повтор того же вызова сервер отклоняет, пока вызов не истёк.
+- Отказ входа (чужой вызов, повтор, чужая подпись, устройство не привязано) даёт 401. В журнал отказ пишется не чаще раза в минуту.
 - Сервер проверяет подпись ключом из сертификата и выдаёт токен: 32 случайных байта. В базе хранится только SHA-256 токена. Срок 12 часов.
-- WebSocket: первое сообщение `{ type: "auth", token }`. Без него сервер закрывает соединение через 5 с. Токен в адрес не попадает.
+- WebSocket: первое сообщение `{ type: "auth", token }`. Без него сервер закрывает соединение через 5 с (будильник Durable Object). Токен в адрес не попадает. Соединений без входа не больше 16 одновременно, всего не больше 64.
+- Новое соединение того же устройства или ПК закрывает старое с кодом 4002.
 - Истёк токен: телефон молча берёт новый, пароль не нужен.
 - ПК получает сессию так же, своим ключом подписи.
 
@@ -371,7 +388,7 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 3. ПК создаёт `e_c` и `n_c` и отвечает `hs2 { e_c, n_c, sig }`. Подпись ключом ПК идёт над SHA-256 всех полей `hs1` и `hs2`.
 4. Телефон проверяет подпись ключом ПК, запомненным при привязке.
 5. Обе стороны считают `HKDF-SHA256(ECDH(e_p, e_c), salt = n_p || n_c, info = "deepe-e2e-1" || deviceId)`. Получается 64 байта: ключ телефон→ПК и ключ ПК→телефон.
-6. Каждое сообщение шифруется AES-256-GCM. Nonce: 4 нулевых байта и 8 байт счётчика. Счётчик только растёт. Повтор, пропуск или ошибка расшифровки закрывают соединение.
+6. Каждое сообщение шифруется AES-256-GCM. Nonce: 4 нулевых байта и 8 байт счётчика. Счётчик только растёт и в кадр не пишется: обе стороны считают кадры сами, поэтому повтор, пропуск или подделка дают ошибку расшифровки. После ошибки канал закрыт, нужно новое рукопожатие.
 
 Одноразовые ключи дают прямую секретность: утечка постоянного ключа позже не раскрывает старую переписку.
 
@@ -562,7 +579,8 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 - `powerMonitor` `resume`: переподключение сразу.
 - `powerMonitor` `lock-screen` и `unlock-screen`: телефон пишет «ПК заблокирован, Дипи не видит экран». На заблокированном Windows снимки экрана и управление мышью и клавиатурой, вероятно, не работают. Файлы, команды и окна программ работают.
 - Переподключение после обрыва: 1 с, 2 с, 5 с, 10 с, затем раз в 30 с.
-- Ping от ПК раз в 30 с. Hub отвечает через `setWebSocketAutoResponse` и не просыпается. Нет ping 75 с: ПК считается не в сети.
+- Ping от ПК раз в 30 с: точная строка `{"type":"ping"}`, ответ `{"type":"pong"}`. Hub отвечает через `setWebSocketAutoResponse` и не просыпается. Телефон может слать такой же ping.
+- Нет ping и кадров от ПК 75 с: ПК считается не в сети. Проверяет будильник Hub раз в 60 с и только пока подключены и ПК, и хотя бы один телефон.
 
 ## 12. Протокол
 
@@ -584,26 +602,36 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 ### Кадры WebSocket (видит сервер)
 
 Текстовые кадры JSON:
-- от телефона: `auth`, `bye`;
-- от ПК: `auth`, `hello` (версия плагина), `pairDecision`, `revoke`, `pcState` (`online`, `locked`, `sleep`), `bye`, `ping`;
-- от сервера: `ready`, `pcStatus`, `pairRequest` (только ПК), `deviceOnline` и `deviceOffline` (только ПК), `error`.
+- от телефона: `auth`, `bye { reason }`;
+- от ПК: `auth`, `hello { version, devices }` (версия плагина и список устройств ПК: сервер забывает устройства не из списка), `pairDecision`, `revoke`, `pcState` (`online`, `locked`, `sleep`), `bye { reason }`, `auditGet`;
+- от сервера: `ready { role, deviceId, pc, devices }`, `pcStatus { pc }`, `pairRequest` (только ПК), `deviceOnline` и `deviceOffline` (только ПК), `audit { entries }` (только ПК, 200 записей, новые первыми), `error { code, message, deviceId? }`.
 
-Двоичные кадры: 1 байт типа, 16 байт `deviceId`, затем шифротекст. Телефон шлёт кадры ПК, ПК шлёт кадры конкретному телефону. Сервер подставляет `deviceId` отправителя сам и не верит полю от телефона.
+`pc` в `ready` и `pcStatus`: `{ online, state, since }`. ПК не в сети: `state` равно `sleep`, если он ушёл со словами `bye { reason: "sleep" }`, иначе `online`; `since` это время ухода.
+
+Коды закрытия сервера: 4001 нет входа или токен истёк, 4002 то же устройство подключилось заново, 4003 устройство отключено на ПК, 4004 нет ping 75 с, 4005 кадр не прошёл проверку, 4006 слишком много соединений.
+
+Двоичные кадры: 1 байт вида (1 рукопожатие: JSON `hs1` или `hs2`; 2 зашифрованное сообщение), 16 байт `deviceId`, затем данные. Кадр не больше 512 КиБ. Телефон шлёт кадры ПК, ПК шлёт кадры конкретному телефону. Сервер подставляет `deviceId` отправителя сам и не верит полю от телефона. Телефону не в сети ПК получает `error { code: "device_offline", deviceId }`, телефон без ПК получает `pc_offline`.
 
 ### Сообщения внутри шифрования (сервер не видит)
 
 От телефона:
-- `hs1`, `call { seq, channel, args }`, `send { channel, args }`;
-- `fileGet { ref }`, `fileAck { fileId, index }`;
-- `upload { uploadId, name, size }`, `uploadChunk { uploadId, index, last, data }`;
+- `hs1` (двоичный кадр вида 1), `call { seq, channel, args }`, `send { channel, args }`;
+- `fileGet { seq, ref }`, `fileAck { fileId, index }`, `fileCancel { fileId }`;
+- `upload { uploadId, name, size, attach }`, `uploadChunk { uploadId, index, last, data }`;
 - `visible { value }`, `pushSubscribe { subscription }`, `pushUnsubscribe`;
-- `bundleGet`, `bundleFile { path }`.
+- `bundleGet { seq }`, `bundleFile { seq, path }`, `pluginFile { seq, pluginId, path }`.
 
 От ПК:
-- `hs2`, `reply { seq, ok, value | error }`, `event { channel, args }`;
-- `fileMeta { fileId, name, size, chunks }`, `fileChunk { fileId, index, last, data }`;
-- `uploadAck { uploadId, index }`, `bundle { version, files }`, `bundleData { path, type, data }`;
-- `vapid { key }`, `pcState`.
+- `hs2` (двоичный кадр вида 1), `reply { seq, ok, value?, error? }`, `event { channel, args }`;
+- `fileMeta { seq, fileId, name, mime, size, chunks }`, `fileChunk { fileId, index, last, data }`;
+- `uploadAck { uploadId, index }`, `uploadDone { uploadId, path }`, `uploadError { uploadId, error }`;
+- `bundle { seq, version, files }`, `vapid { key }`.
+
+- Запрос с `seq` получает ответ с тем же `seq`. Ошибка любого запроса приходит как `reply { seq, ok: false, error }`.
+- Файл панели (`bundleFile`), окна плагина (`pluginFile`) и файл Дипи (`fileGet`) идут одинаково: `fileMeta`, затем части `fileChunk` по 256 КиБ в base64url. Получатель подтверждает каждую 8-ю и последнюю часть, отправитель не уходит дальше 8 частей без подтверждения (`shared/files.ts`).
+- `upload` с `attach: true` прикладывает файл к следующему сообщению. Без него ответ `uploadDone` даёт путь для `settings:import` и `plugins:installFile`.
+- Состояние ПК телефону сообщает сервер кадром `pcStatus`, поэтому отдельного сообщения внутри шифрования нет.
+- `pushSubscribe` принимает только `https` адреса сервисов уведомлений из раздела 10.
 
 ### Схема SQLite (Hub)
 
@@ -652,7 +680,7 @@ HTML-окно плагина в слоте `settings`: Плагины → «Уд
 | Этап | Что входит | Как проверить |
 |---|---|---|
 | 1. Ядро (сделано, 0.21.0) | Раздел 5.2: транспорт, `apiRoutes.ts`, разрешение `remote`, `openWindow`, `origin`, срок подтверждения, 📱, пузырь, `bridge.js`, раскладка панели | Typecheck, `test:chat`, `test:plugins`, `test:routes`, `check-plugin-sandbox`, `check-sleep-wake`, `check-remote`. Поведение на ПК не меняется |
-| 2. Сервер | `shared/*`, `server/*`, сборка Worker | Модульные тесты. `wrangler dev` и проверочный клиент на Node |
+| 2. Сервер (сделано) | `shared/*`, `server/*`, сборка Worker | `pnpm test:remote`: 71 модульный тест. `pnpm test:remote-server`: 11 сценариев против `wrangler dev` с клиентами ПК и телефона на Node, около 75 с |
 | 3. Плагин на ПК | `pc/*`, окно настроек, окно привязки, рукопожатие, вызовы панели, файлы | Xvfb: Deepe против `wrangler dev` (`DEEPE_REMOTE_URL` пропускает развёртывание). Развёртывание через API проверяет владелец |
 | 4. Сайт | Оболочка, кэш панели, мост, скачивание и выгрузка, HTML-окна плагинов | Playwright с эмуляцией iPhone 15 и Pixel 8 против `wrangler dev` и Deepe под Xvfb |
 | 5. Уведомления | VAPID, RFC 8291, service worker | Модульные тесты и заглушка сервиса уведомлений |
@@ -660,7 +688,7 @@ HTML-окно плагина в слоте `settings`: Плагины → «Уд
 
 ### Модульные тесты
 
-Тесты в `tests/remote/*.test.ts`, запуск `node --test`, скрипт `pnpm test:remote`.
+Тесты в `tests/remote/*.test.ts`, запуск `node --test` (Node 22 сам убирает типы TypeScript), скрипт `pnpm test:remote`. Модули `shared/*` импортируются с расширением `.ts`, типы только через `import type`.
 - Рукопожатие: обе стороны получают одинаковые ключи. Чужая подпись, устройство не из списка ПК, повтор и пропуск счётчика дают ошибку.
 - Код привязки одинаковый на ПК и телефоне. Замена любого из четырёх ключей меняет код.
 - Пароль: шифрование на телефоне, проверка на ПК, 5 ошибок выключают приём.
