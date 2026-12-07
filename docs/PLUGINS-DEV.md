@@ -230,6 +230,11 @@ esbuild собирает `index.ts` с импортами в один CommonJS-�
 CSP пускает только файлы самого плагина, inline-скрипты запрещены (inline-стили можно);
 сеть только с разрешением `network`.
 
+На телефоне (удалённое подключение) окно открывается так же, но файлы приходят с ПК через загрузчик
+сайта. Там `fetch` и `XMLHttpRequest` запрещены даже с разрешением `network`: данные окно получает
+через `deepe.call`, сеть остаётся на ПК в коде плагина. Пути к файлам окна только относительные или
+`/__deepe__/…`, путь выше папки плагина не загрузится.
+
 ## 8. Скины
 
 ```json
@@ -277,7 +282,9 @@ CSS локального плагина без `network` не может гру�
 - `pnpm build && pnpm exec electron scripts/check-remote.cjs`: разрешение `remote`, окно слота
   `window` и панель на телефоне с мостом `bridge.js`;
 - `pnpm build && pnpm exec electron scripts/check-remote-plugin.cjs`: плагин «Удалённое подключение»
-  против своего сервера под `wrangler dev`.
+  против своего сервера под `wrangler dev`;
+- `pnpm build && pnpm exec electron scripts/check-remote-site.cjs`: сайт удалённого подключения в Chromium
+  с эмуляцией iPhone 15 и Pixel 8.
 
 Отладка: `DEEPE_DEBUG_PLUGINS=1` пишет работу менеджера в stderr, `host.log` пишет с префиксом
 `[plugin:<id>]`. `DEEPE_DEBUG_CURIOSITY=1`, `DEEPE_CURIOSITY_SEC=5` и

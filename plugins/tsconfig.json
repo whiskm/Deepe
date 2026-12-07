@@ -24,6 +24,7 @@
   "exclude": [
     "src/deepe.remote/server/**",
     "src/deepe.remote/pc/**",
-    "src/deepe.remote/index.ts"
+    "src/deepe.remote/index.ts",
+    "src/deepe.remote/web/src/sw.ts"
   ]
 }

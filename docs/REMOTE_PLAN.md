@@ -110,16 +110,26 @@ plugins/src/deepe.remote/
   server/assets.d.ts     тип модуля 'deepe-remote:assets': файлы оболочки входят в worker.js при сборке
   server/wrangler.jsonc  только для `wrangler dev` в проверках
   server/worker.js       сгенерированный: собранный Worker (в .gitignore)
-  web/index.html         оболочка сайта
-  web/main.ts            привязка, канал, загрузка панели, скачивание и выгрузка файлов
-  web/style.css
-  web/sw.ts              service worker: файлы панели с ПК, уведомления
-  web/manifest.webmanifest
+  web/static/            index.html, style.css, manifest.webmanifest, иконки 192 и 512, plugin-frame.html
+  web/src/main.ts        запуск оболочки: проверка браузера, привязка или приложение, строка состояния, меню
+  web/src/store.ts       IndexedDB: неизвлекаемые ключи телефона, сертификат, привязка в ожидании
+  web/src/api.ts         HTTP API сервера и вход по подписи
+  web/src/pair.ts        экран привязки, подсказка iPhone «На экран Домой», код и ожидание ПК
+  web/src/link.ts        WebSocket, рукопожатие, ping, переподключение, коды закрытия 4001, 4002, 4003
+  web/src/rpc.ts         вызовы панели, события, файлы частями в обе стороны
+  web/src/panel.ts       кэш файлов панели, iframe, deepeShell: скачивание, выгрузка, ссылки
+  web/src/frames.ts      файлы HTML-окон плагинов для загрузчика (раздел 8.4)
+  web/src/frame.ts       загрузчик окна плагина, собирается в plugin-frame.js
+  web/src/text.ts        имя устройства и строка состояния без DOM
+  web/src/ui.ts          создание элементов
+  web/src/sw.ts          service worker: оболочка и файлы панели из кэша, уведомления (этап 5)
+  web/dist/              сгенерированный: собранная оболочка (в .gitignore)
   views/main.html, views/main.ts   окно настроек плагина на ПК
   views/pair.html, views/pair.ts   окно «Новое устройство»
   build.mjs              сборка оболочки, Worker и плагина
 tests/remote/*.test.ts   модульные тесты (pnpm test:remote)
 tests/remote/server.check.ts   сервер под wrangler dev и клиенты на Node (pnpm test:remote-server)
+scripts/check-remote-site.cjs  сайт в Chromium с эмуляцией iPhone 15 и Pixel 8 против wrangler dev и Deepe
 docs/guide/remote.md
 ```
 
@@ -220,14 +230,16 @@ interface RemoteHost {
 |---|---|---|
 | `@cloudflare/workers-types` 5.20261119.1 | dev | Типы `DurableObject`, `WebSocketPair`, `SqlStorage` для строгой типизации без `any` |
 | `wrangler` 4.166.0 | dev | `wrangler dev` запускает Worker и Durable Object локально для проверок. В установщик не попадает |
-| `esbuild` | dev | Сборка Worker и плагина. Уже стоит через vite, становится прямой зависимостью той же версии |
+| `esbuild` | dev | Сборка Worker, оболочки сайта и плагина. Уже стоит через vite, становится прямой зависимостью той же версии |
+| `playwright` 1.63.0 | dev | Проверка сайта в Chromium с эмуляцией iPhone 15 и Pixel 8. В установщик и архив плагина не попадает. Браузер ставится командой `pnpm exec playwright install chromium` |
 | `qrcode-generator` 2.0.4 | dev, внутри архива плагина | QR-код адреса для телефона. Входит в `views/main.js` при сборке, своих зависимостей нет. В установщик Deepe не попадает |
 
 Web Push делается на `node:crypto` без библиотеки: шифрование RFC 8291 и подпись VAPID RFC 8292 занимают около 150 строк.
 
 ### 5.5. Сборка
 
-- `plugins/src/deepe.remote/build.mjs` собирает Worker esbuild в `server/worker.js` (ESM, es2022). Файлы оболочки сайта из `web/dist` (сборка vite, этап 4) входят в него модулем `deepe-remote:assets`: плагин esbuild создаёт модуль в памяти, файла на диске нет. Пока сайта нет, сервер отдаёт страницу-заглушку. Сейчас worker.js весит около 48 КиБ.
+- `plugins/src/deepe.remote/build.mjs` сначала собирает оболочку сайта в `web/dist`: копирует `web/static`, собирает esbuild `main.js` (ESM) и `plugin-frame.js` (IIFE) для es2022, Safari 16, Chrome 109 и Firefox 115. Затем `sw.js`: в него входят версия оболочки (sha256 файлов) и список файлов для кэша. Vite не нужен: у оболочки нет HTML-шаблонов и CSS-модулей, хватает esbuild.
+- Затем Worker в `server/worker.js` (ESM, es2022). Файлы `web/dist` входят в него модулем `deepe-remote:assets`: плагин esbuild создаёт модуль в памяти, файла на диске нет. Оболочка весит около 170 КБ, worker.js около 245 КиБ.
 - `scripts/build-plugins.cjs` вызывает `build.mjs` плагина, если файл есть. Затем пакует архив как обычно и считает sha256 для `plugins/catalog.json`.
 - Архив плагина содержит `index.js`, `server/worker.js`, `views/*` и `manifest.json`. Предел Worker на Free 3 МБ после сжатия, оболочка займёт около 60 КБ.
 
@@ -420,6 +432,7 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 
 - Все ответы: `Strict-Transport-Security`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`.
 - Оболочка сайта: `Content-Security-Policy: default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src 'self'; worker-src 'self'`. `'unsafe-inline'` для стилей нужен панели: она ставит стили элементам.
+- Загрузчик окон плагинов `/plugin-frame.html`: `default-src 'none'; script-src 'self' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`. Окно плагина не ходит в сеть и не открывает фреймы, скрипты и картинки получает только как blob: от загрузчика.
 - Заголовков CORS нет: API работает только для своего адреса.
 - Каждый входящий кадр проверяется функциями из `shared/protocol.ts`. Неизвестный тип или неверные поля: ответ 400 или закрытие WebSocket.
 - Журнал `audit` в базе сервера: привязки, отказы, отключения, входы. Плюс журнал ПК: задачи с телефона, скачанные файлы. Настройки плагина на ПК показывают последние 200 записей.
@@ -432,7 +445,7 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 2. ПК отвечает версией и списком файлов. Если такая версия уже в Cache Storage телефона, файлы не скачиваются.
 3. Иначе оболочка получает файлы по зашифрованному каналу и кладёт их в кэш под `/pc/<версия>/`.
 4. Оболочка открывает iframe `/pc/<версия>/panel/index.html`. Service worker отдаёт файлы из кэша, поэтому относительные пути панели (`../assets/panel-*.js`) работают.
-5. Service worker вставляет в `index.html` панели `<script src="../web-bridge/bridge.js">` перед её модулем.
+5. Оболочка вставляет в `index.html` панели `<script src="../web-bridge/bridge.js">` перед её модулем, когда кладёт файл в кэш. Service worker отдаёт файл как есть, с заголовком CSP оболочки. Метка `.complete` в кэше значит, что версия скачана целиком: оборванная загрузка начинается заново.
 6. `bridge.js` строит `window.deepe` через `createDeepeApi` с оболочкой `window.parent.deepeShell` (iframe и оболочка на одном адресе). Что должна уметь оболочка, задаёт `WebShell` в `src/shared/web-shell.ts` (есть в `plugins/sdk`).
 7. Оболочка превращает `invoke`, `send` и `on` в зашифрованные сообщения `call`, `send` и подписки на `event`.
 
@@ -473,8 +486,12 @@ https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=<JSON>&name=D
 
 ### 8.4. HTML-окна плагинов
 
-- Панель встраивает HTML-окна плагинов по адресам `deepe-plugin://<id>/<путь>`.
-- Мост заменяет их адресом `deepeShell.pluginUrl(id, путь)`, например `/pc/<версия>/plugin/<id>/<путь>`. Service worker запрашивает такой файл у ПК через `host.remote.pluginFile(id, путь)`.
+- Панель встраивает HTML-окна плагинов по адресам `deepe-plugin://<id>/<путь>` во фрейм с `sandbox` без `allow-same-origin`.
+- Такой фрейм в Chromium не обслуживается service worker. Поэтому `deepeShell.pluginUrl(id, путь)` даёт адрес загрузчика `/plugin-frame.html#<id>/<путь>`: статичную страницу с сервера с CSP из раздела 7.9.
+- Загрузчик просит у оболочки файл сообщением `{ deepeFrame: 'get' }`. Оболочка находит фрейм в документе панели по `contentWindow`, проверяет `sandbox` и берёт id плагина из атрибута `src`, поставленного панелью. Код окна не может попросить файлы чужого плагина.
+- Оболочка получает файл у ПК сообщением `pluginFile` (на ПК `host.remote.pluginFile(id, путь)`) и отвечает байтами. Путь с `..` или вне папки плагина отклоняется.
+- Загрузчик превращает скрипты и картинки в адреса blob:, встраивает CSS с `url()` в blob:, убирает `<meta http-equiv>` и `<base>`, затем пишет страницу через `document.write`. `/__deepe__/view.js` и `view.css` приходят так же, слот и `DOMContentLoaded` работают как на ПК.
+- Ограничение: `fetch` и `XMLHttpRequest` из окна плагина на телефоне запрещены (`connect-src 'none'`). Данные окно получает только через `deepe.call` у своего плагина на ПК.
 - Обмен сообщениями между окном плагина и панелью работает без изменений, вызовы уходят на ПК через `plugins:view-call`.
 - Окно настроек «Удалённого подключения» и окна слота `window` на телефоне не показываются: мост убирает их из списка.
 
@@ -692,7 +709,7 @@ HTML-окно плагина в слоте `settings`: Плагины → «Уд
 | 1. Ядро (сделано, 0.21.0) | Раздел 5.2: транспорт, `apiRoutes.ts`, разрешение `remote`, `openWindow`, `origin`, срок подтверждения, 📱, пузырь, `bridge.js`, раскладка панели | Typecheck, `test:chat`, `test:plugins`, `test:routes`, `check-plugin-sandbox`, `check-sleep-wake`, `check-remote`. Поведение на ПК не меняется |
 | 2. Сервер (сделано) | `shared/*`, `server/*`, сборка Worker | `pnpm test:remote`: 71 модульный тест. `pnpm test:remote-server`: 11 сценариев против `wrangler dev` с клиентами ПК и телефона на Node, около 75 с |
 | 3. Плагин на ПК (сделано) | `pc/*`, окно настроек, окно привязки, рукопожатие, вызовы панели, файлы | `scripts/check-remote-plugin.cjs` под Xvfb: Deepe против `wrangler dev` (`DEEPE_REMOTE_URL` пропускает развёртывание), около 10 с. Развёртывание через API проверяет владелец |
-| 4. Сайт | Оболочка, кэш панели, мост, скачивание и выгрузка, HTML-окна плагинов | Playwright с эмуляцией iPhone 15 и Pixel 8 против `wrangler dev` и Deepe под Xvfb |
+| 4. Сайт (сделано) | Оболочка, кэш панели, мост, скачивание и выгрузка, HTML-окна плагинов | `scripts/check-remote-site.cjs` под Xvfb: Playwright с эмуляцией iPhone 15 и Pixel 8 против `wrangler dev` и Deepe, около 60 с. Живые iPhone и Android проверяет владелец |
 | 5. Уведомления | VAPID, RFC 8291, service worker | Модульные тесты и заглушка сервиса уведомлений |
 | 6. Документация и выпуск | `docs/guide/remote.md`, README, `docs/guide/settings.md`, `docs/ARCH.md`, `docs/TASKS.md`, каталог, версия | Владелец проходит инструкцию с нуля на Windows и iPhone |
 
@@ -702,7 +719,8 @@ HTML-окно плагина в слоте `settings`: Плагины → «Уд
 - Рукопожатие: обе стороны получают одинаковые ключи. Чужая подпись, устройство не из списка ПК, повтор и пропуск счётчика дают ошибку.
 - Код привязки одинаковый на ПК и телефоне. Замена любого из четырёх ключей меняет код.
 - Пароль: шифрование на телефоне, проверка на ПК, 5 ошибок выключают приём.
-- Файлы частями: сборка совпадает с исходником, потеря последней части обнаруживается.
+- Файлы частями: сборка совпадает с исходником, потеря последней части обнаруживается. На ПК части, пришедшие подряд без ожидания, закрывают файл один раз.
+- Оболочка сайта: имя устройства из User-Agent, строка состояния, мост перед модулем панели, адрес загрузчика окна плагина.
 - Web Push: шифрование совпадает с тестовым примером из приложения A RFC 8291. JWT проверяется открытым VAPID-ключом.
 - `endpoint` вне списка сервисов уведомлений отклоняется.
 - Протокол: каждая функция проверки отклоняет лишние и неверные поля.
@@ -737,6 +755,15 @@ DeepSeek во всех сценариях заменяет `scripts/mock-deepsee
 - 13: `lock-screen`, `unlock-screen`, `suspend` и `resume` видны телефону кадрами `pcStatus`, после `resume` ПК в сети за 5 с.
 - 14 и 16: «Отключить» в окне настроек закрывает соединение телефона кодом 4003, вход телефона даёт 401; выключение плагина уводит ПК из сети.
 - Ещё: запреты ядра приходят телефону текстом, файлы панели совпадают с диском, чужой путь не отдаётся, окно настроек показывает адрес, QR-код и устройство.
+
+Этап 4 проверяет сайт в Chromium: `scripts/check-remote-site.cjs`, телефоны iPhone 15 и Pixel 8 в Playwright.
+- 1: подсказка «На экран Домой» во вкладке Safari, привязка через окно ПК с кодом, неверный пароль, имя устройства «iPhone, Safari» и «Pixel 8, Chrome».
+- 2 и 4: панель из кэша во фрейме с `data-remote="phone"`, сообщение с телефона с 📱 и `[с телефона]`, сообщение с Pixel видно на iPhone.
+- 8: 📎 выбирает два файла, 2,5 МБ совпадают по байтам на ПК, модель получает текст обоих.
+- 11: экспорт настроек скачивается файлом, импорт настроек выгружается с телефона.
+- 13: блокировка, сон и пробуждение в строке состояния, без ПК панели нет, есть «Повторить».
+- 14: отключение iPhone на ПК возвращает сайт на экран привязки с пояснением. «Выйти» на Pixel стирает ключи, список ПК не меняется.
+- Ещё: HTML-окно плагина с CSS, картинкой, `deepe.call` и запретом сети; 320 px без горизонтальной прокрутки; в Cache Storage только оболочка и панель; консоль без ошибок.
 
 ### Что проверяет владелец на Windows
 
