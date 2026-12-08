@@ -21,6 +21,15 @@ const SHELL_CSP =
   "default-src 'self'; connect-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; " +
   "script-src 'self'; frame-src 'self'; worker-src 'self'"
 
+/**
+ * Загрузчик HTML-окна плагина (web/src/frame.ts): фрейм с sandbox, своё происхождение. Скрипты только
+ * загрузчика и blob: из файлов окна, без сети, фреймов и форм (docs/REMOTE_PLAN.md, раздел 8.4).
+ */
+const FRAME_PAGE = '/plugin-frame.html'
+const FRAME_CSP =
+  "default-src 'none'; script-src 'self' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; " +
+  "media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+
 const decoded = new Map<string, Uint8Array<ArrayBuffer>>()
 
 function bodyOf(path: string, file: Asset): Uint8Array<ArrayBuffer> {
@@ -47,7 +56,7 @@ function asset(request: Request, url: URL): Response {
   const file = Object.hasOwn(ASSETS, path) ? ASSETS[path] : undefined
   if (!file) return new Response('Не найдено', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
   const headers = new Headers({ 'Content-Type': file.type, 'Cache-Control': 'no-cache', ETag: file.etag })
-  if (file.type.startsWith('text/html')) headers.set('Content-Security-Policy', SHELL_CSP)
+  if (file.type.startsWith('text/html')) headers.set('Content-Security-Policy', path === FRAME_PAGE ? FRAME_CSP : SHELL_CSP)
   if (request.headers.get('If-None-Match') === file.etag) return new Response(null, { status: 304, headers })
   return new Response(request.method === 'HEAD' ? null : bodyOf(path, file), { headers })
 }

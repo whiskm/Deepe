@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#120e24" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Deepe" />
+    <title>Deepe</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/main.js"></script>
+  </head>
+  <body>
+    <header id="bar" class="bar" hidden>
+      <span id="dot" class="dot" aria-hidden="true"></span>
+      <span id="status" class="status" role="status" aria-live="polite"></span>
+      <button id="retry" type="button" class="small" hidden>Повторить</button>
+      <div class="menu">
+        <button id="menu" type="button" class="icon" aria-label="Меню" aria-haspopup="true" aria-expanded="false">⋯</button>
+        <div id="menuList" class="menu-list" hidden>
+          <button id="logout" type="button">Выйти на этом телефоне</button>
+        </div>
+      </div>
+    </header>
+    <main id="screen" class="screen"></main>
+    <div id="stage" class="stage" hidden></div>
+    <div id="toast" class="toast" role="alert" hidden></div>
+    <noscript><p class="card">Для Deepe нужен JavaScript.</p></noscript>
+  </body>
+</html>

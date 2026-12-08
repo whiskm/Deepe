@@ -33,6 +33,10 @@ pnpm typecheck    # проверка типов
 `pnpm exec electron scripts/check-remote-plugin.cjs` собирает плагин «Удалённое подключение» во временный
 профиль, запускает его сервер под `wrangler dev` и проверяет плагин клиентом телефона на Node, около 10 с.
 
+`xvfb-run -a pnpm exec electron --no-sandbox scripts/check-remote-site.cjs` проверяет сайт удалённого подключения
+в Chromium через Playwright с эмуляцией iPhone 15 и Pixel 8 против `wrangler dev` и Deepe, около 60 с. Один раз
+перед первым запуском: `pnpm exec playwright install chromium`. `DEEPE_SHOTS=<папка>` сохраняет снимки экранов.
+
 ## Сборка приложения
 
 ```powershell

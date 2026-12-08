@@ -226,7 +226,8 @@ export class Upload {
       await handle.write(bytes, 0, bytes.length, start)
     })
     await this.writing
-    if (!this.receiver.done) return { ack: needsAck(index, last), done: false }
+    // файл закрывает только последняя часть: receiver.done видят и части, чья запись ещё шла
+    if (!last) return { ack: needsAck(index, last), done: false }
     this.receiver.finish()
     await handle.close()
     this.handle = null

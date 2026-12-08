@@ -1,9 +1,9 @@
-// Сборка сервера «Удалённого подключения»: server/index.ts → server/worker.js (ESM, es2022).
+// Сборка «Удалённого подключения»: сайт web/ → web/dist, затем server/index.ts → server/worker.js (ESM, es2022).
 //
 //   node plugins/src/deepe.remote/build.mjs
 //
-// Файлы оболочки сайта входят прямо в worker.js через модуль 'deepe-remote:assets'.
-// Сайт появится на этапе 4 (web/, сборка vite в web/dist); до этого сервер отдаёт страницу-заглушку.
+// Сайт: esbuild собирает web/src/main.ts, frame.ts и sw.ts, файлы web/static копируются как есть.
+// Файлы web/dist входят прямо в worker.js через модуль 'deepe-remote:assets'.
 // Сборку вызывает и scripts/build-plugins.cjs перед упаковкой плагина (функция build, список EXTERNAL).
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
@@ -27,17 +27,6 @@ const MIME = {
   '.ico': 'image/x-icon'
 }
 
-const PLACEHOLDER = `<!doctype html>
-<html lang="ru">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Deepe</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;margin:0;padding:32px 16px;max-width:480px}</style>
-<h1>Deepe</h1>
-<p>Сервер удалённого подключения работает. Сайт для телефона появится в следующей версии плагина.</p>
-</html>
-`
-
 async function walk(dir) {
   const out = []
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
@@ -52,22 +41,58 @@ function entry(type, bytes) {
   return { type, body: Buffer.from(bytes).toString('base64'), etag: `"${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}"` }
 }
 
-/** Файлы оболочки: адрес → { type, body (base64), etag }. */
+const WEB = join(here, 'web')
+const DIST = join(WEB, 'dist')
+/** Браузеры сайта: Safari 16.4 на iPhone (уведомления с главного экрана), Chrome и Firefox. */
+const BROWSERS = ['es2022', 'safari16', 'chrome109', 'firefox115']
+
+/**
+ * Сайт в web/dist. sw.js получает хэш остальных файлов и их список: кэш оболочки меняет имя
+ * вместе с содержимым, и браузер ставит новый service worker.
+ */
+export async function buildWeb() {
+  await fs.rm(DIST, { recursive: true, force: true })
+  await fs.mkdir(DIST, { recursive: true })
+  for (const file of await walk(join(WEB, 'static'))) {
+    const out = join(DIST, relative(join(WEB, 'static'), file))
+    await fs.mkdir(dirname(out), { recursive: true })
+    await fs.copyFile(file, out)
+  }
+  const common = { bundle: true, minify: true, target: BROWSERS, charset: 'utf8', legalComments: 'none', logLevel: 'warning' }
+  await esbuild.build({ ...common, entryPoints: [join(WEB, 'src', 'main.ts')], outfile: join(DIST, 'main.js'), format: 'esm' })
+  await esbuild.build({ ...common, entryPoints: [join(WEB, 'src', 'frame.ts')], outfile: join(DIST, 'plugin-frame.js'), format: 'iife' })
+  const hash = createHash('sha256')
+  const shellFiles = []
+  for (const file of await walk(DIST)) {
+    const path = '/' + relative(DIST, file).split(sep).join('/')
+    shellFiles.push(path)
+    hash.update(path).update('\0').update(await fs.readFile(file))
+  }
+  await esbuild.build({
+    ...common,
+    entryPoints: [join(WEB, 'src', 'sw.ts')],
+    outfile: join(DIST, 'sw.js'),
+    format: 'iife',
+    define: { SHELL_VERSION: JSON.stringify(hash.digest('hex').slice(0, 16)), SHELL_FILES: JSON.stringify(shellFiles) }
+  })
+}
+
+/** Файлы оболочки из web/dist: адрес → { type, body (base64), etag }. */
 async function shellAssets() {
-  const dist = join(here, 'web', 'dist')
-  const files = await walk(dist).catch(() => [])
-  if (files.length === 0) return { '/index.html': entry(MIME['.html'], Buffer.from(PLACEHOLDER)) }
+  const files = await walk(DIST)
+  if (!files.includes(join(DIST, 'index.html'))) throw new Error('Сайт не собран: нет web/dist/index.html')
   const assets = {}
   for (const file of files) {
     const type = MIME[extname(file)]
     if (!type) throw new Error(`Неизвестный тип файла оболочки: ${file}`)
-    assets['/' + relative(dist, file).split(sep).join('/')] = entry(type, await fs.readFile(file))
+    assets['/' + relative(DIST, file).split(sep).join('/')] = entry(type, await fs.readFile(file))
   }
   return assets
 }
 
-/** Собрать server/worker.js. Ответ: путь и размер. */
+/** Собрать сайт и server/worker.js. Ответ: путь и размер worker.js. */
 export async function build() {
+  await buildWeb()
   const assets = await shellAssets()
   const virtual = {
     name: 'deepe-remote-assets',

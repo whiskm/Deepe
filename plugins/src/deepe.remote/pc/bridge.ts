@@ -45,6 +45,8 @@ interface Session {
   visible: boolean
   senders: Map<string, Sender>
   uploads: Map<string, Upload>
+  /** Начало и части выгрузок разбираются строго по очереди: следующая часть ждёт запись предыдущей. */
+  uploadQueue: Promise<void>
 }
 
 /** Ответ шифруется целиком: 16 байт тега GCM и заголовок кадра не должны вывести его за 512 КиБ. */
@@ -125,7 +127,7 @@ export class Bridge {
     try {
       const { hs2, channel } = await answerHandshake(hs1, this.deps.deviceSign(deviceId), this.deps.identity().signPrivate)
       this.drop(deviceId)
-      this.sessions.set(deviceId, { deviceId, channel, visible: true, senders: new Map(), uploads: new Map() })
+      this.sessions.set(deviceId, { deviceId, channel, visible: true, senders: new Map(), uploads: new Map(), uploadQueue: Promise.resolve() })
       this.deps.sendBinary(packFrame({ kind: FRAME_HANDSHAKE, deviceId, payload: utf8(JSON.stringify(hs2)) }))
     } catch (err) {
       if (err instanceof HandshakeError) this.deps.journal('error', `Рукопожатие ${deviceId.slice(0, 8)}: ${err.message}`)
@@ -207,9 +209,9 @@ export class Bridge {
         return this.send(session, message.seq, bytesSource(name, file.type, file.data))
       }
       case 'upload':
-        return this.uploadStart(session, message.uploadId, message.name, message.size, message.attach)
+        return this.inOrder(session, () => this.uploadStart(session, message.uploadId, message.name, message.size, message.attach))
       case 'uploadChunk':
-        return this.uploadChunk(session, message.uploadId, message.index, message.last, message.data)
+        return this.inOrder(session, () => this.uploadChunk(session, message.uploadId, message.index, message.last, message.data))
       case 'visible':
         session.visible = message.value
         return
@@ -224,6 +226,13 @@ export class Bridge {
     const sender = new Sender(source, (m) => this.post(session, m), () => session.senders.delete(sender.fileId))
     session.senders.set(sender.fileId, sender)
     await sender.start(seq)
+  }
+
+  /** Кадры расшифровываются по порядку, но обработчики async: без очереди часть файла обогнала бы создание файла. */
+  private inOrder(session: Session, task: () => Promise<void>): Promise<void> {
+    const run = session.uploadQueue.then(task)
+    session.uploadQueue = run.catch(() => undefined)
+    return run
   }
 
   private async uploadStart(session: Session, uploadId: string, name: string, size: number, attach: boolean): Promise<void> {

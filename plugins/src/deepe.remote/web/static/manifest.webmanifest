@@ -1,0 +1,15 @@
+{
+  "name": "Deepe",
+  "short_name": "Deepe",
+  "description": "Дипи с ПК на телефоне",
+  "lang": "ru",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#120e24",
+  "theme_color": "#120e24",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

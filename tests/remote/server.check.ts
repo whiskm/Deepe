@@ -295,6 +295,14 @@ test('здоровье, оболочка и заголовки защиты', as
   const etag = shell.headers.get('etag') ?? ''
   assert.equal((await fetch(base + '/', { headers: { 'If-None-Match': etag } })).status, 304)
   assert.equal((await fetch(base + '/nope.js')).status, 404)
+  // загрузчик окон плагинов: своя CSP без сети; service worker и манифест сайта на месте
+  const frameCsp = (await fetch(base + '/plugin-frame.html')).headers.get('content-security-policy') ?? ''
+  assert.match(frameCsp, /script-src 'self' blob:/)
+  assert.match(frameCsp, /connect-src 'none'/)
+  const sw = await fetch(base + '/sw.js')
+  assert.equal(sw.status, 200)
+  assert.match(sw.headers.get('content-type') ?? '', /javascript/)
+  assert.match(await (await fetch(base + '/manifest.webmanifest')).text(), /"display": "standalone"/)
   // вызов для проверки срока в конце сценария
   staleChallenge = await challenge(pc.id)
   staleAt = Date.now()

@@ -1,7 +1,11 @@
 // Файлы частями: plugins/src/deepe.remote/shared/files.ts.
 // Запуск: pnpm test:remote
 import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join as joinPath } from 'node:path'
 import { test } from 'node:test'
+import { Upload } from '../../plugins/src/deepe.remote/pc/files.ts'
 import { concat, fromB64, randomBytes, toB64 } from '../../plugins/src/deepe.remote/shared/bytes.ts'
 import { ChunkError, ChunkReceiver, canSend, chunkCount, chunkRange, needsAck } from '../../plugins/src/deepe.remote/shared/files.ts'
 import { LIMITS, isFileChunkMessage, type FileChunkMessage } from '../../plugins/src/deepe.remote/shared/protocol.ts'
@@ -81,4 +85,18 @@ test('подтверждения: каждая 8-я часть и последн
   assert.equal(canSend(8, -1), false, 'без подтверждения ПК ждёт')
   assert.equal(canSend(15, 7), true)
   assert.equal(canSend(16, 7), false)
+})
+
+test('выгрузка на ПК: части, пришедшие подряд без ожидания, дают один конец и целый файл', async () => {
+  const inbox = await mkdtemp(joinPath(tmpdir(), 'deepe-inbox-'))
+  try {
+    const file = randomBytes(LIMITS.chunk * 2 + 5)
+    const upload = await Upload.create(inbox, 'журнал.txt', file.length, false)
+    // мост разбирает кадры по очереди, но сам Upload не должен закрыть файл дважды при наложении частей
+    const results = await Promise.all(split(file).map((m) => upload.chunk(m.index, m.last, m.data)))
+    assert.deepEqual(results.map((r) => r.done), [false, false, true])
+    assert.deepEqual(new Uint8Array(await readFile(upload.path)), file)
+  } finally {
+    await rm(inbox, { recursive: true, force: true })
+  }
 })
