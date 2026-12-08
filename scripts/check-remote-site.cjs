@@ -3,13 +3,15 @@
 // против `wrangler dev` и настоящей Deepe в этом же процессе Electron.
 // Привязка через сайт и окно «Новое устройство», панель во фрейме, чат, HTML-окно плагина,
 // скачивание и выгрузка файлов, блокировка и сон ПК, два телефона сразу, ширина 320 px,
-// отключение устройства на ПК и «Выйти» на телефоне.
+// уведомления через заглушку сервиса (этап 5), отключение устройства на ПК и «Выйти» на телефоне.
 // DEEPE_SHOTS=<папка>: снимки экранов телефонов. Заглушка DeepSeek работает в этом же процессе.
 const assert = require('node:assert/strict')
 const { spawn, spawnSync } = require('node:child_process')
 const { generateKeyPairSync, pbkdf2Sync, randomBytes } = require('node:crypto')
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } = require('node:fs')
+const http = require('node:http')
 const net = require('node:net')
+const { pathToFileURL } = require('node:url')
 const { dirname, join, resolve } = require('node:path')
 const { app, BrowserWindow, powerMonitor } = require('electron')
 const { chromium, devices } = require('playwright')
@@ -20,6 +22,7 @@ const profile = mkdtempSync(join(app.getPath('temp'), 'deepe-remote-site-'))
 const mockLog = join(profile, 'mock.jsonl')
 const MOCK_PORT = 8804
 const SERVER_PORT = 8805
+const PUSH_PORT = 8806
 const ID = 'deepe.remote'
 const VIEWS_ID = 'test.views'
 const PASSWORD = 'пароль-для-проверки'
@@ -132,6 +135,7 @@ function prepare() {
   mkdirSync(dirname(storageFile), { recursive: true })
   writeFileSync(storageFile, JSON.stringify({ state: JSON.stringify(state) }))
   process.env.DEEPE_REMOTE_URL = base
+  process.env.DEEPE_PUSH_STUB = `http://127.0.0.1:${PUSH_PORT}/push`
   const version = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).version
   return { pc: { signKey: sign.pub, ecdhKey: ecdh.pub }, version }
 }
@@ -157,8 +161,9 @@ const pcOnline = () => fetch(base + '/api/pair/info').then(r => r.json()).then(b
 
 // ─── телефон в Chromium ──────────────────────────────────────────────────────
 
-async function phone(device) {
+async function phone(device, fakePush = null) {
   const context = await browser.newContext({ ...devices[device], acceptDownloads: true, serviceWorkers: 'allow' })
+  if (fakePush) await context.addInitScript(installFakePush, fakePush)
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', err => errors.push(String(err)))
@@ -307,6 +312,161 @@ async function power(page) {
   return panelReady(page)
 }
 
+// ─── уведомления ─────────────────────────────────────────────────────────────
+
+/** Заглушка сервиса уведомлений: ПК шлёт сюда вместо FCM (DEEPE_PUSH_STUB). */
+const pushes = []
+function startPushStub() {
+  return new Promise(resolve => {
+    const server = http.createServer((req, res) => {
+      const chunks = []
+      req.on('data', c => chunks.push(c))
+      req.on('end', () => {
+        pushes.push({ headers: req.headers, body: new Uint8Array(Buffer.concat(chunks)) })
+        res.writeHead(201).end()
+      })
+    })
+    server.listen(PUSH_PORT, '127.0.0.1', () => resolve(server))
+  })
+}
+
+/**
+ * Chromium в контейнере не достучится до FCM, поэтому подписка браузера подменена: адрес FCM
+ * и ключи телефона, закрытый ключ которых знает проверка. Остальное (разрешение, меню, канал) настоящее.
+ */
+function installFakePush({ endpoint, p256dh, auth }) {
+  const bytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer
+  let current = null
+  PushManager.prototype.subscribe = async function (options) {
+    const key = new Uint8Array(options.applicationServerKey)
+    current = {
+      endpoint,
+      options: { userVisibleOnly: true, applicationServerKey: key.buffer.slice(key.byteOffset, key.byteOffset + key.byteLength) },
+      getKey: name => (name === 'p256dh' ? bytes(p256dh) : name === 'auth' ? bytes(auth) : null),
+      unsubscribe: async () => { current = null; return true }
+    }
+    return current
+  }
+  PushManager.prototype.getSubscription = async function () { return current }
+}
+
+/** Ключи «телефона» для подменённой подписки. */
+async function pushKeys() {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits'])
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))
+  const b64 = b => Buffer.from(b).toString('base64url')
+  return { endpoint: 'https://fcm.googleapis.com/fcm/send/deepe-check', p256dh: b64(raw), auth: b64(randomBytes(16)), privateKey: pair.privateKey }
+}
+
+async function setVisible(page, visible) {
+  await page.evaluate(v => {
+    Object.defineProperty(document, 'visibilityState', { value: v ? 'visible' : 'hidden', configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, visible)
+  await wait(500)
+}
+
+/** Следующее уведомление на заглушке, расшифрованное ключом «телефона». */
+async function nextPush(keys, from) {
+  const push = await import(pathToFileURL(join(pluginSrc, 'pc/push.ts')).href)
+  const got = await waitFor(() => pushes[from], 'the PC did not send a notification', 30000)
+  const plain = await push.decryptPush(got.body, keys.privateKey, keys.p256dh, keys.auth)
+  assert.ok(plain, 'the notification decrypts with the phone keys')
+  return { headers: got.headers, note: JSON.parse(Buffer.from(plain).toString('utf8')), push }
+}
+
+/** Показ в service worker: сообщение доставляет сам Chromium (CDP), как сервис уведомлений. */
+async function showInServiceWorker(p, note) {
+  const cdp = await p.context.newCDPSession(p.page)
+  const registration = new Promise(resolve => cdp.on('ServiceWorker.workerRegistrationUpdated', e => {
+    const hit = e.registrations.find(r => r.scopeURL === base + '/' && !r.isDeleted)
+    if (hit) resolve(hit.registrationId)
+  }))
+  await cdp.send('ServiceWorker.enable')
+  const registrationId = await registration
+  await cdp.send('ServiceWorker.deliverPushMessage', { origin: base, registrationId, data: JSON.stringify(note) })
+  const shown = await waitFor(() => p.page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map(n => ({ title: n.title, body: n.body, tag: n.tag, data: n.data }))).then(list => list.length ? list : null), 'the service worker did not show the notification')
+  await cdp.detach()
+  return shown
+}
+
+/**
+ * Уведомления (раздел 10): Pixel включает их в меню, ПК получает подписку по каналу.
+ * Ход с iPhone при свёрнутом Pixel даёт зашифрованное уведомление с началом ответа, при открытом не даёт.
+ * «Текст ответа» выключен: «Дипи ответила». Выключение в меню, затем чат из уведомления.
+ */
+async function notifications(pixel, keys, iphoneFrame) {
+  const pixelName = 'Pixel 8, Chrome'
+  const pixelDevice = () => pluginState().devices.find(d => d.cert.cert.name === pixelName)
+  await pixel.context.grantPermissions(['notifications'], { origin: base })
+  await pixel.page.click('#menu')
+  await waitFor(async () => (await pixel.page.locator('#notify').textContent()) === 'Включить уведомления', 'menu item for notifications').catch(async err => {
+    throw new Error(`${err.message}: «${await pixel.page.locator('#notify').textContent()}», ${await pixel.page.evaluate(() => [typeof PushManager, typeof Notification, typeof Notification !== 'undefined' && Notification.permission].join(' '))}`)
+  })
+  await pixel.page.click('#notify')
+  await pixel.page.locator('#toast', { hasText: 'Уведомления включены' }).waitFor({ timeout: 20000 })
+  await waitFor(() => pixelDevice()?.push?.endpoint === keys.endpoint, 'the PC did not store the subscription')
+  assert.equal(pixelDevice().push.keys.p256dh, keys.p256dh)
+
+  // сайт свёрнут: ответ на ход с iPhone приходит уведомлением, Cloudflare его не видит
+  await setVisible(pixel.page, false)
+  let from = pushes.length
+  await send(iphoneFrame, 'Привет, это проверка уведомлений')
+  const first = await nextPush(keys, from)
+  assert.equal(first.note.title, 'Deepe')
+  assert.equal(first.note.body, 'Привет! Чем помочь?')
+  assert.match(first.note.tag, /^chat-/)
+  assert.equal(first.headers['x-deepe-endpoint'], keys.endpoint)
+  assert.equal(first.headers['content-encoding'], 'aes128gcm')
+  assert.equal(first.headers.ttl, '600')
+  assert.equal(first.headers.urgency, 'high')
+  const vapid = /^vapid t=([^,]+), k=(.+)$/.exec(first.headers.authorization)
+  assert.equal(vapid[2], pluginState().vapid.pub)
+  const claims = await first.push.checkVapidJwt(vapid[1], vapid[2])
+  assert.deepEqual([claims.aud, claims.sub], ['https://fcm.googleapis.com', base])
+  assert.ok(!wranglerLog.includes('Чем помочь'), 'the server never sees the text')
+  const shown = await showInServiceWorker(pixel, first.note)
+  assert.deepEqual(shown.map(n => [n.title, n.body, n.tag, n.data.chat]), [['Deepe', 'Привет! Чем помочь?', first.note.tag, first.note.chat]])
+
+  // сайт открыт: уведомления нет
+  await setVisible(pixel.page, true)
+  from = pushes.length
+  const replies = await iphoneFrame.locator('.msg-assistant').count()
+  await send(iphoneFrame, 'Привет, сайт открыт')
+  await waitFor(async () => (await iphoneFrame.locator('.msg-assistant').count()) > replies, 'no reply on the iPhone')
+  await wait(1500)
+  assert.equal(pushes.length, from, 'an open site gets no notification')
+
+  // «Текст ответа в уведомлении» выключен: только «Дипи ответила»
+  const popup = await waitFor(() => byUrl('/popup/index.html'), 'popup window')
+  const set = await popup.webContents.executeJavaScript(`window.deepe.pluginsSetSetting(${JSON.stringify(ID)}, 'pushText', false)`)
+  assert.ok(set.ok, JSON.stringify(set))
+  await setVisible(pixel.page, false)
+  from = pushes.length
+  await send(iphoneFrame, 'Привет без текста')
+  assert.equal((await nextPush(keys, from)).note.body, 'Дипи ответила')
+  await setVisible(pixel.page, true)
+
+  // «Выключить уведомления»: ПК забывает подписку
+  await pixel.page.click('#menu')
+  await waitFor(async () => (await pixel.page.locator('#notify').textContent()) === 'Выключить уведомления', 'menu shows notifications on')
+  await pixel.page.click('#notify')
+  await pixel.page.locator('#toast', { hasText: 'Уведомления выключены' }).waitFor({ timeout: 20000 })
+  await waitFor(() => pixelDevice() && !pixelDevice().push, 'the PC did not forget the subscription')
+  assert.ok(pluginState().journal.some(j => j.kind === 'push' && j.detail === `${pixelName}: включены`))
+  assert.ok(pluginState().journal.some(j => j.kind === 'push' && j.detail === `${pixelName}: выключены`))
+
+  // нажатие на уведомление открывает его чат: /?chat=<id> после нового чата
+  const pixelFrame = await panelReady(pixel.page)
+  await pixelFrame.getByRole('button', { name: /Новый/ }).click()
+  await waitFor(async () => (await pixelFrame.locator('.msg-user').count()) === 0, 'a new chat did not open')
+  await pixel.page.goto(`${base}/?chat=${encodeURIComponent(first.note.chat)}`)
+  const reopened = await panelReady(pixel.page)
+  await reopened.locator('.msg-user', { hasText: 'Привет, это проверка уведомлений' }).waitFor({ timeout: 20000 })
+  assert.equal(new URL(pixel.page.url()).search, '', 'the chat id leaves the address bar')
+  return reopened
+}
+
 /** Нет горизонтальной прокрутки ни у оболочки, ни у панели. */
 async function noHorizontalScroll(page, label) {
   const shell = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth])
@@ -342,10 +502,12 @@ require(join(root, 'out/main/index.js'))
 
 async function main() {
   const { pc, version } = prepared
+  await startPushStub()
   await startServer(pc, version)
   await app.whenReady()
   await waitFor(pcOnline, 'the PC did not connect to the server', 30000)
-  browser = await chromium.launch()
+  // полный Chromium в новом режиме headless: облегчённая сборка headless shell всегда запрещает уведомления
+  browser = await chromium.launch({ channel: 'chromium' })
 
   // iPhone 15: сначала инструкция «На экран Домой», затем привязка
   const iphone = await phone('iPhone 15')
@@ -370,7 +532,8 @@ async function main() {
   await caches(iphone.page)
 
   // Pixel 8: неверный пароль, привязка; второй телефон видит тот же чат
-  const pixel = await phone('Pixel 8')
+  const keys = await pushKeys()
+  const pixel = await phone('Pixel 8', { endpoint: keys.endpoint, p256dh: keys.p256dh, auth: keys.auth })
   await pixel.page.locator('#password').waitFor()
   await pixel.page.fill('#password', 'неверный-пароль-1')
   await pixel.page.getByRole('button', { name: 'Привязать' }).click()
@@ -378,10 +541,14 @@ async function main() {
   const pixelFrame = await pair(pixel, 'Pixel 8, Chrome')
   await send(pixelFrame, 'Сообщение с Pixel')
   await frame.locator('.msg-user', { hasText: 'Сообщение с Pixel' }).waitFor({ timeout: 20000 })
+  // ход с Pixel закончился: иначе его уведомление придёт посреди проверки уведомлений
+  await pixelFrame.locator('.msg-assistant', { hasText: 'Всё работает' }).waitFor({ timeout: 30000 })
   await pixel.page.setViewportSize({ width: 320, height: 640 })
   await wait(300)
   await noHorizontalScroll(pixel.page, '320 px')
   await shot(pixel.page, 'pixel-320')
+  await pixel.page.setViewportSize(devices['Pixel 8'].viewport)
+  await notifications(pixel, keys, frame)
 
   // отключение iPhone на ПК: сайт возвращается на экран привязки
   const iphoneId = pluginState().devices.find(d => d.cert.cert.name === 'iPhone, Safari').cert.cert.deviceId

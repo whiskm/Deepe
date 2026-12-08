@@ -70,6 +70,11 @@ export class Link {
   private pc: PcStatus | null = null
   private channel: Channel | null = null
   private handshake: HandshakeStart | null = null
+  /**
+   * Кадры ПК, пришедшие, пока телефон проверяет hs2: ПК шлёт первое сообщение сразу за hs2.
+   * Без очереди кадр потерялся бы, а следующий не расшифровался бы из-за сдвига счётчика.
+   */
+  private early: Uint8Array<ArrayBuffer>[] | null = null
   private handshaking = false
   private handshakeError = ''
   private lastHeard = 0
@@ -318,12 +323,18 @@ export class Link {
     this.handshake = null
     if (this.handshakeTimer) clearTimeout(this.handshakeTimer)
     this.handshakeTimer = null
+    this.early = []
     try {
       this.channel = await finishHandshake(start, hs2, this.pcSign)
     } catch (err) {
+      this.early = null
       // подпись ПК не совпала с ключом из привязки: на связи не наш ПК
       return this.handshakeFailed(err instanceof HandshakeError ? 'Ответ ПК не прошёл проверку подписи' : String(err))
     }
+    // в том же такте, что и канал: новые кадры встанут в очередь Channel после ранних
+    const early = this.early ?? []
+    this.early = null
+    for (const payload of early) this.open(payload)
     this.handshakeError = ''
     this.report()
     this.on.channel(true)
@@ -344,6 +355,7 @@ export class Link {
   /** Кадры открываются строго по очереди: Channel держит порядок счётчика сам. */
   private open(payload: Uint8Array<ArrayBuffer>): void {
     const channel = this.channel
+    if (!channel && this.early && this.early.length < 16) this.early.push(payload)
     if (!channel || channel.closed) return
     channel.open(payload).then(
       (message) => {
@@ -357,6 +369,7 @@ export class Link {
 
   private dropChannel(): void {
     this.handshake = null
+    this.early = null
     if (this.handshakeTimer) clearTimeout(this.handshakeTimer)
     this.handshakeTimer = null
     if (!this.channel) return

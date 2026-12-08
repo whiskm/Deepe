@@ -34,6 +34,7 @@ const KIND_LABELS: Record<string, string> = {
   pair: 'Привязка',
   paired: 'Привязано',
   pair_refused: 'Отказ в привязке',
+  push: 'Уведомления',
   password: 'Пароль',
   revoked: 'Отключено',
   server: 'Сервер',

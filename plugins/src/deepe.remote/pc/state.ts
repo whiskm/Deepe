@@ -4,7 +4,7 @@
  * повреждённая запись не роняет плагин, а читается как пустое состояние.
  * Закрытые ключи и токен лежат запечатанными (Sealer: safeStorage Windows, см. index.ts).
  */
-import { bool, int, isKey, isSignedCert, list, lit, parseJson, shape, str, type Check, type SignedCert } from '../shared/protocol.ts'
+import { bool, int, isKey, isPushSubscriptionData, isSignedCert, list, lit, opt, parseJson, shape, str, type Check, type PushSubscriptionData, type SignedCert } from '../shared/protocol.ts'
 
 /** Запечатать строку для хранения на диске и открыть её. open даёт null, если запись чужая или повреждена. */
 export interface Sealer {
@@ -40,9 +40,11 @@ export interface StoredDevice {
   cert: SignedCert
   /** когда устройство было в сети; 0: ещё не было */
   lastSeen: number
+  /** подписка на уведомления (раздел 10); нет поля: уведомления на этом устройстве выключены */
+  push?: PushSubscriptionData
 }
 
-export type JournalKind = 'task' | 'file' | 'upload' | 'pair' | 'pair_refused' | 'password' | 'revoked' | 'server' | 'error'
+export type JournalKind = 'task' | 'file' | 'upload' | 'pair' | 'pair_refused' | 'password' | 'revoked' | 'server' | 'push' | 'error'
 
 export interface JournalEntry {
   ts: number
@@ -53,6 +55,8 @@ export interface JournalEntry {
 export interface RemoteState {
   version: 1
   keys: { sign: StoredKey; ecdh: StoredKey } | null
+  /** ключ VAPID для уведомлений; нет поля: ещё не создан (состояние до этапа 5) */
+  vapid?: StoredKey
   password: StoredPassword | null
   server: StoredServer | null
   /** токен Cloudflare, запечатанный Sealer; null: не сохранён */
@@ -76,8 +80,8 @@ const isStoredServer = shape<StoredServer>({
   version: str(32),
   deployedAt: isTime
 })
-const isStoredDevice = shape<StoredDevice>({ cert: isSignedCert, lastSeen: isTime })
-const isJournalKind = lit('task', 'file', 'upload', 'pair', 'pair_refused', 'password', 'revoked', 'server', 'error')
+const isStoredDevice = shape<StoredDevice>({ cert: isSignedCert, lastSeen: isTime, push: opt(isPushSubscriptionData) })
+const isJournalKind = lit('task', 'file', 'upload', 'pair', 'pair_refused', 'password', 'revoked', 'server', 'push', 'error')
 const isJournalEntry = shape<JournalEntry>({ ts: isTime, kind: isJournalKind, detail: str(300) })
 const isKeys = shape<{ sign: StoredKey; ecdh: StoredKey }>({ sign: isStoredKey, ecdh: isStoredKey })
 
@@ -89,6 +93,7 @@ function nullable<T>(check: Check<T>): Check<T | null> {
 const isRemoteState = shape<RemoteState>({
   version: lit(1),
   keys: nullable(isKeys),
+  vapid: opt(isStoredKey),
   password: nullable(isStoredPassword),
   server: nullable(isStoredServer),
   token: nullable(str(8192, 1)),

@@ -74,6 +74,8 @@ export class Rpc {
   private readonly downloads = new Map<string, Download>()
   private readonly uploads = new Map<string, UploadState>()
   private readonly listeners = new Map<string, Set<Listener>>()
+  /** ключ VAPID от ПК: первое сообщение канала (web/src/push.ts) */
+  onVapid: (key: string) => void = () => undefined
 
   constructor(link: Link) {
     this.link = link
@@ -132,7 +134,7 @@ export class Rpc {
         return
       }
       case 'vapid':
-        // уведомления: этап 5 плана
+        this.onVapid(message.key)
         return
     }
   }

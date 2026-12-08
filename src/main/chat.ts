@@ -1403,7 +1403,8 @@ export function sendLocalExchange(text: string, reply: string, origin?: 'phone')
   appendMessage(session.id, assistantMessage)
   emit('chat:assistant', { sessionId: session.id, message: assistantMessage })
   // local: быстрая команда, без тоста «Задача выполнена» и без праздничной анимации
-  emit('chat:done', { sessionId: session.id, local: true })
+  // origin: ответ на команду с телефона уходит уведомлением, если сайт свёрнут
+  emit('chat:done', { sessionId: session.id, local: true, ...(origin ? { origin } : {}) })
   return { sessionId: session.id }
 }
 

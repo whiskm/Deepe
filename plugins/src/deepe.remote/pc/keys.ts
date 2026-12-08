@@ -4,7 +4,8 @@
  */
 import { exportPrivate, exportPublic, generateKeys, idOf, importPrivate } from '../shared/crypto.ts'
 import type { PcKeys } from '../shared/protocol.ts'
-import type { RemoteState, Sealer } from './state.ts'
+import type { VapidKey } from './push.ts'
+import type { RemoteState, Sealer, StoredKey } from './state.ts'
 
 export interface PcIdentity {
   signPrivate: CryptoKey
@@ -41,5 +42,25 @@ export async function loadIdentity(stored: NonNullable<RemoteState['keys']>, sea
     return { signPrivate, ecdhPrivate, keys: { sign: stored.sign.pub, ecdh: stored.ecdh.pub }, id: await idOf(stored.sign.pub) }
   } catch {
     throw new KeysError('Ключи ПК повреждены')
+  }
+}
+
+/**
+ * Ключ VAPID (раздел 7.2): своя пара ECDSA P-256. Подпись уведомлений не совпадает с подписью ПК,
+ * поэтому сервис уведомлений не получает ничего, чем можно войти на сервер Deepe.
+ */
+export async function createVapid(sealer: Sealer): Promise<{ key: VapidKey; stored: StoredKey }> {
+  const pair = await generateKeys('sign', true)
+  const stored = { pub: await exportPublic(pair.publicKey), priv: sealer.seal(await exportPrivate(pair.privateKey)) }
+  return { key: await loadVapid(stored, sealer), stored }
+}
+
+export async function loadVapid(stored: StoredKey, sealer: Sealer): Promise<VapidKey> {
+  const pkcs8 = sealer.open(stored.priv)
+  if (!pkcs8) throw new KeysError('Ключ уведомлений не открылся')
+  try {
+    return { privateKey: await importPrivate('sign', pkcs8), publicKey: stored.pub }
+  } catch {
+    throw new KeysError('Ключ уведомлений повреждён')
   }
 }
