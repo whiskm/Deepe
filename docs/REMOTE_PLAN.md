@@ -142,7 +142,7 @@ docs/guide/remote.md
   "id": "deepe.remote",
   "name": "Удалённое подключение",
   "version": "1.0.0",
-  "minApp": "0.21.0",
+  "minApp": "0.22.0",
   "permissions": ["remote", "network", "prompt", "app.settings"],
   "contributes": {
     "views": [
@@ -185,7 +185,7 @@ docs/guide/remote.md
 9. Сборка `src/renderer/web-bridge/main.ts` в `out/renderer/web-bridge/bridge.js`: обычный скрипт, его собирает esbuild после сборки окон (`electron.vite.config.ts`). Он строит `window.deepe` внутри iframe на телефоне (раздел 8.1).
 10. Раскладка панели для ширины от 320 до 430 px в `src/renderer/panel/style.css`. Правила привязаны к `:root[data-remote='phone']`, а не к ширине: окно панели на ПК тоже уже 480 px. Кнопки не меньше 44 px, настройки в одну колонку, панель инструментов чата переносится, кнопки окон ПК (`.pc-only`) скрыты.
 
-Версия ядра после этапа 1: 0.21.0. Отсюда `minApp` плагина.
+Версия ядра после этапа 1: 0.21.0. После этапа 6: 0.22.0 (каталог помечает плагин для старой Deepe, высота окна плагина по содержимому, `origin` у ответа быстрой команды). Отсюда `minApp` плагина.
 
 ### 5.3. Раздел `host.remote`
 
@@ -241,7 +241,7 @@ Web Push делается на WebCrypto без библиотеки (`pc/push.t
 
 - `plugins/src/deepe.remote/build.mjs` сначала собирает оболочку сайта в `web/dist`: копирует `web/static`, собирает esbuild `main.js` (ESM) и `plugin-frame.js` (IIFE) для es2022, Safari 16, Chrome 109 и Firefox 115. Затем `sw.js`: в него входят версия оболочки (sha256 файлов) и список файлов для кэша. Vite не нужен: у оболочки нет HTML-шаблонов и CSS-модулей, хватает esbuild.
 - Затем Worker в `server/worker.js` (ESM, es2022). Файлы `web/dist` входят в него модулем `deepe-remote:assets`: плагин esbuild создаёт модуль в памяти, файла на диске нет. Оболочка весит около 170 КБ, worker.js около 245 КиБ.
-- `scripts/build-plugins.cjs` вызывает `build.mjs` плагина, если файл есть. Затем пакует архив как обычно и считает sha256 для `plugins/catalog.json`.
+- `scripts/build-plugins.cjs` вызывает `build.mjs` плагина, если файл есть. Затем пакует архив как обычно и считает sha256 для `plugins/catalog.json`. `EXCLUDE` из `build.mjs` (`web/`) не попадает в архив: оболочка сайта уже внутри `server/worker.js`.
 - Архив плагина содержит `index.js`, `server/worker.js`, `views/*` и `manifest.json`. Предел Worker на Free 3 МБ после сжатия, оболочка займёт около 60 КБ.
 
 ## 6. Развёртывание из Дипи
@@ -719,7 +719,7 @@ HTML-окно плагина в слоте `settings`: Плагины → «Уд
 | 3. Плагин на ПК (сделано) | `pc/*`, окно настроек, окно привязки, рукопожатие, вызовы панели, файлы | `scripts/check-remote-plugin.cjs` под Xvfb: Deepe против `wrangler dev` (`DEEPE_REMOTE_URL` пропускает развёртывание), около 10 с. Развёртывание через API проверяет владелец |
 | 4. Сайт (сделано) | Оболочка, кэш панели, мост, скачивание и выгрузка, HTML-окна плагинов | `scripts/check-remote-site.cjs` под Xvfb: Playwright с эмуляцией iPhone 15 и Pixel 8 против `wrangler dev` и Deepe, около 60 с. Живые iPhone и Android проверяет владелец |
 | 5. Уведомления (сделано) | VAPID, RFC 8291, правила по событиям хода, пункт меню, service worker | `pnpm test:remote`: 85 модульных тестов, из них 8 про уведомления. `scripts/check-remote-site.cjs`: заглушка сервиса уведомлений и показ в service worker через CDP. Живые iPhone и Android проверяет владелец |
-| 6. Документация и выпуск | `docs/guide/remote.md`, README, `docs/guide/settings.md`, `docs/ARCH.md`, `docs/TASKS.md`, каталог, версия | Владелец проходит инструкцию с нуля на Windows и iPhone |
+| 6. Документация и выпуск (сделано, 0.22.0) | `docs/guide/remote.md`, README, `docs/guide/settings.md`, `docs/guide/faq.md`, `docs/ARCH.md`, `docs/TASKS.md`, плагин в каталоге, Deepe 0.22.0 и `minApp` 0.22.0 | `pnpm test:plugins`: архив совпадает с пересборкой исходников, плагин ставится из каталога. Владелец проходит инструкцию с нуля на Windows и iPhone |
 
 ### Модульные тесты
 

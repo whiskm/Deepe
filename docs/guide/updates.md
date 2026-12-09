@@ -1,6 +1,6 @@
 # Обновления Дипи
 
-[Главная](../../README.md) · [Старт](start.md) · [Чат и действия](features.md) · [Погружение](immersion.md) · [Настройки](settings.md) · [Лимиты](limits.md) · **Обновления** · [Помощь](faq.md)
+[Главная](../../README.md) · [Старт](start.md) · [Чат и действия](features.md) · [Погружение](immersion.md) · [Телефон](remote.md) · [Настройки](settings.md) · [Лимиты](limits.md) · **Обновления** · [Помощь](faq.md)
 
 [Скачать последнюю версию для Windows](https://github.com/whiskm/deepe/releases/latest) · [Все выпуски на GitHub](https://github.com/whiskm/deepe/releases)
 

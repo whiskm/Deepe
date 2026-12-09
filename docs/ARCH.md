@@ -47,7 +47,7 @@ main (Node)
   с `api-client`.
 - Рендерер не имеет доступа к Node напрямую (`contextIsolation: true`, `nodeIntegration: false`, preload с whitelist).
 
-## Удалённое подключение (ядро, сервер и плагин на ПК, этапы 1, 2 и 3)
+## Удалённое подключение (официальный плагин `deepe.remote`)
 
 План целиком: `docs/REMOTE_PLAN.md`. Сеть, сервер и сайт живут в официальном плагине `deepe.remote`; ядро даёт:
 
@@ -72,7 +72,8 @@ main (Node)
 - `server/index.ts` (Worker): `/api/health`, оболочка сайта, остальное `/api/*` в единственный Durable Object
   `server/hub.ts` (привязка, сессии по подписи, пересылка двоичных кадров, состояние ПК, журнал) с SQLite из
   `server/db.ts`. Соединения держит WebSocket Hibernation, ping отвечается без пробуждения;
-- сборка `build.mjs` (esbuild) даёт `server/worker.js` около 48 КиБ; `wrangler dev` нужен только для проверок.
+- сборка `build.mjs` (esbuild) даёт `server/worker.js` около 250 КиБ вместе с оболочкой сайта (модуль
+  `deepe-remote:assets`); `wrangler dev` нужен только для проверок.
 
 Плагин на ПК (этап 3) работает в главном процессе как официальный плагин; `require('electron')` и `node:*` даёт
 главный процесс (`EXTERNAL` в `build.mjs`, `scripts/build-plugins.cjs` передаёт его esbuild):
@@ -86,6 +87,23 @@ main (Node)
 - `pc/deploy.ts`: API Cloudflare (токен, поддомен, загрузка Worker с миграцией только при создании, адрес, удаление);
 - `pc/power.ts`: сон, блокировка экрана, `powerSaveBlocker` на зарядке при `keepAwake`.
 `DEEPE_REMOTE_URL` задаёт готовый сервер и выключает развёртывание: так идёт проверка против `wrangler dev`.
+
+Сайт (этап 4) собирается из `web/src` в `web/dist` и входит в `server/worker.js`:
+- `web/src/main.ts` проверяет браузер, ведёт привязку (`pair.ts`) или приложение: строка состояния ПК, меню;
+- `web/src/link.ts` и `rpc.ts`: вход по подписи, рукопожатие, канал со счётчиками, вызовы панели и события;
+  кадры, пришедшие во время рукопожатия, ждут в очереди до 16 штук;
+- `web/src/panel.ts`: файлы панели с ПК в Cache Storage под `/pc/<версия>/`, iframe и `deepeShell` (скачивание,
+  выгрузка, ссылки); `web/src/sw.ts` отдаёт оболочку и панель из кэша.
+
+Уведомления (этап 5) идут с ПК напрямую в сервис уведомлений телефона, Cloudflare их не видит:
+- `pc/push.ts`: шифрование RFC 8291 и JWT VAPID на WebCrypto; `Notifier` слушает `host.remote.onEvent` и шлёт
+  уведомление по `done`, `confirm` и `error` ходов с `origin: 'phone'` на свёрнутые устройства с подпиской;
+- VAPID-ключ ПК запечатан `safeStorage` (`pc/keys.ts`), открытая часть уходит телефону после рукопожатия;
+- `web/src/push.ts` подписывает браузер, `web/src/sw.ts` показывает уведомление и открывает чат по нажатию;
+- `DEEPE_PUSH_STUB` отправляет зашифрованные уведомления на заглушку проверки.
+
+Выпуск (этап 6): плагин лежит в `plugins/catalog.json`, архив `plugins/packages/deepe.remote-<версия>.zip` около
+200 КиБ. `EXCLUDE` в `build.mjs` убирает из архива `web/`: ПК читает только `server/worker.js`. `minApp` 0.22.0.
 
 ## Агентное ядро
 

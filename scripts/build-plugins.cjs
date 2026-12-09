@@ -10,7 +10,8 @@
 //   *.ts рядом с HTML-окнами → *.js: скрипт окна (IIFE, без импортов наружу)
 //   остальные файлы (manifest.json, html, css, картинки, rig.json) копируются как есть
 //   build.mjs (если есть) запускается первым: его build() готовит файлы (например server/worker.js),
-//                            EXTERNAL: модули, которые index.js берёт у главного процесса ('electron', 'node:*')
+//                            EXTERNAL: модули, которые index.js берёт у главного процесса ('electron', 'node:*'),
+//                            EXCLUDE: файлы и папки (с «/» на конце), которые нужны только при сборке
 // Архив детерминированный: те же исходники дают тот же sha256.
 const fs = require('node:fs/promises')
 const path = require('node:path')
@@ -52,11 +53,13 @@ async function buildPlugin(dir) {
   }
   // своя сборка плагина: файлы, которых нет в исходниках, и внешние модули главного процесса
   let external = []
+  let exclude = []
   const custom = path.join(dir, 'build.mjs')
   if (await exists(custom)) {
     const mod = await import(pathToFileURL(custom).href)
     if (typeof mod.build === 'function') await mod.build()
     if (Array.isArray(mod.EXTERNAL)) external = mod.EXTERNAL.map(String)
+    if (Array.isArray(mod.EXCLUDE)) exclude = mod.EXCLUDE.map(String)
   }
   const files = new Map()
   const main = manifest.main ?? 'index.js'
@@ -64,6 +67,8 @@ async function buildPlugin(dir) {
   const views = new Set((manifest.contributes?.views ?? []).map(v => path.posix.dirname(v.html)))
 
   for (const rel of await walk(dir)) {
+    // EXCLUDE из build.mjs: пути и папки (с «/» на конце), которые нужны только при сборке
+    if (exclude.some(x => (x.endsWith('/') ? rel.startsWith(x) : rel === x))) continue
     const abs = path.join(dir, rel)
     if (rel.endsWith('.ts')) {
       if (abs === mainTs) continue

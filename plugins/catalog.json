@@ -54,6 +54,24 @@
       "permissions": [
         "immersion"
       ]
+    },
+    {
+      "id": "deepe.remote",
+      "name": "Удалённое подключение",
+      "version": "1.0.0",
+      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/deepe.remote-1.0.0.zip",
+      "sha256": "lG20I/7jFcwJChhhUdohFizdc2qtxFN+RYkjJtl09cs=",
+      "description": "Панель Deepe на телефоне: чат с Дипи, задачи, файлы с ПК и на ПК, настройки и плагины. Сервер работает в вашем бесплатном аккаунте Cloudflare, плагин создаёт его сам. Сообщения между ПК и телефоном зашифрованы, сервер их не видит.",
+      "aiDescription": "Удалённое подключение: пользователь может писать тебе с телефона. Такие сообщения приходят с пометкой [с телефона]: он не за компьютером, видит только чат и не видит экран. Файл для него отправляй инструментом send_file, он скачает его на телефон. Настройки (сервер Cloudflare, пароль, устройства, журнал) только на ПК: Плагины → «Удалённое подключение» → Настройки. С телефона их менять нельзя.",
+      "author": "whiskm",
+      "homepage": "https://github.com/whiskm/deepe",
+      "minApp": "0.22.0",
+      "permissions": [
+        "remote",
+        "network",
+        "prompt",
+        "app.settings"
+      ]
     }
   ]
 }
