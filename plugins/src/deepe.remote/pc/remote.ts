@@ -8,13 +8,14 @@ import { join } from 'node:path'
 import type { DeepeHost, JsonValue } from '../../../sdk'
 import { b64, randomBytes, toB64 } from '../shared/bytes.ts'
 import { PASSWORD_ITERATIONS, checkPassword, hashPassword } from '../shared/crypto.ts'
-import { LIMITS, bool, lit, opt, shape, str, type AuditEntry, type ServerFrame, type SignedCert } from '../shared/protocol.ts'
+import { LIMITS, bool, lit, opt, shape, str, type AuditEntry, type PushSubscriptionData, type ServerFrame, type SignedCert } from '../shared/protocol.ts'
 import { Bridge } from './bridge.ts'
 import { CloudflareError, Cloudflare, RebindNeeded, TOKEN_TEMPLATE_URL, deploy, removeServer, serverVersion, validSubdomain, type DeployStep } from './deploy.ts'
-import { KeysError, createIdentity, loadIdentity, type PcIdentity } from './keys.ts'
+import { KeysError, createIdentity, createVapid, loadIdentity, loadVapid, type PcIdentity } from './keys.ts'
 import { Link, type LinkState } from './link.ts'
 import { Pairing, type PendingPair } from './pairing.ts'
 import { Power } from './power.ts'
+import { Notifier, type VapidKey } from './push.ts'
 import type { PendingView, RemoteView, ViewMessage } from './view.ts'
 import { JOURNAL_MAX, emptyState, parseState, serializeState, type JournalKind, type RemoteState, type Sealer } from './state.ts'
 
@@ -101,8 +102,12 @@ export class RemotePlugin {
   private readonly version: string
   private readonly workerFile: string
   private readonly manualUrl: string
+  private readonly pushStub: string
   private state: RemoteState = emptyState()
   private identity: PcIdentity | null = null
+  private vapid: VapidKey | null = null
+  private notifier: Notifier | null = null
+  private readonly onRemoteEvent = (channel: string, args: JsonValue[]): void => void this.notifier?.event(channel, args)
   private keysError = ''
   private link: Link | null = null
   private bridge: Bridge | null = null
@@ -120,12 +125,13 @@ export class RemotePlugin {
   private timers: Array<ReturnType<typeof setInterval>> = []
   private postTimer: ReturnType<typeof setTimeout> | null = null
 
-  constructor(host: DeepeHost, options: { dir: string; version: string; sealer: Sealer; manualUrl: string }) {
+  constructor(host: DeepeHost, options: { dir: string; version: string; sealer: Sealer; manualUrl: string; pushStub?: string }) {
     this.host = host
     this.sealer = options.sealer
     this.version = options.version
     this.workerFile = join(options.dir, 'server', 'worker.js')
     this.manualUrl = options.manualUrl.replace(/\/+$/, '')
+    this.pushStub = options.pushStub ?? ''
   }
 
   // ─── запуск и остановка ────────────────────────────────────────────────────
@@ -159,6 +165,19 @@ export class RemotePlugin {
       this.power?.refresh()
       this.changed()
     })
+    this.notifier = new Notifier({
+      subscriptions: () => this.state.devices.flatMap((d) => (d.push ? [{ deviceId: d.cert.cert.deviceId, subscription: d.push }] : [])),
+      visible: () => this.bridge?.visible() ?? [],
+      pushText: () => host.settings.get<boolean>('pushText') !== false,
+      sender: () => {
+        const url = this.url()
+        if (!this.vapid || !url) return null
+        return { vapid: this.vapid, subject: url, fetch: (...args) => fetch(...args), ...(this.pushStub ? { stub: this.pushStub } : {}) }
+      },
+      gone: (deviceId, endpoint) => this.pushGone(deviceId, endpoint),
+      log: (...args) => host.log(...args)
+    })
+    host.remote.onEvent(this.onRemoteEvent)
     await host.prompt.set(PROMPT)
     this.handlers()
     this.prune()
@@ -169,6 +188,8 @@ export class RemotePlugin {
   }
 
   async stop(): Promise<void> {
+    this.host.remote.offEvent(this.onRemoteEvent)
+    this.notifier = null
     for (const timer of this.timers) clearInterval(timer)
     this.timers = []
     this.link?.stop('quit')
@@ -199,6 +220,56 @@ export class RemotePlugin {
       this.keysError = err instanceof KeysError ? err.message : `Ключи ПК не загрузились: ${message(err)}`
       this.host.log(this.keysError)
     }
+    await this.openVapid()
+  }
+
+  /**
+   * Ключ уведомлений. Не открылся (другой пользователь Windows, повреждение): создаётся новый.
+   * Телефон получит новый ключ после рукопожатия и подпишется заново сам.
+   */
+  private async openVapid(): Promise<void> {
+    try {
+      if (this.state.vapid) {
+        this.vapid = await loadVapid(this.state.vapid, this.sealer)
+        return
+      }
+    } catch (err) {
+      this.host.log('ключ уведомлений:', message(err))
+    }
+    try {
+      const created = await createVapid(this.sealer)
+      this.vapid = created.key
+      this.state.vapid = created.stored
+      for (const device of this.state.devices) delete device.push
+      await this.save()
+    } catch (err) {
+      this.vapid = null
+      this.host.log('ключ уведомлений не создан:', message(err))
+    }
+  }
+
+  /** Телефон включил или выключил уведомления. */
+  private setPush(deviceId: string, subscription: PushSubscriptionData | null): void {
+    const device = this.state.devices.find((d) => d.cert.cert.deviceId === deviceId)
+    if (!device) return
+    const name = device.cert.cert.name
+    if (subscription) {
+      const changed = device.push?.endpoint !== subscription.endpoint
+      device.push = subscription
+      if (changed) this.journal('push', `${name}: включены`)
+    } else if (device.push) {
+      delete device.push
+      this.journal('push', `${name}: выключены`)
+    }
+    this.later()
+  }
+
+  /** Сервис уведомлений не знает подписку (404, 410): телефон отписался или сменил браузер. */
+  private pushGone(deviceId: string, endpoint: string): void {
+    const device = this.state.devices.find((d) => d.cert.cert.deviceId === deviceId)
+    if (!device || device.push?.endpoint !== endpoint) return
+    delete device.push
+    this.journal('push', `${device.cert.cert.name}: подписка больше не действует`)
   }
 
   private need(): PcIdentity {
@@ -237,6 +308,8 @@ export class RemotePlugin {
         const mb = Number(await this.host.app.getSetting('files.maxFileMb').catch(() => 20))
         return (Number.isFinite(mb) && mb > 0 ? mb : 20) * 1024 * 1024
       },
+      vapidKey: () => this.vapid?.publicKey ?? null,
+      pushSubscription: (deviceId, subscription) => this.setPush(deviceId, subscription),
       journal: (kind, detail) => this.journal(kind, detail),
       log: (...args) => this.host.log(...args)
     })

@@ -270,7 +270,8 @@ ledger: append-only { ts, model, kind, tokensIn, tokensOut, cacheHit, costUsd, t
 - Каналы окон: `pnpm test:routes` (правило телефона у каждого канала, запреты, файлы панели для телефона).
 - Удалённое подключение: `scripts/check-remote.cjs` в Electron (пробный официальный плагин как телефон: задача с
   пометкой, отказы, файлы, окно плагина, панель во фрейме сайта на 390 px с `bridge.js`).
-- Сервер удалённого подключения: `pnpm test:remote` (протокол, шифрование, части файлов) и
+- Сервер удалённого подключения: `pnpm test:remote` (протокол, шифрование, части файлов, Web Push по RFC 8291 и
+  VAPID) и
   `pnpm test:remote-server` (worker.js под `wrangler dev`, клиенты ПК и телефона на Node: привязка, сессии,
   пересылка с рукопожатием, сон ПК, отключение устройства, журнал, ограничения попыток, смена ПК).
 - Плагин удалённого подключения: `scripts/check-remote-plugin.cjs` в Electron против `wrangler dev` (привязка через
@@ -279,7 +280,7 @@ ledger: append-only { ts, model, kind, tokensIn, tokensOut, cacheHit, costUsd, t
 - Сайт удалённого подключения: `pnpm test:remote` (имя устройства, строка состояния, мост панели) и
   `scripts/check-remote-site.cjs` в Electron с Playwright (iPhone 15 и Pixel 8 против `wrangler dev`: подсказка iPhone,
   привязка, панель из кэша, чат, HTML-окно плагина, скачивание, 📎 и импорт с телефона, сон и блокировка, 320 px,
-  кэши, отключение устройства, «Выйти»).
+  кэши, отключение устройства, «Выйти», уведомления через заглушку сервиса и показ в service worker).
 
 ## Риски
 

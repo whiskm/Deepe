@@ -10,6 +10,7 @@ import { servePluginFrames } from './frames.ts'
 import { Link, type LinkStatus } from './link.ts'
 import { Pairing } from './pair.ts'
 import { PANEL_CACHE, Panel } from './panel.ts'
+import { Push, PushError, pushLabel } from './push.ts'
 import { Rpc } from './rpc.ts'
 import { deviceKeys, forgetPaired, paired as storedPaired, wipe, type DeviceKeys, type Paired } from './store.ts'
 import { statusLine } from './text.ts'
@@ -22,6 +23,7 @@ const els = {
   retry: byId('retry', HTMLButtonElement),
   menu: byId('menu', HTMLButtonElement),
   menuList: byId('menuList', HTMLElement),
+  notify: byId('notify', HTMLButtonElement),
   logout: byId('logout', HTMLButtonElement),
   screen: byId('screen', HTMLElement),
   stage: byId('stage', HTMLElement),
@@ -34,7 +36,12 @@ interface App {
   link: Link
   rpc: Rpc
   panel: Panel
+  push: Push
 }
+
+/** id чата из нажатого уведомления: открывается, когда панель готова */
+const CHAT_ID = /^[\w-]{1,64}$/
+let pendingChat: string | null = null
 
 let device: DeviceKeys | null = null
 let app: App | null = null
@@ -109,13 +116,18 @@ function startApp(keys: DeviceKeys, paired: Paired): void {
         return
       }
       void link.post({ type: 'visible', value: document.visibilityState === 'visible' })
-      current.panel.open().then(renderStatus, (err: unknown) => {
+      current.panel.open().then(() => {
+        renderStatus()
+        openPendingChat()
+      }, (err: unknown) => {
         notice(`Панель не загрузилась: ${err instanceof Error ? err.message : String(err)}`)
         renderStatus()
       })
     }
   })
   const rpc = new Rpc(link)
+  const push = new Push((message) => link.post(message))
+  rpc.onVapid = (key) => void push.key(key).catch((err: unknown) => console.error('[deepe] уведомления', err))
   const panel = new Panel(rpc, els.stage, {
     busy: (text) => {
       busyText = text
@@ -123,7 +135,7 @@ function startApp(keys: DeviceKeys, paired: Paired): void {
     },
     notice
   })
-  current = { link, rpc, panel }
+  current = { link, rpc, panel, push }
   app = current
   ;(window as ShellWindow).deepeShell = panel.shell
   link.start()
@@ -149,6 +161,8 @@ function startPairing(keys: DeviceKeys, note: string | null): void {
 }
 
 async function revoked(): Promise<void> {
+  // ПК устройство уже забыл: подписка браузера больше не нужна
+  void navigator.serviceWorker.ready.then((r) => r.pushManager?.getSubscription()).then((s) => s?.unsubscribe()).catch(() => undefined)
   stopApp()
   await forgetPaired()
   if (device) startPairing(device, 'Это устройство отключено на ПК. Чтобы пользоваться Deepe с телефона, привяжите его заново.')
@@ -156,11 +170,54 @@ async function revoked(): Promise<void> {
 
 async function logout(): Promise<void> {
   if (!confirm('Выйти на этом телефоне? Ключи телефона сотрутся, для входа понадобится новая привязка. Список устройств на ПК не изменится.')) return
+  await app?.push.disable().catch(() => undefined)
   stopApp('logout')
   await wipe()
   for (const key of await caches.keys()) if (key.startsWith(PANEL_CACHE)) await caches.delete(key)
   device = await deviceKeys()
   startPairing(device, null)
+}
+
+// ─── уведомления ─────────────────────────────────────────────────────────────
+
+async function renderNotify(): Promise<void> {
+  const state = app ? await app.push.state().catch(() => 'unsupported' as const) : 'unsupported'
+  els.notify.textContent = pushLabel(state)
+  els.notify.dataset['state'] = state
+  els.notify.hidden = !app
+}
+
+async function toggleNotify(): Promise<void> {
+  if (!app) return
+  const push = app.push
+  // до первого await: иначе Safari не покажет запрос разрешения
+  const asked = els.notify.dataset['state'] === 'on' ? null : Push.ask()
+  try {
+    if ((await push.state()) === 'on') {
+      await push.disable()
+      notice('Уведомления выключены.')
+    } else {
+      await push.enable(asked)
+      notice('Уведомления включены: придут, когда Дипи ответит, а сайт свёрнут.')
+    }
+  } catch (err) {
+    notice(err instanceof PushError ? err.message : `Уведомления не включились: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  void renderNotify()
+}
+
+/** Нажатое уведомление: его чат становится текущим на ПК и телефоне (chat:load). */
+function openPendingChat(): void {
+  const chat = pendingChat
+  if (!chat || !app?.panel.shown) return
+  pendingChat = null
+  app.rpc.call('chat:load', [chat]).catch((err: unknown) => console.error('[deepe] чат из уведомления', err))
+}
+
+function openChat(chat: unknown): void {
+  if (typeof chat !== 'string' || !CHAT_ID.test(chat)) return
+  pendingChat = chat
+  openPendingChat()
 }
 
 // ─── запуск ──────────────────────────────────────────────────────────────────
@@ -170,6 +227,11 @@ async function boot(): Promise<void> {
     return fatal('Этот браузер не подходит для Deepe: нужен Safari 16.4 и новее, Chrome или Firefox без режима инкогнито.')
   }
   navigator.serviceWorker.register('/sw.js').catch((err: unknown) => console.error('[deepe] service worker', err))
+  const params = new URLSearchParams(location.search)
+  if (params.has('chat')) {
+    openChat(params.get('chat'))
+    history.replaceState(null, '', '/')
+  }
   try {
     device = await deviceKeys()
   } catch {
@@ -185,6 +247,16 @@ els.menu.addEventListener('click', () => {
   const open = els.menuList.hidden
   els.menuList.hidden = !open
   els.menu.setAttribute('aria-expanded', String(open))
+  if (open) void renderNotify()
+})
+els.notify.addEventListener('click', () => {
+  els.menuList.hidden = true
+  void toggleNotify()
+})
+// нажатие на уведомление при открытом сайте: service worker присылает id чата
+navigator.serviceWorker?.addEventListener('message', (event: MessageEvent<unknown>) => {
+  const data = event.data
+  if (data && typeof data === 'object' && 'deepeChat' in data) openChat(data.deepeChat)
 })
 els.logout.addEventListener('click', () => {
   els.menuList.hidden = true

@@ -1,9 +1,10 @@
 /**
- * Service worker сайта (docs/REMOTE_PLAN.md, разделы 8.1 и 8.5): /sw.js.
+ * Service worker сайта (docs/REMOTE_PLAN.md, разделы 8.1, 8.5 и 10): /sw.js.
  *
  * /pc/<версия>/…: файлы панели из Cache Storage, их туда кладёт оболочка (web/src/panel.ts).
  * Файлы оболочки: сначала сеть, без сети копия из кэша, чтобы сайт открылся и показал «Нет связи».
  * /api/* и ответы ПК не кэшируются. Имена кэшей содержат версию, старые удаляются.
+ * Уведомления: браузер расшифровывает сообщение ПК сам, здесь оно показывается. Нажатие открывает чат.
  */
 // модуль: своё объявление self не спорит с глобальным из lib WebWorker
 export {}
@@ -70,4 +71,59 @@ self.addEventListener('fetch', (event) => {
     return
   }
   event.respondWith(shellFile(request, url))
+})
+
+// ─── уведомления ─────────────────────────────────────────────────────────────
+
+interface Note {
+  title: string
+  body: string
+  tag: string
+  chat: string
+}
+
+function field(value: Record<string, unknown>, key: string, max: number): string {
+  const v = value[key]
+  return typeof v === 'string' ? v.slice(0, max) : ''
+}
+
+/** Текст от ПК (pc/push.ts). Испорченное сообщение всё равно показывается: userVisibleOnly требует уведомления. */
+function readNote(data: PushMessageData | null): Note {
+  let value: unknown = null
+  try {
+    value = data?.json()
+  } catch {
+    value = null
+  }
+  const record = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+  return {
+    title: field(record, 'title', 60) || 'Deepe',
+    body: field(record, 'body', 300) || 'Дипи ответила',
+    tag: field(record, 'tag', 80) || 'deepe',
+    chat: field(record, 'chat', 64)
+  }
+}
+
+self.addEventListener('push', (event) => {
+  const note = readNote(event.data)
+  // tag по id чата: новое уведомление этого чата заменяет старое
+  event.waitUntil(self.registration.showNotification(note.title, { body: note.body, tag: note.tag, icon: '/icon-192.png', badge: '/icon-192.png', data: { chat: note.chat } }))
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  const data: unknown = event.notification.data
+  const chat = data && typeof data === 'object' && 'chat' in data && typeof data.chat === 'string' ? data.chat : ''
+  event.waitUntil(
+    (async () => {
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+      const open = windows.find((client) => new URL(client.url).origin === self.location.origin)
+      if (open) {
+        await open.focus()
+        if (chat) open.postMessage({ deepeChat: chat })
+        return
+      }
+      await self.clients.openWindow(chat ? `/?chat=${encodeURIComponent(chat)}` : '/')
+    })()
+  )
 })

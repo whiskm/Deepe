@@ -19,7 +19,8 @@ import {
   parseJson,
   type BinaryFrame,
   type PcMessage,
-  type PhoneMessage
+  type PhoneMessage,
+  type PushSubscriptionData
 } from '../shared/protocol.ts'
 import { Sender, Upload, bytesSource, fileSource, type Source } from './files.ts'
 import type { PcIdentity } from './keys.ts'
@@ -35,6 +36,10 @@ export interface BridgeDeps {
   deviceName(deviceId: string): string
   sendBinary(bytes: Bytes): boolean
   maxUploadBytes(): Promise<number>
+  /** открытый ключ VAPID для pushManager.subscribe или null, если ключа нет */
+  vapidKey(): string | null
+  /** телефон включил (подписка) или выключил (null) уведомления */
+  pushSubscription(deviceId: string, subscription: PushSubscriptionData | null): void
   journal(kind: JournalKind, detail: string): void
   log(...args: unknown[]): void
 }
@@ -85,7 +90,7 @@ export class Bridge {
     return [...this.sessions.keys()]
   }
 
-  /** Устройства с открытым сайтом: им уведомления не нужны (этап 5). */
+  /** Устройства с открытым сайтом: им уведомления не нужны (раздел 10). */
   visible(): string[] {
     return [...this.sessions.values()].filter((s) => s.visible).map((s) => s.deviceId)
   }
@@ -127,8 +132,12 @@ export class Bridge {
     try {
       const { hs2, channel } = await answerHandshake(hs1, this.deps.deviceSign(deviceId), this.deps.identity().signPrivate)
       this.drop(deviceId)
-      this.sessions.set(deviceId, { deviceId, channel, visible: true, senders: new Map(), uploads: new Map(), uploadQueue: Promise.resolve() })
+      const session: Session = { deviceId, channel, visible: true, senders: new Map(), uploads: new Map(), uploadQueue: Promise.resolve() }
+      this.sessions.set(deviceId, session)
       this.deps.sendBinary(packFrame({ kind: FRAME_HANDSHAKE, deviceId, payload: utf8(JSON.stringify(hs2)) }))
+      // ключ уведомлений первым сообщением канала: телефон подписывается или обновляет подписку
+      const key = this.deps.vapidKey()
+      if (key) await this.post(session, { type: 'vapid', key })
     } catch (err) {
       if (err instanceof HandshakeError) this.deps.journal('error', `Рукопожатие ${deviceId.slice(0, 8)}: ${err.message}`)
       else throw err
@@ -216,8 +225,10 @@ export class Bridge {
         session.visible = message.value
         return
       case 'pushSubscribe':
+        this.deps.pushSubscription(session.deviceId, message.subscription)
+        return
       case 'pushUnsubscribe':
-        // уведомления: этап 5 плана
+        this.deps.pushSubscription(session.deviceId, null)
         return
     }
   }

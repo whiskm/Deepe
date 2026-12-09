@@ -22,7 +22,9 @@ export default definePlugin(async (host) => {
     version: manifestVersion(__dirname),
     sealer: electronSealer,
     // проверки под Xvfb: готовый сервер wrangler dev, развёртывание в Cloudflare пропускается
-    manualUrl: process.env['DEEPE_REMOTE_URL'] ?? ''
+    manualUrl: process.env['DEEPE_REMOTE_URL'] ?? '',
+    // проверки: уведомления уходят на заглушку сервиса вместо Apple, Google и Mozilla
+    pushStub: process.env['DEEPE_PUSH_STUB'] ?? ''
   })
   await plugin.start()
   return { deactivate: () => plugin.stop() }
