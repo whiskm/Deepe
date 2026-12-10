@@ -10,7 +10,7 @@
 
 | Папка | Что лежит |
 | --- | --- |
-| `src/<id>/` | исходники официальных плагинов на TypeScript: «Пилот+», «Любопытство», «Погружение» |
+| `src/<id>/` | исходники официальных плагинов на TypeScript: «Пилот+», «Любопытство», «Погружение», «Удалённое подключение» |
 | `packages/` | собранные архивы официальных плагинов, на них ссылается `catalog.json` |
 | `catalog.json` | каталог Deepe: версии, описания, разрешения, адреса архивов и sha256 |
 | `sdk/` | типы хоста и `definePlugin` для плагинов на TypeScript |
@@ -39,6 +39,7 @@ pnpm test:plugins                            архивы совпадают с 
 | `pilot.plus` | окна Windows без снимков экрана: `window_focus`, `window_click`, `window_elements`, `window_click_element` | `tools`, `windows`, `input` |
 | `deepe.curiosity` | Дипи сама спрашивает, как дела, когда с ней давно не говорили; инструмент `curiosity` | `tools`, `chat.read`, `chat.send`, `llm`, `screen`, `windows`, `memory`, `app.settings` |
 | `deepe.immersion` | включает режим «Погружение»: аналитики, проверяющие, итоговый ответ Дипи | `immersion` |
+| `deepe.remote` | панель Deepe на телефоне через свой сервер в Cloudflare, сквозное шифрование, уведомления ([инструкция](../docs/guide/remote.md), [план](../docs/REMOTE_PLAN.md)) | `remote`, `network`, `prompt`, `app.settings` |
 
 Профили и лимиты «Погружения» хранятся в настройках Deepe: без плагина они сохраняются,
 но не применяются.

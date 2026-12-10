@@ -15,6 +15,8 @@ const here = dirname(fileURLToPath(import.meta.url))
 export const WORKER = join(here, 'server', 'worker.js')
 /** index.js плагина работает в главном процессе Deepe: Electron и модули Node даёт его require. */
 export const EXTERNAL = ['electron', 'node:*']
+/** не попадают в архив: оболочка сайта уже внутри server/worker.js, ПК читает только его */
+export const EXCLUDE = ['web/']
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

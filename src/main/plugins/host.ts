@@ -227,7 +227,7 @@ function clickResult(r: HelperClick): ClickResult {
   }
 }
 
-const unavailable = (what: string): Error => new Error(`${what} недоступно в этой сборке Deepe`)
+const unavailable = (what: string): Error => new Error(`Недоступно в этой сборке Deepe: ${what}`)
 
 /* ---------------------------------- хост ---------------------------------- */
 
@@ -236,7 +236,7 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
   const adapters = () => {
     alive(p, signal)
     const a = registry.adapters
-    if (!a) throw unavailable('Приложение')
+    if (!a) throw unavailable('приложение')
     return a
   }
   const name = (value: unknown) => String(value ?? '').trim().toLowerCase()
@@ -340,7 +340,7 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
         need(p, 'chat.intercept')
         if (registry.turnOwner && registry.turnOwner !== p) return false
         const a = adapters()
-        if (!a.setUserInterceptor) throw unavailable('Перехват чата')
+        if (!a.setUserInterceptor) throw unavailable('перехват чата')
         releaseTurn(p)
         registry.turnOwner = p
         a.setUserInterceptor(async (ctx) => {
@@ -374,7 +374,7 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       complete: async (request) => {
         need(p, 'llm')
         const a = adapters()
-        if (!a.llmComplete) throw unavailable('Запрос к модели')
+        if (!a.llmComplete) throw unavailable('запрос к модели')
         return a.llmComplete({
           system: String(request?.system ?? ''),
           user: String(request?.user ?? ''),
@@ -393,7 +393,7 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       runTool: async (toolName, args) => {
         need(p, 'agent')
         const a = adapters()
-        if (!a.runTool) throw unavailable('Инструменты ядра')
+        if (!a.runTool) throw unavailable('инструменты ядра')
         return String(await a.runTool(String(toolName), args && typeof args === 'object' ? args : {}))
       }
     },
@@ -415,19 +415,19 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       focus: async (query) => {
         need(p, 'windows')
         const a = adapters()
-        if (!a.windowFocus) throw unavailable('Окна')
+        if (!a.windowFocus) throw unavailable('окна')
         return windowInfo(await a.windowFocus(String(query)))
       },
       rect: async (query) => {
         need(p, 'windows')
         const a = adapters()
-        if (!a.windowRect) throw unavailable('Окна')
+        if (!a.windowRect) throw unavailable('окна')
         return windowInfo(await a.windowRect(String(query)))
       },
       elements: async (query, options) => {
         need(p, 'windows')
         const a = adapters()
-        if (!a.windowElements) throw unavailable('Окна')
+        if (!a.windowElements) throw unavailable('окна')
         const depth = Math.max(1, Math.min(12, Math.round(Number(options?.depth ?? 8)) || 8))
         const r = await a.windowElements(String(query), depth, options?.wake !== false)
         if (r.missing) return { ok: false, error: NO_HELPER, count: 0, elements: [] }
@@ -439,14 +439,14 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       click: async (query, x, y, options) => {
         need(p, 'input')
         const a = adapters()
-        if (!a.windowClick) throw unavailable('Ввод')
+        if (!a.windowClick) throw unavailable('ввод')
         if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) throw new Error('Нужны числовые координаты')
         return clickResult(await a.windowClick(String(query), Math.round(Number(x)), Math.round(Number(y)), options?.button === 'right' ? 'right' : 'left', options?.double ? 2 : 1, options?.force === true))
       },
       clickElement: async (query, kind, needle, options) => {
         need(p, 'input')
         const a = adapters()
-        if (!a.windowClickElement) throw unavailable('Ввод')
+        if (!a.windowClickElement) throw unavailable('ввод')
         return clickResult(await a.windowClickElement(String(query), kind === 'type' ? 'type' : 'name', String(needle), options?.button === 'right' ? 'right' : 'left', options?.force === true, options?.wake !== false))
       },
       pilotActive: async () => {
@@ -502,7 +502,7 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       run: async (action, args) => {
         need(p, 'app.control')
         const a = adapters()
-        if (!a.runAbility) throw unavailable('Действия приложения')
+        if (!a.runAbility) throw unavailable('действия приложения')
         return String(await a.runAbility(String(action), args && typeof args === 'object' ? args : {}))
       },
       register: async (ability, run) => {
@@ -588,7 +588,7 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
         const view = p.manifest.contributes?.views?.find((v) => v.id === String(viewId) && v.slot === 'window')
         if (!view || !p.dir) return false
         const open = adapters().pluginWindowOpen
-        if (!open) throw unavailable('Окна плагинов')
+        if (!open) throw unavailable('окна плагинов')
         const size = (value: unknown, fallback: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(Number(value) || fallback)))
         return open(
           { pluginId: id, viewId: view.id, title: `${p.manifest.name}: ${view.title}` },
@@ -655,13 +655,13 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       invoke: async (channel, args, from) => {
         need(p, 'remote')
         const call = adapters().remoteCall
-        if (!call) throw unavailable('Каналы панели')
+        if (!call) throw unavailable('каналы панели')
         return toJson(await call(String(channel), remoteArgs(args), remoteCaller(from), id))
       },
       send: async (channel, args, from) => {
         need(p, 'remote')
         const call = adapters().remoteCall
-        if (!call) throw unavailable('Каналы панели')
+        if (!call) throw unavailable('каналы панели')
         await call(String(channel), remoteArgs(args), remoteCaller(from), id)
       },
       onEvent: (handler) => {
@@ -676,7 +676,7 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       bundle: async () => {
         need(p, 'remote')
         const make = adapters().remoteBundle
-        if (!make) throw unavailable('Файлы панели')
+        if (!make) throw unavailable('файлы панели')
         return make()
       },
       filePath: async (ref) => {
@@ -694,13 +694,13 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       inbox: async () => {
         need(p, 'remote')
         const dir = adapters().remoteInbox
-        if (!dir) throw unavailable('Папка входящих')
+        if (!dir) throw unavailable('папка входящих')
         return dir()
       },
       attach: async (paths) => {
         need(p, 'remote')
         const attach = adapters().remoteAttach
-        if (!attach) throw unavailable('Вложения')
+        if (!attach) throw unavailable('вложения')
         return attach(Array.isArray(paths) ? paths.map(String).slice(0, 50) : [])
       }
     }

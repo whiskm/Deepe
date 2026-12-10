@@ -17,12 +17,18 @@ test('plugin manager', async t => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'deepe-plugins-'))
   const profile = path.join(tmp, 'profile')
   const realLoad = Module._load
+  const appVersion = require('../package.json').version
   const realFetch = global.fetch
   const tsLoader = require.extensions['.ts']
   const noop = () => {}
   const electron = {
-    app: { getAppPath: () => root, getPath: () => profile, getVersion: () => '0.20.0', isPackaged: false },
-    shell: { openPath: async () => '' },
+    app: { getAppPath: () => root, getPath: () => profile, getVersion: () => appVersion, isPackaged: false },
+    shell: { openPath: async () => '', openExternal: async () => {} },
+    // «Удалённое подключение»: без сервера и ключей плагин только ждёт настройки
+    safeStorage: { isEncryptionAvailable: () => false, encryptString: () => { throw new Error('no safeStorage') }, decryptString: () => { throw new Error('no safeStorage') } },
+    powerMonitor: { on: noop, off: noop, removeListener: noop, isOnBatteryPower: () => false },
+    powerSaveBlocker: { start: () => 1, stop: noop, isStarted: () => false },
+    clipboard: { writeText: noop },
     Notification: class { show() {} static isSupported() { return false } },
     ipcMain: { on: noop, handle: noop, removeHandler: noop, removeAllListeners: noop },
     session: { fromPartition: () => { throw new Error('no sandbox in node tests') }, defaultSession: {} },
@@ -99,7 +105,7 @@ test('plugin manager', async t => {
   await fs.writeFile(path.join(src, 'value.js'), "module.exports = 'first'")
 
   await t.test('catalog packages are built from the current sources and activate offline', async () => {
-    assert.equal(catalog.length, 3)
+    assert.equal(catalog.length, 4)
     for (const entry of catalog) {
       const bytes = await fs.readFile(path.join(root, 'plugins/packages', entry.id + '-' + entry.version + '.zip'))
       assert.equal(createHash('sha256').update(bytes).digest('base64'), entry.sha256)
@@ -246,7 +252,7 @@ test('plugin manager', async t => {
     assert.equal((await manager.refreshPluginCatalog()).catalog.find(x => x.id === 'sample.newer').needsApp, '9.0.0')
     let r = await manager.installFromCatalog('sample.newer')
     assert.equal(r.ok, false)
-    assert.match(r.error, /Нужна Deepe 9\.0\.0 \(установлена 0\.20\.0\)/)
+    assert.match(r.error, new RegExp(`Нужна Deepe 9\\.0\\.0 \\(установлена ${appVersion.replace(/\./g, '\\.')}\\)`))
     assert.deepEqual(downloads, [])
     // каталог не знает minApp: ошибка из манифеста архива
     rows = [{ ...first, id: 'sample.archive', url: 'https://catalog.invalid/archive.zip', sha256, minApp: undefined }]
