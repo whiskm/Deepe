@@ -248,6 +248,19 @@ IPC `clipboard:write`: буфер обмена доступен только mai
   `participantsOf` с разведением по фокусу, `findRepeats`). Окно меняет библиотеку каналом `immersion:role`,
   `src/main/immersionStore.ts` сохраняет результат. Движок `src/main/immersion.ts` собирает инструкцию
   участника из роли и фокуса, помечает повторы и даёт Дипи инструмент `summon_helper`.
+- «Расширенные возможности» (`plugins/src/deepe.extended`): движок в приложении (`src/main/extended.ts`), чистые
+  функции и типы в `src/shared/extended.ts`. Без плагина движок спит. Плагин включает его `host.extended.arm` и
+  передаёт настройки `configure`; ядро подключает движок к чату через `setChatExtension`. Порядок системного промпта
+  держит кэш DeepSeek: промпт Дипи, правила, закреплённое, память и первое сообщение, затем сводка, хроника и
+  заметки. Состояние чата (план, свежие записи памяти) идёт блоком перед последним сообщением пользователя и
+  замораживается на ход. Слои истории: дословно (`model.historyMessages`), сокращённо (`shortReplies`), хроника
+  (`chronicleChars`), сводка. Инструменты Дипи: `plan`, `chat_memory`, `view_pinned`, `chat_settings` (меняет
+  настройку чата с подтверждением), `chat_search` и `chat_read` (найденное обёрнуто как внешний текст, текущий ход
+  открытого чата исключён). Самопроверка: второй запрос с промптом проверяющего, при замечаниях Дипи переписывает
+  ответ, сообщение получает `check: 'ok' | 'fixed'`. Окна: строка и карточка `src/renderer/shared/extended-ui.ts`
+  (общая у мини-чата и панели), общие настройки `src/renderer/panel/extended-settings.ts`
+  (`customSettings: "extended"`), каналы `extended:*`, событие `extended:changed`. С телефона закрыты
+  `extended:pinFiles`, `extended:pinPaths` и `extended:popupPin`.
 - Сборка плагинов: `scripts/build-plugins.cjs` (esbuild, детерминированный zip, catalog.json).
   Руководство разработчика: `docs/PLUGINS-DEV.md`.
 
@@ -280,6 +293,9 @@ ledger: append-only { ts, model, kind, tokensIn, tokensOut, cacheHit, costUsd, t
   chat/<sessionId>.jsonl
   chat-files/out/<id>-<имя>  — копии файлов, которые Дипи отправила в чат
   memory/notes.md
+  extended/chats/<sessionId>.json   план, память, закреплённое и настройки чата («Расширенные возможности»)
+  extended/files/<sessionId>/       картинки закреплённого
+  extended/templates.json           шаблоны настроек чата
   cache/balance.json
   logs/
   skins/
@@ -309,6 +325,10 @@ ledger: append-only { ts, model, kind, tokensIn, tokensOut, cacheHit, costUsd, t
   --enable-unsafe-swiftshader --use-angle=swiftshader <скрипт>`. Без флагов swiftshader WebGL персонажа не запускается.
 - Плагины: `pnpm test:plugins` (менеджер, каталог, официальные плагины, примеры без кода) и
   `scripts/check-plugin-sandbox.cjs` в Electron (песочница, окна, скин, установка с окном согласия).
+- Расширенные возможности: `pnpm test:extended` (чистые функции: слои истории, хроника, закреплённое в пределе, память,
+  план, настройки и шаблоны чата, поиск) и `scripts/check-extended.cjs` в Electron с заглушкой DeepSeek (правила и
+  инструменты, состояние в последнем сообщении, замки памяти, настройки чата, самопроверка, шаблоны, поиск, слои,
+  окна мини-чата, удаление чата, выключение плагина). Снимки окон: `DEEPE_SHOTS=<папка>`.
 - Каналы окон: `pnpm test:routes` (правило телефона у каждого канала, запреты, файлы панели для телефона).
 - Удалённое подключение: `scripts/check-remote.cjs` в Electron (пробный официальный плагин как телефон: задача с
   пометкой, отказы, файлы, окно плагина, панель во фрейме сайта на 390 px с `bridge.js`).

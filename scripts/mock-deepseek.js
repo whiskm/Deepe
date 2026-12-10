@@ -56,8 +56,13 @@ function isShotExtra(m) {
 function lastUserText(messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
-    // пометку сообщения с телефона сценарии не учитывают: «[с телефона] инструмент …» это тот же «инструмент …»
-    if (m.role === 'user' && !isShotExtra(m)) return textOf(m).replace(/^\[с телефона\]\s*/, '')
+    // пометку сообщения с телефона сценарии не учитывают: «[с телефона] инструмент …» это тот же «инструмент …»;
+    // блок «Состояние чата» («Расширенные возможности») тоже: его вставляет Deepe, а не пользователь
+    if (m.role === 'user' && !isShotExtra(m)) {
+      return textOf(m)
+        .replace(/^\[Состояние чата[\s\S]*?\[Конец состояния чата\]\s*/, '')
+        .replace(/^\[с телефона\]\s*/, '')
+    }
   }
   return ''
 }
@@ -277,6 +282,12 @@ const server = http.createServer((req, res) => {
       return
     }
     const thinking = Boolean(payload.thinking && payload.thinking.type === 'enabled')
+    // самопроверка «Расширенных возможностей»: черновик со словом ОШИБКА получает замечание
+    if (roleOf(payload) === 'review') {
+      const draft = userText.split('Черновик ответа:').pop() || ''
+      answer(res, [/ОШИБКА/.test(draft) ? '{"ok": false, "problems": ["В ответе ошибка: 2+2 равно 4, а не 5"]}' : '{"ok": true}'])
+      return
+    }
     if (immersion(payload, res)) return
     // клиент просит ставить тег эмоции, только если включены реакции на сообщения
     const moodsOn = String((messages[0] && messages[0].content) || '').includes('[[mood:')
@@ -286,6 +297,20 @@ const server = http.createServer((req, res) => {
     if (systemText.includes('знаю о пользователе')) {
       const idx = systemText.indexOf('знаю о пользователе')
       console.log('[mock] memory notes in system prompt:', systemText.slice(idx, idx + 80).replace(/\n/g, ' '))
+    }
+
+    // самопроверка нашла ошибку: модель пишет ответ заново
+    if (/^\[Самопроверка Deepe/.test(userText.trim())) {
+      reply(['Исправила:', ' 2+2=4.'], 'none')
+      return
+    }
+    if (/^посчитай с ошибкой/i.test(userText.trim())) {
+      reply(['2+2=5', ' ОШИБКА'], 'none')
+      return
+    }
+    if (/^просто ответь/i.test(userText.trim())) {
+      reply(['Отвечаю', ' без', ' инструментов.'], 'none')
+      return
     }
 
     if (/ретрай/i.test(userText) && !global.__failOnce) {
@@ -583,6 +608,7 @@ const server = http.createServer((req, res) => {
 function roleOf(payload) {
   const sys = String((payload.messages && payload.messages[0] && payload.messages[0].content) || '')
   const head = sys.split('\n')[0]
+  if (head.startsWith('Ты проверяешь черновик ответа ассистента Дипи')) return 'review'
   if (sys.includes('просит у тебя совета')) return 'advisor'
   if (sys.includes('нейтральный аналитик') || head.startsWith('Ты аналитик «Погружения»')) return 'analyst'
   if (sys.includes('нейтральный проверяющий') || head.startsWith('Ты проверяющий «Погружения»')) return 'reviewer'

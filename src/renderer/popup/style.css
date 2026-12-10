@@ -839,3 +839,33 @@ body {
 .composer:has(+ .popup-immersion) {
   padding-bottom: 5px;
 }
+
+/* ---------- «Расширенные возможности» над полем ввода ---------- */
+
+.ext-bar.popup-ext {
+  padding: 4px 10px 0;
+  flex: 0 0 auto;
+}
+
+.head-btn.pin-btn {
+  font-size: 11.5px;
+  filter: grayscale(1);
+  opacity: 0.7;
+}
+
+.head-btn.pin-btn.on {
+  filter: none;
+  opacity: 1;
+  background: rgba(139, 92, 246, 0.28);
+}
+
+.head-btn.tpl-btn {
+  width: 16px;
+  margin-left: -7px;
+  font-size: 10px;
+}
+
+.head-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

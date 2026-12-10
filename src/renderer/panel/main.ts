@@ -4,9 +4,11 @@ import { ChatLog, costText } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { UNIT_LABEL, UNIT_SECONDS, bestUnit, readSpan, writeSpan, type TimeUnit } from '../../shared/duration'
 import { ImmersionBar } from '../shared/immersion-bar'
+import { ExtendedBar, extendedPluginOn } from '../shared/extended-ui'
 import { IMMERSION_SETTINGS_CSS } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, renderPlugins } from './plugins-view'
+import { EXTENDED_SETTINGS_CSS } from './extended-settings'
 import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
 import { PLUGIN_VIEWS_CSS, createPluginFrame, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import type { PluginsView } from '../../shared/plugins'
@@ -16,7 +18,7 @@ import { plural } from '../../shared/plural'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName, recallLast } from '../shared/ui'
@@ -62,6 +64,36 @@ async function renderPluginWidgets(): Promise<void> {
 
 function immersionPluginOn(): boolean {
   return Boolean(pluginsViewData?.installed.some((p) => p.id === 'deepe.immersion' && p.enabled && !p.error))
+}
+
+/** Строка «Расширенных возможностей» над полем ввода: по состоянию плагина, без перестройки чата. */
+function syncExtendedBar(): void {
+  const chatView = content.querySelector('.chat-view')
+  const msgs = chatView?.querySelector<HTMLElement>('.messages')
+  const wrap = chatView?.querySelector<HTMLElement>('.messages-wrap')
+  if (!chatView || !msgs || !wrap) return
+  const want = extendedPluginOn(pluginsViewData)
+  if (want && !extendedBar) {
+    extendedBar = makeExtendedBar(msgs, wrap)
+    wrap.after(extendedBar.root)
+    extendedBar.setSession(currentSessionId)
+  } else if (!want && extendedBar) {
+    extendedBar.destroy()
+    extendedBar = null
+  }
+}
+
+function makeExtendedBar(msgs: HTMLElement, wrap: HTMLElement): ExtendedBar {
+  const bar = new ExtendedBar({
+    messages: msgs,
+    cardHost: wrap,
+    compact: false,
+    openSession: (id) => void loadSession(id ?? undefined).then(() => composerInput?.focus()),
+    newMenuButton: newTemplateBtn ?? undefined
+  })
+  bar.root.classList.add('panel-ext')
+  bar.setBusy(busy)
+  return bar
 }
 
 /** Добавить или убрать тумблер «Погружения» под полем ввода — по состоянию плагина, без перестройки чата. */
@@ -689,6 +721,9 @@ function renderSettings(): void {
 
 let log: ChatLog | null = null
 let immersionBar: ImmersionBar | null = null
+let extendedBar: ExtendedBar | null = null
+/** ▾ рядом с «＋ Новый»: новый чат по шаблону (видна, когда шаблоны есть) */
+let newTemplateBtn: HTMLButtonElement | null = null
 let composerInput: HTMLTextAreaElement | null = null
 let sendBtn: HTMLButtonElement | null = null
 /** «＋ Новый»: пока идёт задача, неактивна */
@@ -759,6 +794,7 @@ async function loadSession(id?: string): Promise<void> {
   currentSessionId = view.meta?.id ?? null
   log.render(view.messages ?? [], busy, view.meta?.id ?? null)
   immersionBar?.setSession(view.meta?.id ?? null)
+  extendedBar?.setSession(view.meta?.id ?? null)
   // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
   for (const e of view.live ?? []) {
     immersionBar?.handle(e.type, e.payload)
@@ -770,6 +806,9 @@ async function loadSession(id?: string): Promise<void> {
 
 function renderChat(): void {
   content.innerHTML = ''
+  // прежняя строка ушла вместе с чатом: её карточка, пометки и подписки тоже
+  extendedBar?.destroy()
+  extendedBar = null
   const view = el('div', 'chat-view')
 
   const toolbar = el('div', 'chat-toolbar')
@@ -782,6 +821,10 @@ function renderChat(): void {
       .then((meta) => loadSession(meta.id))
       .then(() => composerInput?.focus())
   })
+  const tplBtn = el('button', 'tool-btn tpl-btn', '▾')
+  tplBtn.hidden = true
+  tplBtn.setAttribute('aria-label', 'Новый чат по шаблону')
+  newTemplateBtn = tplBtn
   const historyBtn = el('button', 'tool-btn', 'История')
   historyBtn.addEventListener('click', () => void toggleHistory(historyBtn))
   const saveBtn = el('button', 'tool-btn', 'Сохранить')
@@ -805,7 +848,7 @@ function renderChat(): void {
   sessionTitle = el('span', 'session-title')
   sessionSpent = el('span', 'session-spent')
   sessionSpent.hidden = true
-  toolbar.append(newBtn, historyBtn, saveBtn, sessionTitle, sessionSpent)
+  toolbar.append(newBtn, tplBtn, historyBtn, saveBtn, sessionTitle, sessionSpent)
 
   const msgs = el('div', 'messages')
   const msgsWrap = el('div', 'messages-wrap')
@@ -817,11 +860,14 @@ function renderChat(): void {
     onBusy: (value) => {
       busy = value
       immersionBar?.setBusy(value)
+      extendedBar?.setBusy(value)
       applyBusyUi()
       if (!value) window.setTimeout(() => composerInput?.focus(), 0)
     },
     onSessionChange: () => void loadSession(),
-    onSpent: showSessionSpent
+    onSpent: showSessionSpent,
+    onPin: (ts) => void extendedBar?.pinMessage(ts),
+    onRender: () => extendedBar?.decorate()
   })
 
   // вложения следующего сообщения: миниатюры с крестиком (src/renderer/shared/attachments.ts)
@@ -869,6 +915,8 @@ function renderChat(): void {
 
   composer.append(attachButton('eye-btn'), eye, input, stop, send)
   wireFileInput(view, input)
+  // «Расширенные возможности»: строка над полем ввода, только когда плагин включён
+  if (extendedPluginOn(pluginsViewData)) extendedBar = makeExtendedBar(msgs, msgsWrap)
   // тумблер «Погружение» и строка статуса задачи — сразу под полем ввода, только когда плагин включён
   if (immersionPluginOn()) {
     immersionBar = new ImmersionBar()
@@ -879,6 +927,7 @@ function renderChat(): void {
     immersionBar = null
     view.append(toolbar, msgsWrap, attachmentBar, composer)
   }
+  if (extendedBar) msgsWrap.after(extendedBar.root)
   // виджеты плагинов (host.ui.widget) — под тумблером «Погружения»
   pluginWidgetsSlot = el('div', 'plugin-widgets')
   view.append(pluginWidgetsSlot)
@@ -889,7 +938,10 @@ function renderChat(): void {
   // состояние плагинов могло ещё не прийти: добавим тумблер, когда придёт
   void window.deepe.pluginsList().then((v) => {
     pluginsViewData = v
-    if (currentView === 'chat') syncImmersionBar()
+    if (currentView === 'chat') {
+      syncImmersionBar()
+      syncExtendedBar()
+    }
   })
 }
 
@@ -1301,8 +1353,10 @@ window.deepe.onPluginsChanged((next) => {
   pluginsViewData = next
   applyPluginsChange(next)
   // «Погружение» как плагин: тумблер под полем ввода и секция настроек появляются/исчезают с плагином
-  if (currentView === 'chat') syncImmersionBar()
-  else if (currentView === 'settings') renderSettings()
+  if (currentView === 'chat') {
+    syncImmersionBar()
+    syncExtendedBar()
+  } else if (currentView === 'settings') renderSettings()
   else if (currentView === 'stats') void renderStats()
   void renderPluginWidgets()
   syncPluginTabs()
@@ -1414,6 +1468,7 @@ window.deepe.onChatEvent((event) => {
   immersionBar?.handle(event.type, payload)
   if (log) log.handle(event.type, payload)
   else refreshStatus()
+  extendedBar?.handle(event.type, payload)
   if (event.type === 'session' || event.type === 'user') {
     void window.deepe.chatList().then((list) => {
       const current = list.find((s) => s.id === log?.sessionId)

@@ -28,6 +28,7 @@ import type {
 } from './api'
 import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult, RoleResult } from './immersion'
 import type { PluginUiView } from './plugins'
+import type { ExtendedReply, ExtendedState } from './extended'
 import type { JsonValue } from './plugin-api'
 
 /** Как вызовы доходят до главного процесса. Слушатель получает аргументы события без самого события. */
@@ -205,6 +206,21 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     immersionPlain: () => t.invoke('immersion:plain') as Promise<{ ok: boolean; error?: string }>,
     onImmersion: (cb) => {
       t.on('immersion:changed', (config: ImmersionConfig) => cb(config))
+    },
+    extendedState: (sessionId) => t.invoke('extended:state', sessionId ?? '') as Promise<ExtendedState>,
+    extendedOp: (sessionId, op) => t.invoke('extended:op', String(sessionId), op) as Promise<ExtendedReply>,
+    extendedTemplate: (sessionId, op) => t.invoke('extended:template', String(sessionId), op) as Promise<ExtendedReply>,
+    extendedPinMessage: (sessionId, ts) => t.invoke('extended:pinMessage', String(sessionId), Number(ts)) as Promise<ExtendedReply>,
+    extendedPinFiles: (sessionId) => t.invoke('extended:pinFiles', String(sessionId)) as Promise<ExtendedReply | null>,
+    extendedPinPaths: (sessionId, paths) => t.invoke('extended:pinPaths', String(sessionId), paths) as Promise<ExtendedReply>,
+    extendedPinImage: (sessionId, pinId) => t.invoke('extended:pinImage', String(sessionId), String(pinId)) as Promise<string | null>,
+    extendedNewChat: (templateId) => t.invoke('extended:newChat', String(templateId ?? '')) as Promise<ChatSessionMeta>,
+    extendedPopupPin: (pinned) => t.invoke('extended:popupPin', Boolean(pinned)) as Promise<boolean>,
+    onExtendedChanged: (cb) => {
+      t.on('extended:changed', (change: { sessionId: string }) => cb(change))
+    },
+    onExtendedPopupPin: (cb) => {
+      t.on('extended:popupPin', (pinned: boolean) => cb(pinned))
     },
     pluginsList: () => t.invoke('plugins:list') as Promise<PluginsView>,
     pluginsUi: () => t.invoke('plugins:ui') as Promise<PluginUiView>,

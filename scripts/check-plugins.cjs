@@ -48,6 +48,7 @@ test('plugin manager', async t => {
   let url = ''
   let mode = false
   let armed = false
+  let extended = null
   await manager.initPlugins({
     getSetting: () => url,
     setSetting: noop,
@@ -56,6 +57,9 @@ test('plugin manager', async t => {
     immersionConfig: () => ({ enabled: mode, profiles: [] }),
     immersionSetEnabled: async enabled => { mode = enabled; return { enabled, profiles: [] } },
     immersionRecover: () => 0,
+    extendedArm: config => { extended = config; return true },
+    extendedDisarm: () => { extended = null },
+    extendedConfigure: config => { extended = config },
     abilityRegister: abilities.registerPluginAbility,
     abilityUnregister: abilities.unregisterPluginAbility,
     chibiAnimAdd: animations.registerPluginAnimation,
@@ -105,7 +109,7 @@ test('plugin manager', async t => {
   await fs.writeFile(path.join(src, 'value.js'), "module.exports = 'first'")
 
   await t.test('catalog packages are built from the current sources and activate offline', async () => {
-    assert.equal(catalog.length, 4)
+    assert.equal(catalog.length, 5)
     for (const entry of catalog) {
       const bytes = await fs.readFile(path.join(root, 'plugins/packages', entry.id + '-' + entry.version + '.zip'))
       assert.equal(createHash('sha256').update(bytes).digest('base64'), entry.sha256)
@@ -130,6 +134,14 @@ test('plugin manager', async t => {
     assert.equal(armed, true, 'immersion plugin owns the chat turn while enabled')
     await manager.setPluginEnabled('deepe.immersion', false)
     assert.equal(armed, false)
+    // «Расширенные возможности»: движок получает настройки плагина, их изменения и выключение
+    assert.equal(extended?.memory, true, 'extended engine is armed with the plugin settings')
+    assert.equal(extended?.memoryLimit, 2500)
+    await manager.setPluginSetting('deepe.extended', 'selfCheck', 'tools')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(extended?.selfCheck, 'tools', 'settings changes reach the engine')
+    await manager.setPluginEnabled('deepe.extended', false)
+    assert.equal(extended, null, 'disabling the plugin disarms the engine')
   })
   await t.test('an api 1 plugin is refused with a hint', async () => {
     const old = path.join(tmp, 'old')

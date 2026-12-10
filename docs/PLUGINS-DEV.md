@@ -110,6 +110,7 @@ my.plugin/
 | `network` | Интернет | высокий | `fetch` из песочницы и окон, `url()` в CSS анимаций |
 | `immersion` | Движок «Погружения» | высокий | только официальным плагинам |
 | `remote` | Удалённое подключение | высокий | `remote.*`: панель Deepe на телефоне; только официальным плагинам |
+| `extended` | Расширенные возможности | высокий | `extended.*`: план, память и закреплённое чата, слои истории, поиск по чатам; только официальным плагинам |
 
 Без разрешений доступны: свои настройки и хранилище, `ui`, `chibi`, `moods`, `notify`,
 `system.idleSeconds`, `chat.canAsk`, событие `plugin:settings`.
@@ -173,6 +174,7 @@ esbuild собирает `index.ts` с импортами в один CommonJS-�
 | `chibi` | `mode(name)`, `play(names, seconds?)`, `addAnimation(info)`, `removeAnimation(name)` |
 | `moods` | `register({ name, ru, reaction })`, `unregister(name)` |
 | `immersion` | `arm`, `disarm`, `config`, `setEnabled`, `recover` (только официальным) |
+| `extended` | `arm(settings)`, `disarm()`, `configure(settings)` (только официальным) |
 | `remote` | `invoke(channel, args, from)`, `send(channel, args, from)`, `onEvent(fn)`, `offEvent(fn)`, `bundle()`, `filePath(ref)`, `pluginFile(id, path)`, `inbox()`, `attach(paths)` (только официальным) |
 | `notify` | уведомление Windows от имени плагина |
 

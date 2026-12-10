@@ -56,6 +56,17 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'immersion:status': 'allow',
   'immersion:plain': 'allow',
 
+  'extended:state': 'allow',
+  'extended:op': 'allow',
+  'extended:template': 'allow',
+  'extended:pinMessage': 'allow',
+  'extended:pinImage': 'allow',
+  'extended:newChat': 'allow',
+  // окно выбора файлов и пути ПК; мини-чат есть только на ПК
+  'extended:pinFiles': 'deny',
+  'extended:pinPaths': 'deny',
+  'extended:popupPin': 'deny',
+
   'selfsettings:list': 'allow',
   'selfsettings:revert': 'allow',
   'balance:get': 'allow',

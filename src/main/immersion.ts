@@ -23,6 +23,7 @@ import {
   closeTurn,
   conversation,
   emitChat,
+  extensionBrief,
   requestConfirmation,
   executeToolCalls,
   externalSourcesOf,
@@ -988,8 +989,10 @@ function deepeSystem(task: Task): string {
   const issues = adviceIssues(k0)
   const people = task.snap.participants.some(shaped) ? 'участники (у части из них свои роли и фокус)' : 'нейтральные участники'
   const helpers = task.snap.cfg.helpers
+  // «Расширенные возможности»: закреплённое пользователем и память чата видит и ведущая
+  const brief = extensionBrief(task.record.sessionId)
   const parts = [
-    systemPrompt(false),
+    brief ? `${systemPrompt(false)}\n\n${brief}` : systemPrompt(false),
     [
       `Режим «Погружение», задача З${task.record.number}. Ты ведущая. Пользователь задал вопрос один раз; ${people} подготовили и проверили варианты решения.`,
       'Сверь аргументы вариантов и замечаний. Ты можешь отклонить ошибочную правку, объединить верные части или предложить своё решение.',

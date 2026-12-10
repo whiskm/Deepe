@@ -1,6 +1,6 @@
 # Первый запуск
 
-[Главная](../../README.md) · **Старт** · [Чат и действия](features.md) · [Погружение](immersion.md) · [Телефон](remote.md) · [Настройки](settings.md) · [Лимиты](limits.md) · [Обновления](updates.md) · [Помощь](faq.md)
+[Главная](../../README.md) · **Старт** · [Чат и действия](features.md) · [Погружение](immersion.md) · [Расширенные](extended.md) · [Телефон](remote.md) · [Настройки](settings.md) · [Лимиты](limits.md) · [Обновления](updates.md) · [Помощь](faq.md)
 
 ## Установите Дипи
 

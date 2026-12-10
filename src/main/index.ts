@@ -44,8 +44,25 @@ import {
   reassignSessionProfile,
   sessionProfileId,
   sessionsWithProfile,
-  setSessionProfileId
+  setSessionProfileId,
+  setChatExtension
 } from './chat'
+import {
+  applyTemplateToNew,
+  armExtended,
+  configureExtended,
+  disarmExtended,
+  extendedEngine,
+  extendedOp,
+  extendedState,
+  extendedTemplateOp,
+  isPopupPinned,
+  pinFiles,
+  pinImage,
+  pinMessage,
+  setExtendedListeners,
+  setPopupPinned
+} from './extended'
 import { immersionDelegate, immersionStatus, onImmersionToggled, recoverInterruptedTasks, stopIdleImmersion, takePlainAnswer } from './immersion'
 import {
   applyProfileOp,
@@ -553,10 +570,11 @@ function createPopup(): BrowserWindow {
   win.on('will-move', () => chatPlacement.set(win, 'manual'))
   loadPage(popup, 'popup')
   popup.on('blur', () => {
-    if (capturing || pendingConfirm || pickingFiles) return
+    // закреплённый мини-чат (кнопка 📌, плагин «Расширенные возможности») не прячется при клике мимо
+    if (capturing || pendingConfirm || pickingFiles || isPopupPinned()) return
     if (Date.now() - popupOpenedAt < 800) return
     setTimeout(() => {
-      if (popup && !popup.isDestroyed() && !capturing && !dragOffset && !popup.isFocused() && !pendingConfirm) popup.hide()
+      if (popup && !popup.isDestroyed() && !capturing && !dragOffset && !popup.isFocused() && !pendingConfirm && !isPopupPinned()) popup.hide()
     }, 240)
   })
   popup.on('close', (e) => {
@@ -866,6 +884,26 @@ async function pasteImage(): Promise<void> {
     sendChatEvent('chat:notice', { message: 'В буфере обмена нет картинки.' })
   } catch (err) {
     sendChatEvent('chat:notice', { message: `Не удалось взять картинку из буфера: ${err instanceof Error ? err.message : String(err)}` })
+  }
+}
+
+/** «Закреплено → Файлы…» (плагин «Расширенные возможности»): окно выбора, файлы закрепляются в чате. */
+async function pickPinFiles(parent: BrowserWindow | null, sessionId: string): Promise<ReturnType<typeof pinFiles> | null> {
+  const options: Electron.OpenDialogOptions = {
+    title: 'Закрепить файлы или картинки в чате',
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      { name: 'Картинки, текст, PDF и Word', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'ts', 'js', 'py', 'cs', 'html', 'css'] },
+      { name: 'Все файлы', extensions: ['*'] }
+    ]
+  }
+  pickingFiles = true
+  try {
+    const res = parent && parent !== popup ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+    return res.canceled ? null : await pinFiles(sessionId, res.filePaths)
+  } finally {
+    pickingFiles = false
+    if (parent === popup) openPopup()
   }
 }
 
@@ -2072,6 +2110,12 @@ function startPlugins(): Promise<void> {
       return { enabled: cfg.enabled, profiles: cfg.profiles.map((p) => ({ id: p.id, name: p.name })) }
     },
     immersionRecover: () => recoverInterruptedTasks(),
+    /* «Расширенные возможности»: движок в приложении, включает только плагин */
+    extendedArm: (config) => armExtended(config),
+    extendedDisarm: () => disarmExtended(),
+    extendedConfigure: (config) => {
+      configureExtended(config)
+    },
     /* универсальные возможности плагинов */
     setUserInterceptor: (next) => setUserInterceptor(next),
     addSystemExtension: (id, text) => addSystemExtension(id, text),
@@ -2602,6 +2646,20 @@ function registerIpc(): void {
 
   routeInvoke('chat:list', () => listSessions())
   routeInvoke('chat:new', () => createSession())
+  /* «Расширенные возможности»: данные чата, шаблоны, закреплённое, закрепление мини-чата */
+  routeInvoke('extended:state', (_ctx, sessionId?: string) => extendedState(String(sessionId ?? '')))
+  routeInvoke('extended:op', (_ctx, sessionId: string, op: unknown) => extendedOp(sessionId, op))
+  routeInvoke('extended:template', (_ctx, sessionId: string, op: unknown) => extendedTemplateOp(sessionId, op))
+  routeInvoke('extended:pinMessage', (_ctx, sessionId: string, ts: number) => pinMessage(sessionId, Number(ts)))
+  routeInvoke('extended:pinFiles', (ctx, sessionId: string) => pickPinFiles(ctx.win, String(sessionId ?? '')))
+  routeInvoke('extended:pinPaths', (_ctx, sessionId: string, paths: unknown) => pinFiles(sessionId, stringList(paths)))
+  routeInvoke('extended:pinImage', (_ctx, sessionId: string, pinId: string) => pinImage(sessionId, String(pinId ?? '')))
+  routeInvoke('extended:newChat', (_ctx, templateId: string) => {
+    const meta = createSession()
+    applyTemplateToNew(meta.id, String(templateId ?? ''))
+    return meta
+  })
+  routeInvoke('extended:popupPin', (_ctx, pinned: boolean) => setPopupPinned(Boolean(pinned)))
   routeInvoke('chat:load', (_ctx, id: string) => loadView(String(id)))
   routeInvoke('chat:delete', (_ctx, id: string) => deleteSession(String(id)))
   routeInvoke('chat:send', async (ctx, text: string) => {
@@ -2936,6 +2994,12 @@ if (!gotLock) {
     initLimits()
     loadState()
     initChat(sendChatEvent, (busy) => setWorking(busy))
+    // «Расширенные возможности»: движок подключён всегда, работает только пока включён плагин
+    setChatExtension(extendedEngine)
+    setExtendedListeners(
+      (sessionId) => broadcast('extended:changed', { sessionId }),
+      (pinned) => broadcast('extended:popupPin', pinned)
+    )
     // старые копии исходящих файлов (send_file) — в фон, чтобы не задерживать запуск
     void cleanupOutFiles()
     // «Погружение»: движок живёт здесь, но активирует его только плагин deepe.immersion

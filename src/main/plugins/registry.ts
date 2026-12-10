@@ -77,6 +77,10 @@ export interface PluginHostAdapters {
   immersionConfig?(): { enabled: boolean; profiles: Array<{ id: string; name: string }> }
   immersionSetEnabled?(enabled: boolean): Promise<{ enabled: boolean; profiles: Array<{ id: string; name: string }> }>
   immersionRecover?(): number
+  /** «Расширенные возможности»: движок в приложении, включает только официальный плагин */
+  extendedArm?(settings: Record<string, string | number | boolean>): boolean
+  extendedDisarm?(): void
+  extendedConfigure?(settings: Record<string, string | number | boolean>): void
   setUserInterceptor?(next: ((ctx: { sessionId: string; text: string; attachment: unknown; signal: AbortSignal }) => Promise<string | null>) | null): void
   addSystemExtension?(id: string, text: string): void
   removeSystemExtension?(id: string): void
@@ -163,6 +167,8 @@ export const registry = {
   adapters: null as PluginHostAdapters | null,
   /** плагин, владеющий перехватом хода чата: один на приложение */
   turnOwner: null as PluginInstance | null,
+  /** плагин, включивший движок «Расширенных возможностей» */
+  extendedOwner: null as PluginInstance | null,
   reservedToolNames: new Set<string>(),
   onViewChange: null as ((view: PluginsView) => void) | null,
   /** пересчитать представление (подключает manager.ts, чтобы хост не зависел от менеджера) */

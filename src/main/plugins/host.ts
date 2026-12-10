@@ -184,6 +184,23 @@ export function emitPluginEvent(event: string, payload: unknown): void {
 
 /* ---------------------------------- ход чата ---------------------------------- */
 
+/** Плоские настройки плагина для движка: только строки, числа и логические значения. */
+function flatConfig(raw: unknown): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') out[k] = v
+  }
+  return out
+}
+
+/** Выключить движок «Расширенных возможностей», если его включил этот плагин. */
+export function releaseExtended(p: PluginInstance): void {
+  if (registry.extendedOwner !== p) return
+  registry.extendedOwner = null
+  registry.adapters?.extendedDisarm?.()
+}
+
 export function releaseTurn(p: PluginInstance): void {
   if (registry.turnOwner !== p) return
   registry.turnOwner = null
@@ -651,6 +668,25 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
       }
     },
 
+    extended: {
+      arm: async (config) => {
+        need(p, 'extended')
+        if (signal.aborted || (registry.extendedOwner && registry.extendedOwner !== p)) return false
+        const arm = registry.adapters?.extendedArm
+        if (!arm) throw unavailable('движок «Расширенных возможностей»')
+        registry.extendedOwner = p
+        return arm(flatConfig(config))
+      },
+      disarm: async () => {
+        need(p, 'extended')
+        releaseExtended(p)
+      },
+      configure: async (config) => {
+        need(p, 'extended')
+        if (registry.extendedOwner === p) registry.adapters?.extendedConfigure?.(flatConfig(config))
+      }
+    },
+
     remote: {
       invoke: async (channel, args, from) => {
         need(p, 'remote')
@@ -752,6 +788,7 @@ export function addMood(p: PluginInstance, mood: { name: string; ru: string; rea
 /** Снять всё, что плагин зарегистрировал в ядре. */
 export function unregisterAll(p: PluginInstance): void {
   releaseTurn(p)
+  releaseExtended(p)
   p.tools.clear()
   p.handlers.clear()
   p.viewHandlers.clear()

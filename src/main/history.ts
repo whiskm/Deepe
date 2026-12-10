@@ -143,9 +143,10 @@ export function pastTurns(messages: StoredMessage[], o: HistoryOptions): StoredM
 /**
  * Переписка для запроса. current = 'last-user': ход с последним сообщением пользователя идёт целиком
  * (идёт сейчас), остальное сжимается. current = 'none': вся переписка прошлая.
+ * start: начало окна, если его задаёт плагин «Расширенные возможности» (слои памяти).
  */
-export function historyFor(all: StoredMessage[], o: HistoryOptions, current: 'last-user' | 'none'): StoredMessage[] {
-  const visible = all.slice(windowStart(all, o.replies)).filter((m) => !m.notice)
+export function historyFor(all: StoredMessage[], o: HistoryOptions, current: 'last-user' | 'none', start = windowStart(all, o.replies)): StoredMessage[] {
+  const visible = all.slice(start).filter((m) => !m.notice)
   let split = visible.length
   if (current === 'last-user') {
     for (let i = visible.length - 1; i >= 0; i--) {
