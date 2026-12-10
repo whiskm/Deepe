@@ -16,6 +16,7 @@
  *
  * Модуль без Electron: проверяется юнит-тестами.
  */
+import { parseKey } from './keyNames'
 
 export interface Risk {
   risky: boolean
@@ -151,6 +152,37 @@ export function keyRisk(vk: number, modifiers: string[]): Risk {
   return SAFE
 }
 
+/** Причина карточки при входе в управление ПК (первый ui_* или клик Пилот+ в задаче). */
+export const TAKE_CONTROL = 'Дипи возьмёт управление мышью и клавиатурой (вернуть: TAB)'
+
+/**
+ * Спросить ли перед инструментом плагина. null: не спрашивать, строка: причина карточки.
+ * policy: настройка «Подтверждения» (always, dangerous, never). Флаг dangerous плагина ей подчиняется:
+ * при «Не спрашивать» карточек нет. Инструмент, который берёт мышь и клавиатуру (controls), спрашивает
+ * как ui_*: один раз при входе в режим управления ПК, внутри режима без вопросов.
+ */
+export function pluginToolAsk(o: { policy: string; inPilot: boolean; controls: boolean; dangerous: boolean }): string | null {
+  if (o.policy === 'never') return null
+  if (o.controls) return o.inPilot ? null : TAKE_CONTROL
+  if (o.policy === 'always') return ''
+  return o.dangerous ? 'плагин запрашивает подтверждение этого действия' : null
+}
+
+/**
+ * Риск инструмента open. Сайт, документ, картинка и папка открываются как двойным кликом: без вопроса.
+ * Программа по имени или запускаемый файл (.exe, .bat, .lnk…) спрашиваются.
+ */
+export function openRisk(target: string): Risk {
+  const t = target.trim()
+  if (/^https?:\/\//i.test(t)) return SAFE
+  if (/^ms-settings:/i.test(t)) return SAFE
+  if (/^[a-z][a-z0-9+.-]*:(?![\\/])/i.test(t)) return risky(`открывает ссылку «${t.slice(0, 60)}» в программе`)
+  const path = /^[a-z]:[\\/]|^\\\\|^\//i.test(t)
+  if (!path) return risky(`запускает программу «${t.slice(0, 60)}»`)
+  if (RUNNABLE_EXT.test(t)) return risky('запускает программу или скрипт')
+  return SAFE
+}
+
 /**
  * Риск вызова инструмента. exists — есть ли уже файл (для write_file; main проверяет диск).
  * Инструменты не из списка (чтение, поиск, снимок экрана, память) безопасны.
@@ -161,8 +193,14 @@ export function toolRisk(name: string, args: Record<string, unknown>, exists = f
       return shellRisk(String(args.command ?? ''))
     case 'write_file':
       return writeRisk(String(args.path ?? ''), exists, Boolean(args.append))
-    case 'ui_key':
+    case 'ui_key': {
+      // клавиша по имени («alt+f4») проверяется так же, как по коду
+      const named = typeof args.key === 'string' && args.key.trim() ? parseKey(args.key) : null
+      if (named && typeof named !== 'string') return keyRisk(named.vk, named.modifiers)
       return keyRisk(Number(args.vk), Array.isArray(args.modifiers) ? args.modifiers.map(String) : [])
+    }
+    case 'open':
+      return openRisk(String(args.target ?? ''))
     default:
       return SAFE
   }

@@ -33,6 +33,15 @@ pnpm typecheck    # проверка типов
 `pnpm exec electron scripts/check-remote-plugin.cjs` собирает плагин «Удалённое подключение» во временный
 профиль, запускает его сервер под `wrangler dev` и проверяет плагин клиентом телефона на Node, около 10 с.
 
+`pnpm test:tools` проверяет без Electron правила инструментов: подтверждения плагинов при «Не спрашивать»,
+риск `open` и клавиш по именам, разбор клавиш, защиту от циклов и сетку на снимке.
+
+`DEEPE_FAKE_HELPER=scripts/fake-input-helper.js xvfb-run -a -s "-screen 0 1920x1080x24" pnpm exec electron --no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist scripts/check-tools-live.cjs`
+вызывает инструменты Дипи через заглушку модели в настоящем Electron, около 60 с: «Пилот+» без карточек при
+«Не спрашивать», снимок с сеткой и увеличение, проверку координат клика, клавиши по именам, ввод с Enter,
+прокрутку, буфер обмена, `wait`, `open`, защиту от циклов и подсказку о лимите шагов. `DEEPE_SHOTS=<папка>`
+сохраняет снимки, которые видела модель, и отчёт `report.md` с ответами инструментов.
+
 `xvfb-run -a pnpm exec electron --no-sandbox scripts/check-remote-site.cjs` проверяет сайт удалённого подключения
 в Chromium через Playwright с эмуляцией iPhone 15 и Pixel 8 против `wrangler dev` и Deepe, около 90 с. Один раз
 перед первым запуском: `pnpm exec playwright install chromium`. Проверка запускает полный Chromium
@@ -90,14 +99,38 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
   /out:build\helper\deepe-input.exe build\helper\InputHelper.cs
 ```
 
-На Linux/macOS тот же exe собирается Mono: `mcs -out:build/helper/deepe-input.exe -platform:x64 -target:exe -optimize+ build/helper/InputHelper.cs`
-(так собран helper v3 в 0.13.0; запускается на .NET Framework 4.x, который есть в Windows 10/11).
+На Linux/macOS тот же exe собирается Mono. Helper с v5 использует UI Automation, поэтому нужны эталонные
+сборки .NET Framework 4.8 из NuGet-пакета `Microsoft.NETFramework.ReferenceAssemblies.net48` (1.0.3):
+
+```bash
+mkdir -p /tmp/refasm && cd /tmp/refasm
+curl -sL -o ref.zip https://api.nuget.org/v3-flatcontainer/microsoft.netframework.referenceassemblies.net48/1.0.3/microsoft.netframework.referenceassemblies.net48.1.0.3.nupkg
+unzip -q -o ref.zip -d x && cd -
+R=/tmp/refasm/x/build/.NETFramework/v4.8
+mcs -nostdlib -noconfig -r:$R/mscorlib.dll -r:$R/System.dll -r:$R/System.Core.dll -r:$R/System.Drawing.dll \
+  -r:$R/UIAutomationClient.dll -r:$R/UIAutomationTypes.dll -r:$R/WindowsBase.dll \
+  -out:build/helper/deepe-input.exe -platform:x64 -target:exe -optimize+ build/helper/InputHelper.cs
+```
+
+Так собран helper v6 в 0.23.0. Он запускается на .NET Framework 4.x, который есть в Windows 10/11.
 
 Собирается в `build/helper/deepe-input.exe`, в установщик попадает как `extraResources` → `resources/helper`.
 
 Протокол v2 добавил команду `panic <VK> <ctrl> <alt> <shift>` и событие `{"event":"panic"}`:
 во время блокировки ввода глобальные хоткеи Windows не срабатывают, поэтому аварийную комбинацию
 ловит сам helper. Без нового helper TAB продолжает работать, а аварийная комбинация — только вне pilot.
+
+Протокол v6 (0.23.0): точность и запасные пути вернулись после ужесточения v5.
+- Клик в точку вне всех мониторов сразу отвечает `reason: "offscreen"`.
+- Курсор не встал в точку: helper ставит его второй раз. Промах до 4 пикселей допустим, клик идёт,
+  в ответе `miss`. Промах больше 4 пикселей: `reason: "position"` без клика.
+- SendInput принял меньше событий: клик повторяется через `mouse_event` и `PostMessage`, клавиша через
+  `keybd_event`. В v5 этих запасных путей не было, и клики пропадали молча.
+- `key` без окна-цели больше не отказывает, когда активного окна нет (рабочий стол, меню «Пуск»).
+  С окном-целью helper сверяет корневое окно и отвечает `no-window` или `focus-changed`.
+- `uia_click`: всплывающее меню или подсказка того же процесса не считается помехой. Чужое окно поверх
+  элемента: helper выводит окно-цель вперёд и проверяет снова, затем жмёт UIA-паттерном. Если не вышло,
+  `reason: "covered"` и `coveredBy` с заголовком мешающего окна.
 
 Протокол v5 (0.19.0, плагин «Пилот+»):
 - `type <text b64> [win b64]` — с win: окно ищется по заголовку, выводится на передний план,
@@ -144,7 +177,8 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe `
 
 Pilot-режим на Linux проверяется поддельным helper: `DEEPE_FAKE_HELPER=scripts/fake-input-helper.js`
 (Electron запускает его как Node). `FAKE_TAB_AFTER=<мс>` присылает TAB через столько после `block 1`,
-`FAKE_HELPER_LOG=<файл>` пишет все полученные команды.
+`FAKE_HELPER_LOG=<файл>` пишет все полученные команды. `FAKE_UIA_COVERED=1` отвечает на `uia_click`
+`reason: "covered"`.
 
 До v3 одиночный клик не работал совсем: строка `click X Y left` резалась на 3 части,
 `int.Parse("Y left")` падал, а инструмент всё равно отвечал «клик выполнен».
@@ -172,6 +206,9 @@ node scripts\mock-deepseek.js
 Заглушка умеет: обычный ответ с `reasoning_content`, вызовы `get_time` / `screen_capture` / `shell_run` /
 `web_search` / `ui_*`, два вызова в одном ответе («две команды»), markdown, «медленный» стриминг,
 симуляцию 500 для проверки ретраев, ответ на сжатие истории, `GET /user/balance`.
+С 0.23.0: «инструмент NAME {json}» вызывает любой инструмент и пересказывает его ответ, «повтори N раз NAME {json}»
+повторяет вызов N шагов и отвечает всеми ответами сразу. На подсказку «Остался один ответ до лимита шагов»
+заглушка отвечает отчётом, как послушная модель. Снимки экрана в запросе не мешают этим сценариям.
 С 0.12.0: тег эмоции `[[mood:X]]` в начале ответа, разрезанный на куски («ты дура» → cry, «бу!» → scared,
 «спасибо» → love, «привет» → none), вызов `show_animation` («покажи анимации …»). В логе каждого
 запроса видны `reasoning_effort` и `max_tokens`. `MOCK_NO_EFFORT=1` изображает API без `reasoning_effort`

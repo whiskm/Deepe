@@ -4,14 +4,14 @@
     {
       "id": "pilot.plus",
       "name": "Пилот+",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "description": "Уверенное управление окнами Windows: фокус окна по заголовку, клики в координатах относительно окна и клики по элементам интерфейса (UI Automation) — без снимков экрана.",
       "aiDescription": "Уверенное управление окнами Windows без снимков экрана. Для чего: пользователь просит что-то сделать в программе (нажать кнопку, открыть меню) — действуй через это окно, а не вслепую по снимку. Как пользоваться: 1) window_focus — найди окно по заголовку и выведи на передний план (ответит размерами клиентской области); 2) window_elements — посмотри элементы окна (кнопки, поля, пункты меню) с координатами от левого верхнего угла окна; 3) window_click_element — кликни по элементу по имени или типу (Button, Edit, MenuItem…); либо window_click — клик по координатам от угла окна. Окно можно двигать и менять размер — координаты остаются верными. Когда не работает: если window_elements не видит элементов (часть веб-интерфейсов) — используй window_click по координатам или обычный ui_click по снимку screen_capture.",
       "author": "whiskm",
       "homepage": "https://github.com/whiskm/deepe",
       "minApp": "0.20.0",
-      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/pilot.plus-2.0.0.zip",
-      "sha256": "WDS9w0FiFOKAiXg74pu5C8xDbIjbwfSRZKJgE83se5w=",
+      "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/pilot.plus-2.1.0.zip",
+      "sha256": "QqDYEFH/oXH75NkiQivlh+22AC5LZlyHzsE0PfN77bU=",
       "permissions": [
         "tools",
         "windows",

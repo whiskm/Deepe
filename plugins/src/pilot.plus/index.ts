@@ -10,7 +10,7 @@
  */
 import { definePlugin, type ClickResult, type DeepeHost, type WindowInfo } from '../../sdk'
 
-const NO_HELPER = 'Управление ПК недоступно: helper ввода не запущен (нужна Windows и build/helper/deepe-input.exe v5).'
+const NO_HELPER = 'Управление ПК недоступно: helper ввода не запущен (нужна Windows и build/helper/deepe-input.exe v5 или новее).'
 /** Координаты из window_elements считаются свежими 15 минут. */
 const SNAPSHOT_MS = 15 * 60 * 1000
 
@@ -40,6 +40,7 @@ function elementClickText(query: string, kind: 'name' | 'type', needle: string, 
   if (r.reason === 'no-element') return `В окне «${query}» нет элемента ${kind === 'name' ? `с именем «${needle}»` : `типа «${needle}»`}. Посмотри список window_elements.`
   if (r.reason === 'no-rect') return `У элемента ${elementLabel(kind, needle)} нет ни прямоугольника, ни UIA-паттерна: кликнуть нечем. Попробуй window_click по координатам.`
   if (r.reason === 'invoke-failed') return `UIA-паттерн элемента ${elementLabel(kind, needle)} не сработал (${r.message ?? ''}). Попробуй window_click по координатам.`
+  if (r.reason === 'covered') return `Элемент ${label} в окне «${query}» закрыт другим окном. Закрой мешающее окно или нажми элемент клавиатурой (ui_key: tab, enter).`
   return r.summary
 }
 
@@ -153,7 +154,6 @@ export default definePlugin(async (host: DeepeHost) => {
   await host.tools.register(
     {
       name: 'window_elements',
-      dangerous: true,
       description:
         'Список элементов окна через UI Automation: тип, имя и прямоугольник (в координатах клиентской области окна, как у window_click). ' +
         'Позволяет найти кнопку, поле или пункт меню и кликнуть по нему window_click_element. Работает для обычных программ Windows; там, где элементов не видно, используй window_click по координатам.',

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, desktopCapturer, nativeImage, screen } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, nativeImage, screen, shell } from 'electron'
 import { execFile, spawn } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
@@ -17,6 +17,9 @@ import { animationCatalog } from '../shared/animations'
 import { installFromCatalog, pluginRunTool, pluginToolCatalog, pluginTools, pluginsView, reserveToolNames, setPluginEnabled, setPluginSetting, uninstallPlugin } from './plugins'
 import type { PluginValue } from '../shared/plugins'
 import { PERMISSIONS } from '../shared/plugin-api'
+import { parseKey } from '../shared/keyNames'
+import { plural } from '../shared/plural'
+import { drawGrid, gridLines } from './shotGrid'
 
 export interface ToolDef {
   name: string
@@ -101,6 +104,8 @@ export interface Screenshot {
   mime: string
   width: number
   height: number
+  /** увеличенный фрагмент прошлого снимка: координаты кликов по-прежнему с полного снимка */
+  zoom?: boolean
 }
 
 /** Как пересчитать координаты снимка в координаты экрана для ui_*. */
@@ -113,6 +118,10 @@ interface ShotMapping {
 
 let lastScreenshot: Screenshot | null = null
 let shotMapping: ShotMapping | null = null
+/** Размер последнего снимка всего монитора: по нему проверяются координаты ui_click и ui_move. */
+let screenShotSize: { width: number; height: number } | null = null
+/** Последний снимок был только окна: его пиксели не совпадают с экраном, кликать по нему нельзя. */
+let windowShotLast = false
 
 /** Грубый отпечаток последнего кадра для screen_capture if_changed (C): 16×16 отсчётов яркости. */
 let prevShotHash: { key: 'screen' | 'window'; hash: number[] } | null = null
@@ -439,12 +448,30 @@ export function setAnimationHandler(handler: (names: string[], seconds: number) 
   animationHandler = handler
 }
 
+/**
+ * Можно ли кликнуть в точку последнего снимка. Ошибка: текст для модели, что сделать.
+ * Без снимка, после снимка одного окна или мимо снимка клик ушёл бы не туда: такие точки не принимаются.
+ */
+function shotPointError(x: number, y: number): string | null {
+  if (windowShotLast) {
+    return 'Последний снимок был только окна: его пиксели не совпадают с экраном. Сделай screen_capture всего экрана (target: screen) и бери координаты с него.'
+  }
+  if (!shotMapping || !screenShotSize) return 'Сначала сделай screen_capture: координаты для ui_click и ui_move берутся с последнего снимка экрана.'
+  const { width, height } = screenShotSize
+  if (x < 0 || y < 0 || x >= width || y >= height) {
+    return `Точка (${Math.round(x)}, ${Math.round(y)}) вне снимка ${width}×${height}: X от 0 до ${width - 1}, Y от 0 до ${height - 1}. Проверь координаты по последнему снимку.`
+  }
+  return null
+}
+
 /** Координаты снимка → логические координаты экрана (DIP); в физические пиксели их переводит input.ts. */
 function toScreen(x: number, y: number): { x: number; y: number; error?: string } {
-  if (!shotMapping) return { x, y }
+  const error = shotPointError(x, y)
+  if (!shotMapping) return { x, y, error: error ?? undefined }
   return {
     x: shotMapping.offsetX + x / shotMapping.scale,
-    y: shotMapping.offsetY + y / shotMapping.scale
+    y: shotMapping.offsetY + y / shotMapping.scale,
+    error: error ?? undefined
   }
 }
 
@@ -467,13 +494,15 @@ const INPUT_REASONS: Record<string, string> = {
   desktop: 'Windows сейчас не принимает ввод: открыт защищённый рабочий стол (экран блокировки, запрос UAC или Ctrl+Alt+Del).',
   uipi: 'окно запущено с правами администратора, а Deepe без них. Windows молча отбрасывает такой ввод (UIPI). Нужно запустить Deepe от имени администратора.',
   sendinput: 'SendInput не принял события.',
-  position: 'курсор не встал в нужную точку.',
+  position: 'курсор не встал в нужную точку (её закрывает край экрана или программа держит курсор). Проверь координаты по свежему снимку.',
+  offscreen: 'точка за пределами экрана. Координаты бери с последнего снимка screen_capture.',
+  covered: 'элемент закрыт другим окном. Закрой или сдвинь это окно, либо нажми элемент клавиатурой.',
   owner: 'под курсором окно самого Deepe.',
   reclaimed: 'пользователь нажал TAB и забрал управление. Больше не управляй ПК в этой задаче, спроси пользователя.',
   hooks: 'не удалось заблокировать мышь и клавиатуру пользователя.',
   timeout: 'helper не ответил вовремя.',
   'old-helper': 'старая версия helper, нужна v3 (пересобери build/helper/deepe-input.exe).',
-  'focus-changed': 'фокус окна переключился во время ввода — часть текста могла уйти не туда. Вставь текст через буфер обмена (paste: true) или укажи окно параметром window.',
+  'focus-changed': 'активное окно сменилось во время ввода, часть ввода могла уйти не туда. Укажи окно параметром window, для текста используй paste: true.',
   'no-window': 'окно не найдено по заголовку или классу.',
   'no-focus': 'не удалось вывести окно на передний план.',
   exception: 'ошибка внутри helper.'
@@ -741,8 +770,216 @@ async function captureMonitor(target: Electron.Display): Promise<Screenshot> {
     offsetY: target.bounds.y,
     primary: target.id === screen.getPrimaryDisplay().id
   }
-  void saveScreenshot(shot.data)
   return shot
+}
+
+/** Сетка координат: параметр grid, без него настройка «Сетка координат на снимке». */
+function gridWanted(arg: unknown): boolean {
+  if (typeof arg === 'boolean') return arg
+  return get<boolean>('vision.grid') !== false
+}
+
+interface ShotRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Сетка на снимке. region: какая часть полного снимка на картинке, в его пикселях (src/main/shotGrid.ts). */
+function withGrid(shot: Screenshot, region: ShotRegion): Screenshot {
+  try {
+    const img = nativeImage.createFromBuffer(shot.data)
+    if (img.isEmpty()) return shot
+    const size = img.getSize()
+    const bitmap = { data: img.toBitmap(), width: size.width, height: size.height }
+    drawGrid(bitmap, { vertical: gridLines(region.x, region.width, size.width), horizontal: gridLines(region.y, region.height, size.height) })
+    const out = nativeImage.createFromBitmap(bitmap.data, { width: size.width, height: size.height })
+    return { ...shot, data: out.toJPEG(85), mime: 'image/jpeg' }
+  } catch (err) {
+    console.error('[vision] grid failed', err)
+    return shot
+  }
+}
+
+/** Ширина увеличенного фрагмента в пикселях картинки. */
+const ZOOM_OUT_WIDTH = 1024
+
+/**
+ * Увеличенный фрагмент вокруг точки последнего снимка экрана, снятый заново в полном разрешении монитора.
+ * Координаты кликов не меняются: подписи сетки на фрагменте показывают координаты полного снимка.
+ */
+async function captureZoom(cx: number, cy: number, side: number, grid: boolean): Promise<{ shot: Screenshot; region: ShotRegion; factor: number } | string> {
+  if (windowShotLast || !shotMapping || !screenShotSize) {
+    return 'Для zoom сначала сделай обычный screen_capture всего экрана: увеличивается часть последнего снимка.'
+  }
+  const W = screenShotSize.width
+  const H = screenShotSize.height
+  const width = Math.min(W, Math.max(80, Math.round(side)))
+  const height = Math.min(H, Math.round(width * 0.75))
+  const x = Math.max(0, Math.min(W - width, Math.round(cx - width / 2)))
+  const y = Math.max(0, Math.min(H - height, Math.round(cy - height / 2)))
+  const factor = Math.min(4, ZOOM_OUT_WIDTH / width)
+  const out = { width: Math.round(width * factor), height: Math.round(height * factor) }
+  const m = shotMapping
+  const dip = {
+    x: Math.round(m.offsetX + x / m.scale),
+    y: Math.round(m.offsetY + y / m.scale),
+    width: Math.max(1, Math.round(width / m.scale)),
+    height: Math.max(1, Math.round(height / m.scale))
+  }
+  let shot: Screenshot
+  if (IS_WIN) {
+    const rect = screen.dipToScreenRect(null, dip)
+    const args = [rect.x, rect.y, rect.width, rect.height, out.width, out.height].map(String)
+    const helper = join(dirname(helperPath()), 'deepe-capture.exe')
+    const { stdout } = await promisify(execFile)(helper, args, {
+      windowsHide: true, encoding: 'buffer', timeout: 10_000, maxBuffer: 32 * 1024 * 1024
+    })
+    if (!stdout.length) throw new Error('Пустой снимок экрана.')
+    shot = { data: stdout, mime: 'image/jpeg', ...out }
+  } else {
+    const display = screen.getDisplayNearestPoint({ x: dip.x, y: dip.y })
+    const full = { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) }
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: full })
+    const source = sources.find((s) => String(s.display_id) === String(display.id)) ?? sources[0]
+    if (!source || source.thumbnail.isEmpty()) throw new Error('Не удалось получить изображение экрана.')
+    const k = source.thumbnail.getSize().width / display.size.width
+    const crop = source.thumbnail.crop({
+      x: Math.round((dip.x - display.bounds.x) * k),
+      y: Math.round((dip.y - display.bounds.y) * k),
+      width: Math.round(dip.width * k),
+      height: Math.round(dip.height * k)
+    })
+    shot = { data: crop.resize({ ...out, quality: 'best' }).toJPEG(85), mime: 'image/jpeg', ...out }
+  }
+  const region = { x, y, width, height }
+  return { shot: { ...(grid ? withGrid(shot, region) : shot), zoom: true }, region, factor }
+}
+
+/** Пауза, которую прерывает «Остановить». */
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve()
+    const timer = setTimeout(done, ms)
+    function done(): void {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', done)
+      resolve()
+    }
+    signal?.addEventListener('abort', done, { once: true })
+  })
+}
+
+/** Отпечаток основного монитора 64×36 для wait: без своих окон не прячем, моделька занимает доли процента. */
+async function quickScreenHash(): Promise<number[]> {
+  try {
+    const display = screen.getPrimaryDisplay()
+    if (IS_WIN) {
+      const rect = screen.dipToScreenRect(null, display.bounds)
+      const helper = join(dirname(helperPath()), 'deepe-capture.exe')
+      const { stdout } = await promisify(execFile)(helper, [rect.x, rect.y, rect.width, rect.height, 64, 36].map(String), {
+        windowsHide: true, encoding: 'buffer', timeout: 5000, maxBuffer: 1024 * 1024
+      })
+      return stdout.length ? frameHash(stdout) : []
+    }
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 64, height: 36 } })
+    const source = sources.find((x) => String(x.display_id) === String(display.id)) ?? sources[0]
+    return source && !source.thumbnail.isEmpty() ? frameHash(source.thumbnail.toJPEG(80)) : []
+  } catch {
+    return []
+  }
+}
+
+/** Окна других программ или пустой список (не Windows, PowerShell не ответил). */
+async function windowsOrEmpty(): Promise<Awaited<ReturnType<typeof listAppWindows>>> {
+  try {
+    return await listAppWindows()
+  } catch {
+    return []
+  }
+}
+
+/** wait: подождать время, появления окна или изменения экрана. */
+async function waitTool(seconds: number, windowText: string, screenChange: boolean, signal?: AbortSignal): Promise<string> {
+  const total = Math.max(1, Math.min(30, Number.isFinite(seconds) && seconds > 0 ? seconds : 3))
+  const start = Date.now()
+  const needle = windowText.trim().toLowerCase()
+  const took = (): string => ((Date.now() - start) / 1000).toFixed(1).replace(/\.0$/, '')
+  const baseline = screenChange ? await quickScreenHash() : []
+  while (Date.now() - start < total * 1000) {
+    if (signal?.aborted) return 'Ожидание прервано.'
+    if (needle) {
+      const found = (await windowsOrEmpty()).find((w) => w.title.toLowerCase().includes(needle))
+      if (found) return `Окно «${found.title}» (${found.program}) есть, ждала ${took()} с.`
+    }
+    if (baseline.length > 0) {
+      const now = await quickScreenHash()
+      if (now.length > 0 && framesDiffer(baseline, now) >= 0.02) return `Экран изменился через ${took()} с. Сделай screen_capture, чтобы посмотреть.`
+    }
+    await pause(needle ? 400 : 500, signal)
+  }
+  if (needle) return `За ${total} с окна с «${windowText.trim()}» в заголовке нет. Проверь window_list или screen_capture.`
+  if (screenChange) return `За ${total} с экран не изменился.`
+  return `Подождала ${total} с.`
+}
+
+/** Имя программы для open: буквы, цифры, пробел, точка, дефис, подчёркивание. Без кавычек и знаков оболочки. */
+const PROGRAM_NAME = /^[\p{L}\p{N} ._-]{1,80}$/u
+
+/** Запустить программу по имени, как «Выполнить» (Win+R). Пустая строка: запущена; иначе ошибка. */
+async function startProgram(name: string): Promise<string> {
+  try {
+    await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath '${name}'`], {
+      windowsHide: true, timeout: 15_000
+    })
+    return ''
+  } catch (err) {
+    const stderr = (err as { stderr?: unknown }).stderr
+    const text = typeof stderr === 'string' && stderr.trim() ? stderr.trim().split(/\r?\n/)[0] : err instanceof Error ? err.message : String(err)
+    return `Windows не нашла или не смогла запустить «${name}»: ${text.slice(0, 200)}. Проверь имя (notepad, calc, chrome, winword) или открой через полный путь к файлу.`
+  }
+}
+
+/** open: сайт, файл, папка, ссылка или программа. Ответ говорит, какое окно появилось. */
+async function openTool(raw: string, signal?: AbortSignal): Promise<string> {
+  const target = raw.trim()
+  if (!target) return 'Нужен target: адрес сайта, путь к файлу или папке, имя программы.'
+  const before = new Set((await windowsOrEmpty()).map((w) => `${w.id}:${w.title}`))
+  noteDeepeAction()
+  if (/^https?:\/\//i.test(target) || /^[a-z][a-z0-9+.-]*:(?![\\/])/i.test(target)) {
+    try {
+      await shell.openExternal(target)
+    } catch (err) {
+      return `Не удалось открыть «${target}»: ${err instanceof Error ? err.message : String(err)}`
+    }
+  } else if (isAbsolute(target)) {
+    try {
+      await fs.stat(target)
+    } catch {
+      return `Нет такого файла или папки: ${target}. Проверь путь через list_dir.`
+    }
+    const error = await shell.openPath(target)
+    if (error) return `Не удалось открыть «${target}»: ${error}`
+  } else {
+    if (!PROGRAM_NAME.test(target)) return 'Имя программы пишется без кавычек и знаков & | < > ^ %: notepad, calc, chrome. Файл или папку открывай по полному пути.'
+    if (!IS_WIN) return 'Запуск программы по имени есть только в Windows.'
+    const error = await startProgram(target)
+    if (error) return error
+  }
+  if (!IS_WIN) return `Открыто: ${target}.`
+  // новое окно появляется не сразу: ждём до 6 секунд
+  const start = Date.now()
+  while (Date.now() - start < 6000 && !signal?.aborted) {
+    await pause(500, signal)
+    const fresh = (await windowsOrEmpty()).find((w) => !before.has(`${w.id}:${w.title}`))
+    if (fresh) {
+      noteDeepeAction()
+      const short = fresh.title.length > 40 ? fresh.title.slice(0, 40) : fresh.title
+      return `Открыто. Появилось окно «${fresh.title}» (${fresh.program}). Дальше: ui_type или ui_key с window: "${short}", или screen_capture.`
+    }
+  }
+  return 'Команда открытия выполнена, но нового окна за 6 с не появилось: программа ещё запускается или открылась вкладкой в уже открытом окне. Проверь: wait с window или screen_capture.'
 }
 
 /** Инструмент plugins: обзор системы плагинов — установленные, каталог, подробности о плагине. */
@@ -1301,13 +1538,16 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'window_list',
     description:
-      'Окна других программ на компьютере: id, программа, заголовок и пометка «открыла ты». Свои окна Дипи (диалог и большое окно) закрывай через app_control close_windows.',
+      'Окна других программ на компьютере: id, программа, заголовок, пометки «активное» (в него сейчас идёт ввод с клавиатуры) и «открыла ты». ' +
+      'Часть заголовка отсюда подходит для параметра window в ui_type и ui_key. Свои окна Дипи (диалог и большое окно) закрывай через app_control close_windows.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     run: async () => {
       const list = await listAppWindows()
       if (list.length === 0) return 'Окон других программ с заголовком нет.'
+      const active = lastForeground()
+      const activeTitle = active && !active.own ? active.title : ''
       return list
-        .map((w) => `${w.id} · ${w.program} · «${w.title}»${openedByDeepe(w.started) ? ' · открыла ты' : ''}`)
+        .map((w) => `${w.id} · ${w.program} · «${w.title}»${w.title === activeTitle ? ' · активное' : ''}${openedByDeepe(w.started) ? ' · открыла ты' : ''}`)
         .join('\n')
     }
   },
@@ -1336,8 +1576,68 @@ export const TOOLS: ToolDef[] = [
     }
   },
   {
+    name: 'open',
+    description:
+      'Открыть сайт, файл, папку или программу, как двойным кликом или через «Выполнить» (Win+R). Это надёжнее, чем искать ярлык мышью. ' +
+      'Примеры target: "https://youtube.com", "C:\\Users\\Имя\\Documents\\отчёт.docx", "C:\\Users\\Имя\\Downloads", "notepad", "calc", "mspaint", "chrome", "ms-settings:display". ' +
+      'Ответ скажет, какое окно появилось: дальше работай с ним (ui_type или ui_key с window, screen_capture).',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'Адрес сайта (https://…), полный путь к файлу или папке, имя программы или ссылка ms-settings:' }
+      },
+      required: ['target'],
+      additionalProperties: false
+    },
+    run: (args, signal) => openTool(String(args.target ?? ''), signal)
+  },
+  {
+    name: 'wait',
+    description:
+      'Подождать загрузку программы, окна или страницы вместо снимков экрана подряд. seconds: сколько ждать, от 1 до 30. ' +
+      'window: закончить, как только появится окно с этим текстом в заголовке. screen_change: true закончит, как только экран изменится.',
+    parameters: {
+      type: 'object',
+      properties: {
+        seconds: { type: 'number', description: 'Сколько ждать самое большее, секунд (по умолчанию 3)' },
+        window: { type: 'string', description: 'Ждать окно с этим текстом в заголовке' },
+        screen_change: { type: 'boolean', description: 'Закончить, как только экран изменится' }
+      },
+      additionalProperties: false
+    },
+    run: (args, signal) => waitTool(Number(args.seconds ?? 3), String(args.window ?? ''), args.screen_change === true, signal)
+  },
+  {
+    name: 'clipboard',
+    description:
+      'Буфер обмена. read: прочитать текст из буфера. Чтобы точно взять текст из программы, выдели его (ctrl+a или мышью), нажми ctrl+c (ui_key) и прочитай буфер: это точнее, чем читать текст со снимка. ' +
+      'write: положить текст в буфер, потом вставить ctrl+v.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['read', 'write'], description: 'read: прочитать, write: записать' },
+        text: { type: 'string', description: 'Для write: какой текст положить' }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      if (args.action === 'write') {
+        const text = String(args.text ?? '')
+        if (!text) return 'Для write нужен text.'
+        await clipboard.writeText(text)
+        return `В буфере обмена ${plural(text.length, 'символ', 'символа', 'символов')}. Вставить: ui_key "ctrl+v".`
+      }
+      const text = await clipboard.readText()
+      if (text) return text
+      const items = await clipboard.read()
+      return items.some((item) => item.types.some((type) => type.startsWith('image/'))) ? 'В буфере обмена картинка, текста нет.' : 'В буфере обмена пусто.'
+    }
+  },
+  {
     name: 'ui_move',
-    description: 'Переместить курсор мыши. Координаты — в пикселях последнего снимка screen_capture. Работает в режиме управления ПК.',
+    description: 'Переместить курсор мыши, не кликая (навести, чтобы появилась подсказка или меню). Координаты: пиксели последнего снимка screen_capture всего экрана.',
     dangerous: true,
     parameters: {
       type: 'object',
@@ -1359,16 +1659,18 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'ui_click',
-    description: 'Кликнуть мышью. Координаты — в пикселях последнего снимка screen_capture. Работает в режиме управления ПК.',
+    description:
+      'Кликнуть мышью в точку последнего снимка screen_capture всего экрана. Целься в середину кнопки или надписи, координаты считай по сетке снимка. ' +
+      'Ответ скажет, была ли видимая реакция. Нет реакции: не кликай туда же снова, а сделай screen_capture (можно с zoom) и уточни точку, или используй клавиатуру (ui_key).',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
-        x: { type: 'number', description: 'Координата X в пикселях снимка' },
-        y: { type: 'number', description: 'Координата Y в пикселях снимка' },
-        button: { type: 'string', enum: ['left', 'right'], description: 'Кнопка мыши' },
-        double: { type: 'boolean', description: 'Двойной клик' },
-        force: { type: 'boolean', description: 'Повторить клик в точку, где дважды не было видимой реакции (защита от цикла)' }
+        x: { type: 'number', description: 'X в пикселях последнего снимка' },
+        y: { type: 'number', description: 'Y в пикселях последнего снимка' },
+        button: { type: 'string', enum: ['left', 'right'], description: 'left (обычный клик) или right (контекстное меню)' },
+        double: { type: 'boolean', description: 'Двойной клик: открыть файл или папку, выделить слово' },
+        force: { type: 'boolean', description: 'Кликнуть в точку, где два клика уже не дали реакции. Только если уверена, что точка верная' }
       },
       required: ['x', 'y'],
       additionalProperties: false
@@ -1401,16 +1703,17 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'ui_type',
     description:
-      'Ввести текст с клавиатуры в окно. С параметром window окно будет найдено по заголовку и выведено на передний план — фокус не «съедет» между вызовами. ' +
-      'Длинный текст, символы с Shift (: ; + @ и т.п.) и любой текст для чужого приложения (браузер, чат) вводи через paste: true — ' +
-      'посимвольный ввод иногда теряет символы на границе раскладок, вставка через буфер обмена не теряет ничего. Работает в режиме управления ПК.',
+      'Ввести текст в окно. Сначала поставь курсор в нужное поле (ui_click по полю), или укажи окно параметром window: оно выйдет на передний план. ' +
+      'Для любого текста в чужую программу (браузер, мессенджер, документ) ставь paste: true: вставка через буфер обмена не теряет символы. ' +
+      'enter: true нажмёт Enter после текста (отправить сообщение, начать поиск).',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
         text: { type: 'string', description: 'Текст для ввода' },
-        window: { type: 'string', description: 'Заголовок окна (или его часть): вводить именно в него, а не в текущее активное' },
-        paste: { type: 'boolean', description: 'Вставить через буфер обмена (Ctrl+V): надёжно для любого текста; буфер вернётся как был' }
+        window: { type: 'string', description: 'Часть заголовка окна: вводить именно в него (из window_list)' },
+        paste: { type: 'boolean', description: 'Вставить через буфер обмена (Ctrl+V). Надёжно для любого текста, буфер вернётся как был' },
+        enter: { type: 'boolean', description: 'Нажать Enter после текста' }
       },
       required: ['text'],
       additionalProperties: false
@@ -1418,70 +1721,141 @@ export const TOOLS: ToolDef[] = [
     run: async (args) => {
       const text = String(args.text ?? '')
       if (!text) return 'Пустой текст.'
-      if (text.length > 2000) return 'Слишком длинный текст для ввода (максимум 2000 символов).'
+      if (text.length > 2000) return 'Слишком длинный текст для ввода (максимум 2000 символов). Длинный текст запиши в файл (write_file) или вставь частями.'
       const win = args.window ? String(args.window) : undefined
-      if (args.paste === true) return pasteText(text, win)
-      return describeInput(`Ввод ${text.length} символов`, await input.type(text, win))
+      const typed = args.paste === true ? await pasteText(text, win) : describeInput(`Ввод ${text.length} символов`, await input.type(text, win))
+      if (args.enter !== true || typed.includes('НЕ выполнено') || typed === HELPER_MISSING) return typed
+      return `${typed}\n${describeInput('Enter после текста', await input.key(13, [], win))}`
     }
   },
   {
     name: 'ui_key',
-    description: 'Нажать клавишу по виртуальному коду Windows (например, 13 — Enter, 27 — Esc, 9 — Tab, 112 — F1).',
+    description:
+      'Нажать клавишу или сочетание по имени: "enter", "esc", "tab", "ctrl+c", "ctrl+v", "ctrl+a", "alt+tab", "alt+f4", "win", "f5", "down". ' +
+      'repeat: сколько раз нажать (например, down 5 раз по списку). window: часть заголовка окна, в которое нажать. ' +
+      'Клавиатура часто надёжнее мыши: Tab между полями, Enter вместо кнопки «ОК», ctrl+l в браузере для адресной строки.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
-        vk: { type: 'number', description: 'Виртуальный код клавиши' },
+        key: { type: 'string', description: 'Клавиша или сочетание через +: enter, esc, tab, space, backspace, delete, up, down, left, right, home, end, pageup, pagedown, f1..f12, a..z, 0..9, ctrl+c, shift+tab, win' },
+        repeat: { type: 'number', description: 'Сколько раз нажать, от 1 до 20 (по умолчанию 1)' },
+        window: { type: 'string', description: 'Часть заголовка окна: сначала вывести его вперёд' },
+        vk: { type: 'number', description: 'Старый способ: виртуальный код Windows вместо key (13 Enter, 27 Esc)' },
         modifiers: {
           type: 'array',
           items: { type: 'string', enum: ['ctrl', 'alt', 'shift', 'win'] },
-          description: 'Зажать вместе с клавишей: ["ctrl"] + 67 — копировать, ["ctrl"] + 86 — вставить, ["alt"] + 115 — закрыть окно'
+          description: 'Только вместе с vk: зажать вместе с клавишей'
         }
       },
-      required: ['vk'],
       additionalProperties: false
     },
     run: async (args) => {
-      const vk = Number(args.vk)
-      if (!Number.isFinite(vk) || vk < 1 || vk > 255) return 'Нужен код клавиши от 1 до 255.'
-      const modifiers = Array.isArray(args.modifiers) ? args.modifiers.map((m) => String(m)) : []
-      const label = `Клавиша ${modifiers.length > 0 ? `${modifiers.join('+')}+` : ''}VK ${Math.round(vk)}`
-      return describeInput(label, await input.key(vk, modifiers))
+      let vk: number
+      let modifiers: string[]
+      let name: string
+      if (typeof args.key === 'string' && args.key.trim()) {
+        const parsed = parseKey(args.key)
+        if (typeof parsed === 'string') return parsed
+        vk = parsed.vk
+        modifiers = parsed.modifiers
+        name = args.key.trim()
+      } else {
+        vk = Number(args.vk)
+        if (!Number.isFinite(vk) || vk < 1 || vk > 255) return 'Нужна клавиша: key, например "enter", "esc" или "ctrl+c".'
+        modifiers = Array.isArray(args.modifiers) ? args.modifiers.map((m) => String(m)) : []
+        name = `${modifiers.length > 0 ? `${modifiers.join('+')}+` : ''}VK ${Math.round(vk)}`
+      }
+      const times = Math.max(1, Math.min(20, Math.round(Number(args.repeat ?? 1)) || 1))
+      const win = args.window ? String(args.window) : undefined
+      if (win) {
+        const focused = await input.focusWindow(win)
+        if (focused.missing) return HELPER_MISSING
+        if (!focused.result?.ok) return `Окно «${win}» не найдено или не вышло на передний план. Посмотри названия окон в window_list.`
+      }
+      let outcome = await input.key(vk, modifiers, win)
+      let done = outcome.ok ? 1 : 0
+      while (outcome.ok && done < times) {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        outcome = await input.key(vk, modifiers, win)
+        if (outcome.ok) done += 1
+      }
+      const label = times > 1 ? `Клавиша ${name} ×${times}${done < times ? ` (нажата ${done} раз)` : ''}` : `Клавиша ${name}`
+      return describeInput(label, outcome)
     }
   },
   {
     name: 'ui_scroll',
-    description: 'Прокрутить колесо мыши в активном окне (120 — один щелчок колеса). Работает в режиме управления ПК.',
+    description:
+      'Прокрутить колесом мыши. clicks: щелчки колеса, больше нуля вверх, меньше нуля вниз (-5: на пять щелчков вниз). ' +
+      'x и y: точка последнего снимка, над которой крутить (список, страница). Без них крутится там, где сейчас курсор.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
-        delta: { type: 'number', description: 'Положительное — вверх, отрицательное — вниз' }
+        clicks: { type: 'number', description: 'Щелчки колеса: 3 вверх, -3 вниз' },
+        x: { type: 'number', description: 'X точки снимка, над которой крутить' },
+        y: { type: 'number', description: 'Y точки снимка, над которой крутить' },
+        delta: { type: 'number', description: 'Старый способ: 120 за щелчок, положительное вверх' }
       },
-      required: ['delta'],
       additionalProperties: false
     },
     run: async (args) => {
-      const delta = Number(args.delta ?? 0)
-      if (!Number.isFinite(delta)) return 'Нужно число.'
-      return describeInput(`Прокрутка на ${Math.round(delta)}`, await input.scroll(delta))
+      const delta = args.clicks !== undefined ? Number(args.clicks) * 120 : Number(args.delta ?? 0)
+      if (!Number.isFinite(delta) || delta === 0) return 'Нужно число щелчков clicks: 3 вверх, -3 вниз.'
+      const bounded = Math.max(-2400, Math.min(2400, Math.round(delta)))
+      if (args.x !== undefined || args.y !== undefined) {
+        const x = Number(args.x)
+        const y = Number(args.y)
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Для прокрутки в точке нужны оба числа: x и y.'
+        const p = toScreen(x, y)
+        if (p.error) return p.error
+        const moved = await input.move(p.x, p.y)
+        if (!moved.ok) return describeInput(`Курсор в (${Math.round(x)}, ${Math.round(y)}) перед прокруткой`, moved)
+      }
+      const notches = Math.round(bounded / 120)
+      return describeInput(`Прокрутка ${bounded > 0 ? 'вверх' : 'вниз'} на ${plural(Math.abs(notches) || 1, 'щелчок', 'щелчка', 'щелчков')}`, await input.scroll(bounded))
     }
   },
   {
     name: 'screen_capture',
     description:
-      'Сделать снимок экрана, чтобы увидеть, что сейчас на мониторе. Используй, когда пользователь просит посмотреть на экран или объяснить ошибку, и перед управлением мышью.',
+      'Снимок экрана: увидеть, что сейчас на мониторе. Делай его перед кликами и после действия, чтобы проверить результат. ' +
+      'На снимке сетка координат: пурпурные линии через каждые 100 пикселей и числа на них. Координату цели считай от ближайших чисел. ' +
+      'Мелкую цель (кнопку, ссылку, пункт меню) сначала увеличь: zoom_x и zoom_y в её районе. На увеличенном фрагменте числа сетки остаются координатами полного снимка, их и передавай в ui_click.',
     parameters: {
       type: 'object',
       properties: {
-        display: { type: 'number', description: 'Номер монитора, начиная с 1 (по умолчанию 1 — основной)' },
-        target: { type: 'string', enum: ['screen', 'window'], description: 'screen — весь монитор, window — только активное окно' },
-        if_changed: { type: 'boolean', description: 'true — не отправлять картинку в модель, если экран не изменился с прошлого снимка (проверяется локально, экономит токены). Вернётся текст' }
+        display: { type: 'number', description: 'Номер монитора, начиная с 1 (по умолчанию 1, основной)' },
+        target: { type: 'string', enum: ['screen', 'window'], description: 'screen: весь монитор (для кликов только он), window: только активное окно' },
+        if_changed: { type: 'boolean', description: 'true: если экран не изменился с прошлого снимка, вернуть текст без картинки (дешевле)' },
+        grid: { type: 'boolean', description: 'Сетка координат на снимке. По умолчанию по настройке (обычно включена)' },
+        zoom_x: { type: 'number', description: 'Увеличить район вокруг этой точки последнего снимка: X' },
+        zoom_y: { type: 'number', description: 'Увеличить район вокруг этой точки последнего снимка: Y' },
+        zoom_size: { type: 'number', description: 'Ширина увеличиваемого района в пикселях последнего снимка, от 80 до 900 (по умолчанию 320)' }
       },
       additionalProperties: false
     },
     run: (args) => withCapture('agent', async () => {
       lastScreenshot = null
+      const grid = gridWanted(args.grid)
+      if (args.zoom_x !== undefined || args.zoom_y !== undefined) {
+        const zx = Number(args.zoom_x)
+        const zy = Number(args.zoom_y)
+        if (!Number.isFinite(zx) || !Number.isFinite(zy)) return 'Для увеличения нужны оба числа: zoom_x и zoom_y.'
+        const zoomed = await captureZoom(zx, zy, Number(args.zoom_size ?? 320) || 320, grid)
+        if (typeof zoomed === 'string') return zoomed
+        const { region: r, factor } = zoomed
+        lastScreenshot = zoomed.shot
+        void saveScreenshot(zoomed.shot.data)
+        const scale = factor.toFixed(1).replace(/\.0$/, '')
+        return (
+          `Увеличенный фрагмент последнего снимка: от (${r.x}, ${r.y}) до (${r.x + r.width}, ${r.y + r.height}), крупнее в ${scale} раза. ` +
+          (grid
+            ? 'Числа на сетке фрагмента: координаты полного снимка. Для ui_click бери их, а не пиксели этой картинки.'
+            : `Пиксель (px, py) этой картинки: точка (${r.x} + px / ${scale}, ${r.y} + py / ${scale}) полного снимка, её и передавай в ui_click.`)
+        )
+      }
       const wantDelta = args.if_changed === true
       const primary = screen.getPrimaryDisplay()
       const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
@@ -1504,13 +1878,18 @@ export const TOOLS: ToolDef[] = [
             lastScreenshot = { data: jpeg, mime: 'image/jpeg', width: s.width, height: s.height }
             prevShotHash = { key: 'window', hash: frameHash(jpeg) }
             shotMapping = null
+            windowShotLast = true
             void saveScreenshot(jpeg)
-            return `Снимок активного окна «${title}» готов (${s.width}×${s.height}). Для кликов мышью сделай снимок всего экрана (target: screen).`
+            return `Снимок активного окна «${title}» готов (${s.width}×${s.height}). По нему кликать нельзя: для кликов мышью сделай снимок всего экрана (target: screen).`
           }
         }
       }
 
+      // окно не нашлось: снимаем весь экран и говорим об этом, чтобы модель не думала, что видит окно
+      const fallbackNote = wantWindow ? ' Активное окно снять не вышло, это снимок всего экрана.' : ''
       const shot = await captureMonitor(target)
+      screenShotSize = { width: shot.width, height: shot.height }
+      windowShotLast = false
       const hash = frameHash(shot.data)
       const prev = prevShotHash && prevShotHash.key === 'screen' ? prevShotHash.hash : null
       prevShotHash = { key: 'screen', hash }
@@ -1526,8 +1905,14 @@ export const TOOLS: ToolDef[] = [
         // экран не изменился: картинку в модель не отправляем, текст дешевле
         return `Экран не изменился с прошлого снимка, координаты прежние.${cursorNote}`
       }
-      lastScreenshot = shot
-      return `Снимок экрана готов (${shot.width}×${shot.height}). Координаты для ui_move/ui_click — в пикселях этого снимка.${cursorNote}${selfNote(target)}`
+      lastScreenshot = grid ? withGrid(shot, { x: 0, y: 0, width: shot.width, height: shot.height }) : shot
+      // в папку снимков идёт то, что увидела модель: с сеткой
+      void saveScreenshot(lastScreenshot.data)
+      const gridNote = grid ? ' На нём сетка: пурпурные линии через каждые 100 пикселей, числа на линиях. Координату цели считай от ближайших чисел.' : ''
+      return (
+        `Снимок экрана готов (${shot.width}×${shot.height}).${fallbackNote}${gridNote} Координаты для ui_click и ui_move: пиксели этого снимка. ` +
+        `Мелкую цель сначала увеличь: screen_capture с zoom_x и zoom_y.${cursorNote}${selfNote(target)}`
+      )
     })
   }
 ]
@@ -1535,7 +1920,9 @@ export const TOOLS: ToolDef[] = [
 /** Снимок всего основного экрана прямо сейчас (хоткей «Снимок экрана для Deepe»). */
 export async function captureScreenNow(): Promise<Screenshot | null> {
   try {
-    return await withCapture('hotkey', () => captureMonitor(screen.getPrimaryDisplay()))
+    const shot = await withCapture('hotkey', () => captureMonitor(screen.getPrimaryDisplay()))
+    void saveScreenshot(shot.data)
+    return shot
   } catch (err) {
     console.error('[vision] capture failed', err)
     return null
@@ -1587,7 +1974,7 @@ export function toolIsDangerous(name: string): boolean {
 }
 
 /** Действия, после которых может открыться окно программы. */
-const OPENS_WINDOWS = new Set(['shell_run', 'ui_click', 'ui_key', 'ui_type'])
+const OPENS_WINDOWS = new Set(['shell_run', 'ui_click', 'ui_key', 'ui_type', 'open'])
 
 export async function runTool(name: string, rawArgs: string, signal?: AbortSignal): Promise<string> {
   let args: Record<string, unknown> = {}
