@@ -4,6 +4,8 @@
  * Пользователь задаёт вопрос один раз. Аналитики (А1, А2, …) независимо готовят варианты, проверяющие
  * (П<раунд>.<номер>) по раундам ищут в них ошибки. Ведущая Дипи видит вопрос, все варианты и замечания
  * с номерами (К0·А1, К0·П1.1), работает обычными инструментами и сама решает, когда дать итоговый ответ.
+ * У участника может быть роль из библиотеки и фокус; почти дословные повторы ответов помечаются для Дипи.
+ * Если профиль разрешает, Дипи создаёт временных помощников (В1, В2, …) со своей ролью и вопросом.
  *
  * Хранение:
  *   — в истории чата: вопрос пользователя, уточняющие вопросы Дипи, ответы на них и один итоговый ответ
@@ -44,20 +46,29 @@ import { estimateCost } from './pricing'
 import { recordSpend, type SpendKind } from './ledger'
 import { auditOverride } from './limits'
 import { budgetView, estimateCall, reserve } from './immersionBudget'
-import { deepeModelFor, getImmersionConfig, getProfile, immersionDir, listModels, modelInfo } from './immersionStore'
+import { addHelperDraft, deepeModelFor, getImmersionConfig, getProfile, immersionDir, listModels, modelInfo } from './immersionStore'
 import { immerseMascot } from './immerseMascot'
 import {
+  ROLE_NAME_MAX,
+  ROLE_PROMPT_MAX,
   apiLevel,
+  cleanRoleName,
+  cleanRolePrompt,
+  findRepeats,
   maxLevel,
   normalizeLabel,
   parseAdviceRef,
   paramsOf,
   participantsOf,
+  shaped,
+  teammatesOf,
   type ImmersionLimits,
   type ImmersionParams,
   type ImmersionProfile,
+  type ImmersionRole,
   type ImmersionStatus,
   type Participant,
+  type Persona,
   type Role
 } from '../shared/immersion'
 
@@ -78,6 +89,13 @@ export interface Advice {
   ok: boolean
   /** проверяющий ответил «Замечаний нет» */
   clean?: boolean
+  /** имя роли участника из библиотеки (у помощника: роль, которую написала Дипи) */
+  persona?: string
+  /** свободная роль: ответ заметкой, вариантом решения или проверкой он не считается */
+  free?: boolean
+  /** ответ почти дословно повторяет более ранний ответ того же этапа: его номер и похожесть (0…1) */
+  repeatOf?: string
+  repeatScore?: number
   /* приёмка ответа: в задачах до этой версии полей нет */
   /** finish_reason последней попытки: stop, length…; '' — поток оборвался без него */
   finishReason?: string
@@ -111,7 +129,9 @@ export interface TaskRecord {
   consults: Array<{ n: number; to: string[]; question: string }>
   /** рабочая сводка после сжатия контекста */
   summary?: string
-  participants: Array<{ label: string; role: Role; model: string; effort: string }>
+  participants: Array<{ label: string; role: Role; model: string; effort: string; persona?: string; focus?: string }>
+  /** временные помощники, которых Дипи создала в задаче: номер консультации, роль и вопрос */
+  helpers?: Array<{ n: number; label: string; name: string; prompt: string; question: string; model: string; effort: string }>
   /** профиль погружения, с которым запущена задача (id и имя на момент запуска) */
   profileId?: string
   profileName?: string
@@ -195,6 +215,8 @@ interface Task {
   budgetApproved: boolean
   /** текущий ход (для предупреждений и карточек) */
   turn?: TurnState
+  /** временные помощники этой задачи (В1, В2, …): их можно спросить через consult, как участников профиля */
+  helpers: Participant[]
 }
 
 /** Жёсткий порог активного профиля исчерпан (или превышение отклонено): новые платные вызовы не идут. */
@@ -268,7 +290,7 @@ function newTaskId(): string {
   return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 }
 
-function snapshot(profile: ImmersionProfile, limits: ImmersionLimits): Snapshot {
+function snapshot(profile: ImmersionProfile, limits: ImmersionLimits, roles: readonly ImmersionRole[]): Snapshot {
   const cfg = paramsOf(profile)
   const deepe = deepeModelFor(cfg)
   const chatThinking = Boolean(get<boolean>('model.thinking'))
@@ -278,7 +300,8 @@ function snapshot(profile: ImmersionProfile, limits: ImmersionLimits): Snapshot 
     limits: JSON.parse(JSON.stringify(limits)) as ImmersionLimits,
     profileId: profile.id,
     profileName: profile.name,
-    participants: participantsOf(cfg),
+    // роли копируются в снимок: правка роли в библиотеке идущую задачу не меняет
+    participants: JSON.parse(JSON.stringify(participantsOf(cfg, roles))) as Participant[],
     deepeModel: deepe.model,
     deepeEffort: deepe.effort ?? 'max',
     // авто: максимум размышления быстро съедает 8К, поэтому не меньше 32К
@@ -543,33 +566,143 @@ const ARTIFACT_RULES = [
   '- перед выдачей проверь: файл разбирается (парсится) без ошибок, инварианты из представления данных держатся, все пути кода используют одно представление.'
 ].join('\n')
 
-function analystSystem(): string {
+/** Строка с текущим временем и языком ответа: последняя в инструкции каждого участника. */
+function nowLine(): string {
+  return `Сейчас: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}. ${language()}`
+}
+
+/** Инструкция роли участника; who: кто её написал. */
+function personaBlock(persona: Persona, who: 'пользователь' | 'Дипи', task: string): string {
+  return `Роль «${persona.name}» (инструкцию ${who === 'Дипи' ? 'написала Дипи' : 'написал пользователь'}): ${task}\n${persona.prompt}`
+}
+
+/** Участник для соседей по этапу: «А2 (роль «Факты и логика», фокус: цена)». */
+function describeTeammate(p: Participant): string {
+  const bits = [p.persona ? `роль «${p.persona.name}»` : 'нейтральный', p.focus ? `фокус: ${p.focus}` : ''].filter(Boolean)
+  return `${p.label} (${bits.join(', ')})`
+}
+
+/**
+ * Фокус участника и кто отвечает рядом с ним. У нейтрального участника без фокуса, рядом с такими же,
+ * строк нет: его инструкция совпадает с прежней слово в слово.
+ */
+function shapeLines(p: Participant, team: Participant[], stage: 'analyst' | 'reviewer'): string[] {
+  const lines: string[] = []
+  if (p.focus) {
+    const how = stage === 'reviewer' ? 'Ищи ошибки прежде всего здесь, остальное проверяй коротко.' : 'Смотри на задачу прежде всего с этой стороны, но решение давай целиком.'
+    lines.push(p.focusAuto ? `Твой фокус (Дипи развела участников по фокусу, чтобы ответы не повторяли друг друга): ${p.focus}. ${how}` : `Твой фокус: ${p.focus}. ${how}`)
+  }
+  if (team.length > 0 && (shaped(p) || team.some(shaped))) {
+    lines.push(`Одновременно с тобой отвечают: ${team.map(describeTeammate).join('; ')}. Не повторяй их часть работы: твой ответ ценен тем, чего нет у других.`)
+  }
+  return lines
+}
+
+function analystSystem(p?: Participant, team: Participant[] = []): string {
+  const persona = p?.persona
   return [
-    'Ты нейтральный аналитик. Тебе дают вопрос пользователя и переписку до него.',
+    persona ? `Ты аналитик «Погружения» ${p.label} в роли «${persona.name}». Тебе дают вопрос пользователя и переписку до него.` : 'Ты нейтральный аналитик. Тебе дают вопрос пользователя и переписку до него.',
+    ...(persona ? [personaBlock(persona, 'пользователь', 'готовь вариант решения с позиции этой роли.')] : []),
     'Подготовь свой вариант решения. Структура: «Решение» — ответ по существу; «Допущения» — существенные допущения; «Недостающие данные» — что неизвестно и важно; «Проверка» — коротко, что ты проверил в своём решении.',
     'Пиши для ведущей, которая сверит несколько вариантов: без обращений к пользователю. Коротко в рассуждениях, но артефакт — полностью.',
     ARTIFACT_RULES,
-    `Сейчас: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}. ${language()}`
+    ...(p ? shapeLines(p, team, 'analyst') : []),
+    nowLine()
   ].join('\n')
 }
 
-function reviewerSystem(): string {
+function reviewerSystem(p?: Participant, team: Participant[] = []): string {
+  const persona = p?.persona
   return [
-    'Ты нейтральный проверяющий. Тебе дают вопрос пользователя, переписку, пронумерованные варианты решения и замечания прошлых раундов.',
+    persona
+      ? `Ты проверяющий «Погружения» ${p.label} в роли «${persona.name}». Тебе дают вопрос пользователя, переписку, пронумерованные варианты решения и замечания прошлых раундов.`
+      : 'Ты нейтральный проверяющий. Тебе дают вопрос пользователя, переписку, пронумерованные варианты решения и замечания прошлых раундов.',
+    ...(persona ? [personaBlock(persona, 'пользователь', 'проверяй варианты с позиции этой роли.')] : []),
     'Найди ошибки. Для каждой укажи: в каком варианте (номер, например К0·А1), в чём ошибка, чем это обосновано и как исправить.',
     'Обязательно проверь целостность артефактов (код, файлы, таблицы): нет ли обрыва на середине, закрыты ли теги, скобки и массивы, нет ли «...» вместо кода.',
     'Проверь представление данных: не кодирует ли одно значение два разных состояния, одинаково ли его используют все части кода.',
     'Варианты с пометкой [ВНИМАНИЕ] пришли неполными: не принимай их как готовое решение.',
     'Если ошибок нет, начни ответ словами «Замечаний нет».',
-    `Сейчас: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}. ${language()}`
+    ...(p ? shapeLines(p, team, 'reviewer') : []),
+    nowLine()
   ].join('\n')
+}
+
+/** Участник со свободной ролью на месте аналитика или проверяющего: отвечает заметкой в свободной форме. */
+function freeSystem(p: Participant & { persona: Persona }, team: Participant[], stage: 'analyst' | 'reviewer'): string {
+  return [
+    `Ты участник «Погружения» ${p.label} со свободной ролью «${p.persona.name}». ${
+      stage === 'reviewer' ? 'Тебе дают вопрос пользователя, переписку, пронумерованные варианты решения и замечания прошлых раундов.' : 'Тебе дают вопрос пользователя и переписку до него.'
+    }`,
+    personaBlock(p.persona, 'пользователь', 'выполняй её.'),
+    'Ответь заметкой в свободной форме для ведущей Дипи: она сверит заметку с ответами других участников. Пиши по существу роли, без обращений к пользователю. Ссылайся на номера ответов (К0·А1), если они есть.',
+    'Если даёшь код, файл или конфигурацию, давай их целиком: без сокращений, «...» и заглушек.',
+    ...shapeLines(p, team, stage),
+    nowLine()
+  ].join('\n')
+}
+
+/** Временный помощник: роль и вопрос ему написала Дипи. */
+function helperSystem(p: Participant & { persona: Persona }): string {
+  return [
+    `Ты временный помощник «Погружения» ${p.label} в роли «${p.persona.name}». Ведущая Дипи создала тебя для этой задачи: ей не хватило взгляда участников.`,
+    personaBlock(p.persona, 'Дипи', 'отвечай с позиции этой роли.'),
+    'Ответь на вопрос Дипи по существу, опираясь на исходную задачу, ответы участников и последние наблюдения. Не повторяй то, что участники уже сказали: ссылайся на их номера (К0·А1) и добавляй своё.',
+    'Если даёшь код, файл или конфигурацию, давай их целиком: без сокращений, «...» и заглушек.',
+    nowLine()
+  ].join('\n')
+}
+
+/** Инструкция участника стартового разбора по его месту и роли. */
+function stageSystem(p: Participant, all: readonly Participant[]): string {
+  const team = teammatesOf(all, p)
+  const stage = p.role === 'reviewer' ? 'reviewer' : 'analyst'
+  if (p.persona?.base === 'free') return freeSystem({ ...p, persona: p.persona }, team, stage)
+  return stage === 'reviewer' ? reviewerSystem(p, team) : analystSystem(p, team)
+}
+
+/** Место участника словами: аналитик, проверяющий, помощник. */
+function roleWord(role: Role): string {
+  return role === 'analyst' ? 'аналитик' : role === 'reviewer' ? 'проверяющий' : 'временный помощник'
+}
+
+/** Вид ответа в списке материалов: вариант, проверка, заметка, помощник. */
+function adviceKind(a: Advice): string {
+  if (a.role === 'helper') return 'помощник'
+  if (a.free) return 'заметка'
+  return a.role === 'analyst' ? 'вариант' : 'проверка'
+}
+
+/** Пометка повтора: « · почти повторяет К0·А1 (72%)». */
+function repeatMark(a: Advice): string {
+  return a.repeatOf ? ` · почти повторяет ${a.repeatOf} (${Math.round((a.repeatScore ?? 0) * 100)}%)` : ''
+}
+
+/**
+ * Почти дословные повторы среди ответов одного этапа: более поздний ответ (по порядку участников)
+ * получает пометку. Дипи видит её в материалах, пользователь видит её в строке статуса.
+ */
+function markRepeats(task: Task, list: Advice[]): void {
+  const order = (a: Advice): number => (a.slot >= 0 ? a.slot : 1000 + Number(a.label.slice(1)))
+  const sorted = list.filter((a) => a.ok).sort((a, b) => order(a) - order(b))
+  const found = findRepeats(sorted.map((a) => ({ ref: a.ref, text: a.text })))
+  if (found.size === 0) return
+  for (const a of sorted) {
+    const hit = found.get(a.ref)
+    if (!hit) continue
+    a.repeatOf = hit.of
+    a.repeatScore = Math.round(hit.score * 100) / 100
+  }
+  const short = (ref: string): string => ref.split('·')[1] ?? ref
+  emitStatus(task, { note: [...found].map(([ref, hit]) => `${short(ref)} почти повторяет ${short(hit.of)}`).join(', ') })
+  logAdvice(task, { repeats: [...found].map(([ref, hit]) => ({ ref, of: hit.of, score: Math.round(hit.score * 100) / 100 })) })
 }
 
 function adviceBlock(list: Advice[]): string {
   return [...list]
     .sort((a, b) => a.consult - b.consult || a.slot - b.slot)
     .filter((a) => a.ok)
-    .map((a) => `[${a.ref}] ${a.role === 'analyst' ? 'вариант' : 'проверка'} (${a.model}, ${a.effort})${a.question ? `\nВопрос Дипи: ${a.question}` : ''}\n${a.text}`)
+    .map((a) => `[${a.ref}] ${adviceKind(a)}${a.persona ? ` · роль «${a.persona}»` : ''} (${a.model}, ${a.effort})${repeatMark(a)}${a.question ? `\nВопрос Дипи: ${a.question}` : ''}\n${a.text}`)
     .join('\n\n')
 }
 
@@ -631,7 +764,9 @@ async function askParticipant(task: Task, p: Participant, consult: number, userT
     effort: params.effortLabel,
     question,
     text: '',
-    ok: false
+    ok: false,
+    ...(p.persona ? { persona: p.persona.name } : {}),
+    ...(p.persona?.base === 'free' && p.role !== 'helper' ? { free: true } : {})
   }
   try {
     const last = await questionFor(task, params.model, userText, signal)
@@ -688,7 +823,8 @@ async function askParticipant(task: Task, p: Participant, consult: number, userT
       if (result.finishReason === 'length') maxTokens = Math.min(ADVISOR_TOKENS.cap, maxTokens * 2)
     }
     if (!advice.ok && !advice.text) advice.text = `[пустой ответ: ${advice.emptyReason ?? 'причина неизвестна'}]`
-    if (p.role === 'reviewer' && advice.ok) advice.clean = NO_ISSUES.test(advice.text)
+    // заметку свободной роли не разбираем: «Замечаний нет» в ней не значит, что проверка пройдена
+    if (p.role === 'reviewer' && !advice.free && advice.ok) advice.clean = NO_ISSUES.test(advice.text)
   } catch (err) {
     if (signal.aborted || err instanceof BudgetStop) throw err
     const reason =
@@ -715,13 +851,11 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
     analysts.map((p) => ({
       ...budgetKey(task, p),
       run: async () => {
-        const advice = await askParticipant(task, p, 0, `Вопрос пользователя:\n${question}`, analystSystem(), signal)
+        const advice = await askParticipant(task, p, 0, `Вопрос пользователя:\n${question}`, stageSystem(p, participants), signal)
         if (signal.aborted || ended(task)) return
         task.record.advice.push(advice)
-        if (advice.ok) {
-          ready += 1
-          immerseMascot.talk(p.slot)
-        } else immerseMascot.fail(p.slot)
+        if (advice.ok) ready += 1
+        mascotAnswer(advice)
         emitStatus(task, { line: `Готовлю варианты · ${ready} из ${analysts.length}` })
       }
     }))
@@ -736,15 +870,19 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
     noticeOnce(turn, `Получено ${ready} из ${analysts.length} вариантов (${why}).`)
   }
   if (ready === 0) return false
+  markRepeats(task, task.record.advice.filter((a) => a.consult === 0 && a.role === 'analyst'))
 
   const rounds = task.snap.cfg.rounds
-  for (let r = 0; r < rounds.length; r++) {
+  // одни заметки свободных ролей: проверять нечего, Дипи работает с заметками
+  const onlyNotes = !task.record.advice.some((a) => a.role === 'analyst' && a.ok && !a.free)
+  if (onlyNotes && rounds.length > 0) noticeOnce(turn, 'Вариантов решения нет, только заметки свободных ролей: проверка пропущена.')
+  for (let r = 0; r < (onlyNotes ? 0 : rounds.length); r++) {
     if (signal.aborted) return false
     const reviewers = participants.filter((p) => p.role === 'reviewer' && p.round === r + 1)
     immerseMascot.stage('review')
     let got = 0
     emitStatus(task, { line: `Проверяю · раунд ${r + 1} из ${rounds.length}`, phase: 'review' })
-    const variants = task.record.advice.filter((a) => a.role === 'analyst' && a.ok)
+    const variants = task.record.advice.filter((a) => a.role === 'analyst' && a.ok && !a.free)
     const reviews = task.record.advice.filter((a) => a.role === 'reviewer' && a.ok)
     const dropped = adviceIssues(task.record.advice.filter((a) => a.role === 'analyst'))
     const text = [
@@ -758,22 +896,22 @@ async function prepare(task: Task, turn: TurnState, signal: AbortSignal): Promis
       .join('\n\n')
     const results = await batch(
       task,
-      reviewers.map((p) => ({ ...budgetKey(task, p), run: () => askParticipant(task, p, 0, text, reviewerSystem(), signal) }))
+      reviewers.map((p) => ({ ...budgetKey(task, p), run: () => askParticipant(task, p, 0, text, stageSystem(p, participants), signal) }))
     )
     if (signal.aborted) return false
     for (const advice of results) {
       task.record.advice.push(advice)
-      if (advice.ok) {
-        got += 1
-        immerseMascot.talk(advice.slot, Boolean(advice.clean))
-      } else immerseMascot.fail(advice.slot)
+      if (advice.ok) got += 1
+      mascotAnswer(advice, Boolean(advice.clean))
     }
     if (got < reviewers.length) noticeOnce(turn, `Получена ${got} из ${reviewers.length} проверок (раунд ${r + 1}).`)
+    markRepeats(task, results)
   }
   const k0 = task.record.advice.filter((a) => a.consult === 0)
   logAdvice(task, {
     summary: 'prepare',
-    variants_ok: k0.filter((a) => a.role === 'analyst' && a.ok).length,
+    variants_ok: k0.filter((a) => a.role === 'analyst' && a.ok && !a.free).length,
+    notes_ok: k0.filter((a) => a.free && a.ok).length,
     variants_total: analysts.length,
     reviews_ok: k0.filter((a) => a.role === 'reviewer' && a.ok).length,
     reviews_total: participants.filter((p) => p.role === 'reviewer').length,
@@ -804,9 +942,20 @@ function participantList(task: Task): string {
     .map((p) => {
       const params = advisorParams(task, p)
       const role = p.role === 'analyst' ? 'аналитик' : `проверяющий, раунд ${p.round}`
-      return `- ${p.label} · ${role} · ${params.model} · ${params.effortLabel === 'none' ? 'без размышления' : params.effortLabel}`
+      const shape = `${p.persona ? ` · роль «${p.persona.name}»${p.persona.base === 'free' ? ' (свободная, отвечает заметкой)' : ''}` : ''}${p.focus ? ` · фокус: ${p.focus}` : ''}`
+      return `- ${p.label} · ${role}${shape} · ${params.model} · ${params.effortLabel === 'none' ? 'без размышления' : params.effortLabel}`
     })
     .join('\n')
+}
+
+/** Участники профиля и помощники, которых Дипи создала в этой задаче. */
+function allParticipants(task: Task): Participant[] {
+  return [...task.snap.participants, ...task.helpers]
+}
+
+/** Номер следующей консультации: общий для consult и помощников, К1, К2, … */
+function nextConsultNumber(task: Task): number {
+  return Math.max(0, ...task.record.consults.map((c) => c.n), ...(task.record.helpers ?? []).map((h) => h.n)) + 1
 }
 
 /** Материалы прошлых задач: две последние полностью, старые — краткой сводкой. */
@@ -837,18 +986,29 @@ function deepeSystem(task: Task): string {
   const k0 = task.record.advice.filter((a) => a.consult === 0)
   const failed = k0.filter((a) => !a.ok).map((a) => a.label)
   const issues = adviceIssues(k0)
+  const people = task.snap.participants.some(shaped) ? 'участники (у части из них свои роли и фокус)' : 'нейтральные участники'
+  const helpers = task.snap.cfg.helpers
   const parts = [
     systemPrompt(false),
     [
-      `Режим «Погружение», задача З${task.record.number}. Ты ведущая. Пользователь задал вопрос один раз; нейтральные участники подготовили и проверили варианты решения.`,
+      `Режим «Погружение», задача З${task.record.number}. Ты ведущая. Пользователь задал вопрос один раз; ${people} подготовили и проверили варианты решения.`,
       'Сверь аргументы вариантов и замечаний. Ты можешь отклонить ошибочную правку, объединить верные части или предложить своё решение.',
       'Для действий используй обычные инструменты. read_advice возвращает полный текст ответа участника по номеру.',
       consultAllowed(task)
         ? `Если нужен ещё один взгляд (неожиданный результат, решение не сработало, проверяющие разошлись), спроси участников инструментом consult — на любом шаге.${task.snap.limits.consult.mode === 'limit' ? ` Пользователь разрешил не больше ${task.snap.limits.consult.limit} консультаций на задачу.` : ''}`
         : 'Повторные консультации выключены: продолжай сама с тем, что уже известно.',
+      ...(helpers.enabled
+        ? [
+            `Если для решения не хватает взгляда, которого нет у участников, создай временного помощника инструментом summon_helper: придумай ему роль (имя и инструкцию) и задай вопрос. Не больше ${helpers.max} на задачу, не повторяй роль существующего участника. Помощник отвечает один раз${task.snap.limits.consult.mode === 'off' ? '' : ', дальше его можно спросить через consult по номеру (В1, В2, …)'}.`
+          ]
+        : []),
       'Если критичное условие известно только пользователю, задай ему один точный вопрос инструментом ask_user.',
       'Когда задача решена, дай итоговый ответ обычным сообщением без вызова инструментов: его увидит пользователь. Не пересказывай номера участников, если пользователь не спрашивал.',
       'Номера: стартовый разбор — К0, повторные консультации — К1, К2, …; ответ участника — «К3·А1»; прошлые задачи — «З12/К3·А1».',
+      ...(k0.some((a) => a.free && a.ok) ? ['Заметки участников со свободной ролью не являются вариантами решения: это взгляд со стороны, используй их как доводы.'] : []),
+      ...(k0.some((a) => a.repeatOf)
+        ? ['Пометка «почти повторяет К0·А1 (72%)» значит, что ответ почти дословно совпадает с более ранним. Новых доводов он не добавляет: считай его подтверждением, а не отдельным мнением.']
+        : []),
       `Участники (номер · роль · модель · уровень размышления):\n${participantList(task)}`
     ].join('\n'),
     pastTasksText(task),
@@ -885,12 +1045,30 @@ const ASK_USER_TOOL = {
   }
 }
 
+const SUMMON_HELPER_TOOL = {
+  type: 'function',
+  function: {
+    name: 'summon_helper',
+    description:
+      'Создать временного помощника «Погружения» для этой задачи: роль и вопрос ему пишешь ты. Нужен, когда участникам не хватает какого-то взгляда (например, тестировщик, юрист, носитель языка). Помощник видит задачу, ответы участников и твои последние наблюдения, отвечает один раз с номером К<n>·В1. Платный вызов модели, в лимит консультаций не входит.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: `короткое имя роли, до ${ROLE_NAME_MAX} символов, например «Тестировщик»` },
+        role: { type: 'string', description: 'инструкция роли: кто помощник, на что смотрит и в каком виде отвечает' },
+        question: { type: 'string', description: 'конкретный вопрос помощнику и наблюдения, которые важны для ответа' }
+      },
+      required: ['name', 'role', 'question']
+    }
+  }
+}
+
 function consultAllowed(task: Task): boolean {
   return task.snap.limits.consult.mode !== 'off' && !task.consultsExhausted
 }
 
 function deepeTools(task: Task): unknown[] {
-  return [...toolsSchema(), READ_ADVICE_TOOL, ASK_USER_TOOL, ...(consultAllowed(task) ? [CONSULT_TOOL] : [])]
+  return [...toolsSchema(), READ_ADVICE_TOOL, ASK_USER_TOOL, ...(consultAllowed(task) ? [CONSULT_TOOL] : []), ...(task.snap.cfg.helpers.enabled ? [SUMMON_HELPER_TOOL] : [])]
 }
 
 /** Сообщения запроса Дипи: инструкция, переписка до задачи, вопрос, цепочка шагов задачи, снимки. */
@@ -919,7 +1097,8 @@ function readAdvice(task: Task, raw: string): string {
   if (!source) return `Задачи З${ref.task} в этом чате нет.`
   const found = source.advice.find((a) => a.consult === ref.consult && a.label === ref.label)
   if (!found) return `Ответа ${ref.task !== undefined ? `З${ref.task}/` : ''}К${ref.consult}·${ref.label} нет.`
-  const head = `${ref.task !== undefined && ref.task !== task.record.number ? `З${ref.task}/` : ''}${found.ref} · ${found.role === 'analyst' ? 'аналитик' : 'проверяющий'} · ${found.model} · ${found.effort}`
+  const role = found.role === 'helper' ? 'помощник' : roleWord(found.role)
+  const head = `${ref.task !== undefined && ref.task !== task.record.number ? `З${ref.task}/` : ''}${found.ref} · ${role}${found.persona ? ` · роль «${found.persona}»` : ''}${found.free ? ' · заметка' : ''} · ${found.model} · ${found.effort}${repeatMark(found)}`
   return `${head}${found.question ? `\nВопрос Дипи: ${found.question}` : ''}${found.ok ? '' : '\n(участник был недоступен)'}\n\n${found.text}`
 }
 
@@ -933,6 +1112,7 @@ async function internalTool(task: Task, toolCall: ToolCall): Promise<string | nu
   }
   if (name === 'read_advice') return readAdvice(task, String(args.ref ?? args.number ?? ''))
   if (name === 'consult') return consult(task, toolCall, args)
+  if (name === 'summon_helper') return summonHelper(task, toolCall, args)
   return null
 }
 
@@ -952,7 +1132,7 @@ function similarity(a: string, b: string): number {
 
 /** Наблюдения Дипи для советника: последние результаты инструментов и её последняя реплика. */
 function observations(task: Task): string {
-  const tools = task.chain.filter((m) => m.role === 'tool' && m.name !== 'read_advice' && m.name !== 'consult').slice(-3)
+  const tools = task.chain.filter((m) => m.role === 'tool' && m.name !== 'read_advice' && m.name !== 'consult' && m.name !== 'summon_helper').slice(-3)
   const lines = tools.map((m) => `${m.name}: ${m.content.replace(/\s+/g, ' ').slice(0, 600)}`)
   const said = [...task.chain].reverse().find((m) => m.role === 'assistant' && m.content.trim())
   if (said) lines.push(`Дипи: ${said.content.replace(/\s+/g, ' ').slice(0, 400)}`)
@@ -961,10 +1141,75 @@ function observations(task: Task): string {
 
 function advisorSystem(p: Participant): string {
   return [
-    `Ты участник «Погружения» ${p.label} (${p.role === 'analyst' ? 'аналитик' : 'проверяющий'}). Ведущая Дипи просит у тебя совета по задаче пользователя.`,
+    `Ты участник «Погружения» ${p.label} (${roleWord(p.role)})${p.persona ? ` в роли «${p.persona.name}»` : ''}. Ведущая Дипи просит у тебя совета по задаче пользователя.`,
+    ...(p.persona ? [personaBlock(p.persona, p.role === 'helper' ? 'Дипи' : 'пользователь', 'отвечай с позиции этой роли.')] : []),
+    ...(p.focus ? [`Твой фокус: ${p.focus}.`] : []),
     'Ответь на её вопрос по существу, опираясь на исходную задачу, уже проверенные варианты и последние наблюдения. Ссылайся на номера (К0·А1) там, где это помогает.',
-    `Сейчас: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}. ${language()}`
+    nowLine()
   ].join('\n')
+}
+
+/** Материалы для консультации и помощника: задача, ответы участников, наблюдения Дипи и её вопрос. */
+function consultText(task: Task, question: string): string {
+  return [
+    `Исходная задача пользователя:\n${task.ask.content}`,
+    `Уже проверенные варианты и замечания:\n\n${adviceBlock(task.record.advice) || '(нет)'}`,
+    `Последние наблюдения Дипи:\n${observations(task)}`,
+    `Вопрос Дипи: ${question}`
+  ].join('\n\n')
+}
+
+/** Слоты китов у маскота: у помощников кита нет. */
+function whaleSlots(list: Array<{ slot: number }>): number[] {
+  return list.map((p) => p.slot).filter((slot) => slot >= 0)
+}
+
+function mascotAnswer(a: Advice, check = false): void {
+  if (a.slot < 0) return
+  if (a.ok) immerseMascot.talk(a.slot, check)
+  else immerseMascot.fail(a.slot)
+}
+
+/**
+ * Временный помощник (В1, В2, …): Дипи пишет ему роль и вопрос, помощник отвечает один раз
+ * и дальше доступен через consult. Роль попадает в черновики: пользователь может сохранить её в библиотеку.
+ */
+async function summonHelper(task: Task, toolCall: ToolCall, args: Record<string, unknown>): Promise<string> {
+  const cached = task.consultCache.get(toolCall.id)
+  if (cached) return cached
+  const signal = leadSignal
+  if (!signal || !leadTurn) return 'Помощник сейчас недоступен.'
+  const cfg = task.snap.cfg.helpers
+  if (!cfg.enabled) return 'Помощники выключены в профиле: продолжай с участниками.'
+  if (task.helpers.length >= cfg.max) {
+    return `Лимит помощников исчерпан (${cfg.max} на задачу).${task.helpers.length > 0 && consultAllowed(task) ? ` Спроси уже созданных через consult: ${task.helpers.map((h) => h.label).join(', ')}.` : ''}`
+  }
+  const name = cleanRoleName(args.name).slice(0, ROLE_NAME_MAX)
+  const prompt = cleanRolePrompt(args.role ?? args.prompt).slice(0, ROLE_PROMPT_MAX)
+  const question = String(args.question ?? '').trim()
+  if (!name || !prompt || !question) return 'Нужны name (имя роли), role (инструкция роли) и question (вопрос помощнику).'
+  const twin = task.helpers.find((h) => h.persona?.name.toLocaleLowerCase('ru-RU') === name.toLocaleLowerCase('ru-RU'))
+  if (twin) return `Помощник «${name}» уже есть: ${twin.label}.${consultAllowed(task) ? ' Спроси его через consult.' : ''}`
+
+  const label = `В${task.helpers.length + 1}`
+  const helper: Participant & { persona: Persona } = { slot: -1, label, role: 'helper', cardId: '', model: cfg.model, effort: cfg.effort, persona: { name, base: 'free', prompt } }
+  task.helpers.push(helper)
+  const n = nextConsultNumber(task)
+  const params = advisorParams(task, helper)
+  task.record.helpers = [...(task.record.helpers ?? []), { n, label, name, prompt, question, model: params.model, effort: params.effortLabel }]
+  task.record.participants.push({ label, role: 'helper', model: params.model, effort: helper.effort, persona: name })
+  addHelperDraft({ name, prompt, source: `З${task.record.number} · ${task.snap.profileName}` })
+  immerseMascot.stage('consult')
+  emitStatus(task, { line: `Шаг ${task.record.steps} · зову помощника ${label} «${name}»` })
+  const [advice] = await batch(task, [{ ...budgetKey(task, helper), run: () => askParticipant(task, helper, n, consultText(task, question), helperSystem(helper), signal, question) }])
+  task.record.advice.push(advice)
+  saveTask(task.record)
+  const later = consultAllowed(task) ? ` Дальше спрашивай его через consult: «${label}».` : ''
+  const out = advice.ok
+    ? `Помощник ${label} «${name}» · К${n} · вопрос: ${question}\n\n[${advice.ref}]\n${advice.text}\n\n${later.trim()}`.trim()
+    : `Помощник ${label} «${name}» не ответил: ${failText(advice)}.${later}`
+  task.consultCache.set(toolCall.id, out)
+  return out
 }
 
 /** Повторная консультация (К1, К2, …): только выбранные участники, параллельно, каждый со своими настройками. */
@@ -982,50 +1227,46 @@ async function consult(task: Task, toolCall: ToolCall, args: Record<string, unkn
   }
   const rawTo = Array.isArray(args.to) ? args.to : typeof args.to === 'string' ? String(args.to).split(/[,;\s]+/) : []
   const labels = [...new Set(rawTo.map((x) => normalizeLabel(String(x))).filter((x): x is string => Boolean(x)))]
-  const invited = task.snap.participants.filter((p) => labels.includes(p.label))
+  const invited = allParticipants(task).filter((p) => labels.includes(p.label))
   const question = String(args.question ?? '').trim()
-  const valid = task.snap.participants.map((p) => p.label).join(', ')
+  const valid = allParticipants(task)
+    .map((p) => p.label)
+    .join(', ')
   if (invited.length === 0) return `Не указаны участники. Доступны: ${valid}.`
   if (!question) return 'Не указан вопрос для участников.'
   const unknown = labels.filter((l) => !invited.some((p) => p.label === l))
 
-  const n = task.record.consults.length + 1
+  const n = nextConsultNumber(task)
   // почти тот же вопрос тем же участникам: консультация выполняется, но Дипи и пользователь видят пометку
   const repeat = [...task.record.consults]
     .reverse()
     .find((c) => invited.every((p) => c.to.includes(p.label)) && similarity(c.question, question) >= 0.8)
-  immerseMascot.stage('consult', invited.map((p) => p.slot))
+  immerseMascot.stage('consult', whaleSlots(invited))
   emitStatus(task, {
     line: `Шаг ${task.record.steps} · советуюсь с ${invited.map((p) => p.label).join(' и ')}`,
     note: repeat ? `Похоже на повтор К${repeat.n}` : undefined
   })
-  const text = [
-    `Исходная задача пользователя:\n${task.ask.content}`,
-    `Уже проверенные варианты и замечания:\n\n${adviceBlock(task.record.advice) || '(нет)'}`,
-    `Последние наблюдения Дипи:\n${observations(task)}`,
-    `Вопрос Дипи: ${question}`
-  ].join('\n\n')
+  const text = consultText(task, question)
   const results = await batch(
     task,
     invited.map((p) => ({ ...budgetKey(task, p), run: () => askParticipant(task, p, n, text, advisorSystem(p), signal, question) }))
   )
-  for (const advice of results) {
-    if (advice.ok) immerseMascot.talk(advice.slot)
-    else immerseMascot.fail(advice.slot)
-  }
+  for (const advice of results) mascotAnswer(advice)
   const ok = results.filter((a) => a.ok)
   if (ok.length === 0) {
     const out = `Все приглашённые недоступны (${results.map((a) => `${a.label}: ${failText(a)}`).join('; ')}). Выбери других участников или продолжай с тем, что уже известно.`
     task.consultCache.set(toolCall.id, out)
     return out
   }
+  markRepeats(task, results)
   task.record.advice.push(...results)
   task.record.consults.push({ n, to: invited.map((p) => p.label), question })
   saveTask(task.record)
   if (ok.length < results.length) noticeOnce(turn, `К${n}: ответили ${ok.length} из ${results.length} участников.`)
   emitStatus(task, { consults: task.record.consults.length })
-  const parts = results.map((a) => (a.ok ? `[${a.ref}]\n${a.text}` : `[${a.ref}] ${failText(a)}`))
+  const parts = results.map((a) => (a.ok ? `[${a.ref}]${repeatMark(a)}\n${a.text}` : `[${a.ref}] ${failText(a)}`))
   if (unknown.length > 0) parts.push(`Нет таких участников: ${unknown.join(', ')}. Доступны: ${valid}.`)
+  if (results.some((a) => a.repeatOf)) parts.push('Пометка «почти повторяет» значит, что ответ почти дословно совпадает с ответом другого участника: новых доводов он не добавляет.')
   if (repeat) parts.push(`Напоминание: похожий вопрос этим участникам уже был в К${repeat.n} — ответ можно перечитать через read_advice.`)
   if (cfg.consult.mode === 'limit' && task.record.consults.length >= cfg.consult.limit) {
     // инструмент остаётся до следующего вызова: тот вернёт «Лимит консультаций исчерпан», и consult пропадёт
@@ -1257,7 +1498,7 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
   // счётчик «файлов в одном сообщении» начинается заново с каждой задачей
   resetOutTurn()
   // профиль погружения этого чата (удалённый или неизвестный — «Стандартный»)
-  const snap = snapshot(getProfile(sessionProfileId(sessionId)), getImmersionConfig().limits)
+  const snap = snapshot(getProfile(sessionProfileId(sessionId)), getImmersionConfig().limits, getImmersionConfig().roles)
   const number = readTasks(sessionId).reduce((n, t) => Math.max(n, t.number), 0) + 1
   const id = `${sessionId.slice(0, 8)}-${newTaskId()}`
   if (process.env['DEEPE_DEBUG_IMMERSE']) console.log(`[immersion] З${number}: профиль «${snap.profileName}» (${snap.profileId}), чат ${sessionId}`)
@@ -1270,7 +1511,14 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
     createdAt: Date.now(),
     advice: [],
     consults: [],
-    participants: snap.participants.map((p) => ({ label: p.label, role: p.role, model: p.model || snap.chatModel, effort: p.effort })),
+    participants: snap.participants.map((p) => ({
+      label: p.label,
+      role: p.role,
+      model: p.model || snap.chatModel,
+      effort: p.effort,
+      ...(p.persona ? { persona: p.persona.name } : {}),
+      ...(p.focus ? { focus: p.focus } : {})
+    })),
     profileId: snap.profileId,
     profileName: snap.profileName,
     steps: 0,
@@ -1290,6 +1538,7 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
     consultsExhausted: false,
     reminded: 0,
     budgetApproved: false,
+    helpers: [],
     status: {
       sessionId,
       taskId: id,

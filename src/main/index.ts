@@ -47,9 +47,22 @@ import {
   setSessionProfileId
 } from './chat'
 import { immersionDelegate, immersionStatus, onImmersionToggled, recoverInterruptedTasks, stopIdleImmersion, takePlainAnswer } from './immersion'
-import { applyProfileOp, deepeModelFor, getImmersionConfig, getProfile, listModels, loadImmersionConfig, onImmersionConfig, onProfileDeleted, setImmersionEnabled, setImmersionLimits } from './immersionStore'
+import {
+  applyProfileOp,
+  applyRoleOp,
+  deepeModelFor,
+  getImmersionConfig,
+  getProfile,
+  listModels,
+  loadImmersionConfig,
+  onImmersionConfig,
+  onProfileDeleted,
+  setImmersionEnabled,
+  setImmersionLimits
+} from './immersionStore'
 import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
-import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
+import { plural } from '../shared/plural'
+import { ROLE_BASE_LABELS, STANDARD_PROFILE_ID, parseProfileOp, parseRoleOp, roleUsage, type AdvisorCard, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, registerPluginAbility, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, unregisterPluginAbility, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA, fieldByKey, setFieldOptions } from '../shared/schema'
@@ -1145,14 +1158,28 @@ function immersionSettingsText(): string {
     `- Для всех профилей: шаги Дипи ${lim.steps.unlimited ? 'без ограничения' : `не больше ${lim.steps.limit}`}; повторные консультации ${lim.consult.mode === 'off' ? 'выключены' : lim.consult.mode === 'limit' ? `не больше ${lim.consult.limit} на задачу` : 'по твоему решению без ограничения'}; напоминание о расходе ${lim.remindEveryUsd === null ? 'выключено' : `каждые $${lim.remindEveryUsd}`}. Деньги — в разделе limits (недельный и «Погружение»).`,
     `- Профили (${cfg.profiles.length}):`
   ]
+  const roleNames = new Map(cfg.roles.map((r) => [r.id, r.name]))
+  // роль и фокус карточки: «, роль «Факты и логика», фокус: цена»
+  const shape = (c: AdvisorCard): string => `${c.roleId && roleNames.has(c.roleId) ? `, роль «${roleNames.get(c.roleId)}»` : ''}${c.focus ? `, фокус: ${c.focus}` : ''}`
   for (const p of cfg.profiles) {
-    const analysts = p.analysts.map((a, i) => `А${i + 1} ${a.model || `как в чате (${chatModel})`}, ${effortWords(a.effort)}`).join('; ')
-    const rounds = p.rounds.map((r, ri) => r.reviewers.map((c, i) => `П${ri + 1}.${i + 1} ${c.model || `как в чате (${chatModel})`}, ${effortWords(c.effort)}`).join('; ')).join(' | ')
+    const analysts = p.analysts.map((a, i) => `А${i + 1} ${a.model || `как в чате (${chatModel})`}, ${effortWords(a.effort)}${shape(a)}`).join('; ')
+    const rounds = p.rounds.map((r, ri) => r.reviewers.map((c, i) => `П${ri + 1}.${i + 1} ${c.model || `как в чате (${chatModel})`}, ${effortWords(c.effort)}${shape(c)}`).join('; ')).join(' | ')
     const lead = deepeModelFor(p)
+    const helpers = p.helpers.enabled
+      ? `помощники от тебя: до ${p.helpers.max} на задачу, ${p.helpers.model || `как в чате (${chatModel})`}, ${effortWords(p.helpers.effort)}`
+      : 'помощники от тебя выключены'
     lines.push(
-      `  «${p.name}»: аналитики — ${analysts}; проверка — ${rounds || 'нет'}; ты (ведущая) — ${lead.model}, уровень ${p.deepe.effort}${lead.effort && lead.effort !== p.deepe.effort ? ` (в запросе ${lead.effort})` : ''}, лимит токенов ${p.deepe.maxTokens ?? 'авто'}.`
+      `  «${p.name}»: аналитики: ${analysts}; проверка: ${rounds || 'нет'}; ты (ведущая): ${lead.model}, уровень ${p.deepe.effort}${lead.effort && lead.effort !== p.deepe.effort ? ` (в запросе ${lead.effort})` : ''}, лимит токенов ${p.deepe.maxTokens ?? 'авто'}; разведение по фокусу ${p.spread ? 'включено' : 'выключено'}; ${helpers}.`
     )
   }
+  lines.push(`- Роли участников (${cfg.roles.length}, одни на все профили; основа: Вариант ставится на место аналитика, Проверка на место проверяющего, Свободная на любое место и отвечает заметкой):`)
+  for (const r of cfg.roles) {
+    const used = roleUsage(cfg, r.id)
+    lines.push(
+      `  «${r.name}» · ${ROLE_BASE_LABELS[r.base]} · ${used.cards > 0 ? `назначена: ${plural(used.cards, 'карточка', 'карточки', 'карточек')} (${used.profiles.map((n) => `«${n}»`).join(', ')})` : 'не назначена'} · ${r.prompt.replace(/\s+/g, ' ').slice(0, 160)}${r.prompt.length > 160 ? '…' : ''}`
+    )
+  }
+  if (cfg.drafts.length > 0) lines.push(`- Помощники, которых ты создавала (черновики, пользователь может сохранить их ролью): ${cfg.drafts.map((d) => `«${d.name}» (${d.source})`).join(', ')}.`)
   return lines.join('\n')
 }
 
@@ -2634,6 +2661,10 @@ function registerIpc(): void {
   routeInvoke('immersion:profile', (_ctx, raw: unknown) => {
     const op = parseProfileOp(raw)
     return op ? applyProfileOp(op) : { ok: false, error: 'Неизвестное действие с профилем' }
+  })
+  routeInvoke('immersion:role', (_ctx, raw: unknown) => {
+    const op = parseRoleOp(raw)
+    return op ? applyRoleOp(op) : { ok: false, error: 'Неизвестное действие с ролью' }
   })
   routeInvoke('immersion:limits', (_ctx, raw: unknown) => setImmersionLimits(raw))
   routeInvoke('immersion:profileUsage', (_ctx, id: string) => sessionsWithProfile(String(id)))

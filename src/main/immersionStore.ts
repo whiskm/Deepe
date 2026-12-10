@@ -1,5 +1,5 @@
 /**
- * Настройки «Погружения»: тумблер и профили погружения.
+ * Настройки «Погружения»: тумблер, профили погружения и библиотека ролей участников.
  *
  * Настройки режима — структура (профили с карточками участников и раундами), поэтому они хранятся отдельно
  * от плоских settings.json: userData/immersion/config.json. Профиль — именованный набор параметров режима,
@@ -29,7 +29,10 @@ import {
   normalizeParams,
   profileById,
   profileId,
+  roleOpResult,
   validateProfileName,
+  withDraft,
+  withValidRoles,
   type ImmersionConfig,
   type ImmersionLimits,
   type ImmersionParams,
@@ -37,7 +40,9 @@ import {
   type ImmersionProfile,
   type ModelInfo,
   type ProfileOp,
-  type ProfileResult
+  type ProfileResult,
+  type RoleOp,
+  type RoleResult
 } from '../shared/immersion'
 
 let config: ImmersionConfig | null = null
@@ -227,7 +232,8 @@ export async function applyProfileOp(op: ProfileOp): Promise<ProfileResult> {
       return { ok: true, config: getImmersionConfig(), id: op.id }
     }
     case 'update': {
-      const params = normalizeParams(op.params)
+      // роль, которой уже нет в библиотеке или которая не подходит месту карточки, не сохраняется
+      const params = withValidRoles(normalizeParams(op.params), cfg.roles)
       save(withProfile(cfg, op.id, (p) => ({ id: p.id, name: p.name, ...params })))
       return { ok: true, config: getImmersionConfig(), id: op.id }
     }
@@ -255,6 +261,27 @@ export async function applyProfileOp(op: ProfileOp): Promise<ProfileResult> {
       return { ok: true, config: getImmersionConfig(), id: op.id }
     }
   }
+}
+
+/* ------------------------------ роли ------------------------------ */
+
+/**
+ * Действие с библиотекой ролей из настроек. Правила (имя, инструкция, основа и место карточки) проверяет
+ * чистая функция roleOpResult, здесь результат только сохраняется. Удалённая роль и роль, чья новая основа
+ * не подходит месту карточки, снимаются с карточек всех профилей: участник становится нейтральным.
+ */
+export function applyRoleOp(op: RoleOp): RoleResult {
+  const result = roleOpResult(getImmersionConfig(), op)
+  if (!result.ok) return result
+  save(result.config)
+  return { ...result, config: getImmersionConfig() }
+}
+
+/** Дипи создала помощника в задаче: он попадает в черновики, пользователь может сохранить его ролью. */
+export function addHelperDraft(draft: { name: string; prompt: string; source: string }): void {
+  const cfg = getImmersionConfig()
+  const next = withDraft(cfg, draft)
+  if (next !== cfg) save(next)
 }
 
 /** Шаги, консультации и напоминание: одни на все профили. */
@@ -364,7 +391,7 @@ export async function listModels(force = false): Promise<ModelInfo[]> {
 }
 
 function cardModels(cfg: ImmersionParams): string[] {
-  return [cfg.deepe.model, ...cfg.analysts.map((c) => c.model), ...cfg.rounds.flatMap((r) => r.reviewers.map((c) => c.model))]
+  return [cfg.deepe.model, cfg.helpers.model, ...cfg.analysts.map((c) => c.model), ...cfg.rounds.flatMap((r) => r.reviewers.map((c) => c.model))]
 }
 
 /** Сведения о модели без запроса: из кэша /models или из документации. */

@@ -77,7 +77,7 @@ export const PLUGINS_VIEW_CSS = `
 .pl-error { color:#fca5a5; }
 .pl-dialog-head { display:flex; align-items:center; gap:8px; padding:12px 16px; border-bottom:1px solid var(--pl-line); }
 .pl-dialog-head .pl-name { flex:1; }
-.pl-dialog-body { padding:12px 16px; overflow-y:auto; display:grid; gap:10px; }
+.pl-dialog-body { padding:12px 16px; overflow-y:auto; display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; }
 .pl-dialog-actions { display:flex; gap:8px; flex-wrap:wrap; padding:12px 16px; border-top:1px solid var(--pl-line); }
 .pl-dialog-actions .grow { flex:1; }
 .pl-field { display:grid; gap:4px; }

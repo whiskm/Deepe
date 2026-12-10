@@ -46,6 +46,7 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
 
   'immersion:get': 'allow',
   'immersion:profile': 'allow',
+  'immersion:role': 'allow',
   'immersion:limits': 'allow',
   'immersion:profileUsage': 'allow',
   'immersion:chatProfile': 'allow',

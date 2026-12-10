@@ -26,7 +26,7 @@ import type {
   StatsSummary,
   UpdateState
 } from './api'
-import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult } from './immersion'
+import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult, RoleResult } from './immersion'
 import type { PluginUiView } from './plugins'
 import type { JsonValue } from './plugin-api'
 
@@ -191,6 +191,7 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     immersionGet: () => t.invoke('immersion:get') as Promise<ImmersionConfig>,
     immersionToggle: (enabled) => t.invoke('immersion:toggle', Boolean(enabled)) as Promise<ImmersionConfig>,
     immersionProfile: (op) => t.invoke('immersion:profile', op) as Promise<ProfileResult>,
+    immersionRole: (op) => t.invoke('immersion:role', op) as Promise<RoleResult>,
     immersionLimits: (limits) => t.invoke('immersion:limits', limits) as Promise<ImmersionConfig>,
     immersionProfileUsage: (id) => t.invoke('immersion:profileUsage', String(id)) as Promise<number>,
     immersionChatProfile: (sessionId) => t.invoke('immersion:chatProfile', sessionId ?? '') as Promise<string>,

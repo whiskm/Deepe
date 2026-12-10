@@ -1,7 +1,7 @@
 import type { LimitId, LimitInfo } from './limits'
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
-import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult } from './immersion'
+import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult, RoleOp, RoleResult } from './immersion'
 import type { PluginOpResult, PluginUiView, PluginsView, PluginValue } from './plugins'
 import type { JsonValue } from './plugin-api'
 
@@ -374,6 +374,8 @@ export interface DeepeApi {
   immersionToggle(enabled: boolean): Promise<ImmersionConfig>
   /** профили погружения: создать, дублировать, переименовать, изменить параметры, удалить */
   immersionProfile(op: ProfileOp): Promise<ProfileResult>
+  /** библиотека ролей участников (одна на все профили) и черновики помощников, которых создала Дипи */
+  immersionRole(op: RoleOp): Promise<RoleResult>
   /** шаги, консультации и напоминание о расходе: одни на все профили */
   immersionLimits(limits: ImmersionLimits): Promise<ImmersionConfig>
   /** сколько чатов выбрали профиль */

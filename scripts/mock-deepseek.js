@@ -576,12 +576,18 @@ const server = http.createServer((req, res) => {
 
 /* ------------------------------ «Погружение» ------------------------------ */
 
-/** Кто спрашивает: по системной инструкции клиента. */
+/**
+ * Кто спрашивает: по системной инструкции клиента. Участник с ролью из библиотеки: «Ты аналитик «Погружения» А2 в роли …»,
+ * со свободной ролью: free, временный помощник Дипи: helper (его консультация: advisor, как у остальных).
+ */
 function roleOf(payload) {
   const sys = String((payload.messages && payload.messages[0] && payload.messages[0].content) || '')
-  if (sys.includes('нейтральный аналитик')) return 'analyst'
-  if (sys.includes('нейтральный проверяющий')) return 'reviewer'
+  const head = sys.split('\n')[0]
   if (sys.includes('просит у тебя совета')) return 'advisor'
+  if (sys.includes('нейтральный аналитик') || head.startsWith('Ты аналитик «Погружения»')) return 'analyst'
+  if (sys.includes('нейтральный проверяющий') || head.startsWith('Ты проверяющий «Погружения»')) return 'reviewer'
+  if (head.startsWith('Ты участник «Погружения»') && head.includes('со свободной ролью')) return 'free'
+  if (head.startsWith('Ты временный помощник')) return 'helper'
   if (sys.includes('Опиши снимок экрана')) return 'vision'
   if (sys.includes('рабочую сводку')) return 'summary'
   if (sys.includes('Режим «Погружение»')) return 'deepe'
@@ -669,6 +675,8 @@ function taskQuestion(messages) {
  *   на пк              — Дипи делает снимок экрана (действие на ПК), потом отвечает
  *   прошлое            — Дипи вызывает read_advice("З1/К0·А1")
  *   медленно           — участники отвечают по 3 с (для «Остановить» посреди этапа)
+ *   одинаково          : все аналитики отвечают одним и тем же текстом (пометка «почти повторяет»)
+ *   позови помощника   : Дипи создаёт помощника (summon_helper), спрашивает его через consult, потом отвечает
  */
 function immersion(payload, res) {
   const role = roleOf(payload)
@@ -706,6 +714,10 @@ function immersion(payload, res) {
       else later(() => say(res, role, 'Решение: <html><script>const board = [0, 0, {id', 'думаю', 120, /оборви/i.test(question) ? null : 'length'))
       return true
     }
+    if (/одинаково/i.test(question)) {
+      later(() => say(res, role, 'Решение: ответ 7, потому что три плюс четыре дают семь. Допущения: нет. Недостающие данные: нет. Проверка: посчитано дважды.', ''))
+      return true
+    }
     const n = (analystSeq.get(question) || 0) + 1
     analystSeq.set(question, n)
     const variant = /противореч/i.test(question) ? (n % 2 === 1 ? 'Решение: ответ 42. Допущения: нет. Недостающие данные: нет.' : 'Решение: ответ 41. Допущения: считаем с нуля. Недостающие данные: нет.') : `Решение: вариант ${n} — короткий ответ на вопрос. Допущения: нет. Недостающие данные: нет.`
@@ -719,6 +731,18 @@ function immersion(payload, res) {
     }
     const text = /противореч/i.test(lastText) ? 'К0·А1: ошибка — правильный ответ 40, потому что считать нужно с минус двух. Исправление: заменить 42 на 40.' : 'Замечаний нет'
     later(() => say(res, role, text, ''))
+    return true
+  }
+  if (role === 'free') {
+    const name = (/со свободной ролью «([^»]+)»/.exec(String(payload.messages[0].content)) || [])[1] || 'роль'
+    later(() => say(res, role, `Заметка «${name}»: самый сильный довод против очевидного решения в том, что оно не проверено на пустых данных.`, ''))
+    return true
+  }
+  if (role === 'helper') {
+    const name = (/в роли «([^»]+)»/.exec(String(payload.messages[0].content)) || [])[1] || 'помощник'
+    const all = [...lastText.matchAll(/Вопрос Дипи:\s*([^\n]+)/g)]
+    const asked = all.length > 0 ? all[all.length - 1][1] : ''
+    later(() => say(res, role, `Помощник «${name}»: по вопросу «${asked.slice(0, 60)}» нашёл один крайний случай, пустой список.`, ''))
     return true
   }
   if (role === 'advisor') {
@@ -755,6 +779,18 @@ function immersion(payload, res) {
     if (consulted === 0 && hasConsult) callTools(res, role, [['consult', { to: ['А1'], question: 'Сколько будет дважды два?' }]], reasoning)
     else if (consulted === 1 && hasConsult) callTools(res, role, [['consult', { to: ['А1'], question: 'Сколько будет дважды два?!' }]], reasoning)
     else say(res, role, 'Итог: четыре.', reasoning)
+    return true
+  }
+  if (/позови помощника/i.test(q)) {
+    const summoned = chain.filter((m) => m.role === 'assistant' && (m.tool_calls || []).some((c) => c.function.name === 'summon_helper')).length
+    const canSummon = (payload.tools || []).some((x) => x.function && x.function.name === 'summon_helper')
+    if (summoned === 0 && canSummon) {
+      callTools(res, role, [['summon_helper', { name: 'Тестировщик', role: 'Ищи, как сломать решение: пустые данные, огромные данные, неверный ввод. Отвечай списком случаев.', question: 'Где решение сломается?' }]], reasoning)
+    } else if (summoned === 1 && consulted === 0 && hasConsult) {
+      callTools(res, role, [['consult', { to: ['В1'], question: 'А что будет при пустом списке?' }]], reasoning)
+    } else {
+      say(res, role, canSummon ? `Итог: учла помощника В1 и консультаций ${consulted}.` : 'Итог: помощники выключены, ответила с участниками.', reasoning)
+    }
     return true
   }
   if (/посоветуйся/i.test(q)) {

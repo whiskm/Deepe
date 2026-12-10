@@ -241,9 +241,13 @@ IPC `clipboard:write`: буфер обмена доступен только mai
 - «Любопытство» (`plugins/src/deepe.curiosity`): таймер, правила и вопросы в плагине; ядро даёт
   `host.system.idleSeconds`, `host.chat`, `host.llm`, `host.memory`.
 - «Погружение» (`plugins/src/deepe.immersion`): движок (аналитики, проверяющие, цикл задач,
-  бюджеты, профили) пока в приложении (`src/main/immersion*.ts`) и спит без плагина. Плагин
+  бюджеты, профили, роли, помощники Дипи) пока в приложении (`src/main/immersion*.ts`) и спит без плагина. Плагин
   захватывает ход чата (`host.immersion.arm`) и синхронизирует тумблер. Профили и лимиты хранятся
   в настройках приложения и без плагина не применяются. Перенос движка в плагин: следующий этап.
+- Роли «Погружения»: данные и чистые функции в `src/shared/immersion.ts` (библиотека ролей, `roleOpResult`,
+  `participantsOf` с разведением по фокусу, `findRepeats`). Окно меняет библиотеку каналом `immersion:role`,
+  `src/main/immersionStore.ts` сохраняет результат. Движок `src/main/immersion.ts` собирает инструкцию
+  участника из роли и фокуса, помечает повторы и даёт Дипи инструмент `summon_helper`.
 - Сборка плагинов: `scripts/build-plugins.cjs` (esbuild, детерминированный zip, catalog.json).
   Руководство разработчика: `docs/PLUGINS-DEV.md`.
 
