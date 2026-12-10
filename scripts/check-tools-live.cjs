@@ -1,0 +1,210 @@
+// Run after building, with: DEEPE_FAKE_HELPER=scripts/fake-input-helper.js pnpm exec electron scripts/check-tools-live.cjs
+// Инструменты Дипи в настоящем Electron: модель (scripts/mock-deepseek.js) вызывает инструменты, поддельный helper
+// ввода отвечает за Windows. Проверяется: «Не спрашивать» без карточек и для Пилот+, снимок с сеткой и увеличение,
+// проверка координат кликов, клавиши по именам, ввод с Enter, прокрутка в точке, буфер обмена, wait, open,
+// защита от циклов и остаток шагов. DEEPE_SHOTS=<папка>: сохранить снимки, которые видела модель.
+const assert = require('node:assert/strict')
+const { execFileSync } = require('node:child_process')
+const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } = require('node:fs')
+const { join, resolve } = require('node:path')
+const { app, BrowserWindow, clipboard } = require('electron')
+
+const root = resolve(__dirname, '..')
+const profile = mkdtempSync(join(app.getPath('temp'), 'deepe-tools-'))
+const mockLog = join(profile, 'mock.jsonl')
+const MOCK_PORT = 8798
+const helperLog = join(profile, 'helper.log')
+process.env.FAKE_HELPER_LOG = helperLog
+if (!process.env.DEEPE_FAKE_HELPER) process.env.DEEPE_FAKE_HELPER = join(root, 'scripts', 'fake-input-helper.js')
+app.setAppPath(root)
+app.setPath('userData', profile)
+writeFileSync(join(profile, 'settings.json'), JSON.stringify({
+  version: 4,
+  values: {
+    'plugins.catalogUrl': '', 'presence.startAsleep': false, 'system.autostart': false, 'system.autoUpdate': false,
+    'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': '',
+    'model.baseUrl': `http://127.0.0.1:${MOCK_PORT}`,
+    'agent.confirmations': 'never', 'agent.shellMode': 'full', 'agent.maxSteps': 20,
+    'vision.keepScreenshots': 20, 'character.reactToMessages': false
+  }
+}))
+writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true }))
+writeFileSync(join(profile, 'secrets.json'), JSON.stringify({ apiKey: 'plain:' + Buffer.from('sk-test').toString('base64') }))
+
+// пробный плагин с разрешением remote: через него проверка шлёт сообщения и читает чат, как телефон
+const driverId = 'test.driver'
+const driverDir = join(profile, 'plugins', driverId)
+mkdirSync(driverDir, { recursive: true })
+writeFileSync(join(driverDir, 'manifest.json'), JSON.stringify({ api: 2, id: driverId, name: 'Проба', version: '1.0.0', main: 'index.js', minApp: '0.21.0', permissions: ['remote'] }))
+writeFileSync(join(driverDir, 'index.js'), 'module.exports = async (host) => { globalThis.__driver = host }\n')
+
+// Пилот+ из каталога, как после установки
+const pilotDir = join(profile, 'plugins', 'pilot.plus')
+mkdirSync(pilotDir, { recursive: true })
+const pilotZip = readdirSync(join(root, 'plugins', 'packages')).find((f) => f.startsWith('pilot.plus-'))
+execFileSync('unzip', ['-o', '-q', join(root, 'plugins', 'packages', pilotZip), '-d', pilotDir])
+writeFileSync(join(profile, 'plugins', 'state.json'), JSON.stringify({
+  version: 1,
+  entries: {
+    [driverId]: { enabled: true, settings: {}, source: 'catalog', trust: 'official', installedAt: 1, updatedAt: 1 },
+    'pilot.plus': { enabled: true, settings: {}, source: 'catalog', trust: 'official', installedAt: 1, updatedAt: 1 }
+  }
+}))
+
+process.env.PORT = String(MOCK_PORT)
+process.env.MOCK_LOG = mockLog
+require('./mock-deepseek.js')
+require(join(root, 'out/main/index.js'))
+
+const phone = { deviceId: 'dev-1', name: 'Проверка' }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+async function waitFor(fn, message, ms = 30000) {
+  const start = Date.now()
+  while (Date.now() - start < ms) {
+    const value = await Promise.resolve().then(fn).catch(() => null)
+    if (value) return value
+    await wait(100)
+  }
+  throw new Error(message)
+}
+
+const confirms = []
+const report = []
+
+async function main() {
+  const host = await waitFor(() => globalThis.__driver, 'driver plugin did not start')
+  host.remote.onEvent((channel, args) => {
+    if (channel === 'chat:event' && args[0].type === 'confirm') confirms.push(args[0].payload)
+  })
+  await waitFor(() => BrowserWindow.getAllWindows().some((w) => w.webContents.getURL().includes('chibi')), 'chibi window')
+  await wait(1500)
+
+  /** Сообщение модели и её ответ (mock пересказывает ответы инструментов). */
+  async function say(text) {
+    const before = (await host.remote.invoke('chat:current', [], phone)).messages.length
+    const sent = await host.remote.invoke('chat:send', [text], phone)
+    assert.equal(sent.ok, true, JSON.stringify(sent))
+    await waitFor(async () => {
+      const view = await host.remote.invoke('chat:current', [], phone)
+      return !view.busy && view.messages.length > before
+    }, `turn did not finish: ${text}`, 90000)
+    const view = await host.remote.invoke('chat:current', [], phone)
+    const answer = [...view.messages].reverse().find((m) => m.role === 'assistant' && m.content)
+    return answer ? String(answer.content) : ''
+  }
+  const tool = async (name, args) => {
+    const out = await say(`инструмент ${name} ${JSON.stringify(args)}`)
+    report.push(`### ${name} ${JSON.stringify(args)}\n${out}\n`)
+    return out
+  }
+
+  // 1. «Не спрашивать»: Пилот+ (все его клики помечены dangerous) работает без карточек
+  let out = await tool('window_focus', { title: 'Fake' })
+  assert.match(out, /на переднем плане/)
+  out = await tool('window_elements', { window: 'Fake' })
+  assert.match(out, /Сохранить/)
+  out = await tool('window_click_element', { window: 'Fake', name: 'Сохранить' })
+  assert.match(out, /Клик по элементу/)
+  out = await tool('window_click', { window: 'Fake', x: 50, y: 40 })
+  assert.match(out, /Клик \(50, 40\)/)
+  assert.equal(confirms.length, 0, `cards with «Не спрашивать»: ${JSON.stringify(confirms)}`)
+
+  // 2. клик без снимка не уходит вслепую
+  out = await tool('ui_click', { x: 200, y: 200 })
+  assert.match(out, /Сначала сделай screen_capture/)
+
+  // 3. снимок с сеткой, проверка координат, увеличение
+  out = await tool('screen_capture', {})
+  assert.match(out, /сетка/)
+  const size = /готов \((\d+)×(\d+)\)/.exec(out)
+  assert.ok(size, out)
+  const [W, H] = [Number(size[1]), Number(size[2])]
+  out = await tool('ui_click', { x: W + 50, y: 10 })
+  assert.match(out, /вне снимка/)
+  out = await tool('ui_click', { x: Math.round(W / 2), y: Math.round(H / 2) })
+  assert.match(out, /ввод доставлен/)
+  out = await tool('screen_capture', { zoom_x: 300, zoom_y: 200 })
+  assert.match(out, /Увеличенный фрагмент/)
+  assert.match(out, /координаты полного снимка/)
+  // под xvfb чужих окон нет: снимок окна честно сообщает, что снят весь экран, и по нему можно кликать
+  const windowShot = await tool('screen_capture', { target: 'window' })
+  out = await tool('ui_click', { x: 10, y: 10 })
+  if (/Снимок активного окна/.test(windowShot)) assert.match(out, /Последний снимок был только окна/)
+  else {
+    assert.match(windowShot, /Активное окно снять не вышло/)
+    assert.match(out, /ввод доставлен/)
+  }
+  await tool('screen_capture', { grid: false })
+
+  // 4. клавиши по именам, повтор, ввод с Enter, прокрутка в точке
+  out = await tool('ui_key', { key: 'ctrl+c' })
+  assert.match(out, /Клавиша ctrl\+c: ввод доставлен/)
+  out = await tool('ui_key', { key: 'down', repeat: 3 })
+  assert.match(out, /×3/)
+  out = await tool('ui_key', { key: 'ctrl+бла' })
+  assert.match(out, /Не знаю клавишу/)
+  out = await tool('ui_type', { text: 'привет', enter: true })
+  assert.match(out, /Enter после текста/)
+  out = await tool('ui_scroll', { clicks: -3, x: 100, y: 100 })
+  assert.match(out, /Прокрутка вниз на 3 щелчка/)
+  const helperCommands = readFileSync(helperLog, 'utf8')
+  assert.match(helperCommands, /key 67 ctrl/)
+  assert.match(helperCommands, /scroll -360/)
+
+  // 5. буфер обмена, ожидание, открытие
+  out = await tool('clipboard', { action: 'write', text: 'проверка буфера' })
+  assert.match(out, /15 символов/)
+  assert.equal(await clipboard.readText(), 'проверка буфера')
+  out = await tool('clipboard', { action: 'read' })
+  assert.match(out, /проверка буфера/)
+  const waited = Date.now()
+  out = await tool('wait', { seconds: 1 })
+  assert.match(out, /Подождала 1 с/)
+  assert.ok(Date.now() - waited >= 1000)
+  out = await tool('open', { target: '/нет/такого/файла.txt' })
+  assert.match(out, /Нет такого файла/)
+  out = await tool('open', { target: 'notepad & calc' })
+  assert.match(out, /без кавычек и знаков/)
+
+  // 6. защита от циклов: пятый одинаковый клик без реакции не выполняется
+  out = await say(`повтори 5 раз ui_click ${JSON.stringify({ x: 400, y: 300, force: true })}`)
+  report.push(`### повтор 5 раз ui_click\n${out}\n`)
+  assert.match(out, /Ты уже 3 раза вызвала ui_click/)
+  assert.match(out, /5-й одинаковый вызов ui_click/)
+  const clicks = readFileSync(helperLog, 'utf8').split('\n').filter((l) => / click /.test(` ${l} `)).length
+  assert.ok(clicks >= 4, `clicks reached the helper: ${clicks}`)
+
+  // 7. снимки подряд без действий
+  out = await say('повтори 6 раз screen_capture {"if_changed":true}')
+  report.push(`### повтор 6 раз screen_capture\n${out}\n`)
+  assert.match(out, /3-й просмотр подряд/)
+  assert.match(out, /6-й просмотр подряд/)
+
+  // 8. остаток шагов: за ответ до лимита модель просят отчитаться, и у неё остаётся этот ответ
+  out = await say('повтори 30 раз clipboard {"action":"read"}')
+  report.push(`### повтор 30 раз clipboard read (лимит 20 шагов)\n${out.slice(-900)}\n`)
+  assert.match(out, /5-й одинаковый вызов clipboard/)
+  assert.match(out, /До лимита шагов осталось 2 ответа/)
+  assert.match(out, /Остался один ответ до лимита шагов/)
+
+  // снимки, которые видела модель
+  const shotsDir = join(profile, 'screenshots')
+  const target = process.env.DEEPE_SHOTS
+  if (target && existsSync(shotsDir)) {
+    mkdirSync(target, { recursive: true })
+    for (const f of readdirSync(shotsDir)) copyFileSync(join(shotsDir, f), join(target, f))
+    writeFileSync(join(target, 'report.md'), report.join('\n'))
+  }
+  assert.equal(confirms.length, 0, `cards with «Не спрашивать»: ${JSON.stringify(confirms)}`)
+  console.log('check-tools-live: ok')
+}
+
+app.whenReady().then(() => main()).then(() => app.exit(0), (err) => {
+  console.error(err)
+  const target = process.env.DEEPE_SHOTS
+  if (target) {
+    mkdirSync(target, { recursive: true })
+    writeFileSync(join(target, 'report.md'), report.join('\n'))
+  }
+  app.exit(1)
+})

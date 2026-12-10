@@ -35,7 +35,7 @@ using System.Windows.Automation;
 // Асинхронные события: {"event":"ready"...}, {"event":"tab"}, {"event":"panic"}.
 class InputHelper
 {
-    const int VERSION = 5;
+    const int VERSION = 6;
 
     // v4: локальная проверка реакции (хэш области экрана до/после действия)
     const int REGION = 96;
@@ -170,6 +170,8 @@ class InputHelper
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern uint GetDoubleClickTime();
     [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+    const uint MONITOR_DEFAULTTONULL = 0;
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO info);
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr hDesktop);
@@ -559,6 +561,15 @@ class InputHelper
         return (int)Math.Round((x - origin) * 65535.0 / Math.Max(1, size - 1));
     }
 
+    /// На сколько пикселей курсор может встать мимо точки, чтобы клик всё равно выполнялся.
+    const int NEAR_PX = 4;
+
+    /// Точка внутри какого-нибудь монитора (виртуальный экран бывает с дырами между мониторами).
+    static bool OnScreen(int x, int y)
+    {
+        return MonitorFromPoint(new POINT { x = x, y = y }, MONITOR_DEFAULTTONULL) != IntPtr.Zero;
+    }
+
     /// Курсор в точку: SendInput (абсолютные 0..65535 по виртуальному экрану), проверка, при промахе SetCursorPos.
     static string MoveTo(int x, int y, out POINT after, out bool reached)
     {
@@ -732,12 +743,21 @@ class InputHelper
         expected = count * 2;
         if (!deskOk) return "desktop";
         _lastError = 0;
+        if (!OnScreen(x, y)) return "offscreen";
         string screenBefore = HashScreenCoarse();
         POINT after;
         bool reached;
         string move = MoveTo(x, y, out after, out reached);
-        r.Pt("after", after).Str("move", move).Bool("reached", reached);
-        if (!reached) return "position";
+        if (!reached)
+        {
+            // курсор мог дёрнуться (сенсорная панель, программа двигает курсор): ещё одна попытка
+            Thread.Sleep(40);
+            move = MoveTo(x, y, out after, out reached) + "+retry";
+        }
+        int miss = Math.Max(Math.Abs(after.x - x), Math.Abs(after.y - y));
+        r.Pt("after", after).Str("move", move).Bool("reached", reached).Int("miss", miss);
+        // до NEAR_PX пикселей мимо: кнопка всё равно под курсором, кликаем, промах виден в ответе
+        if (miss > NEAR_PX) return "position";
         WindowInfo under = Describe(WindowFromPoint(after));
         r.Raw("under", under.json);
         if (!force && _ownerPid != 0 && under.pid == _ownerPid) return "owner";
@@ -763,6 +783,31 @@ class InputHelper
         }
 
         string method = "sendinput";
+        if (sent < expected && !_reclaimed)
+        {
+            // SendInput отказал (часть событий не принята): mouse_event и сообщения прямо в окно под курсором
+            for (int k = 0; k < count; k++)
+            {
+                if (k > 0) Thread.Sleep(gap);
+                mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
+                Thread.Sleep(40);
+                mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+            }
+            POINT client = after;
+            ScreenToClient(under.hwnd, ref client);
+            IntPtr lp = MakeLParam(client.x, client.y);
+            uint mk = button == "right" ? MK_RBUTTON : MK_LBUTTON;
+            uint msgDown = button == "right" ? WM_RBUTTONDOWN : WM_LBUTTONDOWN;
+            uint msgUp = button == "right" ? WM_RBUTTONUP : WM_LBUTTONUP;
+            bool posted = PostMessage(under.hwnd, msgDown, new IntPtr(mk), lp) && PostMessage(under.hwnd, msgUp, IntPtr.Zero, lp);
+            if (count > 1 && button == "left")
+            {
+                posted = PostMessage(under.hwnd, WM_LBUTTONDBLCLK, new IntPtr(MK_LBUTTON), lp) && PostMessage(under.hwnd, WM_LBUTTONUP, IntPtr.Zero, lp) && posted;
+            }
+            method = posted ? "mouse_event+postmessage" : "mouse_event";
+            // запасной путь доставлен: считаем по ожидаемому числу событий, проверка реакции ниже
+            if (posted) sent = expected;
+        }
         Thread.Sleep(60);
         WindowInfo fgAfter = Describe(GetForegroundWindow());
         // видимая реакция: хэш области после действия (суммарная пауза HASH_WAIT_MS)
@@ -818,10 +863,13 @@ class InputHelper
             Emit(r.Bool("ok", false).Str("reason", "uipi").ToString());
             return;
         }
-        IntPtr target = String.IsNullOrEmpty(targetQuery) ? fg.root : FindWindowByTitle(targetQuery);
-        if (target == IntPtr.Zero || GetForegroundWindow() != target)
+        // окно задано: клавиши только в него. Не задано: в то окно, что активно сейчас (его может и не быть,
+        // например сразу после закрытия окна; тогда клавиши уходят системе, как с настоящей клавиатуры)
+        bool strict = !String.IsNullOrEmpty(targetQuery);
+        IntPtr target = strict ? FindWindowByTitle(targetQuery) : GetForegroundWindow();
+        if (strict && (target == IntPtr.Zero || GetAncestor(GetForegroundWindow(), GA_ROOT) != GetAncestor(target, GA_ROOT)))
         {
-            Emit(r.Bool("ok", false).Str("reason", "focus-changed").ToString());
+            Emit(r.Bool("ok", false).Str("reason", target == IntPtr.Zero ? "no-window" : "focus-changed").ToString());
             return;
         }
         List<ushort> modifiers = new List<ushort>();
@@ -837,7 +885,8 @@ class InputHelper
         int sent = 0;
         int expected = 2 + modifiers.Count * 2;
         foreach (ushort m in modifiers) { sent += (int)SendOne(Key(m, false)); Thread.Sleep(15); }
-        bool focusChanged = GetForegroundWindow() != target;
+        // модификатор сам не меняет активное окно; сменилось: ввод ушёл бы в другое окно
+        bool focusChanged = strict && GetAncestor(GetForegroundWindow(), GA_ROOT) != GetAncestor(target, GA_ROOT);
         if (!_reclaimed && !focusChanged)
         {
             sent += (int)SendOne(Key(vk, false));
@@ -850,6 +899,18 @@ class InputHelper
             return;
         }
         string method = "sendinput";
+        if (sent < expected)
+        {
+            // SendInput отказал: тот же ввод старым keybd_event
+            foreach (ushort m in modifiers) keybd_event((byte)m, (byte)MapVirtualKey(m, 0), 0, UIntPtr.Zero);
+            uint ext = ExtendedKeys.Contains(vk) ? KEYEVENTF_EXTENDEDKEY : 0;
+            keybd_event((byte)vk, (byte)MapVirtualKey(vk, 0), ext, UIntPtr.Zero);
+            Thread.Sleep(35);
+            keybd_event((byte)vk, (byte)MapVirtualKey(vk, 0), ext | KEYEVENTF_KEYUP, UIntPtr.Zero);
+            for (int i = modifiers.Count - 1; i >= 0; i--) keybd_event((byte)modifiers[i], (byte)MapVirtualKey(modifiers[i], 0), KEYEVENTF_KEYUP, UIntPtr.Zero);
+            method = "keybd_event";
+            sent = expected;
+        }
         Thread.Sleep(HASH_WAIT_MS);
         AddRegionChange(r, hashBefore, HashRegion(cursor.x, cursor.y));
         r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method);
@@ -1319,34 +1380,26 @@ class InputHelper
         if (!hasRect)
         {
             if (button != "left") { Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString()); return; }
-            // «клик изнутри»: Invoke/Toggle/Select/Expand — координаты не нужны
-            string p = UiaPattern(fu_best);
-            if (p.Length == 0)
-            {
-                Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString());
-                return;
-            }
-            try
-            {
-                object pat = fu_best.GetCurrentPattern(p == "invoke" ? InvokePattern.Pattern : p == "toggle" ? TogglePattern.Pattern : p == "select" ? SelectionItemPattern.Pattern : ExpandCollapsePattern.Pattern);
-                if (pat is InvokePattern) ((InvokePattern)pat).Invoke();
-                else if (pat is TogglePattern) ((TogglePattern)pat).Toggle();
-                else if (pat is SelectionItemPattern) ((SelectionItemPattern)pat).Select();
-                else if (pat is ExpandCollapsePattern) ((ExpandCollapsePattern)pat).Expand();
-                else { Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString()); return; }
-                Emit(r.Bool("ok", true).Bool("invoked", true).Str("method", p).ToString());
-                return;
-            }
-            catch (Exception ex)
-            {
-                Emit(r.Bool("ok", false).Str("reason", "invoke-failed").Str("message", ex.GetType().Name).ToString());
-                return;
-            }
+            // «клик изнутри»: Invoke/Toggle/Select/Expand, координаты не нужны
+            PatternClick(r, fu_best);
+            return;
         }
         int cx = (int)Math.Round(b.X + b.Width / 2) + dx;
         int cy = (int)Math.Round(b.Y + b.Height / 2) + dy;
-        if (GetAncestor(WindowFromPoint(new POINT { x = cx, y = cy }), GA_ROOT) != hwnd) {
-            Emit(r.Bool("ok", false).Str("reason", "focus-changed").ToString());
+        // центр элемента закрыт чужим окном: вывести своё окно вперёд и проверить ещё раз.
+        // Окна той же программы (выпадающее меню, список, диалог) не мешают: клик для них и предназначен
+        WindowInfo cover = Coverer(hwnd, cx, cy);
+        if (cover != null && ForceForeground(hwnd))
+        {
+            Thread.Sleep(120);
+            cover = Coverer(hwnd, cx, cy);
+        }
+        if (cover != null)
+        {
+            r.Raw("coveredBy", cover.json);
+            // закрыто, но элемент умеет нажиматься изнутри: нажимаем без мыши
+            if (button == "left" && UiaPattern(fu_best).Length > 0) { PatternClick(r, fu_best); return; }
+            Emit(r.Bool("ok", false).Str("reason", "covered").ToString());
             return;
         }
         r.Raw("elementRect", RectJson((int)Math.Round(b.X) + dx, (int)Math.Round(b.Y) + dy, (int)Math.Round(b.Width), (int)Math.Round(b.Height)));
@@ -1355,6 +1408,45 @@ class InputHelper
         string why = ClickCore(r, cx, cy, button, 1, force, hashBefore, out sent, out expected);
         if (why != null) { Emit(r.Bool("ok", false).Str("reason", why).ToString()); return; }
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
+    }
+
+    /// Нажать элемент UIA-паттерном (Invoke, Toggle, Select, Expand) и отправить ответ.
+    static void PatternClick(Json r, AutomationElement el)
+    {
+        string p = UiaPattern(el);
+        if (p.Length == 0)
+        {
+            Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString());
+            return;
+        }
+        try
+        {
+            object pat = el.GetCurrentPattern(p == "invoke" ? InvokePattern.Pattern : p == "toggle" ? TogglePattern.Pattern : p == "select" ? SelectionItemPattern.Pattern : ExpandCollapsePattern.Pattern);
+            if (pat is InvokePattern) ((InvokePattern)pat).Invoke();
+            else if (pat is TogglePattern) ((TogglePattern)pat).Toggle();
+            else if (pat is SelectionItemPattern) ((SelectionItemPattern)pat).Select();
+            else if (pat is ExpandCollapsePattern) ((ExpandCollapsePattern)pat).Expand();
+            else { Emit(r.Bool("ok", false).Str("reason", "no-rect").ToString()); return; }
+            Emit(r.Bool("ok", true).Bool("invoked", true).Str("method", p).ToString());
+        }
+        catch (Exception ex)
+        {
+            Emit(r.Bool("ok", false).Str("reason", "invoke-failed").Str("message", ex.GetType().Name).ToString());
+        }
+    }
+
+    /// Чужое окно поверх точки (x, y) окна hwnd; null, если точку видно. Окна той же программы не считаются.
+    static WindowInfo Coverer(IntPtr hwnd, int x, int y)
+    {
+        IntPtr at = WindowFromPoint(new POINT { x = x, y = y });
+        if (at == IntPtr.Zero) return null;
+        IntPtr root = GetAncestor(at, GA_ROOT);
+        if (root == hwnd) return null;
+        uint mine, theirs;
+        GetWindowThreadProcessId(hwnd, out mine);
+        GetWindowThreadProcessId(root, out theirs);
+        if (mine != 0 && mine == theirs) return null;
+        return Describe(at);
     }
 
     /// Полная проверка окружения без кликов: пустое движение мыши через SendInput и SetCursorPos на месте.

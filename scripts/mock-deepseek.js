@@ -48,10 +48,16 @@ function textOf(message) {
   return ''
 }
 
+/** Снимок screen_capture: Deepe кладёт его в конец запроса сообщением user с картинкой. Это не просьба пользователя. */
+function isShotExtra(m) {
+  return m.role === 'user' && Array.isArray(m.content) && /^(Последний|Предыдущий) снимок экрана|^Вот снимок/.test(textOf(m))
+}
+
 function lastUserText(messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
-    if (m.role === 'user') return textOf(m)
+    // пометку сообщения с телефона сценарии не учитывают: «[с телефона] инструмент …» это тот же «инструмент …»
+    if (m.role === 'user' && !isShotExtra(m)) return textOf(m).replace(/^\[с телефона\]\s*/, '')
   }
   return ''
 }
@@ -224,10 +230,12 @@ const server = http.createServer((req, res) => {
     } catch {
       /* ignore */
     }
-    const messages = payload.messages ?? []
+    const all = payload.messages ?? []
+    // снимки в конце запроса не мешают сценариям: «последнее сообщение» и «просьба» без них
+    const messages = all.filter((m) => !isShotExtra(m))
     const last = messages[messages.length - 1]
     const userText = lastUserText(messages)
-    const hasImage = messages.some(
+    const hasImage = all.some(
       (m) => Array.isArray(m.content) && m.content.some((part) => part.type === 'image_url')
     )
     console.log(
@@ -298,7 +306,8 @@ const server = http.createServer((req, res) => {
       return
     }
 
-    if (hasImage) {
+    // сквозные сценарии «инструмент …» и «повтори …» отвечают текстом инструмента и со снимком в запросе
+    if (hasImage && !/^(инструмент|повтори)\s/i.test(userText.trim())) {
       answer(res, [
         'Вижу',
         ' экран',
@@ -333,6 +342,18 @@ const server = http.createServer((req, res) => {
       const done = messages.filter((m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0).length
       if (done < 64) toolCalls(res, [['get_time', '{}']], thinking)
       else answer(res, ['Итог', ' после', ' 65', ' шагов.'])
+      return
+    }
+    // «повтори N раз NAME {json}»: один и тот же вызов N шагов подряд, потом все ответы (защита от циклов)
+    const repeat = /^повтори\s+(\d+)\s+раз\s+(\w+)\s+(\{.*\})\s*$/i.exec(userText.trim())
+    if (repeat) {
+      let lastUser = messages.length - 1
+      while (lastUser >= 0 && messages[lastUser].role !== 'user') lastUser--
+      const results = messages.slice(lastUser).filter((m) => m.role === 'tool')
+      // послушная модель: на подсказку о лимите шагов отвечает отчётом
+      const budget = last && last.role === 'tool' && /Остался один ответ до лимита/.test(String(last.content))
+      if (results.length < Number(repeat[1]) && !budget) toolCalls(res, [[repeat[2], repeat[3]]], thinking)
+      else reply(['Ответы:\n', results.map((m) => String(m.content)).join('\n---\n').slice(0, 8000)], 'none')
       return
     }
     // «инструмент NAME {json}»: вызвать любой инструмент, потом вернуть его ответ текстом (сквозные проверки)

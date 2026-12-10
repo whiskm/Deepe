@@ -5,6 +5,7 @@
 // FAKE_CLICK_CHANGED=1 — click/key/type отвечают changed:true (по умолчанию false — «видимой реакции нет»).
 // FAKE_CLICK_SCREEN_CHANGED=1 — changed:false, но changedScreen:true (сработало в другой части экрана).
 // FAKE_RECT_SHIFT=1 — второй и последующие rect/focus отвечают сдвинутым окном (+20,+20): проверка «координаты устарели».
+// FAKE_UIA_COVERED=1: uia_click отвечает, что элемент закрыт другим окном (reason covered).
 const { appendFileSync } = require('node:fs')
 const readline = require('node:readline')
 
@@ -13,6 +14,7 @@ const tabAfter = Number(process.env.FAKE_TAB_AFTER || 0)
 const clickChanged = process.env.FAKE_CLICK_CHANGED === '1'
 const clickScreenChanged = process.env.FAKE_CLICK_SCREEN_CHANGED === '1'
 const rectShift = process.env.FAKE_RECT_SHIFT === '1'
+const uiaCovered = process.env.FAKE_UIA_COVERED === '1'
 let rectCalls = 0
 let blocking = false
 // как в настоящем helper: после TAB ввод от Deepe отклоняется до следующего «block 1»
@@ -21,7 +23,7 @@ const emit = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`)
 const window = { cls: 'FakeWindow', rootCls: 'FakeWindow', title: 'Fake window', pid: 1, exe: 'fake', il: 'medium' }
 const winRect = () => (rectShift && rectCalls > 1 ? [30, 60, 400, 270] : [10, 40, 400, 270])
 
-emit({ event: 'ready', version: 5, keyboard: true, mouse: true, pid: process.pid, dpiMode: 'fake', il: 'medium' })
+emit({ event: 'ready', version: 6, keyboard: true, mouse: true, pid: process.pid, dpiMode: 'fake', il: 'medium' })
 
 const b64d = (s) => {
   try {
@@ -100,6 +102,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     case 'uia_click': {
       const kind = b64d(args[1])
       const needle = b64d(args[2])
+      if (uiaCovered) {
+        emit({ ...result, cmd: 'uia_click', kind, needle, ok: false, reason: 'covered', element: needle, elementType: 'ControlType.Button', coveredBy: { ...window, title: 'Всплывающее окно', pid: 2 } })
+        break
+      }
       if (needle === 'Невидимая') {
         emit({ ...result, cmd: 'uia_click', kind, needle, ok: true, invoked: true, method: 'invoke', element: 'Невидимая', elementType: 'ControlType.MenuItem' })
         break
