@@ -3,6 +3,7 @@ import type { PluginsView } from '../../shared/plugins'
 import { ChatLog } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { ImmersionBar } from '../shared/immersion-bar'
+import { ExtendedBar, extendedPluginOn } from '../shared/extended-ui'
 import { PLUGIN_UI_CSS, renderPluginWidget } from '../shared/plugin-ui'
 import { PLUGIN_VIEWS_CSS, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import { applyTheme, characterName, recallLast } from '../shared/ui'
@@ -20,6 +21,8 @@ const sendBtn = document.getElementById('sendBtn') as HTMLButtonElement
 const stopBtn = document.getElementById('stopBtn') as HTMLButtonElement
 const closeBtn = document.getElementById('closeBtn') as HTMLButtonElement
 const newBtn = document.getElementById('newBtn') as HTMLButtonElement
+const newTplBtn = document.getElementById('newTplBtn') as HTMLButtonElement
+const pinBtn = document.getElementById('pinBtn') as HTMLButtonElement
 const panelBtn = document.getElementById('panelBtn') as HTMLButtonElement
 const eyeBtn = document.getElementById('eyeBtn') as HTMLButtonElement
 const statusEl = document.getElementById('status') as HTMLDivElement
@@ -57,14 +60,44 @@ function syncImmersion(): void {
   }
 }
 
+/**
+ * «Расширенные возможности»: строка над полем ввода (план, закреплённое, память, настройки чата),
+ * кнопки 📌 и ▾ в шапке. Только когда включён плагин deepe.extended.
+ */
+let extended: ExtendedBar | null = null
+
+function syncExtended(): void {
+  const want = extendedPluginOn(pluginsData)
+  if (want && !extended) {
+    const wrap = messagesEl.parentElement as HTMLElement
+    extended = new ExtendedBar({
+      messages: messagesEl,
+      cardHost: wrap,
+      compact: true,
+      openSession: () => void loadCurrent(),
+      pinButton: pinBtn,
+      newMenuButton: newTplBtn
+    })
+    extended.root.classList.add('popup-ext')
+    wrap.after(extended.root)
+    extended.setBusy(log.busy)
+    extended.setSession(log.sessionId)
+  } else if (!want && extended) {
+    extended.destroy()
+    extended = null
+  }
+}
+
 window.deepe.onPluginsChanged((next) => {
   pluginsData = next
   syncImmersion()
+  syncExtended()
   void renderWidgets()
 })
 void window.deepe.pluginsList().then((v) => {
   pluginsData = v
   syncImmersion()
+  syncExtended()
   void renderWidgets()
 })
 
@@ -134,6 +167,7 @@ const log = new ChatLog({
   emptyState,
   onBusy: (busy) => {
     immersion?.setBusy(busy)
+    extended?.setBusy(busy)
     sendBtn.disabled = busy
     stopBtn.hidden = !busy
     input.disabled = busy
@@ -151,7 +185,9 @@ const log = new ChatLog({
   onConfirmPending: (pending) => {
     waitingConfirm = pending
     refreshStatus()
-  }
+  },
+  onPin: (ts) => void extended?.pinMessage(ts),
+  onRender: () => extended?.decorate()
 })
 
 async function loadCurrent(): Promise<void> {
@@ -159,6 +195,7 @@ async function loadCurrent(): Promise<void> {
     const current = await window.deepe.chatCurrent()
     log.render(current.messages ?? [], Boolean(current.busy), current.meta?.id ?? null)
     immersion?.setSession(current.meta?.id ?? null)
+    extended?.setSession(current.meta?.id ?? null)
     // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
     for (const e of current.live ?? []) {
       immersion?.handle(e.type, e.payload)
@@ -250,6 +287,7 @@ window.deepe.onChatEvent((event) => {
   }
   immersion?.handle(event.type, payload)
   log.handle(event.type, payload)
+  extended?.handle(event.type, payload)
   refreshStatus()
 })
 

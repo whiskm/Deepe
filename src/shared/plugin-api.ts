@@ -32,6 +32,7 @@ export type PluginPermission =
   | 'network'
   | 'immersion'
   | 'remote'
+  | 'extended'
 
 export type PermissionRisk = 'low' | 'medium' | 'high'
 
@@ -61,7 +62,13 @@ export const PERMISSIONS: Record<PluginPermission, PermissionInfo> = {
   'app.control': { label: 'Действия Дипи', detail: 'Запускает действия приложения (ходьба, сон, показ окон) и добавляет свои.', risk: 'medium' },
   network: { label: 'Интернет', detail: 'Отправляет запросы в интернет.', risk: 'high' },
   immersion: { label: 'Движок «Погружения»', detail: 'Управляет режимом «Погружение» в ядре.', risk: 'high', officialOnly: true },
-  remote: { label: 'Удалённое подключение', detail: 'Даёт телефону панель Deepe: чат, задачи Дипи, настройки и плагины.', risk: 'high', officialOnly: true }
+  remote: { label: 'Удалённое подключение', detail: 'Даёт телефону панель Deepe: чат, задачи Дипи, настройки и плагины.', risk: 'high', officialOnly: true },
+  extended: {
+    label: 'Память и настройки чатов',
+    detail: 'Включает в ядре память чата, закреплённое, план, поиск по чатам, настройки чата и самопроверку ответа.',
+    risk: 'medium',
+    officialOnly: true
+  }
 }
 
 export const PERMISSION_IDS = Object.keys(PERMISSIONS) as PluginPermission[]
@@ -274,6 +281,9 @@ export interface ImmersionInfo {
   profiles: Array<{ id: string; name: string }>
 }
 
+/** Настройки плагина «Расширенные возможности» (src/shared/extended.ts, ExtendedSettings): плоский объект полей. */
+export type ExtendedConfig = Record<string, string | number | boolean>
+
 /** Телефон, с которого пришёл вызов (раздел host.remote). */
 export interface RemoteCaller {
   deviceId: string
@@ -446,6 +456,14 @@ export interface DeepeHost {
     setEnabled(enabled: boolean): Promise<ImmersionInfo>
     recover(): Promise<number>
   }
+  /** разрешение extended (только официальный плагин «Расширенные возможности») */
+  extended: {
+    /** включить движок с настройками плагина; false: движок занят другим плагином */
+    arm(settings: ExtendedConfig): Promise<boolean>
+    disarm(): Promise<void>
+    /** настройки плагина изменились */
+    configure(settings: ExtendedConfig): Promise<void>
+  }
   /** разрешение remote (только официальный плагин «Удалённое подключение») */
   remote: {
     /** канал панели от телефона; запрещённый канал даёт ошибку «Меняется только на ПК» */
@@ -485,6 +503,7 @@ export const HOST_METHODS = [
   'chibi.mode', 'chibi.play', 'chibi.addAnimation', 'chibi.removeAnimation',
   'moods.register', 'moods.unregister',
   'immersion.arm', 'immersion.disarm', 'immersion.config', 'immersion.setEnabled', 'immersion.recover',
+  'extended.arm', 'extended.disarm', 'extended.configure',
   'remote.invoke', 'remote.send', 'remote.onEvent', 'remote.offEvent', 'remote.bundle', 'remote.filePath',
   'remote.pluginFile', 'remote.inbox', 'remote.attach'
 ] as const

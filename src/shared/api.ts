@@ -1,8 +1,9 @@
 import type { LimitId, LimitInfo } from './limits'
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
-import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult } from './immersion'
+import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult, RoleOp, RoleResult } from './immersion'
 import type { PluginOpResult, PluginUiView, PluginsView, PluginValue } from './plugins'
+import type { ChatOp, ExtendedReply, ExtendedState, TemplateCall } from './extended'
 import type { JsonValue } from './plugin-api'
 
 export type { ShowcaseItem }
@@ -162,6 +163,8 @@ interface StoredChatMessageBase {
   spent?: TurnSpent
   /** сообщение пользователя пришло с телефона */
   origin?: 'phone'
+  /** ответ прошёл самопроверку (плагин «Расширенные возможности»): ok или исправлен по замечаниям */
+  check?: 'ok' | 'fixed'
   ts: number
 }
 
@@ -374,6 +377,8 @@ export interface DeepeApi {
   immersionToggle(enabled: boolean): Promise<ImmersionConfig>
   /** профили погружения: создать, дублировать, переименовать, изменить параметры, удалить */
   immersionProfile(op: ProfileOp): Promise<ProfileResult>
+  /** библиотека ролей участников (одна на все профили) и черновики помощников, которых создала Дипи */
+  immersionRole(op: RoleOp): Promise<RoleResult>
   /** шаги, консультации и напоминание о расходе: одни на все профили */
   immersionLimits(limits: ImmersionLimits): Promise<ImmersionConfig>
   /** сколько чатов выбрали профиль */
@@ -386,6 +391,26 @@ export interface DeepeApi {
   immersionStatus(): Promise<ImmersionStatus | null>
   immersionPlain(): Promise<{ ok: boolean; error?: string }>
   onImmersion(cb: (config: ImmersionConfig) => void): void
+  /** «Расширенные возможности»: данные чата (без sessionId: текущего), настройки плагина и шаблоны */
+  extendedState(sessionId?: string): Promise<ExtendedState>
+  /** закреплённое, память, план и настройки чата */
+  extendedOp(sessionId: string, op: ChatOp): Promise<ExtendedReply>
+  /** шаблоны: сохранить из чата, перезаписать, переименовать, удалить, для новых чатов, применить к чату */
+  extendedTemplate(sessionId: string, op: TemplateCall): Promise<ExtendedReply>
+  /** закрепить или открепить сообщение чата (по времени сообщения) */
+  extendedPinMessage(sessionId: string, ts: number): Promise<ExtendedReply>
+  /** окно выбора файлов (только ПК); null: выбор отменён */
+  extendedPinFiles(sessionId: string): Promise<ExtendedReply | null>
+  /** закрепить перетащенные файлы (только ПК) */
+  extendedPinPaths(sessionId: string, paths: string[]): Promise<ExtendedReply>
+  /** закреплённая картинка целиком (data URL) */
+  extendedPinImage(sessionId: string, pinId: string): Promise<string | null>
+  /** новый чат по шаблону; пустой id: без шаблона */
+  extendedNewChat(templateId: string): Promise<ChatSessionMeta>
+  /** закрепить мини-чат: не прячется при клике мимо */
+  extendedPopupPin(pinned: boolean): Promise<boolean>
+  onExtendedChanged(cb: (change: { sessionId: string }) => void): void
+  onExtendedPopupPin(cb: (pinned: boolean) => void): void
   /** «Плагины»: список установленных и каталога */
   pluginsList(): Promise<PluginsView>
   /** декларативный интерфейс активных плагинов (виджеты, секции, пункты меню) */

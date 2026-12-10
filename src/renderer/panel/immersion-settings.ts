@@ -1,35 +1,61 @@
 /**
  * Настройки → Погружение: профили погружения (создать, переименовать, дублировать, удалить) и параметры
- * выбранного профиля: состав участников (карточки с моделью и уровнем), раунды проверки, ведущая Дипи
- * (модель, уровень размышления, лимит токенов). Ниже — пределы режима, общие для всех профилей: шаги,
- * консультации, напоминание о расходе. Деньги — в разделе «Лимиты».
+ * выбранного профиля: состав участников (карточки с моделью, уровнем, ролью и фокусом), раунды проверки,
+ * разведение по фокусу, помощники от Дипи, ведущая Дипи (модель, уровень размышления, лимит токенов).
+ * Ниже общее для всех профилей: библиотека ролей с черновиками помощников и пределы режима (шаги,
+ * консультации, напоминание о расходе). Деньги настраиваются в разделе «Лимиты».
  */
 import {
   DEEPE_EFFORTS,
+  FOCUS_MAX,
+  HELPERS_MAX,
   PROFILES_MAX,
   PROFILE_NAME_MAX,
+  ROLES_MAX,
+  ROLE_BASES,
+  ROLE_BASE_HINTS,
+  ROLE_BASE_LABELS,
+  ROLE_NAME_MAX,
+  ROLE_PROMPT_MAX,
   STANDARD_PROFILE_ID,
   apiLevel,
+  blankCard,
+  cleanFocus,
   cleanProfileName,
+  cleanRoleName,
+  cleanRolePrompt,
   cardId,
   deepeCompatible,
   initialCalls,
   levelLabel,
+  misfitCards,
   noAppLimits,
   paramsOf,
   participantsOf,
+  presetRoles,
   profileById,
+  profileRoleCount,
+  roleFits,
+  roleUsage,
   uniqueProfileName,
   validateProfileName,
+  validateRoleName,
+  validateRolePrompt,
   withoutAppLimits,
   type AdvisorCard,
   type DeepeEffort,
   type EffortChoice,
+  type HelperDraft,
   type ImmersionConfig,
   type ImmersionLimits,
   type ImmersionProfile,
+  type ImmersionRole,
   type ModelInfo,
-  type ProfileResult
+  type Participant,
+  type ProfileResult,
+  type RoleBase,
+  type RoleOp,
+  type RoleResult
 } from '../../shared/immersion'
 import { plural } from '../../shared/plural'
 
@@ -58,11 +84,63 @@ function profileSummary(p: ImmersionProfile): string {
   const analysts = Array.isArray(p.analysts) ? p.analysts : []
   const rounds = Array.isArray(p.rounds) ? p.rounds : []
   const deepe = p.deepe ?? { model: '', effort: '—' }
+  const roles = profileRoleCount({ analysts, rounds: rounds.filter((r) => Array.isArray(r.reviewers)) }).roles
   return [
     plural(analysts.length, 'аналитик', 'аналитика', 'аналитиков'),
     rounds.length > 0 ? plural(rounds.length, 'раунд проверки', 'раунда проверки', 'раундов проверки') : 'без проверки',
+    roles > 0 ? plural(roles, 'роль', 'роли', 'ролей') : '',
+    p.helpers?.enabled ? 'помощники' : '',
     `Дипи: ${deepe.model || 'как в чате'}, ${deepe.effort || '—'}`
-  ].join(' · ')
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** Место карточки: аналитик готовит вариант, проверяющий ищет ошибки. */
+type Stage = 'analyst' | 'reviewer'
+
+/**
+ * Редактор роли. Один на окно: в библиотеке (новая роль, правка, черновик помощника) или под карточкой
+ * участника («＋ Новая роль…»: роль создаётся и сразу назначается этой карточке).
+ */
+interface RoleEditing {
+  mode: 'create' | 'edit' | 'draft'
+  /** роль (edit) или черновик помощника (draft) */
+  id?: string
+  name: string
+  base: RoleBase
+  prompt: string
+  /** карточка выбранного профиля, которой назначить новую роль */
+  assign?: { cardId: string; label: string; stage: Stage }
+  where: 'library' | 'card'
+  /** редактор уже получил фокус: перерисовка из-за другого поля его не перехватывает */
+  focused?: boolean
+}
+
+/** Первая часть угла разведения: «факты и логика: …» → «факты и логика». */
+function angleName(focus: string): string {
+  return focus.split(':')[0].trim()
+}
+
+/** Карточка с этим id в профиле: правка роли или фокуса одной карточки. */
+function withCard(p: ImmersionProfile, id: string, patch: (card: AdvisorCard) => AdvisorCard): ImmersionProfile {
+  return {
+    ...p,
+    analysts: p.analysts.map((c) => (c.id === id ? patch(c) : c)),
+    rounds: p.rounds.map((r) => ({ ...r, reviewers: r.reviewers.map((c) => (c.id === id ? patch(c) : c)) }))
+  }
+}
+
+/** Инструкция роли одной строкой для списка и подсказки карточки. */
+function preview(text: string, max = 140): string {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+}
+
+/** Дата черновика помощника: «12 дек., 14:05». */
+function draftDate(iso: string): string {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) || d.getTime() === 0 ? '' : d.toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 }
 
 /**
@@ -104,6 +182,12 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
   let confirmDelete: { id: string; chats: number } | null = null
   /** итог последнего действия («Профиль удалён…») или ошибка от main */
   let opNote: { text: string; error: boolean } | null = null
+  /** открытый редактор роли */
+  let roleEditing: RoleEditing | null = null
+  /** подтверждение удаления роли: её id */
+  let roleConfirmDelete: string | null = null
+  /** итог последнего действия с ролями */
+  let roleNote: { text: string; error: boolean } | null = null
   wire()
 
   const select = (id: string): void => {
@@ -113,6 +197,17 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     editing = null
     confirmDelete = null
     render()
+  }
+
+  /** Ответ main на действие с ролью: новая библиотека и карточки (роль могла сняться с карточек). */
+  const applyRoles = (res: RoleResult): boolean => {
+    if (!res.ok) {
+      roleNote = { text: res.error, error: true }
+      return false
+    }
+    all = res.config
+    cfg = profileById(all, cfg?.id ?? rememberedId)
+    return true
   }
 
   const applyResult = (res: ProfileResult, selectId?: string): boolean => {
@@ -196,7 +291,43 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     return { select, warn }
   }
 
-  const advisorCard = (label: string, c: AdvisorCard, onChange: (next: AdvisorCard | null) => void, canDelete: boolean): HTMLElement => {
+  /** Поле «Роль»: нейтральный, роли библиотеки, подходящие месту карточки, и «＋ Новая роль…». */
+  const roleSelect = (c: AdvisorCard, stage: Stage, label: string, onPick: (roleId: string) => void): HTMLSelectElement => {
+    const select = el('select', 'imm-role-select')
+    select.dataset.focusKey = `role-${c.id}`
+    option(select, '', 'Нейтральный')
+    const roles = all?.roles ?? []
+    for (const base of ROLE_BASES) {
+      if (!roleFits(base, stage)) continue
+      const fit = roles.filter((r) => r.base === base)
+      if (fit.length === 0) continue
+      const group = el('optgroup')
+      group.label = ROLE_BASE_LABELS[base]
+      for (const r of fit) {
+        const o = el('option', undefined, r.name)
+        o.value = r.id
+        group.append(o)
+      }
+      select.append(group)
+    }
+    const full = roles.length >= ROLES_MAX
+    option(select, '__new', full ? `＋ Новая роль… (не больше ${ROLES_MAX})` : '＋ Новая роль…', full)
+    select.value = roles.some((r) => r.id === c.roleId) ? c.roleId : ''
+    select.addEventListener('change', () => {
+      if (select.value !== '__new') return onPick(select.value)
+      roleEditing = { mode: 'create', name: '', base: stage, prompt: '', assign: { cardId: c.id, label, stage }, where: 'card' }
+      roleConfirmDelete = null
+      roleNote = null
+      render()
+    })
+    return select
+  }
+
+  /**
+   * Карточка участника: модель и уровень, ниже роль и фокус. Пустой фокус при разведении показывает угол,
+   * который участник получит в задаче; под полями одной строкой видна инструкция выбранной роли.
+   */
+  const advisorCard = (p: Participant | undefined, label: string, c: AdvisorCard, stage: Stage, onChange: (next: AdvisorCard | null) => void, canDelete: boolean): HTMLElement => {
     const row = el('div', 'imm-card')
     row.append(el('span', 'imm-num', label))
     const fields = el('div', 'imm-card-fields')
@@ -205,14 +336,410 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     const { select, warn } = effortSelect(c.model, c.effort, (e) => onChange({ ...c, effort: e }))
     const effortWrap = el('label', 'imm-field')
     effortWrap.append(el('span', 'imm-field-label', 'Уровень размышления'), select)
-    fields.append(modelWrap, effortWrap)
+    const roleWrap = el('label', 'imm-field')
+    roleWrap.append(el('span', 'imm-field-label', 'Роль'), roleSelect(c, stage, label, (roleId) => onChange({ ...c, roleId })))
+    const focusWrap = el('label', 'imm-field imm-field-wide')
+    const focus = el('input', 'imm-focus')
+    focus.type = 'text'
+    focus.maxLength = FOCUS_MAX
+    focus.value = c.focus
+    focus.dataset.focusKey = `focus-${c.id}`
+    const auto = p?.focusAuto && p.focus ? p.focus : ''
+    focus.placeholder = auto ? `Авто: ${angleName(auto)}` : stage === 'reviewer' ? 'Например: безопасность, расчёты' : 'Например: цена, новичок, скорость'
+    focus.title = auto
+      ? `Своего фокуса нет: в задаче будет угол «${auto}», чтобы ответ не повторял соседей. Впишите свой, чтобы задать фокус вручную.`
+      : 'На что участник смотрит в первую очередь. Пустое поле: без фокуса.'
+    focus.addEventListener('change', () => {
+      const next = cleanFocus(focus.value)
+      if (next !== c.focus) onChange({ ...c, focus: next })
+    })
+    focusWrap.append(el('span', 'imm-field-label', 'Фокус'), focus)
+    fields.append(modelWrap, effortWrap, roleWrap, focusWrap)
     row.append(fields)
     const del = el('button', 'imm-icon', '✕')
     del.title = 'Удалить'
     del.disabled = !canDelete
     del.addEventListener('click', () => onChange(null))
     row.append(del, warn)
+    const role = all?.roles.find((r) => r.id === c.roleId)
+    if (role) {
+      const line = el('div', 'imm-card-role')
+      line.append(el('span', `imm-chip base-${role.base}`, ROLE_BASE_LABELS[role.base]), el('span', 'imm-card-role-text', preview(role.prompt)))
+      line.title = role.prompt
+      row.append(line)
+    }
+    if (roleEditing?.where === 'card' && roleEditing.assign?.cardId === c.id) {
+      const slot = el('div', 'imm-card-editor')
+      slot.append(roleEditor())
+      row.append(slot)
+    }
     return row
+  }
+
+  /**
+   * Редактор роли: имя, основа (Вариант, Проверка, Свободная) и инструкция. Ошибки видны сразу,
+   * Ctrl+Enter сохраняет, Esc закрывает. Новая основа, которая не подходит месту карточки, снимает роль
+   * с таких карточек: редактор заранее пишет, со скольких.
+   */
+  const roleEditor = (): HTMLElement => {
+    const st = roleEditing!
+    const box = el('div', 'imm-role-editor')
+    box.setAttribute('role', 'group')
+    const title = st.mode === 'edit' ? 'Роль' : st.mode === 'draft' ? 'Помощник от Дипи → роль' : st.assign ? `Новая роль для ${st.assign.label}` : 'Новая роль'
+    box.setAttribute('aria-label', title)
+    box.append(el('div', 'imm-role-editor-title', title))
+
+    const nameInput = el('input', 'imm-role-name-input')
+    nameInput.type = 'text'
+    nameInput.value = st.name
+    nameInput.maxLength = ROLE_NAME_MAX + 20
+    nameInput.placeholder = 'Например: Тестировщик'
+    nameInput.setAttribute('aria-label', 'Имя роли')
+    const nameCount = el('span', 'imm-prof-count')
+    const nameRow = el('div', 'imm-role-line')
+    nameRow.append(el('span', 'imm-field-label', 'Имя'), nameInput, nameCount)
+
+    const seg = el('div', 'imm-seg')
+    seg.setAttribute('role', 'radiogroup')
+    seg.setAttribute('aria-label', 'Основа роли')
+    const segButtons = ROLE_BASES.map((b) => {
+      const btn = el('button', `imm-seg-btn base-${b}`, ROLE_BASE_LABELS[b])
+      btn.type = 'button'
+      btn.setAttribute('role', 'radio')
+      btn.addEventListener('click', () => {
+        st.base = b
+        update()
+      })
+      seg.append(btn)
+      return { base: b, btn }
+    })
+    const baseRow = el('div', 'imm-role-line')
+    baseRow.append(el('span', 'imm-field-label', 'Основа'), seg)
+    const hint = el('div', 'imm-role-hint')
+    const misfit = el('div', 'imm-card-warn')
+
+    const area = el('textarea', 'imm-role-prompt')
+    area.value = st.prompt
+    area.rows = 5
+    area.placeholder = 'Что делает участник в этой роли и на что смотрит. Например: «Пиши как опытный тестировщик: ищи, как сломать решение, и отвечай списком случаев».'
+    area.setAttribute('aria-label', 'Инструкция роли')
+    const promptCount = el('span', 'imm-prof-count')
+    const promptHead = el('div', 'imm-role-line')
+    promptHead.append(el('span', 'imm-field-label', 'Инструкция'), el('span', 'imm-role-spacer'), promptCount)
+
+    const error = el('div', 'imm-prof-error')
+    error.setAttribute('role', 'alert')
+    const ok = el('button', 'tool-btn primary', st.mode === 'edit' ? 'Сохранить' : st.mode === 'draft' ? 'Сохранить ролью' : st.assign ? 'Создать и назначить' : 'Создать')
+    const cancel = el('button', 'tool-btn', 'Отмена')
+    const buttons = el('div', 'imm-role-btns')
+    buttons.append(ok, cancel)
+    if (st.mode === 'edit' && st.id) {
+      const id = st.id
+      const dup = el('button', 'tool-btn', 'Дублировать')
+      dup.disabled = (all?.roles.length ?? 0) >= ROLES_MAX
+      dup.title = dup.disabled ? `Не больше ${ROLES_MAX} ролей` : 'Копия роли: её можно переименовать и поправить'
+      dup.addEventListener('click', () => duplicateRole(id))
+      const del = el('button', 'tool-btn danger', 'Удалить')
+      del.addEventListener('click', () => {
+        roleConfirmDelete = id
+        render()
+      })
+      buttons.append(dup, del)
+    }
+
+    let touched = false
+    const update = (): string | null => {
+      st.name = nameInput.value
+      st.prompt = area.value
+      const exceptId = st.mode === 'edit' ? st.id : undefined
+      const nameProblem = validateRoleName(st.name, all?.roles ?? [], exceptId)
+      const promptProblem = validateRolePrompt(st.prompt)
+      const problem = nameProblem ?? promptProblem
+      const nameLen = cleanRoleName(st.name).length
+      nameCount.textContent = `${nameLen}/${ROLE_NAME_MAX}`
+      nameCount.classList.toggle('over', nameLen > ROLE_NAME_MAX)
+      const promptLen = cleanRolePrompt(st.prompt).length
+      promptCount.textContent = `${promptLen}/${ROLE_PROMPT_MAX}`
+      promptCount.classList.toggle('over', promptLen > ROLE_PROMPT_MAX)
+      for (const { base, btn } of segButtons) {
+        btn.classList.toggle('active', base === st.base)
+        btn.setAttribute('aria-checked', String(base === st.base))
+        btn.tabIndex = base === st.base ? 0 : -1
+      }
+      hint.textContent = ROLE_BASE_HINTS[st.base]
+      let warnText = ''
+      if (st.mode === 'edit' && st.id && all) {
+        const lost = misfitCards(all, st.id, st.base)
+        if (lost > 0) warnText = `Роль снимется с ${plural(lost, 'карточки', 'карточек', 'карточек')}: основа «${ROLE_BASE_LABELS[st.base]}» не подходит их месту, участники станут нейтральными.`
+      } else if (st.assign && !roleFits(st.base, st.assign.stage)) {
+        warnText = `Основа «${ROLE_BASE_LABELS[st.base]}» не подходит месту ${st.assign.label}: роль создастся, но назначить её этой карточке нельзя.`
+      }
+      misfit.textContent = warnText
+      misfit.hidden = !warnText
+      // «Создать и назначить» только когда основа подходит месту карточки
+      if (st.mode === 'create') ok.textContent = st.assign && roleFits(st.base, st.assign.stage) ? 'Создать и назначить' : 'Создать'
+      // пустые поля не ругаем, пока пользователь не попробовал сохранить
+      const quiet = !touched && (problem === 'Введите имя роли' || problem === 'Опишите, что делает роль')
+      error.textContent = problem && !quiet ? problem : ''
+      nameInput.classList.toggle('invalid', Boolean(error.textContent) && nameProblem !== null)
+      area.classList.toggle('invalid', Boolean(error.textContent) && nameProblem === null)
+      ok.disabled = problem !== null
+      return problem
+    }
+    const close = (): void => {
+      roleEditing = null
+      roleConfirmDelete = null
+      render()
+    }
+    const commit = (): void => {
+      touched = true
+      if (update()) return
+      ok.disabled = true
+      const fields = { name: cleanRoleName(st.name), base: st.base, prompt: cleanRolePrompt(st.prompt) }
+      const op: RoleOp = st.mode === 'edit' ? { op: 'update', id: st.id!, ...fields } : st.mode === 'draft' ? { op: 'saveDraft', id: st.id!, ...fields } : { op: 'create', ...fields }
+      void window.deepe.immersionRole(op).then((res) => {
+        if (!res.ok) {
+          // main проверяет ещё раз: роль с тем же именем могла появиться из другого окна
+          error.textContent = res.error
+          ok.disabled = false
+          return
+        }
+        applyRoles(res)
+        roleEditing = null
+        const cleared = res.cleared ?? 0
+        roleNote = {
+          text:
+            st.mode === 'edit'
+              ? `Роль «${fields.name}» сохранена.${cleared > 0 ? ` Снята с ${plural(cleared, 'карточки', 'карточек', 'карточек')}: новая основа не подходит их месту.` : ''}`
+              : st.mode === 'draft'
+                ? `Помощник «${fields.name}» сохранён ролью: её можно назначить карточке любого профиля.`
+                : `Роль «${fields.name}» создана.`,
+          error: false
+        }
+        const assign = st.assign
+        if (assign && cfg && roleFits(fields.base, assign.stage)) {
+          roleNote = null
+          save(withCard(cfg, assign.cardId, (card) => ({ ...card, roleId: res.id })), true)
+          return
+        }
+        render()
+      })
+    }
+    nameInput.addEventListener('input', () => update())
+    area.addEventListener('input', () => update())
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        close()
+      } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+        e.preventDefault()
+        commit()
+      } else if (e.key === 'Enter' && e.target === nameInput && !e.isComposing) {
+        e.preventDefault()
+        area.focus()
+      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && seg.contains(e.target as Node)) {
+        e.preventDefault()
+        const i = ROLE_BASES.indexOf(st.base)
+        st.base = ROLE_BASES[(i + (e.key === 'ArrowRight' ? 1 : ROLE_BASES.length - 1)) % ROLE_BASES.length]
+        update()
+        segButtons.find((x) => x.base === st.base)?.btn.focus()
+      }
+    })
+    ok.addEventListener('click', commit)
+    cancel.addEventListener('click', close)
+    box.append(nameRow, baseRow, hint, misfit, promptHead, area, error, buttons)
+    if (st.mode === 'edit' && st.id && roleConfirmDelete === st.id) box.append(roleDeleteConfirm(st.id))
+    update()
+    if (!st.focused) {
+      st.focused = true
+      window.requestAnimationFrame(() => {
+        const target = st.mode === 'create' && !st.name ? nameInput : area
+        target.focus()
+        if (target === nameInput) return
+        // курсор в конец инструкции: дописать проще, чем начинать сначала
+        area.setSelectionRange(area.value.length, area.value.length)
+      })
+    }
+    return box
+  }
+
+  /** «Удалить роль «X»?» с тем, где она назначена: эти участники станут нейтральными. */
+  const roleDeleteConfirm = (id: string): HTMLElement => {
+    const role = all?.roles.find((r) => r.id === id)
+    const used = all ? roleUsage(all, id) : { cards: 0, profiles: [] }
+    const ask = el('div', 'imm-prof-confirm')
+    ask.setAttribute('role', 'alertdialog')
+    ask.append(
+      el(
+        'div',
+        undefined,
+        `Удалить роль «${role?.name ?? ''}»? ${
+          used.cards > 0
+            ? `Она назначена в ${plural(used.cards, 'карточке', 'карточках', 'карточках')} (${used.profiles.map((n) => `«${n}»`).join(', ')}): эти участники станут нейтральными.`
+            : 'Роль нигде не назначена.'
+        }${role?.preset ? ' Готовую роль можно вернуть кнопкой «Вернуть готовые».' : ''}`
+      )
+    )
+    const yes = el('button', 'tool-btn danger', 'Удалить')
+    yes.addEventListener('click', () => {
+      void window.deepe.immersionRole({ op: 'delete', id }).then((res) => {
+        roleConfirmDelete = null
+        if (applyRoles(res)) {
+          roleEditing = null
+          const cleared = res.ok ? res.cleared ?? 0 : 0
+          roleNote = { text: `Роль «${role?.name ?? ''}» удалена.${cleared > 0 ? ` Снята с ${plural(cleared, 'карточки', 'карточек', 'карточек')}, эти участники теперь нейтральные.` : ''}`, error: false }
+        }
+        render()
+      })
+    })
+    const no = el('button', 'tool-btn', 'Отмена')
+    no.addEventListener('click', () => {
+      roleConfirmDelete = null
+      render()
+    })
+    const btns = el('div', 'imm-prof-confirm-btns')
+    btns.append(yes, no)
+    ask.append(btns)
+    window.requestAnimationFrame(() => no.focus())
+    return ask
+  }
+
+  const duplicateRole = (id: string): void => {
+    void window.deepe.immersionRole({ op: 'duplicate', id }).then((res) => {
+      if (applyRoles(res) && res.ok) {
+        const copy = all?.roles.find((r) => r.id === res.id)
+        roleEditing = copy ? { mode: 'edit', id: copy.id, name: copy.name, base: copy.base, prompt: copy.prompt, where: 'library' } : null
+        roleNote = copy ? { text: `Создана копия «${copy.name}»: переименуйте и поправьте её.`, error: false } : null
+      }
+      render()
+    })
+  }
+
+  const openRole = (r: ImmersionRole): void => {
+    if (roleEditing?.mode === 'edit' && roleEditing.id === r.id) roleEditing = null
+    else roleEditing = { mode: 'edit', id: r.id, name: r.name, base: r.base, prompt: r.prompt, where: 'library' }
+    roleConfirmDelete = null
+    roleNote = null
+    render()
+  }
+
+  /** Строка роли в библиотеке: имя, основа, где назначена, инструкция одной строкой. */
+  const roleRow = (r: ImmersionRole): HTMLElement => {
+    const open = roleEditing?.where === 'library' && roleEditing.mode === 'edit' && roleEditing.id === r.id
+    const row = el('div', `imm-role${open ? ' open' : ''}`)
+    const head = el('button', 'imm-role-head')
+    head.type = 'button'
+    head.setAttribute('aria-expanded', String(open))
+    const used = all ? roleUsage(all, r.id) : { cards: 0, profiles: [] }
+    const title = el('span', 'imm-role-title')
+    title.append(el('span', 'imm-role-name', r.name), el('span', `imm-chip base-${r.base}`, ROLE_BASE_LABELS[r.base]))
+    if (r.preset) title.append(el('span', 'imm-prof-tag', 'готовая'))
+    const usage = el('span', `imm-role-usage${used.cards > 0 ? ' used' : ''}`, used.cards > 0 ? `в ${plural(used.cards, 'карточке', 'карточках', 'карточках')}` : 'не назначена')
+    if (used.profiles.length > 0) usage.title = `Профили: ${used.profiles.map((n) => `«${n}»`).join(', ')}`
+    title.append(usage)
+    head.append(title, el('span', 'imm-role-text', preview(r.prompt, 180)))
+    head.addEventListener('click', () => openRole(r))
+    row.append(head)
+    if (open) row.append(roleEditor())
+    return row
+  }
+
+  /** Черновик помощника, которого Дипи создала в задаче: сохранить ролью или убрать. */
+  const draftRow = (d: HelperDraft): HTMLElement => {
+    const open = roleEditing?.mode === 'draft' && roleEditing.id === d.id
+    const row = el('div', `imm-role imm-draft${open ? ' open' : ''}`)
+    const head = el('div', 'imm-role-head static')
+    const title = el('span', 'imm-role-title')
+    title.append(el('span', 'imm-role-name', d.name), el('span', 'imm-role-usage', [d.source, draftDate(d.createdAt)].filter(Boolean).join(' · ')))
+    const actions = el('span', 'imm-draft-actions')
+    const keep = el('button', 'tool-btn', 'Сохранить ролью')
+    keep.disabled = open || (all?.roles.length ?? 0) >= ROLES_MAX
+    keep.title = keep.disabled && !open ? `Не больше ${ROLES_MAX} ролей` : 'Открыть редактор: имя, основу и инструкцию можно поправить'
+    keep.addEventListener('click', () => {
+      const taken = validateRoleName(d.name, all?.roles ?? []) !== null
+      roleEditing = { mode: 'draft', id: d.id, name: taken ? uniqueProfileName(d.name, all?.roles ?? []) : d.name, base: 'free', prompt: d.prompt, where: 'library' }
+      roleConfirmDelete = null
+      roleNote = null
+      render()
+    })
+    const drop = el('button', 'tool-btn', 'Убрать')
+    drop.addEventListener('click', () => {
+      void window.deepe.immersionRole({ op: 'dropDraft', id: d.id }).then((res) => {
+        if (applyRoles(res) && open) roleEditing = null
+        roleNote = null
+        render()
+      })
+    })
+    actions.append(keep, drop)
+    title.append(actions)
+    head.append(title, el('span', 'imm-role-text', preview(d.prompt, 180)))
+    head.title = d.prompt
+    row.append(head)
+    if (open) row.append(roleEditor())
+    return row
+  }
+
+  /** Библиотека ролей: одна на все профили. Под ней черновики помощников, которых создала Дипи. */
+  const rolesBlock = (): HTMLElement => {
+    const box = el('div', 'imm-group imm-roles')
+    box.dataset.section = 'immersion-roles'
+    box.append(el('div', 'imm-group-title', 'Роли участников'))
+    box.append(
+      el(
+        'div',
+        'help',
+        'Роль задаёт участнику взгляд и манеру ответа. Основа решает, на какое место роль ставится: «Вариант» на место аналитика, «Проверка» на место проверяющего, «Свободная» на любое, такой участник отвечает заметкой. Роль назначается в карточке участника любого профиля.'
+      )
+    )
+    const roles = all?.roles ?? []
+    const list = el('div', 'imm-role-list')
+    if (roles.length === 0) list.append(el('div', 'imm-empty', 'Ролей нет: все участники нейтральные. Создайте свою или верните готовые.'))
+    for (const r of roles) list.append(roleRow(r))
+    if (roleEditing?.where === 'library' && roleEditing.mode === 'create') {
+      const row = el('div', 'imm-role open')
+      row.append(roleEditor())
+      list.append(row)
+    }
+    box.append(list)
+
+    const actions = el('div', 'imm-prof-actions')
+    const full = roles.length >= ROLES_MAX
+    const add = el('button', 'tool-btn', '＋ Новая роль')
+    add.disabled = full || roleEditing?.mode === 'create'
+    add.title = full ? `Не больше ${ROLES_MAX} ролей` : 'Своя роль: имя, основа и инструкция'
+    add.addEventListener('click', () => {
+      roleEditing = { mode: 'create', name: '', base: 'analyst', prompt: '', where: 'library' }
+      roleConfirmDelete = null
+      roleNote = null
+      render()
+    })
+    const missing = presetRoles().filter((p) => !roles.some((r) => r.preset === p.preset || r.id === p.id)).length
+    const restore = el('button', 'tool-btn', missing > 0 ? `Вернуть готовые (${missing})` : 'Вернуть готовые')
+    restore.disabled = missing === 0 || full
+    restore.title = missing === 0 ? 'Все готовые роли уже в библиотеке' : 'Вернуть удалённые готовые роли. Свои правки готовых ролей останутся'
+    restore.addEventListener('click', () => {
+      void window.deepe.immersionRole({ op: 'restorePresets' }).then((res) => {
+        if (applyRoles(res) && res.ok) roleNote = { text: `Вернулись готовые роли: ${res.restored ?? 0}.`, error: false }
+        render()
+      })
+    })
+    actions.append(add, restore)
+    box.append(actions)
+    if (roleNote) {
+      const note = el('div', roleNote.error ? 'imm-prof-error' : 'imm-prof-note', roleNote.text)
+      note.setAttribute('role', roleNote.error ? 'alert' : 'status')
+      box.append(note)
+    }
+
+    const drafts = all?.drafts ?? []
+    if (drafts.length > 0) {
+      box.append(el('div', 'imm-subtitle', 'Помощники, которых создала Дипи'))
+      box.append(el('div', 'help', 'Временные роли из задач, где Дипи звала помощников. Удачную можно сохранить в библиотеку и назначать участникам.'))
+      const dl = el('div', 'imm-role-list')
+      for (const d of drafts) dl.append(draftRow(d))
+      box.append(dl)
+    }
+    return box
   }
 
   /** Имя профиля прямо в строке списка: Enter — сохранить, Esc — отмена, ошибка под полем. */
@@ -490,6 +1017,8 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
   const render = (): void => {
     if (!cfg) return
     const c = cfg
+    // поле с фокусом (роль, фокус карточки) после перерисовки получает фокус обратно
+    const focusKey = card.contains(document.activeElement) ? (document.activeElement as HTMLElement | null)?.dataset.focusKey : undefined
     card.replaceChildren()
     const head = el('div', 'section-head')
     head.append(el('div', 'section-title', 'Погружение'), el('div', 'badge', 'эксперимент'))
@@ -498,7 +1027,7 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
       el(
         'div',
         'section-desc',
-        'Аналитики готовят варианты, проверяющие ищут в них ошибки, Дипи сверяет и отвечает сама. Каждое обращение к участнику — отдельный запрос к модели, ключ API один на всех. Тумблер — под полем ввода в чате.'
+        'Аналитики готовят варианты, проверяющие ищут в них ошибки, Дипи сверяет и отвечает сама. Каждому участнику можно дать роль и фокус. Каждое обращение к участнику идёт отдельным запросом к модели, ключ API один на всех. Тумблер находится под полем ввода в чате.'
       )
     )
     card.append(profilesBlock())
@@ -508,8 +1037,9 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     countsEl = el('div', 'imm-counts')
     card.append(countsEl)
     refreshCounts()
-    const labels = participantsOf(c)
-    const labelOf = (id: string): string => labels.find((p) => p.cardId === id)?.label ?? '?'
+    const people = participantsOf(c, all?.roles ?? [])
+    const personOf = (id: string): Participant | undefined => people.find((p) => p.cardId === id)
+    const labelOf = (id: string): string => personOf(id)?.label ?? '?'
 
     // аналитики
     const analysts = el('div', 'imm-group')
@@ -517,8 +1047,10 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     c.analysts.forEach((a, i) => {
       analysts.append(
         advisorCard(
+          personOf(a.id),
           labelOf(a.id),
           a,
+          'analyst',
           (next) => {
             const list = [...c.analysts]
             if (next) list[i] = next
@@ -530,7 +1062,7 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
       )
     })
     const addAnalyst = el('button', 'tool-btn', '＋ Аналитик')
-    addAnalyst.addEventListener('click', () => save({ ...c, analysts: [...c.analysts, { id: cardId('a'), model: '', effort: 'inherit' }] }, true))
+    addAnalyst.addEventListener('click', () => save({ ...c, analysts: [...c.analysts, blankCard('a')] }, true))
     analysts.append(addAnalyst)
     card.append(analysts)
 
@@ -557,8 +1089,10 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
       round.reviewers.forEach((p, i) => {
         box.append(
           advisorCard(
+            personOf(p.id),
             labelOf(p.id),
             p,
+            'reviewer',
             (next) => {
               const reviewers = [...round.reviewers]
               if (next) reviewers[i] = next
@@ -572,16 +1106,86 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
       })
       const addReviewer = el('button', 'tool-btn', '＋ Проверяющий')
       addReviewer.addEventListener('click', () => {
-        const list = c.rounds.map((x, k) => (k === r ? { ...x, reviewers: [...x.reviewers, { id: cardId('p'), model: '', effort: 'inherit' as EffortChoice }] } : x))
+        const list = c.rounds.map((x, k) => (k === r ? { ...x, reviewers: [...x.reviewers, blankCard('p')] } : x))
         save({ ...c, rounds: list }, true)
       })
       box.append(addReviewer)
       rounds.append(box)
     })
     const addRound = el('button', 'tool-btn', '＋ Раунд')
-    addRound.addEventListener('click', () => save({ ...c, rounds: [...c.rounds, { id: cardId('r'), reviewers: [{ id: cardId('p'), model: '', effort: 'inherit' }] }] }, true))
+    addRound.addEventListener('click', () => save({ ...c, rounds: [...c.rounds, { id: cardId('r'), reviewers: [blankCard('p')] }] }, true))
     rounds.append(addRound)
     card.append(rounds)
+
+    // без повторов: разведение по фокусу
+    const spread = el('div', 'imm-group')
+    spread.append(el('div', 'imm-group-title', 'Без повторов'))
+    const spreadOn = el('input')
+    spreadOn.type = 'checkbox'
+    spreadOn.checked = c.spread
+    spreadOn.addEventListener('change', () => save({ ...c, spread: spreadOn.checked }, true))
+    const spreadLabel = el('label', 'imm-check')
+    spreadLabel.append(spreadOn, el('span', undefined, 'Разводить участников по фокусу'))
+    spread.append(spreadLabel)
+    spread.append(
+      el(
+        'div',
+        'help',
+        'Участники одного этапа с одной ролью (или без роли) и без своего фокуса получают разные углы: факты и логика, риски, другой путь, цена, человек у экрана. Каждый знает, кто отвечает рядом. Ответ, который почти дословно повторяет другой, Дипи видит с пометкой и не считает отдельным мнением.'
+      )
+    )
+    const angles = people.filter((p) => p.focusAuto && p.focus)
+    if (angles.length > 0) {
+      const now = el('div', 'imm-angles')
+      for (const p of angles) {
+        const chip = el('span', 'imm-angle')
+        chip.append(el('b', undefined, p.label), ` ${angleName(p.focus ?? '')}`)
+        chip.title = p.focus ?? ''
+        now.append(chip)
+      }
+      spread.append(now)
+    } else if (c.spread) {
+      spread.append(el('div', 'imm-empty', 'Сейчас разводить некого: у участников разные роли или свой фокус.'))
+    }
+    card.append(spread)
+
+    // помощники от Дипи: временные роли, которые она пишет сама
+    const helpers = el('div', 'imm-group')
+    helpers.append(el('div', 'imm-group-title', 'Помощники от Дипи'))
+    const helpersOn = el('input')
+    helpersOn.type = 'checkbox'
+    helpersOn.checked = c.helpers.enabled
+    helpersOn.addEventListener('change', () => save({ ...c, helpers: { ...c.helpers, enabled: helpersOn.checked } }, true))
+    const helpersLabel = el('label', 'imm-check')
+    helpersLabel.append(helpersOn, el('span', undefined, 'Дипи может создавать своих помощников'))
+    helpers.append(helpersLabel)
+    helpers.append(
+      el(
+        'div',
+        'help',
+        'Когда участникам не хватает взгляда, Дипи сама придумывает временную роль (например, «Тестировщик») и задаёт ей вопрос. Помощник отвечает с номером В1, В2, …, дальше Дипи может спросить его снова. Каждый помощник стоит отдельного платного запроса, в лимит консультаций он не входит. Созданные роли появляются ниже, в «Роли участников»: удачную можно сохранить.'
+      )
+    )
+    if (c.helpers.enabled) {
+      const hc = el('div', 'imm-card')
+      hc.append(el('span', 'imm-num', 'В'))
+      const hf = el('div', 'imm-card-fields imm-helper-fields')
+      const maxWrap = el('label', 'imm-field imm-field-narrow')
+      const maxSel = el('select')
+      for (let n = 1; n <= HELPERS_MAX; n++) option(maxSel, String(n), String(n))
+      maxSel.value = String(c.helpers.max)
+      maxSel.addEventListener('change', () => save({ ...c, helpers: { ...c.helpers, max: Number(maxSel.value) } }))
+      maxWrap.append(el('span', 'imm-field-label', 'Не больше на задачу'), maxSel)
+      const hm = el('label', 'imm-field')
+      hm.append(el('span', 'imm-field-label', 'Модель'), modelSelect(c.helpers.model, (id) => save({ ...c, helpers: { ...c.helpers, model: id } }, true)))
+      const he = effortSelect(c.helpers.model, c.helpers.effort, (e) => save({ ...c, helpers: { ...c.helpers, effort: e } }, true))
+      const hw = el('label', 'imm-field')
+      hw.append(el('span', 'imm-field-label', 'Уровень размышления'), he.select)
+      hf.append(hm, hw, maxWrap)
+      hc.append(hf, el('span'), he.warn)
+      helpers.append(hc)
+    }
+    card.append(helpers)
 
     // ведущая Дипи
     const lead = el('div', 'imm-group')
@@ -633,6 +1237,7 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     const shared = el('div', 'imm-params-title')
     shared.append('Для всех профилей')
     card.append(shared)
+    card.append(rolesBlock())
     const limits = el('div', 'imm-group imm-shared')
     limits.append(el('div', 'imm-group-title', 'Пределы «Погружения»'))
     const line = (label: string, ...controls: HTMLElement[]): HTMLElement => {
@@ -724,12 +1329,18 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     )
     limits.append(free)
     card.append(limits)
+    if (focusKey) card.querySelector<HTMLElement>(`[data-focus-key="${focusKey}"]`)?.focus()
   }
 
   const hooks: CardHooks = {
     onConfig: (next) => {
       // тумблер и выбор профиля в чате не перерисовывают настройки; список и параметры профилей — да
-      const structural = !all || JSON.stringify(next.profiles) !== JSON.stringify(all.profiles) || JSON.stringify(next.limits) !== JSON.stringify(all.limits)
+      const structural =
+        !all ||
+        JSON.stringify(next.profiles) !== JSON.stringify(all.profiles) ||
+        JSON.stringify(next.limits) !== JSON.stringify(all.limits) ||
+        JSON.stringify(next.roles) !== JSON.stringify(all.roles) ||
+        JSON.stringify(next.drafts) !== JSON.stringify(all.drafts)
       all = next
       cfg = profileById(next, cfg?.id ?? rememberedId)
       if (structural && !card.contains(document.activeElement)) render()
@@ -761,7 +1372,7 @@ export const IMMERSION_SETTINGS_CSS = `
 .imm-group > .field { padding-left: 0; padding-right: 0; }
 .imm-group-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: #a59fc9; }
 .imm-group > .tool-btn, .imm-round > .tool-btn { align-self: flex-start; }
-.imm-card { display: grid; grid-template-columns: 46px 1fr auto; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 10px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(139, 92, 246, 0.16); }
+.imm-card { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 10px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(139, 92, 246, 0.16); }
 .imm-num { font-weight: 800; color: #c4b5fd; font-size: 12px; text-align: center; }
 .imm-card-fields { display: flex; flex-wrap: wrap; gap: 6px 10px; min-width: 0; }
 .imm-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 170px; }
@@ -828,4 +1439,73 @@ input[hidden] { display: none; }
 :root[data-theme='light'] .imm-card { background: rgba(109, 74, 255, 0.04); }
 :root[data-theme='light'] .imm-num { color: #5b3fd6; }
 :root[data-theme='light'] .imm-settings .imm-counts { color: #2c4a8a; }
+.imm-field-wide { flex: 2 1 240px; }
+.imm-field-narrow { flex: 0 1 130px; }
+/* помощники: модель и уровень в первой строке, предел на задачу во второй, как поля аналитиков */
+.imm-helper-fields .imm-field { flex-basis: 220px; }
+.imm-helper-fields .imm-field-narrow { flex: 0 0 130px; }
+.imm-card-role { grid-column: 2 / -1; display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 10.5px; color: #8f89ad; }
+.imm-card-role-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.imm-card-editor { grid-column: 1 / -1; }
+.imm-focus::placeholder { color: #8b84b3; font-style: italic; }
+.imm-chip { flex: 0 0 auto; font-size: 9.5px; font-weight: 700; letter-spacing: 0.3px; padding: 1px 7px; border-radius: 999px; border: 1px solid transparent; }
+.imm-chip.base-analyst { color: #93c5fd; background: rgba(59, 130, 246, 0.14); border-color: rgba(59, 130, 246, 0.35); }
+.imm-chip.base-reviewer { color: #fcd34d; background: rgba(245, 158, 11, 0.13); border-color: rgba(245, 158, 11, 0.35); }
+.imm-chip.base-free { color: #6ee7b7; background: rgba(16, 185, 129, 0.13); border-color: rgba(16, 185, 129, 0.35); }
+.imm-check { display: flex; align-items: center; gap: 9px; font-size: 12px; color: #ddd6fe; cursor: pointer; align-self: flex-start; }
+.imm-angles { display: flex; flex-wrap: wrap; gap: 5px; }
+.imm-angle { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; background: rgba(139, 92, 246, 0.12); border: 1px solid rgba(139, 92, 246, 0.25); color: #cfc6ea; }
+.imm-angle b { color: #c4b5fd; }
+.imm-subtitle { margin-top: 6px; font-size: 10.5px; font-weight: 700; color: #a59fc9; }
+.imm-role-list { display: flex; flex-direction: column; gap: 4px; }
+.imm-role { display: flex; flex-direction: column; border-radius: 10px; border: 1px solid rgba(139, 92, 246, 0.16); background: rgba(255, 255, 255, 0.03); transition: border-color 0.12s, background 0.12s; animation: immProfIn 0.16s ease-out; }
+.imm-role:hover { border-color: rgba(167, 139, 250, 0.4); }
+.imm-role.open { border-color: rgba(167, 139, 250, 0.75); background: linear-gradient(140deg, rgba(91, 141, 239, 0.1), rgba(109, 74, 255, 0.12)); }
+.imm-role-head { display: flex; flex-direction: column; gap: 3px; padding: 7px 10px; border: none; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 10px; min-width: 0; }
+.imm-role-head.static { cursor: default; }
+.imm-role-head:focus-visible { outline: 2px solid rgba(167, 139, 250, 0.85); outline-offset: -2px; }
+.imm-role-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.imm-role-name { font-weight: 700; font-size: 12.5px; color: #ede9fe; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imm-role-usage { font-size: 10px; color: #8f89ad; }
+.imm-role-usage.used { color: #a5b4fc; }
+.imm-role-text { font-size: 10.5px; color: #8f89ad; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imm-draft-actions { display: flex; gap: 5px; margin-left: auto; }
+.imm-draft-actions .tool-btn { padding: 3px 8px; font-size: 11px; }
+.imm-role-editor { display: flex; flex-direction: column; gap: 6px; margin: 0 8px 8px; padding: 9px 10px; border-radius: 10px; border: 1px solid rgba(167, 139, 250, 0.35); background: rgba(12, 9, 26, 0.45); animation: immProfIn 0.16s ease-out; }
+.imm-card-editor .imm-role-editor { margin: 4px 0 0; }
+.imm-role-editor-title { font-size: 11px; font-weight: 700; color: #c4b5fd; }
+.imm-role-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.imm-role-line > .imm-field-label { flex: 0 0 64px; font-size: 10.5px; }
+.imm-role-line .imm-role-name-input { flex: 1; min-width: 0; max-width: none; }
+.imm-role-spacer { flex: 1; }
+.imm-role-hint { font-size: 10.5px; color: #8f89ad; padding-left: 72px; }
+.imm-role-editor .imm-card-warn { padding-left: 72px; }
+.imm-role-prompt { width: 100%; max-width: none; min-height: 92px; line-height: 1.45; box-sizing: border-box; }
+.imm-role-prompt.invalid, .imm-role-name-input.invalid { border-color: rgba(248, 113, 113, 0.75); }
+.imm-role-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.imm-role-btns .tool-btn.danger { margin-left: auto; }
+.imm-seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 9px; border: 1px solid rgba(139, 92, 246, 0.25); background: rgba(12, 9, 26, 0.5); }
+.imm-seg-btn { padding: 4px 11px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: #a59fc9; font: inherit; font-size: 11.5px; cursor: pointer; transition: background 0.12s, color 0.12s, border-color 0.12s; }
+.imm-seg-btn:hover { color: #ede9fe; }
+.imm-seg-btn:focus-visible { outline: 2px solid rgba(167, 139, 250, 0.85); outline-offset: 1px; }
+.imm-seg-btn.active.base-analyst { color: #dbeafe; background: rgba(59, 130, 246, 0.28); border-color: rgba(96, 165, 250, 0.6); }
+.imm-seg-btn.active.base-reviewer { color: #fef3c7; background: rgba(245, 158, 11, 0.24); border-color: rgba(251, 191, 36, 0.6); }
+.imm-seg-btn.active.base-free { color: #d1fae5; background: rgba(16, 185, 129, 0.24); border-color: rgba(52, 211, 153, 0.6); }
+@media (prefers-reduced-motion: reduce) { .imm-role, .imm-role-editor { animation: none; } }
+:root[data-theme='light'] .imm-role { background: rgba(109, 74, 255, 0.03); }
+:root[data-theme='light'] .imm-role.open { background: rgba(109, 74, 255, 0.08); }
+:root[data-theme='light'] .imm-role-name, :root[data-theme='light'] .imm-check { color: #2e2a45; }
+:root[data-theme='light'] .imm-role-editor { background: rgba(255, 255, 255, 0.75); }
+:root[data-theme='light'] .imm-role-editor-title, :root[data-theme='light'] .imm-angle b { color: #5b3fd6; }
+:root[data-theme='light'] .imm-role-usage.used { color: #4338ca; }
+:root[data-theme='light'] .imm-angle { color: #3f3a5c; background: rgba(109, 74, 255, 0.07); }
+:root[data-theme='light'] .imm-seg { background: rgba(109, 74, 255, 0.05); }
+:root[data-theme='light'] .imm-seg-btn { color: #5f5880; }
+:root[data-theme='light'] .imm-chip.base-analyst { color: #1d4ed8; background: rgba(59, 130, 246, 0.1); }
+:root[data-theme='light'] .imm-chip.base-reviewer { color: #b45309; background: rgba(245, 158, 11, 0.12); }
+:root[data-theme='light'] .imm-chip.base-free { color: #047857; background: rgba(16, 185, 129, 0.1); }
+:root[data-theme='light'] .imm-seg-btn.active.base-analyst { color: #1e3a8a; background: rgba(59, 130, 246, 0.16); }
+:root[data-theme='light'] .imm-seg-btn.active.base-reviewer { color: #78350f; background: rgba(245, 158, 11, 0.18); }
+:root[data-theme='light'] .imm-seg-btn.active.base-free { color: #064e3b; background: rgba(16, 185, 129, 0.16); }
+:root[data-theme='light'] .imm-focus::placeholder { color: #8a84a8; }
 `

@@ -75,6 +75,28 @@ export interface ChatLogOptions {
   onConfirmPending?: (pending: boolean) => void
   /** расход всего открытого чата изменился: после загрузки и после каждого ответа */
   onSpent?: (total: TurnSpent) => void
+  /**
+   * Кнопка 📌 у сообщения (плагин «Расширенные возможности»): закрепить или открепить его в чате.
+   * Кнопка видна, только когда у <html> есть класс ext-pins.
+   */
+  onPin?: (ts: number) => void
+  /** лента перерисована (открыт чат, показаны ранние сообщения): окно заново помечает строки */
+  onRender?: () => void
+}
+
+const CHECK_MARK: Record<'ok' | 'fixed', { text: string; title: string }> = {
+  ok: { text: '✓ проверено', title: 'Перед отправкой вторая модель сверила ответ с вопросом, памятью чата и результатами инструментов. Ошибок не нашла.' },
+  fixed: { text: '✎ исправлено после проверки', title: 'Самопроверка нашла ошибку или пропуск, и Дипи исправила ответ перед отправкой.' }
+}
+
+/** Пометка самопроверки внизу ответа. */
+function markCheck(bubble: HTMLElement, check: 'ok' | 'fixed' | undefined): void {
+  if (!check || bubble.querySelector('.msg-check')) return
+  const mark = document.createElement('span')
+  mark.className = `msg-check ${check}`
+  mark.textContent = CHECK_MARK[check].text
+  mark.title = CHECK_MARK[check].title
+  bubble.append(mark)
 }
 
 /** Подпись «📱 с телефона» внизу пузыря сообщения, отправленного с телефона. */
@@ -109,6 +131,7 @@ export class ChatLog {
     ensureAttachmentStyles()
     bindLinks(opts.container)
     opts.container.addEventListener('click', (e) => this.onCopyClick(e))
+    opts.container.addEventListener('click', (e) => this.onPinClick(e))
     this.jump.type = 'button'
     this.jump.className = 'chat-jump'
     this.jump.title = 'К последнему сообщению'
@@ -193,7 +216,7 @@ export class ChatLog {
   /** Расход открытого чата: сумма строк расхода под ответами, включая ранние, ещё не показанные. */
   spent: TurnSpent = NO_SPENT
 
-  addUser(text: string, image = false, force = true, files: ChatAttachmentInfo[] = [], origin?: 'phone'): HTMLDivElement {
+  addUser(text: string, image = false, force = true, files: ChatAttachmentInfo[] = [], origin?: 'phone', ts = 0): HTMLDivElement {
     if (text.trim()) this.lastUserText = text
     const row = document.createElement('div')
     row.className = 'msg msg-user'
@@ -202,8 +225,31 @@ export class ChatLog {
     this.fillUser(bubble, text, image, files)
     if (origin === 'phone') markPhone(bubble)
     row.append(bubble)
+    this.stamp(row, ts)
     this.append(row, force)
     return row
+  }
+
+  /** Время сообщения в строке ленты: по нему окно находит сообщение (закрепить, черта памяти). */
+  private stamp(row: HTMLDivElement | null, ts: number | undefined): void {
+    if (!row || !ts) return
+    row.dataset['ts'] = String(ts)
+    const bubble = row.querySelector<HTMLElement>('.bubble-user, .bubble-assistant')
+    if (!this.opts.onPin || !bubble || bubble.querySelector(':scope > .msg-pin')) return
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'msg-pin'
+    button.title = 'Закрепить: Дипи будет помнить это сообщение весь чат'
+    button.textContent = '📌'
+    bubble.append(button)
+  }
+
+  private onPinClick(e: MouseEvent): void {
+    const button = (e.target as HTMLElement | null)?.closest('.msg-pin') as HTMLElement | null
+    if (!button) return
+    e.preventDefault()
+    const ts = Number(button.closest<HTMLElement>('.msg')?.dataset['ts'] ?? 0)
+    if (ts > 0) this.opts.onPin?.(ts)
   }
 
   /** Текст пузыря и подписи вложений: файлы и фото миниатюрами, снимок по горячей клавише пометкой. */
@@ -232,7 +278,7 @@ export class ChatLog {
     this.localEcho = null
   }
 
-  private addAssistant(content: string): HTMLDivElement | null {
+  private addAssistant(content: string, ts = 0): HTMLDivElement | null {
     if (!content.trim()) return null
     const row = document.createElement('div')
     row.className = 'msg msg-assistant'
@@ -241,6 +287,7 @@ export class ChatLog {
     bubble.innerHTML = mdToHtml(content)
     row.append(bubble)
     this.addCopy(row, bubble, content)
+    this.stamp(row, ts)
     this.append(row)
     return row
   }
@@ -765,6 +812,7 @@ export class ChatLog {
       this.bulk = false
     }
     if (busy) this.showThinking()
+    this.opts.onRender?.()
     this.scrollToBottom()
     this.unseen = 0
     this.scheduleJump()
@@ -810,6 +858,7 @@ export class ChatLog {
       button.remove()
       this.earlierButton = null
     }
+    this.opts.onRender?.()
     this.el.scrollTop = top + (this.el.scrollHeight - height)
   }
 
@@ -819,9 +868,11 @@ export class ChatLog {
         this.systemBubble('bubble-notice', m.content)
         continue
       }
-      if (m.role === 'user') this.addUser(m.content, Boolean(m.image), true, m.files ?? [], m.origin)
+      if (m.role === 'user') this.addUser(m.content, Boolean(m.image), true, m.files ?? [], m.origin, m.ts)
       else if (m.role === 'assistant') {
-        const row = this.addAssistant(m.content)
+        const row = this.addAssistant(m.content, m.ts)
+        const bubble = row?.querySelector<HTMLElement>('.bubble-assistant')
+        if (bubble) markCheck(bubble, m.check)
         for (const call of m.tool_calls ?? []) {
           const result = results.get(call.id)
           const status: ChipStatus =
@@ -891,8 +942,9 @@ export class ChatLog {
           const bubble = echo.row.querySelector<HTMLElement>('.bubble-user')
           if (bubble && (message.files?.length || message.image)) this.fillUser(bubble, echo.text, Boolean(message.image), message.files ?? [])
           if (bubble && message.origin === 'phone') markPhone(bubble)
+          this.stamp(echo.row, message.ts)
           this.localEcho = null
-        } else this.addUser(message.content, Boolean(message.image), true, message.files ?? [], message.origin)
+        } else this.addUser(message.content, Boolean(message.image), true, message.files ?? [], message.origin, message.ts)
         break
       }
       case 'reasoning':
@@ -911,6 +963,11 @@ export class ChatLog {
         this.hideThinking()
         const message = payload.message as StoredChatMessage
         const row = this.finalize(message.content ?? '', Boolean(message.tool_calls?.length))
+        if (row && message.content?.trim()) {
+          this.stamp(row, message.ts)
+          const bubble = row.querySelector<HTMLElement>('.bubble-assistant')
+          if (bubble) markCheck(bubble, message.check)
+        }
         // файлы — у итогового ответа; если событие file пришло раньше, карточка встанет под ним
         const files = message.role === 'assistant' ? message.out ?? null : null
         this.attachOut(row, files)

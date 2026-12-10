@@ -3,16 +3,32 @@
  *
  * Аналитики (А1, А2, …) готовят варианты решения, проверяющие (П1.1, П2.1, …) ищут в них ошибки,
  * ведущая Дипи сверяет всё это, при желании снова советуется с участниками и сама даёт итоговый ответ.
+ * Участнику можно дать роль из общей библиотеки ролей и свой фокус; временных помощников (В1, В2, …)
+ * Дипи создаёт сама, если профиль это разрешает.
  * Модуль без Electron: его импортируют и main, и окна настроек.
  */
 
 /** Уровень размышления в карточке участника. inherit — как в обычном чате, none — без размышления. */
 export type EffortChoice = 'inherit' | 'none' | 'low' | 'medium' | 'high' | 'max'
 
-/** Карточка аналитика или проверяющего: модель и уровень независимы от других карточек. */
+/** Карточка аналитика или проверяющего: модель, уровень, роль и фокус независимы от других карточек. */
 export interface AdvisorCard {
   id: string
   /** '' — как в обычном чате */
+  model: string
+  effort: EffortChoice
+  /** роль из библиотеки ролей (ImmersionConfig.roles); '' означает нейтрального участника */
+  roleId: string
+  /** на что этот участник смотрит в первую очередь, своими словами; '' означает без фокуса */
+  focus: string
+}
+
+/** Временные помощники: Дипи сама пишет им роль и вопрос, когда участников профиля не хватает. */
+export interface HelperSettings {
+  enabled: boolean
+  /** не больше помощников на задачу */
+  max: number
+  /** модель и уровень размышления помощника: '' и inherit: как в обычном чате */
   model: string
   effort: EffortChoice
 }
@@ -31,6 +47,12 @@ export const DEEPE_EFFORTS: DeepeEffort[] = ['low', 'high', 'max']
 export interface ImmersionParams {
   analysts: AdvisorCard[]
   rounds: ReviewRound[]
+  /**
+   * разводить по фокусу: участники одного этапа без своего фокуса получают разные углы
+   * (факты, риски, другой путь…), чтобы ответы не повторяли друг друга
+   */
+  spread: boolean
+  helpers: HelperSettings
   /**
    * ведущая Дипи: модель ('' — как в обычном чате), уровень размышления (сводится к уровням модели)
    * и лимит выходных токенов на вызов (null — авто)
@@ -83,6 +105,10 @@ export interface ImmersionConfig {
   lastProfileId: string
   /** шаги, консультации и напоминание о расходе: одни на все профили */
   limits: ImmersionLimits
+  /** библиотека ролей участников: одна на все профили, карточки ссылаются на роль по id */
+  roles: ImmersionRole[]
+  /** помощники, которых Дипи создала в задачах, новые сверху: их можно сохранить ролью */
+  drafts: HelperDraft[]
 }
 
 export const DEFAULT_STEP_LIMIT = 40
@@ -91,6 +117,13 @@ export const STANDARD_PROFILE_ID = 'standard'
 export const STANDARD_PROFILE_NAME = 'Стандартный'
 export const PROFILE_NAME_MAX = 40
 export const PROFILES_MAX = 20
+export const HELPERS_MAX = 5
+export const DEFAULT_HELPERS = 2
+export const ROLE_NAME_MAX = 40
+export const ROLE_PROMPT_MAX = 2000
+export const ROLES_MAX = 50
+export const DRAFTS_MAX = 10
+export const FOCUS_MAX = 200
 
 let seq = 0
 export function cardId(prefix = 'c'): string {
@@ -98,10 +131,22 @@ export function cardId(prefix = 'c'): string {
   return `${prefix}${Date.now().toString(36)}${seq.toString(36)}${Math.random().toString(36).slice(2, 5)}`
 }
 
+/** Пустая карточка участника: нейтральный, модель и уровень как в обычном чате. */
+export function blankCard(prefix: 'a' | 'p'): AdvisorCard {
+  return { id: cardId(prefix), model: '', effort: 'inherit', roleId: '', focus: '' }
+}
+
+export function defaultHelpers(): HelperSettings {
+  return { enabled: false, max: DEFAULT_HELPERS, model: '', effort: 'inherit' }
+}
+
+/** Параметры нового профиля. Разведение по фокусу включено; в профилях до ролей его нет (false). */
 export function defaultParams(): ImmersionParams {
   return {
-    analysts: [{ id: cardId('a'), model: '', effort: 'inherit' }],
-    rounds: [{ id: cardId('r'), reviewers: [{ id: cardId('p'), model: '', effort: 'inherit' }] }],
+    analysts: [blankCard('a')],
+    rounds: [{ id: cardId('r'), reviewers: [blankCard('p')] }],
+    spread: true,
+    helpers: defaultHelpers(),
     deepe: { model: '', effort: 'max', maxTokens: null }
   }
 }
@@ -119,7 +164,16 @@ export function standardProfile(params: ImmersionParams = defaultParams()): Imme
 }
 
 export function defaultImmersionConfig(): ImmersionConfig {
-  return { version: 3, enabled: false, initialized: false, profiles: [standardProfile()], lastProfileId: STANDARD_PROFILE_ID, limits: defaultLimits() }
+  return {
+    version: 3,
+    enabled: false,
+    initialized: false,
+    profiles: [standardProfile()],
+    lastProfileId: STANDARD_PROFILE_ID,
+    limits: defaultLimits(),
+    roles: presetRoles(),
+    drafts: []
+  }
 }
 
 const EFFORTS: EffortChoice[] = ['inherit', 'none', 'low', 'medium', 'high', 'max']
@@ -129,6 +183,32 @@ function cleanCard(raw: unknown, prefix: string): AdvisorCard | null {
   const r = raw as Record<string, unknown>
   return {
     id: typeof r.id === 'string' && r.id ? r.id.slice(0, 40) : cardId(prefix),
+    model: typeof r.model === 'string' ? r.model.trim().slice(0, 120) : '',
+    effort: EFFORTS.includes(r.effort as EffortChoice) ? (r.effort as EffortChoice) : 'inherit',
+    // карточки до ролей этих полей не хранили: нейтральный участник без фокуса, как раньше
+    roleId: typeof r.roleId === 'string' ? cleanId(r.roleId) : '',
+    focus: cleanFocus(r.focus)
+  }
+}
+
+/** id роли или профиля: латиница, цифры, _ и -, до 40 символов. */
+function cleanId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40)
+}
+
+/** Фокус карточки одной строкой, до FOCUS_MAX символов. */
+export function cleanFocus(raw: unknown): string {
+  return typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, FOCUS_MAX) : ''
+}
+
+function cleanHelpers(raw: unknown): HelperSettings {
+  const d = defaultHelpers()
+  if (!raw || typeof raw !== 'object') return d
+  const r = raw as Record<string, unknown>
+  const max = Math.round(Number(r.max))
+  return {
+    enabled: r.enabled === true,
+    max: Number.isFinite(max) && max >= 1 ? Math.min(HELPERS_MAX, max) : d.max,
     model: typeof r.model === 'string' ? r.model.trim().slice(0, 120) : '',
     effort: EFFORTS.includes(r.effort as EffortChoice) ? (r.effort as EffortChoice) : 'inherit'
   }
@@ -165,6 +245,9 @@ export function normalizeParams(raw: unknown): ImmersionParams {
   return {
     analysts: analysts.length > 0 ? analysts : d.analysts,
     rounds,
+    // профили до ролей поля не хранили: без разведения, участники получают прежние инструкции
+    spread: r.spread === true,
+    helpers: cleanHelpers(r.helpers),
     deepe: {
       model: typeof deepe.model === 'string' ? deepe.model.trim().slice(0, 120) : '',
       // профили до версии 3 уровня не хранили: у Дипи всегда был максимум
@@ -215,7 +298,7 @@ export function legacySpendOf(raw: unknown): LegacySpend | null {
 
 /** Только параметры, без id и имени: для снимка задачи и сравнения. */
 export function paramsOf(p: ImmersionParams): ImmersionParams {
-  return { analysts: p.analysts, rounds: p.rounds, deepe: p.deepe }
+  return { analysts: p.analysts, rounds: p.rounds, spread: p.spread, helpers: p.helpers, deepe: p.deepe }
 }
 
 /** Имя профиля без лишних пробелов. */
@@ -261,7 +344,7 @@ export function profileId(): string {
 function normalizeProfile(raw: unknown): ImmersionProfile | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
-  const id = typeof r.id === 'string' ? r.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) : ''
+  const id = typeof r.id === 'string' ? cleanId(r.id) : ''
   const name = cleanProfileName(typeof r.name === 'string' ? r.name : '').slice(0, PROFILE_NAME_MAX)
   if (!id || !name) return null
   return { id, name, ...normalizeParams(r) }
@@ -289,7 +372,19 @@ export function normalizeConfig(raw: unknown): ImmersionConfig {
     if (isStandard(p) || all.length < room) all.push(p)
   }
   const last = typeof r.lastProfileId === 'string' && all.some((p) => p.id === r.lastProfileId) ? r.lastProfileId : STANDARD_PROFILE_ID
-  return { version: 3, enabled: r.enabled === true, initialized: r.initialized === true, profiles: all, lastProfileId: last, limits: normalizeLimits(r.limits) }
+  // настройки до ролей поля не хранили: библиотека начинается с готовых ролей; пустой список означает выбор пользователя
+  const roles = Array.isArray(r.roles) ? normalizeRoles(r.roles) : presetRoles()
+  return {
+    version: 3,
+    enabled: r.enabled === true,
+    initialized: r.initialized === true,
+    // карточка не ссылается на роль, которой нет, или на роль не по своему месту (файл правили руками)
+    profiles: all.map((p) => withValidRoles(p, roles)),
+    lastProfileId: last,
+    limits: normalizeLimits(r.limits),
+    roles,
+    drafts: normalizeDrafts(r.drafts)
+  }
 }
 
 /**
@@ -322,7 +417,9 @@ export function migrateConfig(raw: unknown): { config: ImmersionConfig; migrated
       initialized: r.initialized === true,
       profiles: [standardProfile(normalizeParams(r))],
       lastProfileId: STANDARD_PROFILE_ID,
-      limits: normalizeLimits(r)
+      limits: normalizeLimits(r),
+      roles: presetRoles(),
+      drafts: []
     },
     migrated: true,
     from: 1,
@@ -390,11 +487,401 @@ export function noAppLimits(limits: ImmersionLimits): boolean {
   return limits.steps.unlimited && limits.consult.mode === 'auto'
 }
 
+/* ------------------------------ роли участников ------------------------------ */
+
+/**
+ * Основа роли: на какое место участника роль ставится и в каком виде он отвечает.
+ * analyst: место аналитика, готовит вариант решения; reviewer: место проверяющего, ищет ошибки
+ * в вариантах; free: любое место, отвечает заметкой в свободной форме (её видит Дипи, вариантом она не считается).
+ */
+export type RoleBase = 'analyst' | 'reviewer' | 'free'
+
+/** Роль из библиотеки ролей: одна на все профили, карточка участника ссылается на неё по id. */
+export interface ImmersionRole {
+  id: string
+  name: string
+  base: RoleBase
+  /** инструкция роли своими словами: что участник делает и на что смотрит */
+  prompt: string
+  /** готовая роль приложения: по этому ключу «Вернуть готовые» узнаёт, какие роли уже есть */
+  preset?: string
+}
+
+/** Помощник, которого Дипи создала в задаче: имя и инструкция, чтобы пользователь мог сохранить его ролью. */
+export interface HelperDraft {
+  id: string
+  name: string
+  prompt: string
+  /** где создан: «З3 · Стандартный» */
+  source: string
+  /** время создания, ISO */
+  createdAt: string
+}
+
+export const ROLE_BASES: RoleBase[] = ['analyst', 'reviewer', 'free']
+
+/** Подпись основы в окне настроек. */
+export const ROLE_BASE_LABELS: Record<RoleBase, string> = { analyst: 'Вариант', reviewer: 'Проверка', free: 'Свободная' }
+
+/** Что значит основа, одной фразой: подсказка в редакторе роли. */
+export const ROLE_BASE_HINTS: Record<RoleBase, string> = {
+  analyst: 'Место аналитика. Готовит свой вариант решения с позиции роли.',
+  reviewer: 'Место проверяющего. Ищет ошибки в вариантах с позиции роли.',
+  free: 'Любое место. Отвечает заметкой в свободной форме, вариантом она не считается.'
+}
+
+interface PresetRole {
+  preset: string
+  name: string
+  base: RoleBase
+  prompt: string
+}
+
+/** Готовые роли: с ними библиотека начинается, «Вернуть готовые» добавляет удалённые обратно. */
+const PRESET_ROLES: PresetRole[] = [
+  {
+    preset: 'facts',
+    name: 'Факты и логика',
+    base: 'analyst',
+    prompt:
+      'Проверяй каждое утверждение и каждый расчёт, прежде чем на него опереться. Отделяй то, что известно из вопроса и документации, от своих допущений, и называй допущения прямо. Где вывод держится на непроверенном факте, скажи, как этот факт проверить.'
+  },
+  {
+    preset: 'risks',
+    name: 'Крайние случаи и риски',
+    base: 'analyst',
+    prompt:
+      'Ищи, где решение сломается: пустые и огромные данные, ошибки сети и прав доступа, одновременные действия, другая система или версия. Для каждого риска встрой защиту в само решение и коротко объясни, от чего она защищает.'
+  },
+  {
+    preset: 'devil',
+    name: 'Адвокат дьявола',
+    base: 'free',
+    prompt:
+      'Спорь с самым очевидным решением. Найди самый сильный довод против него и случай, где оно проигрывает другому пути, и коротко опиши этот путь. Если очевидное решение всё же лучшее, скажи это прямо и объясни, какой довод против не выдержал проверки.'
+  },
+  {
+    preset: 'practice',
+    name: 'Практик: шаги',
+    base: 'analyst',
+    prompt:
+      'Дай решение пошаговой инструкцией, которую можно выполнить без догадок: точные команды, пути, настройки и ожидаемый результат каждого шага. Отметь шаги, которые нельзя отменить, и напиши, как проверить, что всё получилось.'
+  },
+  {
+    preset: 'simple',
+    name: 'Проще и дешевле',
+    base: 'analyst',
+    prompt:
+      'Найди самое простое и дешёвое решение, которое работает: меньше шагов, зависимостей, кода и денег. В конце сравни его с полным решением одним абзацем: что теряется и в каком случае полное решение всё же нужно.'
+  },
+  {
+    preset: 'factcheck',
+    name: 'Проверка фактов',
+    base: 'reviewer',
+    prompt:
+      'Проверяй в каждом варианте числа, даты, имена, версии, команды и ссылки на документацию. Для каждой ошибки укажи номер варианта, неверное место и верное значение с источником. Стиль и оформление не оценивай.'
+  }
+]
+
+/** Готовые роли приложения с постоянными id (role-facts, role-risks, …). */
+export function presetRoles(): ImmersionRole[] {
+  return PRESET_ROLES.map((r) => ({ id: `role-${r.preset}`, name: r.name, base: r.base, prompt: r.prompt, preset: r.preset }))
+}
+
+export function roleId(): string {
+  return cardId('role')
+}
+
+/** Имя роли одной строкой, без лишних пробелов. */
+export function cleanRoleName(raw: unknown): string {
+  return typeof raw === 'string' ? cleanProfileName(raw) : ''
+}
+
+/** Инструкция роли: переносы строк остаются, управляющие символы и лишние пустые строки уходят. */
+export function cleanRolePrompt(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function sameRoleName(a: string, b: string): boolean {
+  return cleanRoleName(a).toLocaleLowerCase('ru-RU') === cleanRoleName(b).toLocaleLowerCase('ru-RU')
+}
+
+/** Ошибка имени роли словами или null. exceptId: роль, которую редактируют. */
+export function validateRoleName(raw: string, roles: Pick<ImmersionRole, 'id' | 'name'>[], exceptId?: string): string | null {
+  const name = cleanRoleName(raw)
+  if (!name) return 'Введите имя роли'
+  if (name.length > ROLE_NAME_MAX) return `Не длиннее ${ROLE_NAME_MAX} символов`
+  if (roles.some((r) => r.id !== exceptId && sameRoleName(r.name, name))) return 'Роль с таким именем уже есть'
+  return null
+}
+
+/** Ошибка инструкции роли словами или null. */
+export function validateRolePrompt(raw: string): string | null {
+  const prompt = cleanRolePrompt(raw)
+  if (!prompt) return 'Опишите, что делает роль'
+  if (prompt.length > ROLE_PROMPT_MAX) return `Не длиннее ${ROLE_PROMPT_MAX} символов`
+  return null
+}
+
+function cleanBase(raw: unknown): RoleBase {
+  return ROLE_BASES.includes(raw as RoleBase) ? (raw as RoleBase) : 'analyst'
+}
+
+/** Роли из config.json: без повторов id и имён; роль без имени или инструкции пропускается. */
+function normalizeRoles(raw: unknown[]): ImmersionRole[] {
+  const out: ImmersionRole[] = []
+  for (const item of raw) {
+    if (out.length >= ROLES_MAX) break
+    if (!item || typeof item !== 'object') continue
+    const r = item as Record<string, unknown>
+    const id = typeof r.id === 'string' ? cleanId(r.id) : ''
+    let name = cleanRoleName(r.name).slice(0, ROLE_NAME_MAX)
+    const prompt = cleanRolePrompt(r.prompt).slice(0, ROLE_PROMPT_MAX)
+    if (!id || !name || !prompt || out.some((x) => x.id === id)) continue
+    if (validateRoleName(name, out) !== null) name = uniqueProfileName(name, out)
+    const preset = typeof r.preset === 'string' && PRESET_ROLES.some((x) => x.preset === r.preset) ? r.preset : undefined
+    out.push({ id, name, base: cleanBase(r.base), prompt, ...(preset ? { preset } : {}) })
+  }
+  return out
+}
+
+function normalizeDrafts(raw: unknown): HelperDraft[] {
+  if (!Array.isArray(raw)) return []
+  const out: HelperDraft[] = []
+  for (const item of raw) {
+    if (out.length >= DRAFTS_MAX) break
+    if (!item || typeof item !== 'object') continue
+    const r = item as Record<string, unknown>
+    const id = typeof r.id === 'string' ? cleanId(r.id) : ''
+    const name = cleanRoleName(r.name).slice(0, ROLE_NAME_MAX)
+    const prompt = cleanRolePrompt(r.prompt).slice(0, ROLE_PROMPT_MAX)
+    if (!id || !name || !prompt || out.some((x) => x.id === id)) continue
+    const createdAt = typeof r.createdAt === 'string' && !Number.isNaN(Date.parse(r.createdAt)) ? r.createdAt : new Date(0).toISOString()
+    out.push({ id, name, prompt, source: cleanRoleName(r.source).slice(0, 120), createdAt })
+  }
+  return out
+}
+
+/** Место участника принимает роль: аналитик берёт «Вариант» и «Свободную», проверяющий берёт «Проверку» и «Свободную». */
+export function roleFits(base: RoleBase, stage: Role): boolean {
+  return base === 'free' || base === stage
+}
+
+/** Поменять каждую карточку всех профилей. stage: место карточки, аналитик или проверяющий. */
+function mapCards(cfg: ImmersionConfig, fn: (card: AdvisorCard, stage: Role) => AdvisorCard): ImmersionConfig {
+  return {
+    ...cfg,
+    profiles: cfg.profiles.map((p) => ({
+      ...p,
+      analysts: p.analysts.map((c) => fn(c, 'analyst')),
+      rounds: p.rounds.map((r) => ({ ...r, reviewers: r.reviewers.map((c) => fn(c, 'reviewer')) }))
+    }))
+  }
+}
+
+/** Где роль назначена: сколько карточек и в каких профилях. */
+export function roleUsage(cfg: ImmersionConfig, id: string): { cards: number; profiles: string[] } {
+  let cards = 0
+  const profiles: string[] = []
+  for (const p of cfg.profiles) {
+    const n = [...p.analysts, ...p.rounds.flatMap((r) => r.reviewers)].filter((c) => c.roleId === id).length
+    if (n === 0) continue
+    cards += n
+    profiles.push(p.name)
+  }
+  return { cards, profiles }
+}
+
+/** Сколько карточек потеряет роль, если сменить её основу на base: место карточки перестанет подходить. */
+export function misfitCards(cfg: ImmersionConfig, id: string, base: RoleBase): number {
+  let n = 0
+  mapCards(cfg, (card, stage) => {
+    if (card.roleId === id && !roleFits(base, stage)) n += 1
+    return card
+  })
+  return n
+}
+
+/** Снять роль с карточек, где keep() вернул false. Возвращает настройки и число карточек, ставших нейтральными. */
+function clearRole(cfg: ImmersionConfig, id: string, keep: (stage: Role) => boolean): { config: ImmersionConfig; cleared: number } {
+  let cleared = 0
+  const config = mapCards(cfg, (card, stage) => {
+    if (card.roleId !== id || keep(stage)) return card
+    cleared += 1
+    return { ...card, roleId: '' }
+  })
+  return { config, cleared }
+}
+
+/** Профиль, в котором карточки ссылаются только на существующие роли подходящей основы. */
+export function withValidRoles<T extends Pick<ImmersionParams, 'analysts' | 'rounds'>>(params: T, roles: readonly ImmersionRole[]): T {
+  const fix = (card: AdvisorCard, stage: Role): AdvisorCard => {
+    if (!card.roleId) return card
+    const role = roles.find((r) => r.id === card.roleId)
+    return role && roleFits(role.base, stage) ? card : { ...card, roleId: '' }
+  }
+  return {
+    ...params,
+    analysts: params.analysts.map((c) => fix(c, 'analyst')),
+    rounds: params.rounds.map((r) => ({ ...r, reviewers: r.reviewers.map((c) => fix(c, 'reviewer')) }))
+  }
+}
+
+/** Действия с библиотекой ролей и черновиками помощников (IPC immersion:role). */
+export type RoleOp =
+  | { op: 'create'; name: string; base: RoleBase; prompt: string }
+  | { op: 'update'; id: string; name: string; base: RoleBase; prompt: string }
+  | { op: 'duplicate'; id: string }
+  | { op: 'delete'; id: string }
+  /** вернуть готовые роли, которых нет в библиотеке; свои правки готовых ролей остаются */
+  | { op: 'restorePresets' }
+  /** черновик помощника становится ролью (имя, основу и инструкцию можно поправить), черновик уходит */
+  | { op: 'saveDraft'; id: string; name: string; base: RoleBase; prompt: string }
+  | { op: 'dropDraft'; id: string }
+
+/**
+ * Результат действия. cleared: у скольких карточек снята роль (удаление или новая основа не подходит месту),
+ * restored: сколько готовых ролей вернулось.
+ */
+export type RoleResult = { ok: true; config: ImmersionConfig; id: string; cleared?: number; restored?: number } | { ok: false; error: string }
+
+/** Действие из окна приходит через IPC: проверить форму, прежде чем передать хранилищу. */
+export function parseRoleOp(raw: unknown): RoleOp | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const id = typeof r.id === 'string' ? r.id : ''
+  const fields = { name: typeof r.name === 'string' ? r.name : '', base: cleanBase(r.base), prompt: typeof r.prompt === 'string' ? r.prompt : '' }
+  switch (r.op) {
+    case 'create':
+      return { op: 'create', ...fields }
+    case 'update':
+      return id ? { op: 'update', id, ...fields } : null
+    case 'saveDraft':
+      return id ? { op: 'saveDraft', id, ...fields } : null
+    case 'duplicate':
+    case 'delete':
+    case 'dropDraft':
+      return id ? { op: r.op, id } : null
+    case 'restorePresets':
+      return { op: 'restorePresets' }
+    default:
+      return null
+  }
+}
+
+/** Проверить имя и инструкцию новой или изменённой роли. */
+function roleFields(op: { name: string; base: RoleBase; prompt: string }, roles: ImmersionRole[], exceptId?: string): { name: string; base: RoleBase; prompt: string } | string {
+  const name = cleanRoleName(op.name)
+  const prompt = cleanRolePrompt(op.prompt)
+  const error = validateRoleName(name, roles, exceptId) ?? validateRolePrompt(prompt)
+  return error ?? { name, base: op.base, prompt }
+}
+
+/** Применить действие к настройкам. Чистая функция: хранилище только сохраняет результат. */
+export function roleOpResult(cfg: ImmersionConfig, op: RoleOp): RoleResult {
+  const full = `Не больше ${ROLES_MAX} ролей`
+  switch (op.op) {
+    case 'create': {
+      if (cfg.roles.length >= ROLES_MAX) return { ok: false, error: full }
+      const f = roleFields(op, cfg.roles)
+      if (typeof f === 'string') return { ok: false, error: f }
+      const role: ImmersionRole = { id: roleId(), ...f }
+      return { ok: true, config: { ...cfg, roles: [...cfg.roles, role] }, id: role.id }
+    }
+    case 'update': {
+      const target = cfg.roles.find((r) => r.id === op.id)
+      if (!target) return { ok: false, error: 'Роль не найдена' }
+      const f = roleFields(op, cfg.roles, op.id)
+      if (typeof f === 'string') return { ok: false, error: f }
+      const roles = cfg.roles.map((r) => (r.id === op.id ? { ...r, ...f } : r))
+      // новая основа не подходит месту карточки: участник становится нейтральным, а не получает чужую работу
+      const { config, cleared } = clearRole({ ...cfg, roles }, op.id, (stage) => roleFits(f.base, stage))
+      return { ok: true, config, id: op.id, cleared }
+    }
+    case 'duplicate': {
+      const target = cfg.roles.find((r) => r.id === op.id)
+      if (!target) return { ok: false, error: 'Роль не найдена' }
+      if (cfg.roles.length >= ROLES_MAX) return { ok: false, error: full }
+      const role: ImmersionRole = { id: roleId(), name: copyName(target.name, cfg.roles), base: target.base, prompt: target.prompt }
+      const at = cfg.roles.indexOf(target) + 1
+      return { ok: true, config: { ...cfg, roles: [...cfg.roles.slice(0, at), role, ...cfg.roles.slice(at)] }, id: role.id }
+    }
+    case 'delete': {
+      if (!cfg.roles.some((r) => r.id === op.id)) return { ok: false, error: 'Роль не найдена' }
+      const { config, cleared } = clearRole({ ...cfg, roles: cfg.roles.filter((r) => r.id !== op.id) }, op.id, () => false)
+      return { ok: true, config, id: op.id, cleared }
+    }
+    case 'restorePresets': {
+      const roles = [...cfg.roles]
+      const order = presetRoles()
+      let restored = 0
+      order.forEach((preset, k) => {
+        if (roles.some((r) => r.preset === preset.preset || r.id === preset.id) || roles.length >= ROLES_MAX) return
+        // имя могла занять своя роль пользователя: готовая получает свободное имя
+        const name = validateRoleName(preset.name, roles) === null ? preset.name : uniqueProfileName(preset.name, roles)
+        // на своё место среди готовых: сразу после предыдущей готовой роли, иначе в начало списка
+        const before = new Set(order.slice(0, k).map((x) => x.preset))
+        let at = 0
+        roles.forEach((r, i) => {
+          if (r.preset && before.has(r.preset)) at = i + 1
+        })
+        roles.splice(at, 0, { ...preset, name })
+        restored += 1
+      })
+      return { ok: true, config: { ...cfg, roles }, id: '', restored }
+    }
+    case 'saveDraft': {
+      if (!cfg.drafts.some((d) => d.id === op.id)) return { ok: false, error: 'Черновик не найден' }
+      if (cfg.roles.length >= ROLES_MAX) return { ok: false, error: full }
+      const f = roleFields(op, cfg.roles)
+      if (typeof f === 'string') return { ok: false, error: f }
+      const role: ImmersionRole = { id: roleId(), ...f }
+      return { ok: true, config: { ...cfg, roles: [...cfg.roles, role], drafts: cfg.drafts.filter((d) => d.id !== op.id) }, id: role.id }
+    }
+    case 'dropDraft':
+      return { ok: true, config: { ...cfg, drafts: cfg.drafts.filter((d) => d.id !== op.id) }, id: op.id }
+  }
+}
+
+/**
+ * Запомнить помощника, которого Дипи создала в задаче. Тот же помощник (имя и инструкция) поднимается наверх,
+ * а не повторяется; роль с тем же именем и инструкцией в библиотеке уже есть, тогда черновик не нужен.
+ */
+export function withDraft(cfg: ImmersionConfig, raw: { name: string; prompt: string; source: string }, now = new Date()): ImmersionConfig {
+  const name = cleanRoleName(raw.name).slice(0, ROLE_NAME_MAX)
+  const prompt = cleanRolePrompt(raw.prompt).slice(0, ROLE_PROMPT_MAX)
+  if (!name || !prompt) return cfg
+  const same = (x: { name: string; prompt: string }): boolean => sameRoleName(x.name, name) && x.prompt === prompt
+  if (cfg.roles.some(same)) return cfg
+  const draft: HelperDraft = { id: cardId('dr'), name, prompt, source: cleanRoleName(raw.source).slice(0, 120), createdAt: now.toISOString() }
+  return { ...cfg, drafts: [draft, ...cfg.drafts.filter((d) => !same(d))].slice(0, DRAFTS_MAX) }
+}
+
+/** Сколько карточек профиля с ролью и сколько с фокусом: для строки профиля в настройках. */
+export function profileRoleCount(p: Pick<ImmersionParams, 'analysts' | 'rounds'>): { roles: number; focus: number } {
+  const cards = [...p.analysts, ...p.rounds.flatMap((r) => r.reviewers)]
+  return { roles: cards.filter((c) => c.roleId).length, focus: cards.filter((c) => c.focus).length }
+}
+
 /* ------------------------------ участники и номера ------------------------------ */
 
-export type Role = 'analyst' | 'reviewer'
+/** Место участника: аналитик или проверяющий из профиля, помощник (В1, В2, …) из задачи, его создаёт Дипи. */
+export type Role = 'analyst' | 'reviewer' | 'helper'
 
-/** Участник в снимке настроек задачи. slot — номер кита у маскота (с нуля). */
+/** Роль участника в снимке задачи: копия из библиотеки, правка роли идущую задачу не меняет. */
+export interface Persona {
+  name: string
+  base: RoleBase
+  prompt: string
+}
+
+/** Участник в снимке настроек задачи. slot: номер кита у маскота (с нуля); у помощников -1, кита у них нет. */
 export interface Participant {
   slot: number
   label: string
@@ -404,19 +891,146 @@ export interface Participant {
   cardId: string
   model: string
   effort: EffortChoice
+  /** роль из библиотеки; без неё участник нейтральный */
+  persona?: Persona
+  /** фокус участника: свой из карточки или угол, который назначило разведение (focusAuto) */
+  focus?: string
+  focusAuto?: boolean
 }
 
-/** Номера по текущему порядку: аналитики А1, А2, …, затем проверяющие П<раунд>.<номер>. */
-export function participantsOf(cfg: Pick<ImmersionParams, 'analysts' | 'rounds'>): Participant[] {
+/**
+ * Углы разведения по фокусу. Участники одного этапа с одной ролью (или оба нейтральные) и без своего фокуса
+ * получают разные углы по кругу: так их ответы расходятся, а не повторяют друг друга.
+ */
+export const ANALYST_ANGLES = [
+  'факты и логика: каждое утверждение и расчёт проверены',
+  'крайние случаи и риски: где решение сломается и как его защитить',
+  'другой путь: решение, не похожее на самое очевидное',
+  'простота и цена: самый простой и дешёвый рабочий вариант',
+  'человек у экрана: что пользователь увидит и сделает на каждом шаге'
+]
+
+export const REVIEWER_ANGLES = [
+  'факты и логика: утверждения, числа и расчёты',
+  'полнота и крайние случаи: что упущено и где решение сломается',
+  'целостность артефактов: код, команды и файлы работают так, как написаны',
+  'безопасность и риски: данные, права доступа и шаги без отмены'
+]
+
+/** Этап, на котором участники отвечают одновременно и могут повторить друг друга: аналитики или один раунд проверки. */
+export function stageKey(p: Pick<Participant, 'role' | 'round'>): string {
+  return p.role === 'reviewer' ? `r${p.round ?? 0}` : p.role
+}
+
+/** Участники того же этапа, кроме самого участника: им передаётся, кто рядом и с каким фокусом. */
+export function teammatesOf(all: readonly Participant[], p: Participant): Participant[] {
+  if (p.role === 'helper') return []
+  return all.filter((x) => x !== p && stageKey(x) === stageKey(p))
+}
+
+/** У участника есть роль или фокус: его инструкция отличается от нейтральной. */
+export function shaped(p: Pick<Participant, 'persona' | 'focus'>): boolean {
+  return Boolean(p.persona || p.focus)
+}
+
+/**
+ * Номера по текущему порядку: аналитики А1, А2, …, затем проверяющие П<раунд>.<номер>.
+ * roles: библиотека ролей, роль карточки становится persona участника. Роли нет в библиотеке или она не подходит
+ * месту, участник нейтральный. spread: разведение по фокусу (см. ANALYST_ANGLES).
+ */
+export function participantsOf(cfg: Pick<ImmersionParams, 'analysts' | 'rounds'> & { spread?: boolean }, roles: readonly ImmersionRole[] = []): Participant[] {
   const out: Participant[] = []
+  const shape = (card: AdvisorCard, stage: Role): Pick<Participant, 'persona' | 'focus'> => {
+    const role = card.roleId ? roles.find((r) => r.id === card.roleId) : undefined
+    return {
+      ...(role && roleFits(role.base, stage) ? { persona: { name: role.name, base: role.base, prompt: role.prompt } } : {}),
+      ...(card.focus ? { focus: card.focus } : {})
+    }
+  }
   cfg.analysts.forEach((card, i) => {
-    out.push({ slot: out.length, label: `А${i + 1}`, role: 'analyst', cardId: card.id, model: card.model, effort: card.effort })
+    out.push({ slot: out.length, label: `А${i + 1}`, role: 'analyst', cardId: card.id, model: card.model, effort: card.effort, ...shape(card, 'analyst') })
   })
   cfg.rounds.forEach((round, r) => {
     round.reviewers.forEach((card, i) => {
-      out.push({ slot: out.length, label: `П${r + 1}.${i + 1}`, role: 'reviewer', round: r + 1, cardId: card.id, model: card.model, effort: card.effort })
+      out.push({ slot: out.length, label: `П${r + 1}.${i + 1}`, role: 'reviewer', round: r + 1, cardId: card.id, model: card.model, effort: card.effort, ...shape(card, 'reviewer') })
     })
   })
+  if (cfg.spread) spreadFocus(out)
+  return out
+}
+
+/**
+ * Разведение по фокусу: внутри этапа участники без своего фокуса группируются по роли (нейтральные вместе),
+ * и в каждой группе из двух и больше каждый получает свой угол. Участник, у которого роль или фокус уже свои, не меняется.
+ */
+function spreadFocus(list: Participant[]): void {
+  const groups = new Map<string, Participant[]>()
+  for (const p of list) {
+    if (p.focus) continue
+    const key = `${stageKey(p)}|${p.persona ? `${p.persona.name}\u0000${p.persona.prompt}` : ''}`
+    groups.set(key, [...(groups.get(key) ?? []), p])
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    const angles = group[0].role === 'reviewer' ? REVIEWER_ANGLES : ANALYST_ANGLES
+    group.forEach((p, i) => {
+      p.focus = angles[i % angles.length]
+      p.focusAuto = true
+    })
+  }
+}
+
+/* ------------------------------ повторы ответов ------------------------------ */
+
+/** Ответ почти повторяет более ранний, если похожесть не ниже порога. */
+export const REPEAT_THRESHOLD = 0.6
+
+function shingles(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+  const out = new Set<string>()
+  if (words.length < 3) {
+    if (words.length > 0) out.add(words.join(' '))
+    return out
+  }
+  for (let i = 0; i + 3 <= words.length; i++) out.add(`${words[i]} ${words[i + 1]} ${words[i + 2]}`)
+  return out
+}
+
+/**
+ * Похожесть двух ответов от 0 до 1: доля общих троек слов подряд (мера Жаккара).
+ * Пересказ своими словами даёт от 0.1 до 0.3, почти дословный повтор выше 0.6.
+ */
+export function textSimilarity(a: string, b: string): number {
+  const x = shingles(a)
+  const y = shingles(b)
+  if (x.size === 0 || y.size === 0) return 0
+  let common = 0
+  for (const s of x) if (y.has(s)) common += 1
+  return common / (x.size + y.size - common)
+}
+
+/**
+ * Какие ответы почти повторяют более ранние: номер ответа → номер самого похожего раннего и похожесть.
+ * Порядок items задаёт, какой ответ считается ранним.
+ */
+export function findRepeats(items: ReadonlyArray<{ ref: string; text: string }>, threshold = REPEAT_THRESHOLD): Map<string, { of: string; score: number }> {
+  const out = new Map<string, { of: string; score: number }>()
+  const sets = items.map((i) => shingles(i.text))
+  for (let i = 1; i < items.length; i++) {
+    let best: { of: string; score: number } | null = null
+    for (let j = 0; j < i; j++) {
+      if (sets[i].size === 0 || sets[j].size === 0) continue
+      let common = 0
+      for (const s of sets[i]) if (sets[j].has(s)) common += 1
+      const score = common / (sets[i].size + sets[j].size - common)
+      if (score >= threshold && (!best || score > best.score)) best = { of: items[j].ref, score }
+    }
+    if (best) out.set(items[i].ref, best)
+  }
   return out
 }
 
@@ -425,7 +1039,7 @@ export function initialCalls(cfg: Pick<ImmersionParams, 'analysts' | 'rounds'>):
   return cfg.analysts.length + cfg.rounds.reduce((n, r) => n + r.reviewers.length, 0) + 1
 }
 
-/** Номер участника в любом написании («a1», «A1» латиницей, «п 2.1») → «А1», «П2.1»; иначе null. */
+/** Номер участника в любом написании («a1», «A1» латиницей, «п 2.1», «b2») → «А1», «П2.1», «В2»; иначе null. */
 export function normalizeLabel(raw: string): string | null {
   const text = String(raw ?? '')
     .trim()
@@ -433,9 +1047,10 @@ export function normalizeLabel(raw: string): string | null {
     .replace(/\s+/g, '')
     .replace(/A/g, 'А')
     .replace(/P/g, 'П')
-  const m = /^([АП])(\d+(?:\.\d+)?)$/.exec(text)
+    .replace(/B/g, 'В')
+  const m = /^([АПВ])(\d+(?:\.\d+)?)$/.exec(text)
   if (!m) return null
-  if (m[1] === 'А' && m[2].includes('.')) return null
+  if (m[1] !== 'П' && m[2].includes('.')) return null
   if (m[1] === 'П' && !m[2].includes('.')) return null
   return `${m[1]}${m[2]}`
 }
@@ -450,8 +1065,9 @@ export function parseAdviceRef(raw: string): { task?: number; consult: number; l
     .replace(/P/g, 'П')
     .replace(/K/g, 'К')
     .replace(/Z/g, 'З')
+    .replace(/B/g, 'В')
     .replace(/[•*]/g, '·')
-  const m = /^(?:З(\d+)\/)?К(\d+)[·.\-_]?([АП]\d+(?:\.\d+)?)$/.exec(text)
+  const m = /^(?:З(\d+)\/)?К(\d+)[·.\-_]?([АПВ]\d+(?:\.\d+)?)$/.exec(text)
   if (!m) return null
   return { task: m[1] ? Number(m[1]) : undefined, consult: Number(m[2]), label: m[3] }
 }

@@ -261,9 +261,16 @@ async function isReadable(target: string): Promise<boolean> {
   return startsWithPath(await realPath(target), await realPath(installDir()))
 }
 
+/** Предел ответа инструмента из настроек чата (плагин «Расширенные возможности»): только на время хода. */
+let turnResultLimit: number | null = null
+
+export function setTurnResultLimit(limit: number | null): void {
+  turnResultLimit = limit !== null && Number.isFinite(limit) ? limit : null
+}
+
 /** Предел ответа инструмента для модели: настройка «Расход токенов → Ответ инструмента не длиннее». */
 function resultLimit(): number {
-  const n = Number(get<number>('tokens.toolResultChars') ?? MAX_RESULT)
+  const n = Number(turnResultLimit ?? get<number>('tokens.toolResultChars') ?? MAX_RESULT)
   return Number.isFinite(n) ? Math.min(60000, Math.max(2000, n)) : MAX_RESULT
 }
 

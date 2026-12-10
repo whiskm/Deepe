@@ -7,7 +7,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
-import { controlsComputer, isPluginTool, installDir, pluginControlConfirmText, resetInputMemory, runTool, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import { controlsComputer, isPluginTool, installDir, pluginControlConfirmText, resetInputMemory, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import { REPO_URL } from './source'
 import { pluginToolAsk, TAKE_CONTROL, toolRisk } from '../shared/risk'
 import { auditOverride, checkBudget, computeState } from './limits'
@@ -55,6 +55,8 @@ interface StoredMessageBase {
   spent?: TurnSpent
   /** сообщение пользователя пришло с телефона (плагин «Удалённое подключение») */
   origin?: 'phone'
+  /** итоговый ответ прошёл самопроверку (плагин «Расширенные возможности»): ok или исправлен по замечаниям */
+  check?: 'ok' | 'fixed'
   ts: number
 }
 
@@ -586,10 +588,13 @@ export function createSession(): SessionMeta {
     } catch {
       /* удалить не вышло: файл пустой, запись из списка всё равно убираем */
     }
+    extensionCall('deleted', () => extension?.deleted(s.id))
   }
   writeIndex([record, ...index.filter((s) => s.id !== record.id && !extra.includes(s))])
   const changed = activeSessionId !== record.id || extra.length > 0
   activeSessionId = record.id
+  // новый чат: шаблон по умолчанию плагина «Расширенные возможности»
+  extensionCall('created', () => extension?.created(record.id))
   if (changed) emit('chat:session', { sessionId: record.id })
   return toMeta(record)
 }
@@ -603,6 +608,7 @@ export function deleteSession(id: string): void {
   } catch {
     /* ignore */
   }
+  extensionCall('deleted', () => extension?.deleted(id))
   if (activeSessionId === id) {
     activeSessionId = null
     emit('chat:session', { sessionId: null })
@@ -721,8 +727,114 @@ export function sessionsWithProfile(profileId: string): number {
   return readIndex().filter((s) => s.immersionProfileId === profileId).length
 }
 
-export function thinkingEnabled(): boolean {
-  return Boolean(get<boolean>('model.thinking'))
+/* ------------------- расширение чата (плагин «Расширенные возможности», src/main/extended.ts) ------------------- */
+
+/** Что расширение добавляет в запрос к модели. */
+export interface ExtensionContext {
+  /** с какого индекса истории модель видит переписку дословно */
+  fullStart: number
+  /** реплики перед дословной частью: сокращённые, только user и assistant */
+  short: StoredMessage[]
+  /** постоянная часть системной инструкции: правила, закреплённое, начало чата */
+  system: string
+  /** хроника старых ходов: после сводки */
+  chronicle: string
+  /** состояние чата (память и план): в начало последнего сообщения пользователя */
+  state: string
+  /** до какого индекса история сворачивается в сводку */
+  forgetAt: number
+}
+
+export interface ReviewInput {
+  /** проверка началась (не пропущена): окна показывают чип «самопроверка» */
+  onStart?: () => void
+  sessionId: string
+  all: StoredMessage[]
+  draft: string
+  /** инструменты, которые Дипи вызывала в этом ходе */
+  tools: string[]
+  model: string
+  apiKey: string
+  baseUrl: string
+  signal: AbortSignal
+}
+
+export interface ReviewSpent {
+  tokensIn: number
+  tokensOut: number
+  cacheHit: number
+  costUsd: number
+}
+
+export type ReviewResult = { verdict: 'skip' } | { verdict: 'ok'; spent: ReviewSpent } | { verdict: 'fix'; problems: string[]; spent: ReviewSpent }
+
+export interface ChatExtension {
+  /** настройка этого чата поверх общей; undefined: общая */
+  override(sessionId: string, key: string): string | number | boolean | undefined
+  context(sessionId: string, all: StoredMessage[], replies: number): ExtensionContext | null
+  /** до какого индекса сворачивать историю в сводку; null: как обычно (начало окна) */
+  forgetPoint(sessionId: string, all: StoredMessage[], replies: number): number | null
+  /** схемы своих инструментов */
+  tools(): unknown[]
+  /** свой инструмент: текст ответа или null, если инструмент не его */
+  internal(
+    call: ToolCall,
+    ctx: { sessionId: string; extra: ChatMessage[]; signal: AbortSignal; confirm: (message: string, reason: string) => Promise<boolean> }
+  ): Promise<string | null>
+  /** самопроверка итогового ответа */
+  review(input: ReviewInput): Promise<ReviewResult>
+  /** сообщение модели с замечаниями самопроверки */
+  reviewNote(problems: string[]): string
+  /** закреплённое и память чата для ведущей Дипи «Погружения» (только для сведения) */
+  brief(sessionId: string): string
+  /** новый (или поднятый пустой) чат */
+  created(sessionId: string): void
+  /** чат удалён */
+  deleted(sessionId: string): void
+}
+
+let extension: ChatExtension | null = null
+
+/** Подключает index.ts при запуске; движок сам решает, включён ли плагин. */
+export function setChatExtension(next: ChatExtension | null): void {
+  extension = next
+}
+
+/** Закреплённое и память чата для других режимов («Погружение»); пусто, если плагин выключен. */
+export function extensionBrief(sessionId: string): string {
+  if (!extension) return ''
+  try {
+    return extension.brief(sessionId)
+  } catch (err) {
+    console.error('[chat] extension brief failed', err)
+    return ''
+  }
+}
+
+/** Ошибка расширения не должна ломать чат. */
+function extensionCall(what: string, fn: () => void): void {
+  try {
+    fn()
+  } catch (err) {
+    console.error(`[chat] extension ${what} failed`, err)
+  }
+}
+
+/** Настройка с учётом настроек этого чата (плагин «Расширенные возможности»). */
+function chatSetting<K extends string | number | boolean>(sessionId: string | undefined, key: string): K {
+  let own: string | number | boolean | undefined
+  if (sessionId && extension) {
+    try {
+      own = extension.override(sessionId, key)
+    } catch (err) {
+      console.error('[chat] extension override failed', err)
+    }
+  }
+  return (own !== undefined ? own : get<K>(key)) as K
+}
+
+export function thinkingEnabled(sessionId?: string): boolean {
+  return Boolean(chatSetting<boolean>(sessionId, 'model.thinking'))
 }
 
 export function moodsEnabled(): boolean {
@@ -733,9 +845,9 @@ export function moodsEnabled(): boolean {
 let effortUnsupported = false
 
 /** Уровень размышления для шага: на шагах со снимком экрана можно думать сильнее. */
-function effortFor(hasImages: boolean): string | undefined {
-  if (effortUnsupported || !thinkingEnabled()) return undefined
-  const text = String(get<string>('model.reasoningEffort') ?? 'high')
+function effortFor(hasImages: boolean, sessionId?: string): string | undefined {
+  if (effortUnsupported || !thinkingEnabled(sessionId)) return undefined
+  const text = String(chatSetting<string>(sessionId, 'model.reasoningEffort') ?? 'high')
   const vision = String(get<string>('model.visionEffort') ?? 'same')
   const effort = hasImages && vision !== 'same' ? vision : text
   // три ступени DeepSeek V4 (документация «Режим размышления»): low, high, max
@@ -743,8 +855,8 @@ function effortFor(hasImages: boolean): string | undefined {
 }
 
 /** Рассуждение входит в max_tokens: на «максимуме» 8К обрезали бы мысль на середине. */
-function maxTokensFor(effort: string | undefined): number {
-  const configured = Number(get<number>('model.maxTokens') ?? 8192)
+function maxTokensFor(effort: string | undefined, sessionId?: string): number {
+  const configured = Number(chatSetting<number>(sessionId, 'model.maxTokens') ?? 8192)
   return effort === 'max' ? Math.max(configured, 32768) : configured
 }
 
@@ -897,11 +1009,11 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
   return parts.join('\n')
 }
 
-/** Настройки окна истории (раздел «Расход токенов»). */
-export function historyOptions(): HistoryOptions {
-  const pastTools = get<string>('tokens.pastTools')
+/** Настройки окна истории (раздел «Расход токенов»); sessionId: с настройками этого чата. */
+export function historyOptions(sessionId?: string): HistoryOptions {
+  const pastTools = chatSetting<string>(sessionId, 'tokens.pastTools')
   return {
-    replies: Math.max(2, Number(get<number>('model.historyMessages') ?? 30)),
+    replies: Math.max(2, Number(chatSetting<number>(sessionId, 'model.historyMessages') ?? 30)),
     pastTools: isPastTools(pastTools) ? pastTools : 'brief',
     pastToolChars: Math.max(100, Number(get<number>('tokens.pastToolChars') ?? 800))
   }
@@ -912,18 +1024,46 @@ export function conversation(all: StoredMessage[]): StoredMessage[] {
   return historyFor(all, historyOptions(), 'none')
 }
 
-export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string): ChatMessage[] {
-  const trimmed = historyFor(all, historyOptions(), 'last-user')
+/**
+ * Запрос к модели: системная инструкция, история и дополнительные сообщения хода (снимки).
+ * sessionId: настройки и слои памяти этого чата (плагин «Расширенные возможности»); без него как раньше.
+ */
+export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string, sessionId?: string): ChatMessage[] {
+  const options = historyOptions(sessionId)
+  let ext: ExtensionContext | null = null
+  if (sessionId && extension) {
+    try {
+      ext = extension.context(sessionId, all, options.replies)
+    } catch (err) {
+      console.error('[chat] extension context failed', err)
+    }
+  }
+  const trimmed = ext ? historyFor(all, options, 'last-user', ext.fullStart) : historyFor(all, options, 'last-user')
   const notices = pendingNotices.splice(0)
   const noticeLine = notices.length > 0 ? `\n\nЧто изменилось в системе с твоего прошлого ответа:\n${notices.map((n) => `- ${n}`).join('\n')}` : ''
-  const system = `${summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()}${noticeLine}`
-  const withReasoning = thinkingEnabled()
+  const withReasoning = thinkingEnabled(sessionId)
   const withMood = moodsEnabled()
-  return [
-    { role: 'system', content: system },
-    ...sanitizeHistory(trimmed).map((m) => toApiMessage(m, withReasoning, withMood)),
-    ...extra
-  ]
+  if (!ext) {
+    const system = `${summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()}${noticeLine}`
+    return [
+      { role: 'system', content: system },
+      ...sanitizeHistory(trimmed).map((m) => toApiMessage(m, withReasoning, withMood)),
+      ...extra
+    ]
+  }
+  // порядок для кэша DeepSeek: сначала то, что меняется реже всего
+  const parts = [systemPrompt(), ext.system, summary ? `Краткое содержание самой старой части разговора:\n${summary}` : '', ext.chronicle].filter(Boolean)
+  const history = [...ext.short, ...sanitizeHistory(trimmed)].map((m) => toApiMessage(m, withReasoning, withMood))
+  if (ext.state) {
+    // состояние чата (память и план) перед последним сообщением пользователя: в истории оно не хранится
+    for (let i = history.length - 1; i >= 0; i--) {
+      const m = history[i]
+      if (m.role !== 'user' || typeof m.content !== 'string') continue
+      history[i] = { ...m, content: `${ext.state}\n\n${m.content}` }
+      break
+    }
+  }
+  return [{ role: 'system', content: `${parts.join('\n\n')}${noticeLine}` }, ...history, ...extra]
 }
 
 export function friendlyError(err: unknown): string {
@@ -967,9 +1107,19 @@ async function compactIfNeeded(
   model: string,
   signal: AbortSignal
 ): Promise<void> {
-  if (get<boolean>('tokens.summary') === false) return
+  if (chatSetting<boolean>(sessionId, 'tokens.summary') === false) return
   const all = readSession(sessionId)
-  const start = windowStart(all, historyOptions().replies)
+  const replies = historyOptions(sessionId).replies
+  // «Расширенные возможности»: в сводку уходит только то, что старше хроники
+  let forget: number | null = null
+  if (extension) {
+    try {
+      forget = extension.forgetPoint(sessionId, all, replies)
+    } catch (err) {
+      console.error('[chat] extension forgetPoint failed', err)
+    }
+  }
+  const start = forget ?? windowStart(all, replies)
   const record = readIndex().find((r) => r.id === sessionId)
   const upTo = Number(record?.summaryUpTo ?? 0)
   if (start <= upTo) return
@@ -1293,6 +1443,43 @@ export async function executeToolCalls(
   return 'done'
 }
 
+/**
+ * Самопроверка черновика: чип «самопроверка» в ленте, расход в итог хода. Ошибка проверки ответ не ломает:
+ * черновик уходит пользователю как есть.
+ */
+async function selfCheck(turn: TurnState, input: ReviewInput, spent: TurnSpent): Promise<ReviewResult> {
+  const ext = extension
+  if (!ext) return { verdict: 'skip' }
+  const { sessionId } = turn
+  const id = `self-check-${Date.now().toString(36)}`
+  let verdict: ReviewResult = { verdict: 'skip' }
+  let started = false
+  try {
+    verdict = await ext.review({
+      ...input,
+      onStart: () => {
+        started = true
+        emit('chat:tool', { sessionId, id, status: 'start', name: 'self_check', args: '' })
+      }
+    })
+  } catch (err) {
+    if (input.signal.aborted) return { verdict: 'skip' }
+    console.error('[chat] self-check failed', err)
+    if (started) emit('chat:tool', { sessionId, id, status: 'denied', name: 'self_check', args: '', output: 'проверка не удалась, ответ без проверки' })
+    return { verdict: 'skip' }
+  }
+  if (verdict.verdict === 'skip') return verdict
+  spent.tokensIn += verdict.spent.tokensIn
+  spent.tokensOut += verdict.spent.tokensOut
+  spent.cacheHit += verdict.spent.cacheHit
+  spent.costUsd += verdict.spent.costUsd
+  spent.calls += 1
+  if (verdict.spent.costUsd > 0) onLimitsChange(computeState())
+  const output = verdict.verdict === 'ok' ? 'замечаний нет' : `замечаний: ${verdict.problems.length}, исправляю\n${verdict.problems.map((p, i) => `${i + 1}. ${p}`).join('\n')}`
+  emit('chat:tool', { sessionId, id, status: 'done', name: 'self_check', args: '', output })
+  return verdict
+}
+
 async function runLoop(
   turn: TurnState,
   model: string,
@@ -1302,8 +1489,42 @@ async function runLoop(
   images: Screenshot[]
 ): Promise<void> {
   const { sessionId } = turn
-  const maxSteps = Math.max(1, Number(get<number>('agent.maxSteps') ?? 20))
+  const maxSteps = Math.max(1, Number(chatSetting<number>(sessionId, 'agent.maxSteps') ?? 20))
   const visionModel = String(get<string>('model.visionModel') ?? 'deepseek-flash')
+  // предел ответа инструмента из настроек этого чата действует до конца хода
+  const ownResult = chatSetting<number>(sessionId, 'tokens.toolResultChars')
+  setTurnResultLimit(ownResult !== get<number>('tokens.toolResultChars') ? Number(ownResult) : null)
+  try {
+    await runSteps(turn, model, apiKey, baseUrl, signal, images, maxSteps, visionModel)
+  } finally {
+    setTurnResultLimit(null)
+  }
+}
+
+/** Свои инструменты расширения для executeToolCalls: подтверждение изменения настроек чата идёт карточкой. */
+function extensionInternal(sessionId: string, extra: ChatMessage[], signal: AbortSignal): ((call: ToolCall) => Promise<string | null>) | undefined {
+  const ext = extension
+  if (!ext) return undefined
+  return (call) => {
+    const confirm = async (message: string, reason: string): Promise<boolean> => {
+      if (String(get<string>('agent.confirmations') ?? 'dangerous') === 'never') return true
+      return requestConfirmation(sessionId, { id: call.id, name: call.function.name, args: '', kind: 'tool', message, reason: reason || undefined }, signal)
+    }
+    return ext.internal(call, { sessionId, extra, signal, confirm })
+  }
+}
+
+async function runSteps(
+  turn: TurnState,
+  model: string,
+  apiKey: string,
+  baseUrl: string,
+  signal: AbortSignal,
+  images: Screenshot[],
+  maxSteps: number,
+  visionModel: string
+): Promise<void> {
+  const { sessionId } = turn
   const extra: ChatMessage[] = []
   for (const [i, shot] of images.entries()) {
     const what = images.length > 1 ? `Картинка ${i + 1} из ${images.length}, которую` : 'Картинка (снимок экрана или фото), которую'
@@ -1323,12 +1544,17 @@ async function runLoop(
     console.error('[chat] compaction failed', err)
   }
 
+  /** инструменты, вызванные в этом ходе (для самопроверки «Для задач с инструментами») */
+  const turnTools: string[] = []
+  /** самопроверка ответа: ещё не было, проверен, исправляется по замечаниям */
+  let review: 'none' | 'checked' | 'fixing' = 'none'
+  let reviewOk = false
   for (let step = 0; step < maxSteps; step++) {
     if (signal.aborted) return
     const all = readSession(sessionId)
     const hasImages = extra.some((m) => Array.isArray(m.content))
     const summary = readIndex().find((r) => r.id === sessionId)?.summary
-    const messages = buildContext(all, extra, summary)
+    const messages = buildContext(all, extra, summary, sessionId)
 
     const budget = checkBudget()
     if (!budget.allowed) {
@@ -1363,8 +1589,9 @@ async function runLoop(
     let emitted = false
     let mood: MoodStream | null = null
 
+    const extTools = extension ? extension.tools() : []
     for (let attempt = 0; attempt < 3; attempt++) {
-      const effort = effortFor(hasImages)
+      const effort = effortFor(hasImages, sessionId)
       // тег эмоции в начале ответа вырезаем из потока, а реакцию включаем сразу, как он пришёл
       mood = new MoodStream(
         (text) => {
@@ -1380,10 +1607,10 @@ async function runLoop(
           apiKey,
           model: usedModel,
           messages,
-          tools: toolsSchema(),
-          temperature: Number(get<number>('model.temperature') ?? 0.7),
-          maxTokens: maxTokensFor(effort),
-          thinking: thinkingEnabled(),
+          tools: extTools.length > 0 ? [...toolsSchema(), ...extTools] : toolsSchema(),
+          temperature: Number(chatSetting<number>(sessionId, 'model.temperature') ?? 0.7),
+          maxTokens: maxTokensFor(effort, sessionId),
+          thinking: thinkingEnabled(sessionId),
           reasoningEffort: effort,
           signal,
           onDelta: (text) => {
@@ -1433,12 +1660,29 @@ async function runLoop(
         mode: 'chat',
         profile: 'shared',
         // уровень размышления: по средней стоимости таких вызовов «Погружение» резервирует бюджет
-        effort: effortFor(hasImages) ?? chatEffortTag(hasImages)
+        effort: effortFor(hasImages, sessionId) ?? chatEffortTag(hasImages)
       })
       onLimitsChange(computeState())
     }
 
     const parsed = extractMood(result.content)
+
+    // самопроверка итогового ответа (плагин «Расширенные возможности»): раз за ход и не на последнем шаге
+    if (result.toolCalls.length === 0 && extension && review === 'none' && step < maxSteps - 1 && result.finishReason !== 'length') {
+      review = 'checked'
+      const verdict = await selfCheck(turn, { sessionId, all, draft: parsed.text, tools: turnTools, model: usedModel, apiKey, baseUrl, signal }, spent)
+      if (signal.aborted) return
+      if (verdict.verdict === 'fix' && extension) {
+        // черновик убираем из ленты, модель получает его и замечания и отвечает заново
+        emit('chat:discard', { sessionId })
+        extra.push({ role: 'assistant', content: parsed.text, ...(thinkingEnabled(sessionId) ? { reasoning_content: '' } : {}) })
+        extra.push({ role: 'user', content: extension.reviewNote(verdict.problems) })
+        review = 'fixing'
+        continue
+      }
+      reviewOk = verdict.verdict === 'ok'
+    }
+
     const assistant: StoredMessage = {
       role: 'assistant',
       content: parsed.text,
@@ -1453,6 +1697,8 @@ async function runLoop(
     if (result.reasoning) assistant.reasoning = result.reasoning
     if (result.toolCalls.length > 0) assistant.tool_calls = result.toolCalls
     else assistant.spent = { ...spent, costUsd: Number(spent.costUsd.toFixed(8)) }
+    if (result.toolCalls.length === 0 && review === 'fixing') assistant.check = 'fixed'
+    else if (result.toolCalls.length === 0 && reviewOk) assistant.check = 'ok'
     appendMessage(sessionId, assistant)
     emit('chat:assistant', { sessionId, message: assistant, usage: result.usage })
     if (result.finishReason === 'length') {
@@ -1464,9 +1710,11 @@ async function runLoop(
       return
     }
 
+    for (const call of result.toolCalls) turnTools.push(call.function.name)
     const outcome = await executeToolCalls(turn, result.toolCalls, signal, extra, {
       store: (message) => appendMessage(sessionId, message),
       sources: () => externalSources(sessionId),
+      internal: extensionInternal(sessionId, extra, signal),
       onFiles: (file) => turnOut.push(file),
       stepsLeft: maxSteps - step - 1
     })
@@ -1588,7 +1836,7 @@ function startInterceptedTurn(sessionId: string, apiKey: string, images: Screens
   abortController = controller
   const turn: TurnState = { sessionId, origin, startedAt: Date.now(), closed: false, budgetApproved: false, notices: new Set() }
   const baseUrl = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com')
-  const model = String(get<string>('model.chatModel') ?? 'deepseek-flash')
+  const model = String(chatSetting<string>(sessionId, 'model.chatModel') ?? 'deepseek-flash')
   let failure: string | undefined
   const running = (async () => {
     const { signal } = controller
@@ -1670,7 +1918,8 @@ function startTurn(
   }
 
   const baseUrl = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com')
-  const model = String(get<string>('model.chatModel') ?? 'deepseek-flash')
+  // модель из настроек этого чата (плагин «Расширенные возможности»), иначе общая
+  const model = String(chatSetting<string>(sessionId, 'model.chatModel') ?? 'deepseek-flash')
 
   let failure: string | undefined
   const running = delegated

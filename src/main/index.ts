@@ -44,12 +44,42 @@ import {
   reassignSessionProfile,
   sessionProfileId,
   sessionsWithProfile,
-  setSessionProfileId
+  setSessionProfileId,
+  setChatExtension
 } from './chat'
+import {
+  applyTemplateToNew,
+  armExtended,
+  configureExtended,
+  disarmExtended,
+  extendedEngine,
+  extendedOp,
+  extendedState,
+  extendedTemplateOp,
+  isPopupPinned,
+  pinFiles,
+  pinImage,
+  pinMessage,
+  setExtendedListeners,
+  setPopupPinned
+} from './extended'
 import { immersionDelegate, immersionStatus, onImmersionToggled, recoverInterruptedTasks, stopIdleImmersion, takePlainAnswer } from './immersion'
-import { applyProfileOp, deepeModelFor, getImmersionConfig, getProfile, listModels, loadImmersionConfig, onImmersionConfig, onProfileDeleted, setImmersionEnabled, setImmersionLimits } from './immersionStore'
+import {
+  applyProfileOp,
+  applyRoleOp,
+  deepeModelFor,
+  getImmersionConfig,
+  getProfile,
+  listModels,
+  loadImmersionConfig,
+  onImmersionConfig,
+  onProfileDeleted,
+  setImmersionEnabled,
+  setImmersionLimits
+} from './immersionStore'
 import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
-import { STANDARD_PROFILE_ID, parseProfileOp, type ProfileOp } from '../shared/immersion'
+import { plural } from '../shared/plural'
+import { ROLE_BASE_LABELS, STANDARD_PROFILE_ID, parseProfileOp, parseRoleOp, roleUsage, type AdvisorCard, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, registerPluginAbility, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, unregisterPluginAbility, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA, fieldByKey, setFieldOptions } from '../shared/schema'
@@ -540,10 +570,11 @@ function createPopup(): BrowserWindow {
   win.on('will-move', () => chatPlacement.set(win, 'manual'))
   loadPage(popup, 'popup')
   popup.on('blur', () => {
-    if (capturing || pendingConfirm || pickingFiles) return
+    // закреплённый мини-чат (кнопка 📌, плагин «Расширенные возможности») не прячется при клике мимо
+    if (capturing || pendingConfirm || pickingFiles || isPopupPinned()) return
     if (Date.now() - popupOpenedAt < 800) return
     setTimeout(() => {
-      if (popup && !popup.isDestroyed() && !capturing && !dragOffset && !popup.isFocused() && !pendingConfirm) popup.hide()
+      if (popup && !popup.isDestroyed() && !capturing && !dragOffset && !popup.isFocused() && !pendingConfirm && !isPopupPinned()) popup.hide()
     }, 240)
   })
   popup.on('close', (e) => {
@@ -856,6 +887,26 @@ async function pasteImage(): Promise<void> {
   }
 }
 
+/** «Закреплено → Файлы…» (плагин «Расширенные возможности»): окно выбора, файлы закрепляются в чате. */
+async function pickPinFiles(parent: BrowserWindow | null, sessionId: string): Promise<ReturnType<typeof pinFiles> | null> {
+  const options: Electron.OpenDialogOptions = {
+    title: 'Закрепить файлы или картинки в чате',
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      { name: 'Картинки, текст, PDF и Word', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'ts', 'js', 'py', 'cs', 'html', 'css'] },
+      { name: 'Все файлы', extensions: ['*'] }
+    ]
+  }
+  pickingFiles = true
+  try {
+    const res = parent && parent !== popup ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+    return res.canceled ? null : await pinFiles(sessionId, res.filePaths)
+  } finally {
+    pickingFiles = false
+    if (parent === popup) openPopup()
+  }
+}
+
 /** 📎: окно выбора файлов Windows. */
 async function pickFiles(parent: BrowserWindow | null): Promise<void> {
   const options: Electron.OpenDialogOptions = {
@@ -1145,14 +1196,28 @@ function immersionSettingsText(): string {
     `- Для всех профилей: шаги Дипи ${lim.steps.unlimited ? 'без ограничения' : `не больше ${lim.steps.limit}`}; повторные консультации ${lim.consult.mode === 'off' ? 'выключены' : lim.consult.mode === 'limit' ? `не больше ${lim.consult.limit} на задачу` : 'по твоему решению без ограничения'}; напоминание о расходе ${lim.remindEveryUsd === null ? 'выключено' : `каждые $${lim.remindEveryUsd}`}. Деньги — в разделе limits (недельный и «Погружение»).`,
     `- Профили (${cfg.profiles.length}):`
   ]
+  const roleNames = new Map(cfg.roles.map((r) => [r.id, r.name]))
+  // роль и фокус карточки: «, роль «Факты и логика», фокус: цена»
+  const shape = (c: AdvisorCard): string => `${c.roleId && roleNames.has(c.roleId) ? `, роль «${roleNames.get(c.roleId)}»` : ''}${c.focus ? `, фокус: ${c.focus}` : ''}`
   for (const p of cfg.profiles) {
-    const analysts = p.analysts.map((a, i) => `А${i + 1} ${a.model || `как в чате (${chatModel})`}, ${effortWords(a.effort)}`).join('; ')
-    const rounds = p.rounds.map((r, ri) => r.reviewers.map((c, i) => `П${ri + 1}.${i + 1} ${c.model || `как в чате (${chatModel})`}, ${effortWords(c.effort)}`).join('; ')).join(' | ')
+    const analysts = p.analysts.map((a, i) => `А${i + 1} ${a.model || `как в чате (${chatModel})`}, ${effortWords(a.effort)}${shape(a)}`).join('; ')
+    const rounds = p.rounds.map((r, ri) => r.reviewers.map((c, i) => `П${ri + 1}.${i + 1} ${c.model || `как в чате (${chatModel})`}, ${effortWords(c.effort)}${shape(c)}`).join('; ')).join(' | ')
     const lead = deepeModelFor(p)
+    const helpers = p.helpers.enabled
+      ? `помощники от тебя: до ${p.helpers.max} на задачу, ${p.helpers.model || `как в чате (${chatModel})`}, ${effortWords(p.helpers.effort)}`
+      : 'помощники от тебя выключены'
     lines.push(
-      `  «${p.name}»: аналитики — ${analysts}; проверка — ${rounds || 'нет'}; ты (ведущая) — ${lead.model}, уровень ${p.deepe.effort}${lead.effort && lead.effort !== p.deepe.effort ? ` (в запросе ${lead.effort})` : ''}, лимит токенов ${p.deepe.maxTokens ?? 'авто'}.`
+      `  «${p.name}»: аналитики: ${analysts}; проверка: ${rounds || 'нет'}; ты (ведущая): ${lead.model}, уровень ${p.deepe.effort}${lead.effort && lead.effort !== p.deepe.effort ? ` (в запросе ${lead.effort})` : ''}, лимит токенов ${p.deepe.maxTokens ?? 'авто'}; разведение по фокусу ${p.spread ? 'включено' : 'выключено'}; ${helpers}.`
     )
   }
+  lines.push(`- Роли участников (${cfg.roles.length}, одни на все профили; основа: Вариант ставится на место аналитика, Проверка на место проверяющего, Свободная на любое место и отвечает заметкой):`)
+  for (const r of cfg.roles) {
+    const used = roleUsage(cfg, r.id)
+    lines.push(
+      `  «${r.name}» · ${ROLE_BASE_LABELS[r.base]} · ${used.cards > 0 ? `назначена: ${plural(used.cards, 'карточка', 'карточки', 'карточек')} (${used.profiles.map((n) => `«${n}»`).join(', ')})` : 'не назначена'} · ${r.prompt.replace(/\s+/g, ' ').slice(0, 160)}${r.prompt.length > 160 ? '…' : ''}`
+    )
+  }
+  if (cfg.drafts.length > 0) lines.push(`- Помощники, которых ты создавала (черновики, пользователь может сохранить их ролью): ${cfg.drafts.map((d) => `«${d.name}» (${d.source})`).join(', ')}.`)
   return lines.join('\n')
 }
 
@@ -2045,6 +2110,12 @@ function startPlugins(): Promise<void> {
       return { enabled: cfg.enabled, profiles: cfg.profiles.map((p) => ({ id: p.id, name: p.name })) }
     },
     immersionRecover: () => recoverInterruptedTasks(),
+    /* «Расширенные возможности»: движок в приложении, включает только плагин */
+    extendedArm: (config) => armExtended(config),
+    extendedDisarm: () => disarmExtended(),
+    extendedConfigure: (config) => {
+      configureExtended(config)
+    },
     /* универсальные возможности плагинов */
     setUserInterceptor: (next) => setUserInterceptor(next),
     addSystemExtension: (id, text) => addSystemExtension(id, text),
@@ -2575,6 +2646,20 @@ function registerIpc(): void {
 
   routeInvoke('chat:list', () => listSessions())
   routeInvoke('chat:new', () => createSession())
+  /* «Расширенные возможности»: данные чата, шаблоны, закреплённое, закрепление мини-чата */
+  routeInvoke('extended:state', (_ctx, sessionId?: string) => extendedState(String(sessionId ?? '')))
+  routeInvoke('extended:op', (_ctx, sessionId: string, op: unknown) => extendedOp(sessionId, op))
+  routeInvoke('extended:template', (_ctx, sessionId: string, op: unknown) => extendedTemplateOp(sessionId, op))
+  routeInvoke('extended:pinMessage', (_ctx, sessionId: string, ts: number) => pinMessage(sessionId, Number(ts)))
+  routeInvoke('extended:pinFiles', (ctx, sessionId: string) => pickPinFiles(ctx.win, String(sessionId ?? '')))
+  routeInvoke('extended:pinPaths', (_ctx, sessionId: string, paths: unknown) => pinFiles(sessionId, stringList(paths)))
+  routeInvoke('extended:pinImage', (_ctx, sessionId: string, pinId: string) => pinImage(sessionId, String(pinId ?? '')))
+  routeInvoke('extended:newChat', (_ctx, templateId: string) => {
+    const meta = createSession()
+    applyTemplateToNew(meta.id, String(templateId ?? ''))
+    return meta
+  })
+  routeInvoke('extended:popupPin', (_ctx, pinned: boolean) => setPopupPinned(Boolean(pinned)))
   routeInvoke('chat:load', (_ctx, id: string) => loadView(String(id)))
   routeInvoke('chat:delete', (_ctx, id: string) => deleteSession(String(id)))
   routeInvoke('chat:send', async (ctx, text: string) => {
@@ -2634,6 +2719,10 @@ function registerIpc(): void {
   routeInvoke('immersion:profile', (_ctx, raw: unknown) => {
     const op = parseProfileOp(raw)
     return op ? applyProfileOp(op) : { ok: false, error: 'Неизвестное действие с профилем' }
+  })
+  routeInvoke('immersion:role', (_ctx, raw: unknown) => {
+    const op = parseRoleOp(raw)
+    return op ? applyRoleOp(op) : { ok: false, error: 'Неизвестное действие с ролью' }
   })
   routeInvoke('immersion:limits', (_ctx, raw: unknown) => setImmersionLimits(raw))
   routeInvoke('immersion:profileUsage', (_ctx, id: string) => sessionsWithProfile(String(id)))
@@ -2905,6 +2994,12 @@ if (!gotLock) {
     initLimits()
     loadState()
     initChat(sendChatEvent, (busy) => setWorking(busy))
+    // «Расширенные возможности»: движок подключён всегда, работает только пока включён плагин
+    setChatExtension(extendedEngine)
+    setExtendedListeners(
+      (sessionId) => broadcast('extended:changed', { sessionId }),
+      (pinned) => broadcast('extended:popupPin', pinned)
+    )
     // старые копии исходящих файлов (send_file) — в фон, чтобы не задерживать запуск
     void cleanupOutFiles()
     // «Погружение»: движок живёт здесь, но активирует его только плагин deepe.immersion

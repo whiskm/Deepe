@@ -216,7 +216,14 @@ const TOOL_LABELS: Record<string, string> = {
   ui_type: 'ввод текста',
   ui_key: 'клавиша',
   ui_scroll: 'прокрутка',
-  limit_override: 'лимит'
+  limit_override: 'лимит',
+  chat_memory: 'память чата',
+  plan: 'план',
+  view_pinned: 'закреплённое',
+  chat_search: 'поиск по чатам',
+  chat_read: 'архив чатов',
+  chat_settings: 'настройки чата',
+  self_check: 'самопроверка'
 }
 
 export function toolLabel(name: string): string {
@@ -251,6 +258,20 @@ export function toolSummary(name: string, args: string, max = 56): string {
     }
     const text = `${toolLabel(name)}: ${detail}`
     return text.length > max ? `${text.slice(0, max - 1)}…` : text
+  } else if (obj && name === 'chat_memory') {
+    const verbs: Record<string, string> = { add: 'записать', update: 'обновить', remove: 'убрать', list: 'показать' }
+    const action = verbs[String(obj.action ?? '')] ?? String(obj.action ?? '')
+    detail = obj.text ? `${action}: «${String(obj.text)}»` : obj.id ? `${action} ${String(obj.id)}` : action
+  } else if (obj && name === 'plan') {
+    const action = String(obj.action ?? '')
+    if (action === 'set') detail = `составить: ${Array.isArray(obj.steps) ? obj.steps.length : 0} шагов`
+    else if (action === 'update') detail = `шаг ${String(obj.step ?? '')}: ${({ done: 'сделан', skipped: 'пропущен', active: 'в работе', todo: 'к выполнению' } as Record<string, string>)[String(obj.status ?? '')] ?? String(obj.status ?? '')}`
+    else if (action === 'add') detail = `добавить шаг «${String(obj.text ?? '')}»`
+    else if (action === 'clear') detail = 'убрать'
+    else detail = action
+  } else if (obj && name === 'chat_settings') {
+    const action = String(obj.action ?? 'get')
+    detail = action === 'set' ? `${String(obj.key ?? '')} = ${String(obj.value ?? '')}` : action === 'reset' ? `вернуть общее ${String(obj.key ?? 'всё')}` : 'посмотреть'
   } else if (obj && name === 'memory') {
     const verbs: Record<string, string> = { remember: 'запомнить', forget: 'забыть', list: 'показать', clear: 'забыть всё' }
     const action = verbs[String(obj.action ?? '')] ?? String(obj.action ?? '')

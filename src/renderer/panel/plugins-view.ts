@@ -10,6 +10,7 @@ import { renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import { onPhone, remoteVia } from '../shared/remote'
 import { buildImmersionSettings } from './immersion-settings'
 import { buildImmersionLimitCard } from './limits-settings'
+import { EXTENDED_SETTINGS_CSS, buildExtendedSettings } from './extended-settings'
 
 export const PLUGINS_VIEW_CSS = `
 :root {
@@ -77,7 +78,7 @@ export const PLUGINS_VIEW_CSS = `
 .pl-error { color:#fca5a5; }
 .pl-dialog-head { display:flex; align-items:center; gap:8px; padding:12px 16px; border-bottom:1px solid var(--pl-line); }
 .pl-dialog-head .pl-name { flex:1; }
-.pl-dialog-body { padding:12px 16px; overflow-y:auto; display:grid; gap:10px; }
+.pl-dialog-body { padding:12px 16px; overflow-y:auto; display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; }
 .pl-dialog-actions { display:flex; gap:8px; flex-wrap:wrap; padding:12px 16px; border-top:1px solid var(--pl-line); }
 .pl-dialog-actions .grow { flex:1; }
 .pl-field { display:grid; gap:4px; }
@@ -622,11 +623,13 @@ function openDialog(id: string): void {
   if (!info) return
   closeDialog()
   dialogId = id
-  // «Погружение»: редактор профилей и лимит встраиваются прямо в диалог, диалог широкий
+  // «Погружение»: редактор профилей и лимит встраиваются прямо в диалог, диалог широкий.
+  // «Расширенные возможности»: настройки разделами с пояснениями и шаблоны чата
   const isImmersion = info.customSettings === 'immersion'
-  dialogWide = isImmersion
+  const isExtended = info.customSettings === 'extended'
+  dialogWide = isImmersion || isExtended
   const overlay = el('div', 'pl-overlay')
-  const dialog = el('div', isImmersion ? 'pl-dialog pl-wide' : 'pl-dialog')
+  const dialog = el('div', dialogWide ? 'pl-dialog pl-wide' : 'pl-dialog')
   const head = el('div', 'pl-dialog-head')
   head.append(el('span', 'pl-name', `Настройки «${info.name}»`))
   const close = el('button', 'icon-btn', '✕')
@@ -662,6 +665,9 @@ function openDialog(id: string): void {
     }
   }) }
   refreshDialogSections()
+  if (isExtended) {
+    body.prepend(buildExtendedSettings(info, { field: (def, value) => fieldControl(def, value, id) }))
+  }
   // встроенный расширенный редактор настроек (манифест customSettings):
   // профили «Погружения» и лимит трат — прямо здесь, в окне настроек плагина
   if (isImmersion) {
@@ -761,6 +767,8 @@ function render(): void {
   if (!root || !view) return
   const v = view
   const scroll = root.scrollTop
+  // настройка изменилась при открытом диалоге: он открывается заново на том же месте прокрутки
+  const dialogScroll = root.querySelector('.pl-dialog-body')?.scrollTop ?? 0
   let reopen: string | null = null
   if (dialogId && findInstalled(dialogId)) reopen = dialogId
   else if (dialogId) {
@@ -842,7 +850,11 @@ function render(): void {
   root.append(cat)
 
   root.scrollTop = scroll
-  if (reopen) openDialog(reopen)
+  if (reopen) {
+    openDialog(reopen)
+    const body = root.querySelector('.pl-dialog-body')
+    if (body) body.scrollTop = dialogScroll
+  }
   updateBusy()
 }
 

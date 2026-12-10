@@ -1920,3 +1920,31 @@ input[type='checkbox']:checked::after {
 :root[data-remote='phone'] .stat-grid {
   grid-template-columns: 1fr;
 }
+
+/* ---------- «Расширенные возможности» над полем ввода ---------- */
+
+.ext-bar.panel-ext {
+  flex: 0 0 auto;
+  padding: 0 2px;
+  margin: -4px 0 -2px;
+}
+
+/* карточка чата закрывает ленту: скругление как у ленты */
+.messages-wrap > .ext-card {
+  border-radius: 12px;
+  border: 1px solid rgba(139, 92, 246, 0.22);
+}
+
+.tool-btn.tpl-btn {
+  padding: 6px 7px;
+  margin-left: -4px;
+}
+
+.tool-btn.tpl-btn[hidden] {
+  display: none;
+}
+
+.tool-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

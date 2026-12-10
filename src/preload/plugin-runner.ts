@@ -203,6 +203,11 @@ const host: RemoteHost = {
     setEnabled: rpc('immersion.setEnabled'),
     recover: rpc('immersion.recover')
   },
+  extended: {
+    arm: rpc('extended.arm'),
+    disarm: rpc('extended.disarm'),
+    configure: rpc('extended.configure')
+  },
   // разрешение remote выдаётся только официальным плагинам: из песочницы хост ответит отказом
   remote: {
     invoke: rpc('remote.invoke'),
