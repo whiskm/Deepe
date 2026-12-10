@@ -1948,3 +1948,14 @@ input[type='checkbox']:checked::after {
   opacity: 0.5;
   cursor: default;
 }
+
+/* Выпадающие списки. Chromium рисует открытый список по color-scheme элемента и цветам option:
+   без них на Windows список светлый, а светлый текст пунктов почти не виден. */
+select { color-scheme: dark; }
+select option,
+select optgroup { background-color: #1b1531; color: #ede9fe; }
+select option:disabled { color: #7f789e; }
+:root[data-theme='light'] select { color-scheme: light; }
+:root[data-theme='light'] select option,
+:root[data-theme='light'] select optgroup { background-color: #ffffff; color: #2a2348; }
+:root[data-theme='light'] select option:disabled { color: #9a94b8; }

@@ -29,6 +29,8 @@ import {
   parseTemplateOp,
   pinsBlock,
   planBlock,
+  planNudge,
+  planOpen,
   planProgress,
   planTool,
   searchChats,
@@ -234,7 +236,8 @@ test('plan: шаги, текущий шаг двигается сам, всё в
   assert.equal(planTool(d, { action: 'update', step: 2, status: 'готово' }, NOW).ok, false)
   d = ok(planTool(d, { action: 'update', step: 3, status: 'done' }, NOW)).data
   const last = ok(planTool(d, { action: 'update', step: 2, status: 'skipped', note: 'не нужно' }, NOW))
-  assert.match(last.text, /Все шаги выполнены/)
+  assert.match(last.text, /Все шаги отмечены/)
+  assert.doesNotMatch(last.text, /clear/, 'готовый план остаётся на виду')
   assert.deepEqual(planProgress(last.data.plan), { done: 3, total: 3, current: -1 })
   d = ok(planTool(last.data, { action: 'add', text: 'Отправить' }, NOW)).data
   assert.equal(d.plan?.steps[3].status, 'active', 'новый шаг становится текущим, если текущего нет')
@@ -244,10 +247,46 @@ test('plan: шаги, текущий шаг двигается сам, всё в
   assert.equal(ok(planTool(d, { action: 'clear' }, NOW)).data.plan, null)
 })
 
+test('отметка шага: время и автор, без note просьба добавить, снятие отметки чистит время', () => {
+  let d = ok(planTool(emptyChatData(), { action: 'set', steps: ['a', 'b', 'c'] }, NOW)).data
+  assert.deepEqual(d.plan?.steps.map((s) => [s.doneAt, s.doneBy]), [[0, ''], [0, ''], [0, '']])
+  const bare = ok(planTool(d, { action: 'update', step: 1, status: 'done' }, NOW + 1))
+  assert.match(bare.text, /Добавляй note/)
+  d = bare.data
+  assert.deepEqual([d.plan?.steps[0].doneAt, d.plan?.steps[0].doneBy], [NOW + 1, 'assistant'])
+  const noted = ok(planTool(d, { action: 'update', step: 2, status: 'done', note: 'посчитано' }, NOW + 2))
+  assert.doesNotMatch(noted.text, /Добавляй note/)
+  d = ok(planTool(noted.data, { action: 'update', step: 1, status: 'todo' }, NOW + 3)).data
+  assert.deepEqual([d.plan?.steps[0].status, d.plan?.steps[0].doneAt, d.plan?.steps[0].doneBy], ['todo', 0, ''])
+  // данные старого формата без времени отметки читаются
+  const old = normalizeChatData({ plan: { title: '', steps: [{ text: 'x', status: 'done', note: '' }, { text: 'y', status: 'todo', doneAt: 5, doneBy: 'user' }] } })
+  assert.deepEqual(old.plan?.steps.map((s) => [s.doneAt, s.doneBy]), [[0, ''], [0, '']])
+})
+
+test('напоминание о плане: после 3 действий без отметки, затем через 5, отметка сбрасывает счёт', () => {
+  const d = ok(planTool(emptyChatData(), { action: 'set', steps: ['Собрать данные', 'Посчитать'] }, NOW)).data
+  const plan = d.plan
+  assert.equal(planOpen(plan), true)
+  assert.equal(planNudge(plan, ['read_file', 'shell_run'], 0), '')
+  const first = planNudge(plan, ['read_file', 'shell_run', 'web_search'], 0)
+  assert.match(first, /Текущий шаг 1: «Собрать данные»\. Сделан: plan update step=1 status=done/)
+  assert.equal(planNudge(plan, ['read_file', 'shell_run', 'web_search', 'a', 'b', 'c', 'd'], 3), '', 'после напоминания ждём 5 действий')
+  assert.notEqual(planNudge(plan, ['read_file', 'shell_run', 'web_search', 'a', 'b', 'c', 'd', 'e'], 3), '')
+  assert.equal(planNudge(plan, ['a', 'b', 'c', 'plan', 'd', 'e'], 0), '', 'отметка плана сбрасывает счёт')
+  assert.notEqual(planNudge(plan, ['a', 'b', 'c', 'plan', 'd', 'e', 'f'], 0), '')
+  assert.equal(planNudge(plan, ['chat_memory', 'chat_memory', 'chat_memory', 'a'], 0), '', 'память чата не работа по шагу')
+  assert.equal(planNudge(null, ['a', 'b', 'c'], 0), '')
+  const finished = ok(planTool(ok(planTool(d, { action: 'update', step: 1, status: 'done' }, NOW)).data, { action: 'update', step: 2, status: 'done' }, NOW)).data.plan
+  assert.equal(planOpen(finished), false)
+  assert.equal(planNudge(finished, ['a', 'b', 'c', 'd'], 0), '', 'готовый план не напоминает')
+})
+
 test('план из окна чата: отметить шаг и убрать план', () => {
   let d = ok(planTool(emptyChatData(), { action: 'set', steps: ['a', 'b'] }, NOW)).data
   d = ok(applyChatOp(d, { op: 'planStep', n: 1, status: 'done' }, { memoryLimit: 2500 }, NOW)).data
   assert.deepEqual(d.plan?.steps.map((s) => s.status), ['done', 'active'])
+  assert.deepEqual([d.plan?.steps[0].doneAt, d.plan?.steps[0].doneBy], [NOW, 'user'])
+  assert.match(planBlock(d.plan), /\[x\] 1\. a \(отметил пользователь\)/)
   assert.equal(applyChatOp(d, { op: 'planStep', n: 5, status: 'done' }, { memoryLimit: 2500 }, NOW).ok, false)
   assert.equal(ok(applyChatOp(d, { op: 'planClear' }, { memoryLimit: 2500 }, NOW)).data.plan, null)
 })

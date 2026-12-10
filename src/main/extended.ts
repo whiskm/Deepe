@@ -23,6 +23,7 @@ import {
   PINS_LIMIT,
   PINS_MAX,
   PIN_TITLE_MAX,
+  PLAN_KEEP_NOTE,
   applyChatOp,
   applyTemplate,
   applyTemplateOp,
@@ -51,6 +52,8 @@ import {
   pinTitle,
   pinsBlock,
   planBlock,
+  planNudge,
+  planOpen,
   planTool,
   searchChats,
   settingText,
@@ -332,7 +335,9 @@ function selfCheckMode(sessionId: string): SelfCheckMode {
 function rulesText(): string {
   const rules = [
     'Пойми задачу. Если цель, ограничения или ожидаемый результат неясны и от этого зависит ответ, спроси (1-3 коротких вопроса). Если можно разумно предположить, предположи и скажи об этом одной фразой.',
-    settings.plan ? 'Задачу из трёх и больше шагов распиши инструментом plan и веди: отмечай сделанные шаги, меняй план, когда узнала новое. Для простого вопроса план не нужен.' : '',
+    settings.plan
+      ? 'Задачу из трёх и больше шагов распиши инструментом plan и веди по ходу работы: закончила шаг, сразу отметь его done с note (что сделано), не откладывай отметки на конец. Узнала новое: поправь план. Для простого вопроса план не нужен.'
+      : '',
     'Проверяй факты инструментами: файлы, код, страницы, версии, команды. Не полагайся на память. Не проверила: так и скажи.',
     'Для неочевидной задачи рассмотри 2-3 способа, выбери по фактам и коротко объясни выбор.',
     'Перед ответом сверь его с вопросом, требованиями из памяти чата и закреплённым: всё ли сделано, нет ли противоречий, не говоришь ли «сделано» о том, чего не делала.',
@@ -421,7 +426,7 @@ function stateText(sessionId: string, all: StoredMessage[]): string {
     const over = used > settings.memoryLimit ? ' Больше предела: сократи (объедини или удали пункты).' : ''
     parts.push(block ? `Память чата (${used} из ${settings.memoryLimit} симв.):${over}\n${block}` : 'Память чата пуста.')
   }
-  if (settings.plan && data.plan) parts.push(planBlock(data.plan))
+  if (settings.plan && data.plan) parts.push(planOpen(data.plan) ? `${planBlock(data.plan)}\n${PLAN_KEEP_NOTE}` : planBlock(data.plan))
   const text = `[Состояние чата: видно только тебе, пользователь этого не писал]\n${parts.join('\n\n')}\n[Конец состояния чата]`
   frozen.set(key, { userTs, text })
   return text
@@ -487,14 +492,15 @@ function toolsFor(): unknown[] {
     fn(
       'plan',
       'План текущей задачи, виден пользователю над полем ввода. set: новый план (steps: шаги строками, первый становится текущим); ' +
-        'update: отметить шаг (step: номер с 1; status: done, skipped, active или todo; note: коротко, что вышло); add: шаг в конец; clear: убрать план, когда задача закончена и ты отчиталась. Для простых вопросов план не нужен.',
+        'update: отметить шаг сразу, как закончила его (step: номер с 1; status: done, skipped, active или todo; note: что сделано или почему пропущен, 3-12 слов); ' +
+        'следующий шаг становится текущим сам. Несколько шагов: несколько вызовов update в одном ответе. add: шаг в конец; clear: убрать план, если он больше не нужен. Для простых вопросов план не нужен.',
       {
         action: { type: 'string', enum: ['set', 'update', 'add', 'clear'] },
         title: { type: 'string', description: 'название задачи для set' },
         steps: { type: 'array', items: { type: 'string' }, description: 'шаги для set, до 15' },
         step: { type: 'number', description: 'номер шага для update' },
         status: { type: 'string', enum: ['todo', 'active', 'done', 'skipped'] },
-        note: { type: 'string', description: 'короткая пометка к шагу' },
+        note: { type: 'string', description: 'что сделано или почему шаг пропущен, коротко' },
         text: { type: 'string', description: 'текст шага для add' }
       },
       ['action']
@@ -878,12 +884,23 @@ function brief(sessionId: string): string {
   return parts.join('\n\n')
 }
 
+/** Длина списка инструментов хода при прошлом напоминании о плане: ключ, сам список хода из chat.ts. */
+const planNudges = new WeakMap<string[], number>()
+
+function stepNote(sessionId: string, tools: string[]): string {
+  if (!active || !settings.plan) return ''
+  const text = planNudge(chatData(sessionId).plan, tools, planNudges.get(tools) ?? 0)
+  if (text) planNudges.set(tools, tools.length)
+  return text
+}
+
 export const extendedEngine: ChatExtension = {
   override,
   context,
   forgetPoint,
   tools: () => toolsFor(),
   internal,
+  stepNote,
   review,
   reviewNote,
   brief,
