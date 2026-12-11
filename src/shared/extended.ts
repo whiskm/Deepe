@@ -231,6 +231,10 @@ export interface PlanStep {
   status: PlanStatus
   /** короткая пометка Дипи: что получилось или почему шаг пропущен */
   note: string
+  /** когда шаг отмечен сделанным или пропущенным; 0: не отмечен */
+  doneAt: number
+  /** кто отметил: Дипи инструментом plan или пользователь в окне чата */
+  doneBy: '' | 'assistant' | 'user'
 }
 
 export interface ChatPlan {
@@ -436,7 +440,10 @@ function normalizePlan(raw: unknown): ChatPlan | null {
     const text = cleanLine(st.text, PLAN_STEP_MAX)
     if (!text) continue
     const status: PlanStatus = st.status === 'active' || st.status === 'done' || st.status === 'skipped' ? st.status : 'todo'
-    steps.push({ text, status, note: cleanLine(st.note, PLAN_NOTE_MAX) })
+    const closed = status === 'done' || status === 'skipped'
+    const doneAt = closed && typeof st.doneAt === 'number' && st.doneAt > 0 ? st.doneAt : 0
+    const doneBy = closed && (st.doneBy === 'assistant' || st.doneBy === 'user') ? st.doneBy : ''
+    steps.push({ text, status, note: cleanLine(st.note, PLAN_NOTE_MAX), doneAt, doneBy })
     if (steps.length >= PLAN_STEPS_MAX) break
   }
   if (steps.length === 0) return null
@@ -612,7 +619,10 @@ export function planBlock(plan: ChatPlan | null): string {
   if (!plan) return ''
   const p = planProgress(plan)
   const head = `План задачи${plan.title ? ` «${plan.title}»` : ''} (${p.done} из ${p.total}):`
-  const steps = plan.steps.map((s, i) => `${PLAN_MARK[s.status]} ${i + 1}. ${s.text}${s.note ? ` (${s.note})` : ''}`)
+  const steps = plan.steps.map((s, i) => {
+    const notes = [s.note, s.doneBy === 'user' ? 'отметил пользователь' : ''].filter(Boolean).join('; ')
+    return `${PLAN_MARK[s.status]} ${i + 1}. ${s.text}${notes ? ` (${notes})` : ''}`
+  })
   return [head, ...steps].join('\n')
 }
 
@@ -621,6 +631,53 @@ function advance(steps: PlanStep[]): PlanStep[] {
   if (steps.some((s) => s.status === 'active')) return steps
   const next = steps.findIndex((s) => s.status === 'todo')
   return next < 0 ? steps : steps.map((s, i) => (i === next ? { ...s, status: 'active' } : s))
+}
+
+function newStep(text: string): PlanStep {
+  return { text, status: 'todo', note: '', doneAt: 0, doneBy: '' }
+}
+
+/** Новое состояние шага i: время и автор отметки, единственный текущий шаг, переход к следующему. */
+function markStep(steps: PlanStep[], i: number, status: PlanStatus, note: string, by: 'assistant' | 'user', now: number): PlanStep[] {
+  const closed = status === 'done' || status === 'skipped'
+  const next = steps.map((s, k): PlanStep => {
+    if (k === i) return { ...s, status, note, doneAt: closed ? now : 0, doneBy: closed ? by : '' }
+    return status === 'active' && s.status === 'active' ? { ...s, status: 'todo' } : s
+  })
+  return closed ? advance(next) : next
+}
+
+/** Есть ли в плане невыполненные шаги. */
+export function planOpen(plan: ChatPlan | null): boolean {
+  return !!plan && plan.steps.some((s) => s.status === 'todo' || s.status === 'active')
+}
+
+/** Строка для состояния чата: как вести незаконченный план. */
+export const PLAN_KEEP_NOTE =
+  'Веди этот план: закончила шаг, сразу отметь его (plan update, status done, в note коротко, что сделано), можно в одном ответе с другим инструментом. ' +
+  'Если шаги уже сделаны, а отметки нет, сначала отметь их. Шаг больше не нужен: status skipped и причина в note.'
+
+/** Инструменты, которые не считаются работой по шагу плана. */
+const PLAN_BOOKKEEPING = new Set(['plan', 'chat_memory'])
+
+/**
+ * Напоминание отметить план, когда Дипи работает инструментами, а план не трогает.
+ * tools: инструменты этого хода по порядку (включая текущий ответ модели);
+ * lastNudge: длина tools при прошлом напоминании в этом ходе (0: не было).
+ * Первое напоминание после 3 действий без plan, следующие через 5.
+ */
+export function planNudge(plan: ChatPlan | null, tools: string[], lastNudge: number): string {
+  if (!plan || !planOpen(plan)) return ''
+  const afterPlan = tools.lastIndexOf('plan') + 1
+  const from = Math.max(afterPlan, lastNudge)
+  const work = tools.slice(from).filter((t) => !PLAN_BOOKKEEPING.has(t)).length
+  if (work < (lastNudge > afterPlan ? 5 : 3)) return ''
+  const active = plan.steps.findIndex((s) => s.status === 'active')
+  const i = active >= 0 ? active : plan.steps.findIndex((s) => s.status === 'todo')
+  return (
+    `[Deepe: план] Текущий шаг ${i + 1}: «${clip(plan.steps[i].text, 80)}». Сделан: plan update step=${i + 1} status=done и note, что вышло. ` +
+    'Сделаны и другие шаги: отметь их тоже. Шаг ещё в работе: продолжай без отметки.'
+  )
 }
 
 /* ------------------------------------ шаблоны ------------------------------------ */
@@ -840,8 +897,7 @@ export function applyChatOp(data: ChatExtData, op: ChatOp, limits: { memoryLimit
       if (!data.plan) return { ok: false, error: 'Плана нет' }
       const i = op.n - 1
       if (i < 0 || i >= data.plan.steps.length) return { ok: false, error: 'Такого шага нет' }
-      let steps = data.plan.steps.map((s, k) => (k === i ? { ...s, status: op.status } : op.status === 'active' && s.status === 'active' ? { ...s, status: 'todo' as const } : s))
-      if (op.status === 'done' || op.status === 'skipped') steps = advance(steps)
+      const steps = markStep(data.plan.steps, i, op.status, data.plan.steps[i].note, 'user', now)
       return { ok: true, data: touched({ ...data, plan: { ...data.plan, steps, updatedAt: now } }, now) }
     }
     case 'planClear':
@@ -1006,7 +1062,7 @@ export function planTool(data: ChatExtData, args: Record<string, unknown>, now: 
     const steps: PlanStep[] = []
     for (const s of raw) {
       const text = cleanLine(s, PLAN_STEP_MAX)
-      if (text) steps.push({ text, status: 'todo', note: '' })
+      if (text) steps.push(newStep(text))
       if (steps.length >= PLAN_STEPS_MAX) break
     }
     if (steps.length === 0) return { ok: false, text: 'Укажи steps: список шагов строками.' }
@@ -1022,7 +1078,7 @@ export function planTool(data: ChatExtData, args: Record<string, unknown>, now: 
     const text = cleanLine(args.text, PLAN_STEP_MAX)
     if (!text) return { ok: false, text: 'Укажи text нового шага.' }
     if (data.plan.steps.length >= PLAN_STEPS_MAX) return { ok: false, text: `Не больше ${PLAN_STEPS_MAX} шагов.` }
-    const steps = advance([...data.plan.steps, { text, status: 'todo', note: '' }])
+    const steps = advance([...data.plan.steps, newStep(text)])
     return done(touched({ ...data, plan: { ...data.plan, steps, updatedAt: now } }, now), `Шаг ${steps.length} добавлен.`)
   }
   if (action === 'update') {
@@ -1032,11 +1088,14 @@ export function planTool(data: ChatExtData, args: Record<string, unknown>, now: 
     const status = args.status
     if (status !== 'todo' && status !== 'active' && status !== 'done' && status !== 'skipped') return { ok: false, text: 'status: todo, active, done или skipped.' }
     const note = args.note === undefined ? data.plan.steps[i].note : cleanLine(args.note, PLAN_NOTE_MAX)
-    let steps: PlanStep[] = data.plan.steps.map((s, k) => (k === i ? { ...s, status, note } : status === 'active' && s.status === 'active' ? { ...s, status: 'todo' as const } : s))
-    if (status === 'done' || status === 'skipped') steps = advance(steps)
+    const steps = markStep(data.plan.steps, i, status, note, 'assistant', now)
     const plan: ChatPlan = { ...data.plan, steps, updatedAt: now }
     const p = planProgress(plan)
-    return done(touched({ ...data, plan }, now), p.done === p.total ? 'Все шаги выполнены. Когда отчитаешься пользователю, убери план (clear).' : `Шаг ${n}: ${status}.`)
+    const ask = status === 'done' && !note ? ' Добавляй note: пользователь видит в плане, что именно сделано.' : ''
+    return done(
+      touched({ ...data, plan }, now),
+      p.done === p.total ? `Все шаги отмечены.${ask} План остаётся у пользователя на виду; для новой задачи plan set.` : `Шаг ${n}: ${status}.${ask}`
+    )
   }
   return { ok: false, text: 'action: set, update, add или clear.' }
 }

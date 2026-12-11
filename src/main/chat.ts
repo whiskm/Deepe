@@ -781,6 +781,8 @@ export interface ChatExtension {
     call: ToolCall,
     ctx: { sessionId: string; extra: ChatMessage[]; signal: AbortSignal; confirm: (message: string, reason: string) => Promise<boolean> }
   ): Promise<string | null>
+  /** подсказка к ответу последнего инструмента в ответе модели (напоминание о плане); tools: инструменты хода */
+  stepNote(sessionId: string, tools: string[]): string
   /** самопроверка итогового ответа */
   review(input: ReviewInput): Promise<ReviewResult>
   /** сообщение модели с замечаниями самопроверки */
@@ -1222,6 +1224,8 @@ export interface ToolRunOptions {
   onFiles?: (file: OutFileInfo) => void
   /** сколько запросов к модели осталось до лимита шагов: на последних модель просят закончить */
   stepsLeft?: number
+  /** подсказка режима к ответу последнего инструмента (напоминание отметить план) */
+  stepNote?: () => string
 }
 
 /** Защита от циклов: своя у каждого хода. */
@@ -1264,6 +1268,18 @@ function stepBudgetNote(left: number | undefined): string {
   return ''
 }
 
+/** Текст подсказки режима с отступом; ошибка подсказки не ломает ход. */
+function noteText(fn: (() => string) | undefined): string {
+  if (!fn) return ''
+  try {
+    const text = fn()
+    return text ? `\n\n${text}` : ''
+  } catch (err) {
+    console.error('[chat] step note failed', err)
+    return ''
+  }
+}
+
 export async function executeToolCalls(
   turn: TurnState,
   calls: ToolCall[],
@@ -1282,10 +1298,13 @@ export async function executeToolCalls(
     const toolName = call.function.name
     const isUiTool = controlsComputer(toolName)
 
+    // напоминание режима (отметить план) к последнему вызову ответа: по инструментам хода до этого вызова
+    const modeNote = index === calls.length - 1 ? noteText(opts.stepNote) : ''
+
     // свои инструменты режима (consult, read_advice, ask_user в «Погружении»): без подтверждений и чипов ПК
     const internal = opts.internal ? await opts.internal(call) : null
     if (internal !== null) {
-      opts.store(toolMessage(call, internal))
+      opts.store(toolMessage(call, internal + modeNote))
       if (signal.aborted) {
         for (const rest of calls.slice(index + 1)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
         return 'aborted'
@@ -1323,7 +1342,7 @@ export async function executeToolCalls(
     const loops = loopWatch(turn)
     const verdict = loops.before(toolName, callArgs)
     if (verdict.block) {
-      opts.store(toolMessage(call, verdict.block + budgetNote))
+      opts.store(toolMessage(call, verdict.block + budgetNote + modeNote))
       emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: callArgs, output: 'повтор без результата: не выполнено' })
       continue
     }
@@ -1415,7 +1434,7 @@ export async function executeToolCalls(
     // подсказка защиты от циклов и остаток шагов: вне меток внешнего текста, это указания Deepe
     const hint = loops.after(toolName, callArgs, output, isUiTool)
     if (hint) output = `${output}\n\n${hint}`
-    output += budgetNote
+    output += budgetNote + modeNote
 
     if (toolName === 'screen_capture') {
       const shot = takeScreenshot()
@@ -1716,7 +1735,8 @@ async function runSteps(
       sources: () => externalSources(sessionId),
       internal: extensionInternal(sessionId, extra, signal),
       onFiles: (file) => turnOut.push(file),
-      stepsLeft: maxSteps - step - 1
+      stepsLeft: maxSteps - step - 1,
+      stepNote: () => extension?.stepNote(sessionId, turnTools) ?? ''
     })
     if (outcome === 'aborted') return
   }

@@ -145,6 +145,23 @@ async function main() {
   assert.ok(stateFull.len > 100)
   assert.match(log[0].messages.filter((m) => m.role === 'user').at(-1).tail, /Отчёт по продажам за март[\s\S]*План задачи «Отчёт» \(0 из 3\):\n\[>\] 1\. Собрать данные[\s\S]*\[Конец состояния чата\]\n\n\[с телефона\] что дальше$/)
 
+  assert.match(state0 + lastUser(log[0]).tail, /Веди этот план: закончила шаг, сразу отметь его/)
+
+  // напоминание о плане: после трёх действий без отметки текст приходит в ответе третьего инструмента
+  journal()
+  await ask('сделай 4 шагов')
+  log = chatRequests()
+  const nudgeTurn = log.at(-1).messages
+  const results = nudgeTurn.slice(nudgeTurn.map((m) => m.role).lastIndexOf('user')).filter((m) => m.role === 'tool')
+  assert.equal(results.length, 4)
+  assert.deepEqual(results.map((m) => /\[Deepe: план\]/.test(m.tail)), [false, false, true, false])
+  assert.match(results[2].tail, /\[Deepe: план\] Текущий шаг 1: «Собрать данные»\. Сделан: plan update step=1 status=done/)
+  // отметка Дипи: время и автор видны в окне, следующий шаг становится текущим
+  ;({ answer } = await ask('инструмент plan {"action":"update","step":1,"status":"done","note":"выгрузила из CRM"}'))
+  assert.doesNotMatch(answer, /Добавляй note/)
+  st = await invoke('extended:state', chatA)
+  assert.deepEqual(st.data.plan.steps.map((s) => [s.status, s.doneBy, s.doneAt > 0]), [['done', 'assistant', true], ['active', '', false], ['todo', '', false]])
+
   // 3. пункт, закреплённый пользователем, Дипи не меняет
   r = await invoke('extended:op', chatA, { op: 'memLock', id: 'm1', locked: true })
   assert.equal(r.state.data.memory[0].locked, true)

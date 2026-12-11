@@ -129,6 +129,7 @@ const CSS = `
 .ext-step .ext-num { color: var(--x-faint); font-size: 10.5px; line-height: 22px; text-align: right; }
 .ext-step-text { line-height: 1.4; padding-top: 3px; overflow-wrap: anywhere; user-select: text; }
 .ext-step-note { display: block; color: var(--x-dim); font-size: 10.5px; }
+.ext-step-when { display: block; color: var(--x-faint); font-size: 10px; }
 .ext-step.done .ext-step-text, .ext-step.skipped .ext-step-text { color: var(--x-dim); }
 .ext-step.skipped .ext-step-text { text-decoration: line-through; }
 .ext-step.active .ext-step-text { color: var(--x-text); font-weight: 600; }
@@ -774,6 +775,13 @@ interface CardContext {
 }
 
 const STATUS_NEXT: Record<PlanStatus, PlanStatus> = { todo: 'active', active: 'done', done: 'skipped', skipped: 'todo' }
+/** Время отметки шага: сегодня только часы, раньше с датой. */
+function markTime(ts: number): string {
+  const d = new Date(ts)
+  const today = new Date().toDateString() === d.toDateString()
+  return d.toLocaleString('ru-RU', today ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
 const STATUS_ICON: Record<PlanStatus, string> = { todo: '○', active: '▶', done: '✓', skipped: '⊘' }
 const STATUS_WORD: Record<PlanStatus, string> = { todo: 'к выполнению', active: 'выполняется', done: 'сделан', skipped: 'пропущен' }
 const PIN_ICON: Record<PinItem['kind'], string> = { text: '📝', file: '📄', image: '🖼' }
@@ -1032,6 +1040,7 @@ class ExtendedCard {
       st0.addEventListener('click', () => void this.ctx.act({ op: 'planStep', n: i + 1, status: STATUS_NEXT[s.status] }))
       const text = el('div', 'ext-step-text', s.text)
       if (s.note) text.append(el('span', 'ext-step-note', s.note))
+      if (s.doneAt > 0) text.append(el('span', 'ext-step-when', `${s.doneBy === 'user' ? 'отметили вы' : 'отметила Дипи'}, ${markTime(s.doneAt)}`))
       row.append(el('span', 'ext-num', `${i + 1}.`), st0, text)
       steps.append(row)
     })
@@ -1041,7 +1050,7 @@ class ExtendedCard {
       head,
       meter,
       steps,
-      el('div', 'ext-hint', 'План ведёт Дипи. Значок шага меняет его состояние: ○ к выполнению, ▶ сейчас, ✓ сделан, ⊘ пропущен. Дипи увидит правку в следующем ответе.'),
+      el('div', 'ext-hint', 'План ведёт Дипи: закончив шаг, она отмечает его и пишет, что сделано. Под шагом видно, кто и когда его отметил. Значок шага меняет его состояние: ○ к выполнению, ▶ сейчас, ✓ сделан, ⊘ пропущен. Дипи увидит правку в следующем ответе.'),
       actions
     )
   }
