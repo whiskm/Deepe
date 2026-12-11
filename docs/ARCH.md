@@ -263,6 +263,8 @@ IPC `clipboard:write`: буфер обмена доступен только mai
   (`customSettings: "extended"`), каналы `extended:*`, событие `extended:changed`. С телефона закрыты
   `extended:pinFiles`, `extended:pinPaths` и `extended:popupPin`.
 - Сборка плагинов: `scripts/build-plugins.cjs` (esbuild, детерминированный zip, catalog.json).
+  Текстовые файлы идут в архив с LF, `.gitattributes` выдаёт `plugins/src` с LF и на Windows:
+  sha256 в каталоге не зависит от ОС сборки.
   Руководство разработчика: `docs/PLUGINS-DEV.md`.
 
 ## Модель и стоимость

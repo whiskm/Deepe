@@ -36,7 +36,15 @@ async function walk(dir) {
     if (entry.isDirectory()) out.push(...(await walk(file)))
     else if (entry.isFile()) out.push(file)
   }
-  return out.sort()
+  // порядок по пути с «/»: «\\» Windows сортируется иначе, а порядок файлов попадает в sw.js и worker.js
+  const key = (file) => file.split(sep).join('/')
+  return out.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))
+}
+
+/** Текст оболочки с LF: Git на Windows может выдать CRLF, а байты файлов входят в worker.js и хэш sw.js. */
+function lf(file, bytes) {
+  const text = /^(text\/|application\/(json|manifest\+json)|image\/svg)/.test(MIME[extname(file)] ?? '')
+  return text ? Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n')) : bytes
 }
 
 function entry(type, bytes) {
@@ -58,7 +66,7 @@ export async function buildWeb() {
   for (const file of await walk(join(WEB, 'static'))) {
     const out = join(DIST, relative(join(WEB, 'static'), file))
     await fs.mkdir(dirname(out), { recursive: true })
-    await fs.copyFile(file, out)
+    await fs.writeFile(out, lf(file, await fs.readFile(file)))
   }
   const common = { bundle: true, minify: true, target: BROWSERS, charset: 'utf8', legalComments: 'none', logLevel: 'warning' }
   await esbuild.build({ ...common, entryPoints: [join(WEB, 'src', 'main.ts')], outfile: join(DIST, 'main.js'), format: 'esm' })

@@ -41,6 +41,13 @@ async function walk(dir, prefix = '') {
   return out
 }
 
+/** текстовые файлы архива с LF: Git на Windows выдаёт их с CRLF, и архив получал другой sha256 */
+const TEXT = /\.(html|css|js|mjs|cjs|json|webmanifest|svg|md|txt)$/i
+
+function lf(rel, bytes) {
+  return TEXT.test(rel) ? Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n')) : bytes
+}
+
 async function exists(file) {
   return fs.access(file).then(() => true, () => false)
 }
@@ -82,7 +89,7 @@ async function buildPlugin(dir) {
       continue
     }
     if (rel === main && (await exists(mainTs))) throw new Error(`${dir}: есть и ${main}, и ${path.basename(mainTs)}, оставьте один`)
-    files.set(rel, await fs.readFile(abs))
+    files.set(rel, lf(rel, await fs.readFile(abs)))
   }
 
   if (await exists(mainTs)) {
