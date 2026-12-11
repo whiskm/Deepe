@@ -81,12 +81,12 @@
       "aiDescription": "«Расширенные возможности» (когда плагин включён): у каждого чата есть закреплённое пользователем (тексты, файлы, картинки: view_pinned), память чата (инструмент chat_memory: цель, требования, решения, что не сработало, вопросы, факты), план задачи (инструмент plan), поиск по прошлым чатам (chat_search, chat_read) и свои настройки (chat_settings: модель, уровень размышления, шаги, память; сохраняются шаблоном). Старые сообщения забываются постепенно: дословно, сокращённо, хроника, сводка. Пользователь видит всё это в окне чата: строка над полем ввода, кнопки План, Память, Закреплено, Чат. Общие настройки плагина: Плагины → «Расширенные возможности» → Настройки.",
       "author": "whiskm",
       "homepage": "https://github.com/whiskm/deepe",
-      "minApp": "0.23.0",
+      "minApp": "0.24.0",
       "permissions": [
         "extended"
       ],
       "url": "https://raw.githubusercontent.com/whiskm/deepe/main/plugins/packages/deepe.extended-1.0.0.zip",
-      "sha256": "V5ZvW93+zPlMb1uivvouhNKhrhzmljvBAr8jv4masyI="
+      "sha256": "aZ5fp1aC+H5f4bHrNK6zr22RntNxPZgW4PPCroN7GuQ="
     }
   ]
 }
