@@ -1,2 +1,5 @@
+# Исходники плагинов с LF на любой ОС: на Windows Git иначе выдаёт HTML и CSS с CRLF,
+# и архивы каталога собираются с другим sha256, чем в plugins/catalog.json
+plugins/src/** text=auto eol=lf
 plugins/src/**/*.js text eol=lf
 plugins/src/**/*.json text eol=lf

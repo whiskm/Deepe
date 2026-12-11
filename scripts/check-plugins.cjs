@@ -13,6 +13,19 @@ const JSZip = require('jszip')
 const { buildPlugin, zip } = require('./build-plugins.cjs')
 const root = path.resolve(__dirname, '..')
 
+/** Пути архива, чьи байты отличаются от свежей сборки (или есть только с одной стороны). */
+async function changedFiles(bytes, files) {
+  const packed = await JSZip.loadAsync(bytes)
+  const names = new Set([...files.keys(), ...Object.keys(packed.files).filter(name => !packed.files[name].dir)])
+  const out = []
+  for (const name of [...names].sort()) {
+    const old = packed.file(name)
+    const now = files.get(name)
+    if (!old || !now || !Buffer.from(await old.async('uint8array')).equals(now)) out.push(name)
+  }
+  return out
+}
+
 test('plugin manager', async t => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'deepe-plugins-'))
   const profile = path.join(tmp, 'profile')
@@ -110,12 +123,16 @@ test('plugin manager', async t => {
 
   await t.test('catalog packages are built from the current sources and activate offline', async () => {
     assert.equal(catalog.length, 5)
+    // устаревшие пакеты проверяются в конце: остальные шаги выключают «Погружение», иначе падают следующие тесты
+    const stale = []
     for (const entry of catalog) {
       const bytes = await fs.readFile(path.join(root, 'plugins/packages', entry.id + '-' + entry.version + '.zip'))
       assert.equal(createHash('sha256').update(bytes).digest('base64'), entry.sha256)
       // пересборка исходников даёт тот же архив: пакеты не устарели относительно plugins/src
       const built = await buildPlugin(path.join(root, 'plugins/src', entry.id))
-      assert.equal(createHash('sha256').update(await zip(built.files)).digest('base64'), entry.sha256, `${entry.id}: run pnpm plugins:build`)
+      if (createHash('sha256').update(await zip(built.files)).digest('base64') !== entry.sha256) {
+        stale.push(`${entry.id}: ${(await changedFiles(bytes, built.files)).join(', ') || 'same files, other zip'}`)
+      }
       const packed = JSON.parse(await (await JSZip.loadAsync(bytes)).file('manifest.json').async('string'))
       assert.equal(packed.api, 2)
       assert.deepEqual(entry.permissions, packed.permissions)
@@ -142,6 +159,7 @@ test('plugin manager', async t => {
     assert.equal(extended?.selfCheck, 'tools', 'settings changes reach the engine')
     await manager.setPluginEnabled('deepe.extended', false)
     assert.equal(extended, null, 'disabling the plugin disarms the engine')
+    assert.deepEqual(stale, [], 'run pnpm plugins:build; the files listed differ from the package')
   })
   await t.test('an api 1 plugin is refused with a hint', async () => {
     const old = path.join(tmp, 'old')

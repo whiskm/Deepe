@@ -146,7 +146,8 @@ export default definePlugin(async host => {
 
 Сборка: `pnpm plugins:build <папка>` кладёт архив в `plugins/dist/<id>-<version>.zip`.
 esbuild собирает `index.ts` с импортами в один CommonJS-файл, скрипты окон рядом с HTML в IIFE,
-остальные файлы копирует. Архив ставится кнопкой «Установить из файла…». Проверка типов:
+остальные файлы копирует, текстовые (HTML, CSS, JS, JSON, SVG, MD) с LF вместо CRLF: архив с Windows
+и с Linux получается одинаковым. Архив ставится кнопкой «Установить из файла…». Проверка типов:
 `pnpm typecheck` (проверяет и `plugins/`).
 
 Плагин на JavaScript тоже работает: `module.exports = async (host) => { … }`.
@@ -269,7 +270,8 @@ CSS локального плагина без `network` не может гру�
 1. поднять `version` в `manifest.json`;
 2. `pnpm plugins:build`: пересобирает архивы `plugins/packages/<id>-<version>.zip`, обновляет
    `plugins/catalog.json` (версия, описания, разрешения, sha256, адрес) и удаляет старые архивы;
-3. `pnpm test:plugins`: тест сверяет архивы с пересборкой исходников и ставит их.
+3. `pnpm test:plugins`: тест сверяет архивы с пересборкой исходников и ставит их. При расхождении
+   он называет файлы архива, которые отличаются от свежей сборки.
 
 Свой каталог: JSON `{ "version": 1, "plugins": [ { "id", "name", "version", "url", "sha256",
 "minApp", "permissions", … } ] }` по адресу из «Настройки → Плагины → Адрес каталога плагинов». Плагины чужого каталога
