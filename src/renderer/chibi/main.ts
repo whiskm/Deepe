@@ -6,6 +6,7 @@ import fallbackSvg from './deepe.svg?raw'
 import type { SkinOption } from '../../shared/plugins'
 import { resolveRig, wantedSkin } from './skin'
 import { OrbMascot } from './orb'
+import { bindTourMark } from '../shared/tour-mark'
 import type { MascotPlayer, MascotPlayerClass, MascotStateDef } from './player'
 
 declare global {
@@ -1008,3 +1009,6 @@ function applyLimits(state: LimitState): void {
 
 void window.deepe.limitsState().then(applyLimits)
 window.deepe.onLimits(applyLimits)
+
+// подсветка элемента на шаге обучения (src/main/welcome.ts)
+bindTourMark()

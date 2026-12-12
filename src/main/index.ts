@@ -137,7 +137,9 @@ import {
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
-import { memoryFacts, onMemoryChange } from './memory'
+import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
+import { finishSetup, initWelcome, openWelcome, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeView } from './welcome'
+import { SAMPLE_QUESTION, USER_NAME_FACT, USER_NAME_MAX, isTourEvent, shouldShowWelcome, type TourMode, type TourOp, type WelcomeKeyResult, type WelcomeMode } from '../shared/welcome'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
 import type { AppStatus, ChibiMenuEntry, ChibiMenuIcon, ConfirmChoice, PanelView, PluginOpResult, Presence, RemoteDownloadRef, SettingsBundle } from '../shared/api'
@@ -570,11 +572,12 @@ function createPopup(): BrowserWindow {
   win.on('will-move', () => chatPlacement.set(win, 'manual'))
   loadPage(popup, 'popup')
   popup.on('blur', () => {
-    // закреплённый мини-чат (кнопка 📌, плагин «Расширенные возможности») не прячется при клике мимо
-    if (capturing || pendingConfirm || pickingFiles || isPopupPinned()) return
+    // закреплённый мини-чат (кнопка 📌, плагин «Расширенные возможности») и шаг обучения в нём (src/main/welcome.ts)
+    // не прячутся при клике мимо
+    if (capturing || pendingConfirm || pickingFiles || isPopupPinned() || tourHoldsPopup()) return
     if (Date.now() - popupOpenedAt < 800) return
     setTimeout(() => {
-      if (popup && !popup.isDestroyed() && !capturing && !dragOffset && !popup.isFocused() && !pendingConfirm && !isPopupPinned()) popup.hide()
+      if (popup && !popup.isDestroyed() && !capturing && !dragOffset && !popup.isFocused() && !pendingConfirm && !isPopupPinned() && !tourHoldsPopup()) popup.hide()
     }, 240)
   })
   popup.on('close', (e) => {
@@ -617,6 +620,7 @@ function openPopup(): void {
   popup!.focus()
   popup!.webContents.send('popup:focus')
   if (pendingConfirm) popup!.webContents.send('chat:event', pendingConfirm)
+  welcomeEvent('popup')
 }
 
 /**
@@ -671,7 +675,8 @@ function resetSleepTimer(): void {
   const timeout = spanSeconds('presence.sleepAfter') * 1000
   const remaining = lastActivity + timeout - Date.now()
   const check = (): void => {
-    if (dragOffset || capturing) touchActivity()
+    // перетаскивание, снимок, мастер или обучение на экране: не засыпать
+    if (dragOffset || capturing || welcomeActive()) touchActivity()
     // идёт (прогулка, «Не мешать работе»): засыпает, когда дойдёт, а не посреди пути
     if (isWalking()) {
       sleepTimer = setTimeout(check, 1000)
@@ -754,12 +759,14 @@ function openPanel(view: PanelView = 'chat'): void {
       if (win.isDestroyed()) return
       win.show()
       win.focus()
+      welcomeEvent('panel')
     })
     return
   }
   win.show()
   win.focus()
   if (!win.webContents.isLoading()) win.webContents.send('panel:view', view)
+  welcomeEvent('panel')
 }
 
 /** Аварийный возврат: остановить задачу и снять блокировку ввода. */
@@ -786,8 +793,10 @@ async function attachScreenshot(source: 'chat' | 'hotkey'): Promise<void> {
       if (presence !== 'awake') wake()
       if (!popup?.isVisible()) openPopup()
     }
-    if (shot) setAttachment(shot)
-    else sendChatEvent('chat:error', { message: 'Не удалось сделать снимок экрана.' })
+    if (shot) {
+      setAttachment(shot)
+      welcomeEvent('screen')
+    } else sendChatEvent('chat:error', { message: 'Не удалось сделать снимок экрана.' })
   } finally {
     attaching = false
   }
@@ -1296,6 +1305,7 @@ function registerAbilityHandlers(): void {
         return 'Сейчас я управляю компьютером: могу только отойти в точку снимка (to=point с x и y).'
       }
       if (source !== 'tray') touchActivity()
+      welcomeEvent('walk')
       if (to === 'point') {
         const p = pointArg(args)
         if (typeof p === 'string') return p
@@ -1371,6 +1381,12 @@ function registerAbilityHandlers(): void {
       hidePopup()
       openPanel('stats')
       return 'Открыла статистику.'
+    },
+    tutorial: (args, source) => {
+      const tour: WelcomeMode = args.tour === 'full' || args.tour === 'setup' ? args.tour : 'simple'
+      // обучение начинается после ответа: первый шаг закрывает окна чата
+      later(source, () => openWelcome(tour))
+      return tour === 'setup' ? 'Открываю быструю настройку.' : tour === 'full' ? 'Начинаем полное обучение: карточка с заданием появится рядом.' : 'Начинаем обучение: карточка с подсказкой появится рядом.'
     },
     open_chat: () => {
       hidePopup()
@@ -1466,6 +1482,8 @@ function scheduleWander(): void {
     scheduleWander()
     if (get('walk.enabled') === false || get('walk.wander') === false) return
     if (presence !== 'awake' || working || isPilotActive() || dragOffset || capturing || isWalking() || lastHover) return
+    // мастер и обучение: Дипи стоит на месте, карточка и подсветка не убегают
+    if (welcomeActive()) return
     // идёт показ анимаций: lastActivity сдвинут в будущее до его конца
     if (Date.now() < lastActivity) return
     if (popup && !popup.isDestroyed() && popup.isVisible()) return
@@ -1532,6 +1550,62 @@ async function acceptKeyFromChat(value: string, key: string): Promise<{ ok: bool
   return { ok: true, sessionId: result.sessionId, local: true }
 }
 
+/** Ключ из мастера: та же проверка, что у ключа из чата, но ответ уходит в окно мастера. */
+async function acceptKeyFromWelcome(value: string): Promise<WelcomeKeyResult> {
+  const key = findApiKey(value, false)
+  if (!key) return { ok: false, saved: false, text: 'Это не похоже на ключ DeepSeek: он начинается с sk- и состоит из букв и цифр.' }
+  const check = await checkApiKey(key)
+  if (check.ok) {
+    saveApiKey(key)
+    void fetchBalance(true)
+    broadcastSettings()
+    const balance = check.total ? ` На балансе ${check.total} ${check.currency ?? ''}.`.trimEnd() : ''
+    chibiMode('happy')
+    return { ok: true, saved: true, text: `Ключ принят.${balance}` }
+  }
+  if (check.status === 401 || check.status === 403) {
+    return { ok: false, saved: false, text: `DeepSeek не принял ключ (HTTP ${check.status}). Проверь, что он скопирован целиком.` }
+  }
+  // сеть или свой адрес API: ключ сохраняем, проверка случится на первом вопросе
+  saveApiKey(key)
+  broadcastSettings()
+  return { ok: true, saved: true, text: `Ключ сохранён, но проверить не вышло (${check.error ?? 'неизвестная ошибка'}).` }
+}
+
+/** «Знакомство»: окна, которые показывает обучение, и действия, которые оно просит (src/main/welcome.ts). */
+function setupWelcome(): void {
+  initWelcome({
+    webPreferences: webPrefs,
+    chibi: () => chibi,
+    popup: () => popup,
+    panel: () => panel,
+    showPopup: () => {
+      if (popup && !popup.isDestroyed() && popup.isVisible()) popup.moveTop()
+      else openPopup()
+    },
+    hidePopup,
+    openPanel: (view) => openPanel(view),
+    hidePanel: () => {
+      if (panel && !panel.isDestroyed()) panel.hide()
+    },
+    wake,
+    mode: chibiMode,
+    hasKey: hasApiKey,
+    limitsLocked: () => !limitsEditable(),
+    userName: () => factAfter(USER_NAME_FACT),
+    ask: (text) => {
+      if (isBusy() || !hasApiKey()) return
+      try {
+        sendMessage(text)
+      } catch (err) {
+        console.error('[welcome] sample question failed', err)
+      }
+    },
+    finished: startKeyOnboarding,
+    quitting: () => quitting
+  })
+}
+
 /** Проигрывает анимации по очереди (просьба из чата). Возвращает текст для модели и пользователя. */
 function showAnimations(names: string[], seconds: number): string {
   const { items, unknown } = buildShowcase(names, seconds || undefined)
@@ -1590,6 +1664,7 @@ function setWorking(value: boolean): void {
   } else {
     // реакции (радость/грусть) доигрывают сами, рендерер вернёт персонажа в покой
     turnReaction = null
+    welcomeEvent('answer')
     // настройки, изменённые «до конца задачи», возвращаются
     endOfTask()
     // новый чат, выход и т.п., о которых модель попросила посреди ответа
@@ -1705,6 +1780,7 @@ function hideChibiMenu(): void {
 function showChibiMenu(): void {
   if (!chibi || chibi.isDestroyed()) return
   touchActivity()
+  welcomeEvent('menu')
   const win = menuWin && !menuWin.isDestroyed() ? menuWin : createMenuWindow()
   const list = chibiMenuActions()
   menuActions = list.filter((a): a is MenuAction => a !== null)
@@ -2793,6 +2869,7 @@ function registerIpc(): void {
     touchActivity()
     if (presence !== 'awake') wake()
     void attachPaths(stringList(paths)).then(() => {
+      welcomeEvent('drop')
       // файлы на модельке: открывается окно чата, которое уже открыто, иначе маленький диалог
       if (panel && !panel.isDestroyed() && panel.isVisible()) openPanel('chat')
       else openPopup()
@@ -2929,6 +3006,22 @@ function registerIpc(): void {
     if (!chibi || chibi.isDestroyed() || ctx.sender !== chibi.webContents) return
     if (process.env['DEEPE_DEBUG_WALK']) console.log('[walk] speed', velocity, supported, stopped === true ? 'stopped' : '', chibi.getBounds().width)
     setWalkSpeed(chibi, Number(velocity) || 0, supported === true, stopped === true)
+  })
+
+  // «Знакомство»: мастер первого запуска и обучение (src/main/welcome.ts)
+  routeInvoke('welcome:get', () => welcomeView())
+  routeInvoke('welcome:key', (_ctx, raw: string) => acceptKeyFromWelcome(String(raw ?? '')))
+  routeInvoke('welcome:name', (_ctx, name: string) => replaceFact(USER_NAME_FACT, String(name ?? '').slice(0, USER_NAME_MAX)))
+  routeSend('welcome:finish', (_ctx, tour: unknown) => finishSetup(tour === 'simple' || tour === 'full' ? tour : 'none'))
+  routeSend('welcome:size', (_ctx, height: unknown) => setCardHeight(Number(height)))
+  routeSend('welcome:tour', (_ctx, op: unknown) => {
+    if (op === 'next' || op === 'back' || op === 'end' || op === 'action') tourOp(op satisfies TourOp)
+  })
+  routeSend('welcome:open', (_ctx, mode: unknown) => {
+    if (mode === 'setup' || mode === 'simple' || mode === 'full') openWelcome(mode)
+  })
+  routeSend('welcome:event', (_ctx, event: unknown) => {
+    if (isTourEvent(event)) welcomeEvent(event)
   })
 
   routeSend('chibi:click', () => {
@@ -3134,7 +3227,10 @@ if (!gotLock) {
     wake()
     if (get('presence.startAsleep')) goSleep()
 
-    startKeyOnboarding()
+    setupWelcome()
+    // настоящий первый запуск: окно быстрой настройки, иначе (старый профиль без ключа) просьба ключа в чате
+    if (shouldShowWelcome(getState(), hasApiKey())) openWelcome('setup')
+    else startKeyOnboarding()
     scheduleWander()
     runDevHooks()
   })

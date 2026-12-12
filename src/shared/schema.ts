@@ -1,3 +1,4 @@
+
 export type FieldType =
   | 'text'
   | 'textarea'
@@ -77,6 +78,25 @@ export const SCHEMA: SectionDef[] = [
         agent: 'ask'
       },
       { key: 'character.skin', label: 'Скин', type: 'select', default: '', options: [{ value: '', label: 'Дипи (стандартный)' }], dynamic: true, help: 'Скины добавляют плагины. Если плагин скина выключен, Дипи выглядит как обычно. В облике «Сфера» скин не используется', agent: 'ask' },
+      {
+        key: 'character.role',
+        label: 'Роль Дипи',
+        type: 'select',
+        default: 'universal',
+        // те же роли, что ROLES в src/shared/welcome.ts (схема без импортов: её читают тесты node); совпадение проверяет pnpm test:welcome
+        options: [
+          { value: 'universal', label: '✨ Универсальная помощница' },
+          { value: 'study', label: '📚 Учёба' },
+          { value: 'code', label: '💻 Программирование' },
+          { value: 'office', label: '📄 Документы и офис' },
+          { value: 'creative', label: '🎨 Творчество' },
+          { value: 'friend', label: '💬 Собеседник' },
+          { value: 'custom', label: '✏️ Свой вариант' }
+        ],
+        help: 'Чем Дипи в основном помогает: роль добавляет к характеру одну строку о главном занятии. Характер и умения остаются прежними',
+        agent: 'ask'
+      },
+      { key: 'character.roleText', label: 'Своя роль', type: 'textarea', default: '', help: `Для роли «Свой вариант»: своими словами, до 600 символов. Например: «помогаю вести домашний бюджет»`, agent: 'guarded' },
       { key: 'character.scale', label: 'Общий размер', type: 'range', min: 0.5, max: 1.8, step: 0.05, default: 1, help: 'Ограничивается автоматически, чтобы не занимать больше 5% экрана', agent: 'ask' },
       { key: 'character.opacity', label: 'Непрозрачность', type: 'range', min: 0.3, max: 1, step: 0.05, default: 1, agent: 'ask' },
       { key: 'character.accentColor', label: 'Акцентный цвет', type: 'color', default: '#C4B5FD', help: 'Аура, индикатор лимита и цвет сферы', agent: 'ask' },

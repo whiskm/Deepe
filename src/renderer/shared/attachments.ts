@@ -249,6 +249,8 @@ export function wireFileInput(dropTarget: HTMLElement, input: HTMLElement): void
 export function attachButton(className: string): HTMLButtonElement {
   const btn = document.createElement('button')
   btn.className = className
+  // обучение подсвечивает кнопку по этой метке (src/shared/welcome.ts)
+  btn.dataset.tour = 'attach'
   btn.textContent = '📎'
   btn.title = 'Прикрепить файлы или фото (можно перетащить в окно или вставить картинку Ctrl+V)'
   btn.addEventListener('click', () => window.deepe.chatPickFiles())

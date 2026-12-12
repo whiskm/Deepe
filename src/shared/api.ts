@@ -5,6 +5,7 @@ import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, Mode
 import type { PluginOpResult, PluginUiView, PluginsView, PluginValue } from './plugins'
 import type { ChatOp, ExtendedReply, ExtendedState, TemplateCall } from './extended'
 import type { JsonValue } from './plugin-api'
+import type { TourEvent, TourMark, TourMode, TourOp, WelcomeKeyResult, WelcomeMode, WelcomeView } from './welcome'
 
 export type { ShowcaseItem }
 export type { PluginsView, PluginOpResult } from './plugins'
@@ -339,6 +340,24 @@ export interface DeepeApi {
   pathForFile(file: File): string
   /** файлы отпустили на модельку: вложить в текущий чат и открыть окно чата */
   chibiDropFiles(paths: string[]): void
+  /** «Знакомство» (src/shared/welcome.ts): что показывает окно знакомства; null, если окно не нужно */
+  welcomeGet(): Promise<WelcomeView | null>
+  /** мастер: проверить ключ DeepSeek и сохранить его */
+  welcomeKey(key: string): Promise<WelcomeKeyResult>
+  /** мастер: как обращаться к пользователю (запись в память); пустая строка ничего не пишет */
+  welcomeName(name: string): Promise<boolean>
+  /** мастер закончен или пропущен: tour запускает обучение */
+  welcomeFinish(tour: TourMode | 'none'): void
+  /** карточка обучения: высота содержимого, main подгоняет окно */
+  welcomeSize(height: number): void
+  welcomeTour(op: TourOp): void
+  /** открыть мастер или обучение заново (Настройки → Система) */
+  welcomeOpen(mode: WelcomeMode): void
+  /** действие пользователя для полного обучения из окна (вкладка панели) */
+  welcomeEvent(event: TourEvent): void
+  onWelcomeView(cb: (view: WelcomeView | null) => void): void
+  /** подсветка элемента для обучения; null снимает её */
+  onTourMark(cb: (mark: TourMark | null) => void): void
   /** пользователь печатает в диалоге: персонаж «слушает» */
   typing(active: boolean): void
   chatCaptureScreen(): void

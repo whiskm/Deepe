@@ -63,7 +63,8 @@ export default defineConfig({
           popup: resolve(__dirname, 'src/renderer/popup/index.html'),
           menu: resolve(__dirname, 'src/renderer/menu/index.html'),
           shield: resolve(__dirname, 'src/renderer/shield/index.html'),
-          'plugin-window': resolve(__dirname, 'src/renderer/plugin-window/index.html')
+          'plugin-window': resolve(__dirname, 'src/renderer/plugin-window/index.html'),
+          welcome: resolve(__dirname, 'src/renderer/welcome/index.html')
         }
       }
     }

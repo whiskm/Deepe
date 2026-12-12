@@ -7,6 +7,7 @@ import { ExtendedBar, extendedPluginOn } from '../shared/extended-ui'
 import { PLUGIN_UI_CSS, renderPluginWidget } from '../shared/plugin-ui'
 import { PLUGIN_VIEWS_CSS, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import { applyTheme, characterName, recallLast } from '../shared/ui'
+import { bindTourMark } from '../shared/tour-mark'
 import { API_KEYS_URL } from '../../shared/keys'
 
 {
@@ -334,3 +335,6 @@ void window.deepe.getStatus().then((status) => {
 
 void loadCurrent()
 input.focus()
+
+// подсветка элемента на шаге обучения (src/main/welcome.ts)
+bindTourMark()

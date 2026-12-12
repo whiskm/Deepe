@@ -78,6 +78,24 @@ export async function remember(raw: string): Promise<string> {
   return `Запомнила: «${fact}». Фактов в памяти: ${memoryFacts().length}${compressed ? ' (старые сжала в краткую выжимку)' : ''}.`
 }
 
+/**
+ * Факт с этим началом: заменить (пустой text убирает его). Например, «Как обращаться к пользователю: …»
+ * из быстрой настройки. Возвращает false, если текст похож на секрет.
+ */
+export function replaceFact(prefix: string, text: string): boolean {
+  const value = text.replace(/\s+/g, ' ').trim().slice(0, FACT_MAX - prefix.length - 1)
+  if (SECRET.test(value)) return false
+  const facts = memoryFacts().filter((f) => !f.startsWith(prefix))
+  save(value ? [...facts, `${prefix} ${value}`] : facts)
+  return true
+}
+
+/** Факт с этим началом без самого начала, или пустая строка. */
+export function factAfter(prefix: string): string {
+  const fact = memoryFacts().find((f) => f.startsWith(prefix))
+  return fact ? fact.slice(prefix.length).trim() : ''
+}
+
 /** Слово запроса есть в факте: короткие слова и числа целиком, длинные с любым окончанием («собаку» — «собака»). */
 function hasWord(tokens: string[], word: string): boolean {
   if (word.length < 5) return tokens.includes(word)
