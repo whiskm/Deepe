@@ -328,6 +328,10 @@ ledger: append-only { ts, model, kind, tokensIn, tokensOut, cacheHit, costUsd, t
   --enable-unsafe-swiftshader --use-angle=swiftshader <скрипт>`. Без флагов swiftshader WebGL персонажа не запускается.
 - Плагины: `pnpm test:plugins` (менеджер, каталог, официальные плагины, примеры без кода) и
   `scripts/check-plugin-sandbox.cjs` в Electron (песочница, окна, скин, установка с окном согласия).
+- Диалоги настроек официальных плагинов: `scripts/check-plugin-settings.cjs` в Electron, настоящие клавиши и мышь.
+  Сохранение поля не перестраивает диалог: `plugins:changed` только с новыми значениями обновляет поля на месте
+  (`dialogSyncs` в `plugins-view.ts`), поле в фокусе и ползунок под мышью не перебиваются. Проверка меряет время от
+  клика до кадра с результатом.
 - Расширенные возможности: `pnpm test:extended` (чистые функции: слои истории, хроника, закреплённое в пределе, память,
   план, настройки и шаблоны чата, поиск) и `scripts/check-extended.cjs` в Electron с заглушкой DeepSeek (правила и
   инструменты, состояние в последнем сообщении, замки памяти, настройки чата, самопроверка, шаблоны, поиск, слои,

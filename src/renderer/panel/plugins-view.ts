@@ -148,6 +148,14 @@ let lastError = ''
 let dialogId: string | null = null
 /** широкий диалог (редактор «Погружения»): Enter не закрывает окно, чтобы не мешать полям */
 let dialogWide = false
+/** Устройство открытого диалога без значений настроек: пока оно то же, диалог обновляется на месте. */
+let dialogShape = ''
+/** Обновления полей открытого диалога новыми значениями; поле, которое пользователь правит, не трогается. */
+let dialogSyncs: Array<(values: Record<string, PluginValue>) => void> = []
+/** Значения настроек приложения для редактора «Погружения» в диалоге, обновляются событием settings:changed. */
+let appValues: Record<string, string | number | boolean> = {}
+/** Набранное в текстовом или числовом поле сохраняется через столько мс после последней клавиши. */
+const TYPE_SAVE_MS = 400
 
 function findInstalled(id: string): InstalledPluginInfo | null {
   return view?.installed.find((p) => p.id === id) ?? null
@@ -465,10 +473,29 @@ function fieldControl(field: PluginFieldDef, value: PluginValue, id: string): HT
   const label = el('label', undefined, field.label)
   if (field.help) label.title = field.help
   box.append(label)
+  const numeric = field.type === 'number' || field.type === 'range'
+  /** отложенное сохранение набранного: таймер есть, пока пользователь печатает */
+  let typing: ReturnType<typeof setTimeout> | null = null
   const commit = (raw: string | boolean): void => {
-    let v: PluginValue = raw
-    if (field.type === 'number' || field.type === 'range') v = Number(raw)
+    if (typing) clearTimeout(typing)
+    typing = null
+    // пустое число не сохраняется: поле вернёт сохранённое значение, когда из него уйдут
+    if (numeric && (typeof raw !== 'string' || raw.trim() === '' || !Number.isFinite(Number(raw)))) return
+    const v: PluginValue = numeric ? Number(raw) : raw
     void window.deepe.pluginsSetSetting(id, field.key, v).then(showError)
+  }
+  /** Текст и числа сохраняются, пока пользователь печатает, и сразу при уходе из поля. */
+  const typed = (input: HTMLInputElement | HTMLTextAreaElement): void => {
+    input.addEventListener('input', () => {
+      if (typing) clearTimeout(typing)
+      typing = setTimeout(() => commit(input.value), TYPE_SAVE_MS)
+    })
+    input.addEventListener('change', () => commit(input.value))
+  }
+  /** Новое значение в поле, если пользователь его сейчас не правит. */
+  const show = (input: HTMLInputElement | HTMLTextAreaElement, text: string): void => {
+    if (document.activeElement === input || typing || input.value === text) return
+    input.value = text
   }
   switch (field.type) {
     case 'boolean': {
@@ -481,14 +508,16 @@ function fieldControl(field: PluginFieldDef, value: PluginValue, id: string): HT
       box.replaceChildren()
       box.append(flag)
       if (field.help) flag.title = field.help
+      dialogSyncs.push((values) => (chk.checked = Boolean(values[field.key] ?? field.default)))
       break
     }
     case 'textarea': {
       const ta = el('textarea')
       ta.value = String(value ?? '')
       ta.placeholder = field.placeholder ?? ''
-      ta.addEventListener('change', () => commit(ta.value))
+      typed(ta)
       box.append(ta)
+      dialogSyncs.push((values) => show(ta, String(values[field.key] ?? field.default ?? '')))
       break
     }
     case 'select': {
@@ -501,14 +530,20 @@ function fieldControl(field: PluginFieldDef, value: PluginValue, id: string): HT
       sel.value = String(value ?? field.default)
       sel.addEventListener('change', () => commit(sel.value))
       box.append(sel)
+      dialogSyncs.push((values) => {
+        const next = String(values[field.key] ?? field.default)
+        if (sel.value !== next) sel.value = next
+      })
       break
     }
     case 'color': {
       const input = el('input')
       input.type = 'color'
-      input.value = /^#[0-9a-fA-F]{6}$/.test(String(value)) ? String(value) : String(field.default ?? '#c4b5fd')
+      const color = (v: PluginValue | undefined): string => (/^#[0-9a-fA-F]{6}$/.test(String(v)) ? String(v) : String(field.default ?? '#c4b5fd'))
+      input.value = color(value)
       input.addEventListener('change', () => commit(input.value))
       box.append(input)
+      dialogSyncs.push((values) => show(input, color(values[field.key])))
       break
     }
     case 'range': {
@@ -518,10 +553,26 @@ function fieldControl(field: PluginFieldDef, value: PluginValue, id: string): HT
       input.max = String(field.max ?? 100)
       input.step = String(field.step ?? 1)
       input.value = String(value ?? field.default)
-      const readout = el('span', 'pl-help', `${input.value}${field.unit ? ' ' + field.unit : ''}`)
-      input.addEventListener('input', () => (readout.textContent = `${input.value}${field.unit ? ' ' + field.unit : ''}`))
+      const readout = el('span', 'pl-help')
+      const showReadout = (): void => {
+        readout.textContent = `${input.value}${field.unit ? ' ' + field.unit : ''}`
+      }
+      showReadout()
+      // ползунок тянут мышью: значение из main не перебивает его, пока кнопка мыши нажата
+      let dragging = false
+      input.addEventListener('pointerdown', () => {
+        dragging = true
+        document.addEventListener('pointerup', () => (dragging = false), { once: true })
+      })
+      input.addEventListener('input', showReadout)
       input.addEventListener('change', () => commit(input.value))
       box.append(input, readout)
+      dialogSyncs.push((values) => {
+        const next = String(values[field.key] ?? field.default)
+        if (dragging || input.value === next) return
+        input.value = next
+        showReadout()
+      })
       break
     }
     default: {
@@ -535,9 +586,18 @@ function fieldControl(field: PluginFieldDef, value: PluginValue, id: string): HT
         if (typeof field.max === 'number') input.max = String(field.max)
         if (typeof field.step === 'number') input.step = String(field.step)
       }
-      input.addEventListener('change', () => commit(input.value))
+      typed(input)
+      // из числового поля ушли пустым: вернуть сохранённое значение
+      let saved = String(value ?? '')
+      input.addEventListener('blur', () => {
+        if (field.type === 'number' && input.value.trim() === '') input.value = saved
+      })
       box.append(input)
       if (field.help) box.append(el('div', 'pl-help', field.help))
+      dialogSyncs.push((values) => {
+        saved = String(values[field.key] ?? field.default ?? '')
+        show(input, saved)
+      })
     }
   }
   return box
@@ -582,17 +642,46 @@ function openConfirm(options: { title: string; text: string; confirmLabel: strin
   root?.append(overlay)
 }
 
-/** Сохранить значение поля, в котором стоит фокус: change-событие, как при уходе из поля. */
-function commitFocusedField(): void {
-  const active = document.activeElement
-  if (active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement) {
-    active.dispatchEvent(new Event('change', { bubbles: true }))
-  }
+/** Открытый диалог настроек (без окон подтверждения поверх него). */
+function dialogNode(): HTMLElement | null {
+  return root?.querySelector<HTMLElement>(':scope > .pl-overlay:not(.pl-confirm)') ?? null
 }
 
 /**
- * Клавиши в диалоге настроек: Enter — сохранить поле и закрыть, Escape — закрыть без изменений.
- * Перехватываем на фазе перехвата, чтобы панель не закрылась своим Escape.
+ * Сохранить набранное в поле диалога, где стоит фокус: change-событие, как при уходе из поля.
+ * Только текст и числа: флажки, списки и ползунки сохраняются в момент выбора.
+ */
+function commitFocusedField(): void {
+  const active = document.activeElement
+  if (!active || !dialogNode()?.contains(active)) return
+  const text = active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && ['text', 'number', 'password', 'search'].includes(active.type))
+  if (text) active.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+/** Устройство диалога плагина без значений: включён ли он, поля схемы, свой редактор, секции и окна в настройках. */
+function dialogShapeOf(info: InstalledPluginInfo): string {
+  return JSON.stringify([
+    info.name,
+    info.version,
+    info.enabled,
+    info.settings.schema,
+    info.customSettings ?? '',
+    info.hasSettingsSection,
+    info.views.filter((v) => v.slot === 'settings').map((v) => v.id)
+  ])
+}
+
+/** Новые значения в полях открытого диалога, без его перестройки: фокус и прокрутка остаются. */
+function syncDialog(): void {
+  const info = dialogId ? findInstalled(dialogId) : null
+  if (!info) return
+  for (const sync of dialogSyncs) sync(info.settings.values)
+}
+
+/**
+ * Клавиши в диалоге настроек: Enter и Escape закрывают его, набранное в поле сохраняется
+ * (настройки сохраняются сразу, отменять нечего). Перехватываем на фазе перехвата,
+ * чтобы панель не закрылась своим Escape.
  */
 function dialogKeydown(e: KeyboardEvent): void {
   if (!dialogId) return
@@ -601,6 +690,7 @@ function dialogKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
     e.preventDefault()
     e.stopPropagation()
+    commitFocusedField()
     closeDialog()
     return
   }
@@ -623,6 +713,7 @@ function openDialog(id: string): void {
   if (!info) return
   closeDialog()
   dialogId = id
+  dialogShape = dialogShapeOf(info)
   // «Погружение»: редактор профилей и лимит встраиваются прямо в диалог, диалог широкий.
   // «Расширенные возможности»: настройки разделами с пояснениями и шаблоны чата
   const isImmersion = info.customSettings === 'immersion'
@@ -634,7 +725,10 @@ function openDialog(id: string): void {
   head.append(el('span', 'pl-name', `Настройки «${info.name}»`))
   const close = el('button', 'icon-btn', '✕')
   close.title = 'Закрыть'
-  close.addEventListener('click', closeDialog)
+  close.addEventListener('click', () => {
+    commitFocusedField()
+    closeDialog()
+  })
   head.append(close)
   const body = el('div', 'pl-dialog-body')
   const visible = info.settings.schema.filter((f) => !f.hidden)
@@ -653,10 +747,15 @@ function openDialog(id: string): void {
   body.append(sectionSlot, frameSlot)
   refreshDialogSections = () => { void window.deepe.pluginsUi().then((ui) => {
     if (dialogId !== id || !body.isConnected) return
-    sectionSlot.replaceChildren()
     const mine = ui.sections.filter((s) => s.pluginId === info.id)
-    if (mine.length > 0) sectionSlot.append(el('div', 'pl-desc', 'Ещё от плагина:'))
-    for (const section of mine) sectionSlot.append(renderPluginSection(section))
+    // секции пересобираются, только если плагин их поменял: фокус в их контролах не теряется
+    const sectionsKey = JSON.stringify(mine)
+    if (sectionSlot.dataset['key'] !== sectionsKey) {
+      sectionSlot.dataset['key'] = sectionsKey
+      sectionSlot.replaceChildren()
+      if (mine.length > 0) sectionSlot.append(el('div', 'pl-desc', 'Ещё от плагина:'))
+      for (const section of mine) sectionSlot.append(renderPluginSection(section))
+    }
     const views = ui.views.filter((v) => v.pluginId === info.id && v.slot === 'settings')
     const key = viewKey(views)
     if (frameSlot.dataset['key'] !== key) {
@@ -666,7 +765,7 @@ function openDialog(id: string): void {
   }) }
   refreshDialogSections()
   if (isExtended) {
-    body.prepend(buildExtendedSettings(info, { field: (def, value) => fieldControl(def, value, id) }))
+    body.prepend(buildExtendedSettings(info, { field: (def, value) => fieldControl(def, value, id), sync: (update) => dialogSyncs.push(update) }))
   }
   // встроенный расширенный редактор настроек (манифест customSettings):
   // профили «Погружения» и лимит трат — прямо здесь, в окне настроек плагина
@@ -678,8 +777,9 @@ function openDialog(id: string): void {
       if (dialogId !== id || !slot.isConnected) return
       slot.replaceChildren()
       try {
-        const values = bundle.values as Record<string, string | number | boolean>
-        slot.append(buildImmersionSettings(() => values), buildImmersionLimitCard(() => values))
+        // живые значения: лимит перерисовывается после каждого изменения и читает их заново
+        appValues = bundle.values as Record<string, string | number | boolean>
+        slot.append(buildImmersionSettings(() => appValues), buildImmersionLimitCard(() => appValues))
       } catch (err) {
         const text = err instanceof Error ? err.message : String(err)
         console.error('[plugins] immersion settings render failed', err)
@@ -698,11 +798,17 @@ function openDialog(id: string): void {
       onConfirm: () => void window.deepe.pluginsResetSettings(id).then(showError)
     })
   ))
-  actions.append(toolBtn('Готово', closeDialog))
+  actions.append(toolBtn('Готово', () => {
+    commitFocusedField()
+    closeDialog()
+  }))
   dialog.append(head, body, actions)
   overlay.append(dialog)
   overlay.addEventListener('mousedown', (e) => {
-    if (e.target === overlay) closeDialog()
+    if (e.target !== overlay) return
+    // клик мимо окна: поле теряет фокус уже после удаления диалога, change не придёт
+    commitFocusedField()
+    closeDialog()
   })
   document.addEventListener('keydown', dialogKeydown, true)
   root?.append(overlay)
@@ -710,13 +816,18 @@ function openDialog(id: string): void {
 
 let refreshDialogSections: (() => void) | null = null
 window.deepe.onPluginsUiChanged(() => { if (dialogId && !isStale()) refreshDialogSections?.() })
+window.deepe.onSettings((bundle) => {
+  appValues = bundle.values as Record<string, string | number | boolean>
+})
 
 function closeDialog(): void {
   refreshDialogSections = null
   document.removeEventListener('keydown', dialogKeydown, true)
   dialogId = null
   dialogWide = false
-  root?.querySelector('.pl-overlay')?.remove()
+  dialogShape = ''
+  dialogSyncs = []
+  dialogNode()?.remove()
 }
 
 function showError(result: { ok: boolean; error?: string } | PluginsView | void): void {
@@ -761,48 +872,62 @@ function sameData(a: PluginsView, b: PluginsView): boolean {
   )
 }
 
+/** Совпадает ли всё, кроме значений настроек и плашки операции: значения на карточках не видны. */
+function sameCards(a: PluginsView, b: PluginsView): boolean {
+  const cards = (v: PluginsView): string =>
+    JSON.stringify([v.installed.map((p) => ({ ...p, settings: { schema: p.settings.schema } })), v.catalog, v.catalogError, v.catalogUrl, v.dir])
+  return cards(a) === cards(b)
+}
+
 /* ------------------------------ каркас ------------------------------ */
 
 function render(): void {
   if (!root || !view) return
   const v = view
   const scroll = root.scrollTop
-  // настройка изменилась при открытом диалоге: он открывается заново на том же месте прокрутки
+  // диалог того же устройства остаётся на месте: фокус, курсор, прокрутка и окна плагина живут дальше.
+  // Устройство поменялось (обновление плагина): диалог открывается заново на том же месте прокрутки
   const dialogScroll = root.querySelector('.pl-dialog-body')?.scrollTop ?? 0
+  const open = dialogId ? findInstalled(dialogId) : null
+  const keep = open && dialogShape === dialogShapeOf(open) ? dialogNode() : null
   let reopen: string | null = null
-  if (dialogId && findInstalled(dialogId)) reopen = dialogId
-  else if (dialogId) {
+  if (open && !keep) reopen = open.id
+  else if (dialogId && !open) {
     // плагин удалили, пока диалог был открыт: снимаем обработчик клавиш
-    document.removeEventListener('keydown', dialogKeydown, true)
-    dialogId = null
+    closeDialog()
   }
-  root.innerHTML = ''
+  // подтверждения и оставленный диалог не удаляются: удаление сняло бы фокус и прервало нажатие мыши
+  for (const node of [...root.children]) {
+    if (node === keep || (node.classList.contains('pl-overlay') && node.classList.contains('pl-confirm'))) continue
+    node.remove()
+  }
+  const page = document.createDocumentFragment()
 
   const toolbar = el('div', 'pl-toolbar')
   toolbar.append(toolBtn('⟳ Обновить каталог', () => void window.deepe.pluginsRefresh().then(showError)))
   toolbar.append(toolBtn('Установить из файла…', () => void window.deepe.pluginsInstallFile().then(afterFilePicked)))
   toolbar.append(el('span', 'pl-state grow'))
   toolbar.append(el('span', 'pl-state', `Папка плагинов: ${v.dir}`))
-  root.append(toolbar)
+  page.append(toolbar)
   const note = el('p', 'pl-note')
   note.textContent = 'Плагины расширяют Дипи: добавляют инструменты модели, реакции на события чата и свои настройки.'
-  root.append(note)
+  page.append(note)
   const warn = el('p', 'pl-note')
   const official = document.createElement('b')
   official.textContent = 'Официальные'
   const local = document.createElement('b')
   local.textContent = 'Плагины из файла и чужих каталогов'
   warn.append(official, ' плагины из каталога Deepe работают с правами приложения. ', local, ' работают в песочнице: без доступа к файлам и программам, только с разрешениями, которые ты выдал. Разрешения меняются на карточке плагина.')
-  root.append(warn)
+  page.append(warn)
 
   const alert = el('div', 'pl-alert')
   if (lastError) {
     alert.textContent = lastError
     alert.classList.add('show')
   }
-  root.append(alert)
+  page.append(alert)
 
-  if (v.catalogError) root.append(el('div', 'pl-note', `Каталог в интернете недоступен: ${v.catalogError} (показан встроенный каталог).`))
+  if (v.catalogError) page.append(el('div', 'pl-note', `Каталог в интернете недоступен: ${v.catalogError} (показан встроенный каталог).`))
 
   /* установленные */
   const section = el('div', 'section')
@@ -817,7 +942,7 @@ function render(): void {
     for (const info of v.installed) grid.append(installedCard(info))
   }
   section.append(grid)
-  root.append(section)
+  page.append(section)
 
   /* каталог */
   const cat = el('div', 'section')
@@ -847,9 +972,11 @@ function render(): void {
     for (const entry of v.catalog) list.append(catalogRow(entry))
   }
   cat.append(list)
-  root.append(cat)
+  page.append(cat)
 
+  root.insertBefore(page, root.firstChild)
   root.scrollTop = scroll
+  if (keep) syncDialog()
   if (reopen) {
     openDialog(reopen)
     const body = root.querySelector('.pl-dialog-body')
@@ -870,11 +997,17 @@ export async function renderPlugins(container: HTMLElement, stale: () => boolean
   render()
 }
 
-/** Событие plugins:changed: перерисовать, если вкладка открыта. Смена только плашки операции — без перестройки. */
+/**
+ * Событие plugins:changed: перерисовать, если вкладка открыта. Смена только плашки операции: без перестройки.
+ * Сменились только значения настроек (их сохранил диалог): поля диалога обновляются на месте, карточки остаются.
+ */
 export function applyPluginsChange(next: PluginsView): void {
   if (!root || isStale()) return
-  const onlyBusy = view !== null && sameData(view, next)
+  const before = view
   view = next
-  if (onlyBusy) updateBusy()
-  else render()
+  if (before && sameData(before, next)) updateBusy()
+  else if (before && sameCards(before, next)) {
+    syncDialog()
+    updateBusy()
+  } else render()
 }

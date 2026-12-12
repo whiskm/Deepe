@@ -41,7 +41,7 @@ export const EXTENDED_SETTINGS_CSS = `
 :root[data-theme='light'] .xs-msg.bad, :root[data-theme='light'] .xs-armed { color: #b91c1c; }
 `
 
-/** Одна подписка на окно: обновляет список шаблонов открытого диалога (диалог перерисовывается часто). */
+/** Одна подписка на окно: обновляет список шаблонов открытого диалога. */
 let refreshTemplates: (() => void) | null = null
 let subscribed = false
 
@@ -61,11 +61,13 @@ function btn(text: string, title: string, onClick: () => void, cls = 'tool-btn x
 }
 
 export interface ExtendedSettingsDeps {
-  /** поле манифеста, нарисованное как в обычном диалоге (сохраняется сразу) */
+  /** поле манифеста, нарисованное как в обычном диалоге (сохраняется сразу, новое значение приходит само) */
   field: (def: PluginFieldDef, value: PluginValue) => HTMLElement
+  /** обновление блока новыми значениями плагина: диалог не перестраивается после изменения настройки */
+  sync: (update: (values: Record<string, PluginValue>) => void) => void
 }
 
-/** Разделы настроек и шаблоны. Диалог перерисовывается после каждого изменения настройки. */
+/** Разделы настроек и шаблоны. Серые поля, модель самопроверки и слои памяти обновляются на месте. */
 export function buildExtendedSettings(info: InstalledPluginInfo, deps: ExtendedSettingsDeps): HTMLElement {
   const values = info.settings.values
   const schema = new Map(info.settings.schema.map((f) => [f.key, f]))
@@ -85,7 +87,10 @@ export function buildExtendedSettings(info: InstalledPluginInfo, deps: ExtendedS
     if (!def) return null
     const node = deps.field(def, values[key] ?? def.default)
     if (def.help && (def.type === 'boolean' || def.type === 'select')) node.append(el('div', 'pl-help', def.help))
-    if (dependsOn && !on(dependsOn)) node.classList.add('xs-off')
+    if (dependsOn) {
+      node.classList.toggle('xs-off', !on(dependsOn))
+      deps.sync((next) => node.classList.toggle('xs-off', next[dependsOn] === false))
+    }
     return node
   }
 
@@ -110,9 +115,10 @@ export function buildExtendedSettings(info: InstalledPluginInfo, deps: ExtendedS
     'Правила работы учат модель сначала понять задачу и ограничения, проверять факты инструментами, сравнивать способы и сверять ответ с требованиями. План держит длинную задачу по шагам. Самопроверка: перед отправкой вторая модель ищет в ответе ошибки и пропуски; если находит, Дипи исправляет ответ. Модель и уровень размышления для сложного чата задаются в окне чата.',
     ['workRules', 'plan', 'selfCheck']
   )
-  const checkModel = selfCheckModelField(info, schema.get('selfCheckModel'), values['selfCheckModel'])
+  const checkModel = selfCheckModelField(info, schema.get('selfCheckModel'), values['selfCheckModel'], deps)
   if (checkModel) {
-    if (values['selfCheck'] === 'off') checkModel.classList.add('xs-off')
+    checkModel.classList.toggle('xs-off', values['selfCheck'] === 'off')
+    deps.sync((next) => checkModel.classList.toggle('xs-off', next['selfCheck'] === 'off'))
     wrap.lastElementChild?.querySelector('.xs-fields')?.append(checkModel)
   }
 
@@ -128,7 +134,7 @@ export function buildExtendedSettings(info: InstalledPluginInfo, deps: ExtendedS
     'Длинные чаты',
     'Старые сообщения забываются постепенно, а не обрываются. Каждый запрос Дипи собирается из слоёв, сверху вниз:',
     ['gradual', ['shortReplies', 'gradual'], ['chronicleChars', 'gradual']],
-    layers(values)
+    layers(values, deps)
   )
 
   section(
@@ -145,7 +151,7 @@ export function buildExtendedSettings(info: InstalledPluginInfo, deps: ExtendedS
 }
 
 /** Модель самопроверки: список моделей DeepSeek, пусто: модель чата. */
-function selfCheckModelField(info: InstalledPluginInfo, def: PluginFieldDef | undefined, value: PluginValue | undefined): HTMLElement | null {
+function selfCheckModelField(info: InstalledPluginInfo, def: PluginFieldDef | undefined, value: PluginValue | undefined, deps: ExtendedSettingsDeps): HTMLElement | null {
   if (!def) return null
   const box = el('div', 'pl-field')
   const label = el('label', undefined, def.label)
@@ -168,13 +174,25 @@ function selfCheckModelField(info: InstalledPluginInfo, def: PluginFieldDef | un
     })
     .catch(() => undefined)
   sel.addEventListener('change', () => void window.deepe.pluginsSetSetting(info.id, def.key, sel.value))
+  deps.sync((next) => {
+    const id = typeof next[def.key] === 'string' ? String(next[def.key]) : ''
+    if (id) add(id)
+    if (sel.value !== id) sel.value = id
+  })
   box.append(label, sel, el('div', 'pl-help', 'Проверке хватает быстрой дешёвой модели: она только сверяет ответ с вопросом и фактами'))
   return box
 }
 
-/** Слои памяти длинного чата с текущими числами. */
-function layers(values: Record<string, PluginValue>): HTMLElement {
+/** Слои памяти длинного чата с текущими числами; числа меняются вместе с настройками. */
+function layers(values: Record<string, PluginValue>, deps: ExtendedSettingsDeps): HTMLElement {
   const box = el('div', 'xs-layers')
+  fillLayers(box, values)
+  deps.sync((next) => fillLayers(box, next))
+  return box
+}
+
+function fillLayers(box: HTMLElement, values: Record<string, PluginValue>): void {
+  box.replaceChildren()
   const gradual = values['gradual'] !== false
   const row = (color: string, title: string, text: string, off = false): void => {
     const r = el('div', `xs-layer${off ? ' off' : ''}`)
@@ -189,7 +207,6 @@ function layers(values: Record<string, PluginValue>): HTMLElement {
   row('#6d4aff', 'Дословно', 'последние реплики целиком (Настройки → Расход токенов → «Помнить реплик»)')
   const note = el('div', 'pl-help', 'Точные слова старых сообщений Дипи находит поиском по чату. В ленте черты «дословно» и «сокращённо» показывают, где проходят границы.')
   box.append(note)
-  return box
 }
 
 /** Шаблоны настроек чата: имя, что в нём, шаблон новых чатов, переименовать, удалить. */

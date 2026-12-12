@@ -774,6 +774,9 @@ interface CardContext {
   onTab: () => void
 }
 
+/** Поля, где печатают: пока в них фокус, карточка не перерисовывается. */
+const TYPING_INPUTS = new Set(['text', 'number', 'search', 'password', 'url', 'email'])
+
 const STATUS_NEXT: Record<PlanStatus, PlanStatus> = { todo: 'active', active: 'done', done: 'skipped', skipped: 'todo' }
 /** Время отметки шага: сегодня только часы, раньше с датой. */
 function markTime(ts: number): string {
@@ -871,9 +874,14 @@ class ExtendedCard {
     if (this.state && !cardTabs(this.state).includes(this.tab)) this.tab = cardTabs(this.state)[0]
   }
 
+  /**
+   * В поле карточки печатают: перерисовка подождёт до ухода из поля, чтобы не сбить набор.
+   * Списки и флажки перерисовке не мешают: она возвращает им фокус (render, data-ext-key).
+   */
   private focusedField(): boolean {
     const a = document.activeElement
-    return Boolean(a && this.body.contains(a) && (a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || a instanceof HTMLSelectElement))
+    if (!a || !this.body.contains(a)) return false
+    return a instanceof HTMLTextAreaElement || (a instanceof HTMLInputElement && TYPING_INPUTS.has(a.type))
   }
 
   private flushPending(): void {
@@ -923,12 +931,16 @@ class ExtendedCard {
     x.addEventListener('click', () => this.ctx.close())
     this.head.append(x)
 
+    // фокус на списке или флажке карточки переходит на тот же контрол новой отрисовки
+    const active = document.activeElement
+    const focusKey = active instanceof HTMLElement && this.body.contains(active) ? active.dataset['extKey'] : undefined
     this.body.replaceChildren()
     if (this.tab === 'plan') this.renderPlan(st)
     else if (this.tab === 'memory') this.renderMemory(st)
     else if (this.tab === 'pins') this.renderPins(st)
     else this.renderSettings(st)
     this.body.scrollTop = resetScroll ? 0 : scroll
+    if (focusKey) this.body.querySelector<HTMLElement>(`[data-ext-key="${window.CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true })
   }
 
   /** Один редактор за раз: открыть новый значит закрыть прежний без сохранения. */
@@ -1318,6 +1330,7 @@ class ExtendedCard {
     const row = el('div', 'ext-row ext-tpl-actions')
     if (t.templates.length > 0) {
       const apply = el('select', 'ext-select')
+      apply.dataset['extKey'] = 'template:apply'
       apply.title = 'Настройки чата заменятся настройками шаблона, его тексты закрепятся'
       const first = el('option', undefined, 'Применить шаблон…')
       first.value = ''
@@ -1362,6 +1375,7 @@ class ExtendedCard {
     if (t.templates.length > 0) {
       const def = el('div', 'ext-row')
       const sel = el('select', 'ext-select')
+      sel.dataset['extKey'] = 'template:default'
       sel.style.flex = '1'
       sel.style.minWidth = '0'
       const none = el('option', undefined, 'обычные настройки')
@@ -1394,6 +1408,7 @@ class ExtendedCard {
     if (def.type === 'number') {
       const input = el('input', 'ext-input')
       input.type = 'number'
+      input.dataset['extKey'] = def.key
       if (def.min !== undefined) input.min = String(def.min)
       if (def.max !== undefined) input.max = String(def.max)
       if (def.step !== undefined) input.step = String(def.step)
@@ -1404,6 +1419,7 @@ class ExtendedCard {
       ctl.append(input)
     } else {
       const sel = el('select', 'ext-select')
+      sel.dataset['extKey'] = def.key
       const inherit = el('option', undefined, `как в общих: ${globalText}`)
       inherit.value = '__inherit'
       sel.append(inherit)
