@@ -6,7 +6,7 @@ import { boxOf } from '../shared/layout'
 import { SAMPLE_QUESTION, tourSteps, type TourEvent, type TourMark, type TourMode, type TourOp, type TourStep, type WelcomeMode, type WelcomeView } from '../shared/welcome'
 import { get } from './settings'
 import { saveState } from './state'
-import { displayFor, loadPage } from './windows'
+import { applyWindowIcon, displayFor, loadPage, windowIconPath } from './windows'
 
 /**
  * «Знакомство»: окно быстрой настройки при первом запуске и карточка обучения (src/shared/welcome.ts).
@@ -22,6 +22,8 @@ export interface WelcomeHost {
   chibi(): BrowserWindow | null
   popup(): BrowserWindow | null
   panel(): BrowserWindow | null
+  /** меню по правому клику на Дипи: карточка его не закрывает */
+  menu(): BrowserWindow | null
   /** мини-чат на экране: открыть или поднять уже открытый */
   showPopup(): void
   hidePopup(): void
@@ -96,6 +98,11 @@ function pushView(): void {
 }
 
 /** Мастер или обучение сейчас на экране. */
+/** Окно мастера, пока оно открыто: у него кнопка на панели задач и значок по облику. */
+export function welcomeSetupWindow(): BrowserWindow | null {
+  return kind === 'setup' && alive(win) ? win : null
+}
+
 export function welcomeActive(): boolean {
   return kind !== null
 }
@@ -133,8 +140,11 @@ function createWindow(setup: boolean): BrowserWindow {
     // мастер обычное окно: браузер со страницей ключей открывается поверх него. Карточка поверх всех окон
     alwaysOnTop: !setup,
     backgroundColor: '#00000000',
+    // у мастера есть кнопка на панели задач: значок Дипи или сферы
+    ...(setup ? { icon: windowIconPath() } : {}),
     webPreferences: host.webPreferences
   })
+  if (setup) applyWindowIcon(w)
   if (!setup) {
     w.setAlwaysOnTop(true, 'screen-saver')
     w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -315,7 +325,45 @@ function clamp(v: number, min: number, max: number): number {
   return Math.min(Math.max(v, min), Math.max(min, max))
 }
 
-/** Карточка рядом с окном шага: слева, справа, сверху или снизу, иначе в углу этого окна. */
+/** Площадь пересечения двух прямоугольников, 0: не пересекаются. */
+function overlap(a: Rect, b: Rect): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+  return w > 0 && h > 0 ? w * h : 0
+}
+
+/** Места для карточки w × h вплотную к r: слева и справа (по низу и по верху r), сверху и снизу (по правому и левому краю). */
+function around(r: Rect, w: number, h: number, area: Rect): Rect[] {
+  const out: Rect[] = []
+  for (const y of [r.y + r.height - h, r.y]) {
+    const top = clamp(y, area.y, area.y + area.height - h)
+    out.push({ x: r.x - w - GAP, y: top, width: w, height: h }, { x: r.x + r.width + GAP, y: top, width: w, height: h })
+  }
+  for (const x of [r.x + r.width - w, r.x]) {
+    const left = clamp(x, area.x, area.x + area.width - w)
+    out.push({ x: left, y: r.y - h - GAP, width: w, height: h }, { x: left, y: r.y + r.height + GAP, width: w, height: h })
+  }
+  return out.filter((c) => fits(c, area))
+}
+
+/** Видимые окна Deepe, кроме окна шага: меню по правому клику, чаты и сама Дипи. Карточка их не закрывает. */
+function obstacles(target: BrowserWindow | null): Rect[] {
+  if (!host) return []
+  const out: Rect[] = []
+  const chibi = host.chibi()
+  for (const w of [host.menu(), host.popup(), host.panel(), chibi]) {
+    if (!alive(w) || w === target || !w.isVisible()) continue
+    // у Дипи окно с прозрачными полями: мешает только сама рамка персонажа
+    out.push(w === chibi ? boxOf(w.getBounds()) : w.getBounds())
+  }
+  return out
+}
+
+/**
+ * Карточка рядом с окном шага, не поверх других окон Deepe: сначала места вокруг окна шага, потом вокруг
+ * открытых окон (меню по правому клику, чаты). Если свободного места нет, берётся место с наименьшим
+ * пересечением, а меню остаётся поверх карточки.
+ */
 function placeCard(): void {
   if (!host || !alive(win) || kind !== 'tour') return
   const step = currentStep()
@@ -330,16 +378,20 @@ function placeCard(): void {
   const h = Math.min(cardHeight, area.height)
   let pos: { x: number; y: number }
   if (anchor) {
-    const y = clamp(anchor.y + anchor.height - h, area.y, area.y + area.height - h)
-    const x = clamp(anchor.x + anchor.width - w, area.x, area.x + area.width - w)
-    const options: Rect[] = [
-      { x: anchor.x - w - GAP, y, width: w, height: h },
-      { x: anchor.x + anchor.width + GAP, y, width: w, height: h },
-      { x, y: anchor.y - h - GAP, width: w, height: h },
-      { x, y: anchor.y + anchor.height + GAP, width: w, height: h }
-    ]
-    const free = options.find((r) => fits(r, area))
-    pos = free ?? {
+    const others = obstacles(visible ? targetWin : chibi)
+    const blockers = [anchor, ...others]
+    const candidates = [...around(anchor, w, h, area), ...others.flatMap((o) => around(o, w, h, area))]
+    let best: Rect | null = null
+    let bestScore = Infinity
+    for (const c of candidates) {
+      const score = blockers.reduce((sum, b) => sum + overlap(c, b), 0)
+      if (score < bestScore) {
+        best = c
+        bestScore = score
+        if (score === 0) break
+      }
+    }
+    pos = best ?? {
       x: clamp(anchor.x + anchor.width - w - GAP, area.x, area.x + area.width - w),
       y: clamp(anchor.y + anchor.height - h - GAP, area.y, area.y + area.height - h)
     }
@@ -350,9 +402,16 @@ function placeCard(): void {
   const now = win.getBounds()
   if (now.x !== next.x || now.y !== next.y || now.width !== next.width || now.height !== next.height) win.setBounds(next)
   if (!win.isVisible()) win.showInactive()
-  // окна чата поднимаются при открытии: карточка остаётся над ними
+  // окна чата поднимаются при открытии: карточка остаётся над ними, но не над открытым меню
   win.setAlwaysOnTop(true, 'screen-saver')
   win.moveTop()
+  const menu = host.menu()
+  if (alive(menu) && menu.isVisible()) menu.moveTop()
+}
+
+/** Окно Deepe открылось или сдвинулось (меню по правому клику): карточка сразу уходит с дороги. */
+export function refreshTourCard(): void {
+  placeCard()
 }
 
 /** Высота содержимого карточки от окна. */

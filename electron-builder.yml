@@ -17,6 +17,9 @@ extraResources:
     to: icons
     filter:
       - icon.png
+      - icon.ico
+      - icon-orb.png
+      - icon-orb.ico
       - tray.png
       - tray-orb.png
   - from: build/helper

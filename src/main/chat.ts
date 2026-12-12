@@ -19,7 +19,6 @@ import { enterPilot, exitPilot, isPilotActive, reclaimedSince, touchWatchdog } f
 import { extractMood, MoodStream } from './mood'
 import { moodsCatalog } from '../shared/animations'
 import { memoryEnabled, memoryPrompt } from './memory'
-import { rolePrompt } from '../shared/welcome'
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
@@ -985,11 +984,8 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     .map((s) => s.trim())
     .filter(Boolean)
   const language = String(get<string>('ui.language') ?? 'ru') === 'en' ? 'Отвечай по-английски.' : 'Отвечай по-русски, если пользователь не попросил иначе.'
-  // роль из «Знакомства» или настроек: одна строка о главном занятии, характер (base) остаётся
-  const role = rolePrompt(String(get<string>('character.role') ?? 'universal'), String(get<string>('character.roleText') ?? ''))
   const parts = [
     base,
-    ...(role ? [role] : []),
     `Сегодня ${today}. Точное время узнавай инструментом get_time.`,
     dirs.length > 0 ? `Разрешённые папки: ${dirs.join('; ')}.` : 'Доступ к файлам не настроен.',
     selfFilesPrompt(),

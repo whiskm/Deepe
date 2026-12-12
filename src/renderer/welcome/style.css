@@ -239,6 +239,11 @@ textarea.input {
   line-height: 1.45;
 }
 
+textarea.input.character {
+  min-height: 150px;
+  margin-bottom: 10px;
+}
+
 .row {
   display: flex;
   gap: 8px;
@@ -480,6 +485,11 @@ input[type='checkbox']:checked::after {
 
 body.card-mode .app {
   height: auto;
+}
+
+/* карточка без фокуса: протяжка мышью не выделяет её текст серым */
+body.card-mode {
+  user-select: none;
 }
 
 .card {

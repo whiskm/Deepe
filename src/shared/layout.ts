@@ -63,6 +63,11 @@ export function mascotPadding(): [number, number, number, number] {
  */
 export const ORB = { cx: 0.5, cy: 0.5, r: 0.42 }
 
+/** Настройка размера для облика: у сферы свой размер (character.orbScale), у модельки character.scale. */
+export function scaleKeyFor(form: unknown): 'character.scale' | 'character.orbScale' {
+  return form === 'orb' ? 'character.orbScale' : 'character.scale'
+}
+
 /** Круг сферы в рамке персонажа box (в тех же координатах, что и рамка). */
 export function orbCircle(box: { x: number; y: number; width: number; height: number }): { x: number; y: number; r: number } {
   return {

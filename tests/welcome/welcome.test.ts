@@ -1,21 +1,17 @@
-// «Знакомство»: src/shared/welcome.ts (роли, первый запуск, шаги обучения) и поля схемы.
+// «Знакомство»: src/shared/welcome.ts (первый запуск, шаги обучения) и поля схемы, которые меняет мастер.
 // Запуск: pnpm test:welcome
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   FULL_TOUR,
-  ROLES,
-  ROLE_IDS,
-  ROLE_TEXT_MAX,
   SIMPLE_TOUR,
   TOUR_EVENTS,
   isTourEvent,
-  roleDef,
-  rolePrompt,
   shouldShowWelcome,
   tourSteps
 } from '../../src/shared/welcome.ts'
-import { SCHEMA } from '../../src/shared/schema.ts'
+import { SCHEMA, fieldVisible } from '../../src/shared/schema.ts'
+import { scaleKeyFor } from '../../src/shared/layout.ts'
 
 const field = (key: string) => SCHEMA.flatMap((s) => s.fields).find((f) => f.key === key)
 
@@ -28,34 +24,58 @@ test('мастер только при настоящем первом запу�
   assert.equal(shouldShowWelcome({ onboarded: true }, false), false)
 })
 
-test('роль добавляет строку к инструкции, универсальная ничего не добавляет', () => {
-  assert.deepEqual(ROLES.map((r) => r.id), [...ROLE_IDS])
-  assert.equal(rolePrompt('universal', 'что угодно'), '')
-  assert.match(rolePrompt('code', ''), /помощница программиста/)
-  assert.match(rolePrompt('study', ''), /учёбе/)
-  // неизвестная роль из старых настроек: как универсальная
-  assert.equal(roleDef('нет такой').id, 'universal')
-  assert.equal(rolePrompt('нет такой', ''), '')
-  // своя роль: текст пользователя, пустой текст ничего не добавляет, длинный обрезается
-  assert.equal(rolePrompt('custom', '   '), '')
-  assert.match(rolePrompt('custom', 'веду домашний бюджет'), /как её описал пользователь: веду домашний бюджет$/)
-  const long = rolePrompt('custom', 'а'.repeat(ROLE_TEXT_MAX + 100))
-  assert.ok(long.length <= ROLE_TEXT_MAX + 80, String(long.length))
+test('роли Дипи нет: мастер правит характер', () => {
+  assert.equal(field('character.role'), undefined)
+  assert.equal(field('character.roleText'), undefined)
+  const character = field('model.systemPrompt')
+  assert.ok(character, 'нет model.systemPrompt')
+  assert.equal(character.type, 'textarea')
+  // характер меняет инструкцию модели: менять его сама Дипи может только с красной карточкой
+  assert.equal(character.agent, 'guarded')
+  assert.match(String(character.default), /Deepe/)
 })
 
-test('поля роли в схеме: выбор из ролей и текст своей роли', () => {
-  const role = field('character.role')
-  assert.ok(role, 'нет character.role')
-  assert.equal(role.default, 'universal')
-  assert.deepEqual(
-    role.options?.map((o) => [o.value, o.label]),
-    ROLES.map((r) => [r.id, `${r.emoji} ${r.label}`])
-  )
-  const text = field('character.roleText')
-  assert.ok(text, 'нет character.roleText')
-  // своя роль меняет инструкцию модели: менять её сама Дипи может только с красной карточкой
-  assert.equal(text.agent, 'guarded')
-  assert.ok(text.help?.includes(`до ${ROLE_TEXT_MAX} символов`), text.help)
+test('размер сферы отдельно от модельки и может быть меньше', () => {
+  const chibi = field('character.scale')
+  const orb = field('character.orbScale')
+  assert.ok(chibi && orb, 'нет полей размера')
+  assert.equal(scaleKeyFor('chibi'), 'character.scale')
+  assert.equal(scaleKeyFor('orb'), 'character.orbScale')
+  assert.equal(scaleKeyFor(undefined), 'character.scale')
+  assert.ok((orb.min ?? 1) < (chibi.min ?? 0), `сфера не меньше модельки: ${orb.min} и ${chibi.min}`)
+  assert.equal(orb.default, 1)
+})
+
+test('условия показа полей: зависимости существуют, скрытое поле видно при нужном значении', () => {
+  const fields = SCHEMA.flatMap((s) => s.fields)
+  const withIf = fields.filter((f) => f.showIf)
+  assert.ok(withIf.length >= 8, String(withIf.length))
+  for (const f of withIf) {
+    for (const c of f.showIf ?? []) {
+      const dep = field(c.key)
+      assert.ok(dep, `${f.key}: нет поля ${c.key}`)
+      assert.notEqual(c.key, f.key, `${f.key}: зависит от себя`)
+      for (const v of c.values) {
+        if (dep.type === 'boolean') assert.equal(typeof v, 'boolean', `${f.key}: ${c.key} = ${String(v)}`)
+        if (dep.options && !dep.dynamic) assert.ok(dep.options.some((o) => o.value === v), `${f.key}: у ${c.key} нет варианта ${String(v)}`)
+      }
+    }
+  }
+  const defaults = Object.fromEntries(fields.map((f) => [f.key, f.default]))
+  // по умолчанию облик «Дипи»: скин и размер модельки видны, размер сферы нет
+  const skin = field('character.skin')!
+  const orb = field('character.orbScale')!
+  assert.equal(fieldVisible(skin, defaults), true)
+  assert.equal(fieldVisible(orb, defaults), false)
+  assert.equal(fieldVisible(orb, { ...defaults, 'character.form': 'orb' }), true)
+  assert.equal(fieldVisible(skin, { ...defaults, 'character.form': 'orb' }), false)
+  // два условия: интервал прогулок нужен, только когда ходьба и прогулки включены
+  const every = field('walk.wanderEvery')!
+  assert.equal(fieldVisible(every, defaults), true)
+  assert.equal(fieldVisible(every, { ...defaults, 'walk.wander': false }), false)
+  assert.equal(fieldVisible(every, { ...defaults, 'walk.enabled': false }), false)
+  // нет значения: берётся умолчание
+  assert.equal(fieldVisible(field('ui.sound')!, {}), field('ui.toasts')!.default === true)
 })
 
 test('шаги обучения: уникальные id, события из списка, плагины показаны и объяснены', () => {

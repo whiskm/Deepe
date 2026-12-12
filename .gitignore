@@ -11,6 +11,7 @@ build/*.png
 !build/icon.png
 !build/tray.png
 !build/tray-orb.png
+!build/icon-orb.png
 build/*.json
 build/*.html
 build/*.log

@@ -1,5 +1,5 @@
 import type { ChatAttachmentInfo, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
-import type { FieldDef, SectionDef } from '../../shared/schema'
+import { fieldVisible, type FieldDef, type SectionDef } from '../../shared/schema'
 import { ChatLog, costText } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { UNIT_LABEL, UNIT_SECONDS, bestUnit, readSpan, writeSpan, type TimeUnit } from '../../shared/duration'
@@ -36,6 +36,8 @@ const compactBtn = document.getElementById('compactBtn') as HTMLButtonElement
 
 let sections: SectionDef[] = []
 let values: Record<string, string | number | boolean> = {}
+/** Поиск по настройкам не пуст: видны все найденные поля, даже скрытые условием showIf. */
+let settingsSearching = false
 let currentView: PanelView = 'chat'
 /** последний снимок состояния плагинов: «Погружение» показывает тумблер и секцию настроек только когда плагин включён */
 let pluginsViewData: PluginsView | null = null
@@ -162,7 +164,23 @@ function formatValue(field: FieldDef, value: string | number | boolean): string 
   return `${value.toFixed(decimals)}${field.unit ? ` ${field.unit}` : ''}`
 }
 
+/**
+ * Поля с условием (showIf) прячутся и появляются по текущим значениям: «Скин» только у облика «Дипи»,
+ * подробности прогулок только при включённой ходьбе. next: значения, ещё не дошедшие до main.
+ */
+function syncFieldVisibility(next: Record<string, string | number | boolean> = values): void {
+  const byKey = new Map(sections.flatMap((s) => s.fields).map((f) => [f.key, f]))
+  for (const row of content.querySelectorAll<HTMLElement>('.field[data-field]')) {
+    const field = byKey.get(row.dataset.field ?? '')
+    if (field?.showIf) row.hidden = !settingsSearching && !fieldVisible(field, next)
+  }
+}
+
 function commit(key: string, value: string | number | boolean, delay = 110): void {
+  // поле, от которого зависят другие: они прячутся или появляются сразу, не дожидаясь main
+  if (sections.some((s) => s.fields.some((f) => f.showIf?.some((c) => c.key === key)))) {
+    syncFieldVisibility({ ...values, [key]: value })
+  }
   const prev = timers.get(key)
   if (prev) window.clearTimeout(prev)
   timers.set(
@@ -171,6 +189,7 @@ function commit(key: string, value: string | number | boolean, delay = 110): voi
       timers.delete(key)
       void window.deepe.setSetting(key, value).then((bundle) => {
         values = bundle.values
+        syncFieldVisibility()
         if (key.startsWith('hotkeys.')) void showHotkeyErrors()
       })
     }, delay)
@@ -468,6 +487,7 @@ function makeField(field: FieldDef): HTMLElement {
   // длинный текст (характер, память, папки) — поле во всю ширину под подписью
   const row = el('div', field.type === 'textarea' ? 'field wide' : 'field')
   row.dataset.field = field.key
+  if (field.showIf) row.hidden = !settingsSearching && !fieldVisible(field, values)
   const value = values[field.key] ?? field.default
   row.append(el('div', 'field-label', field.label), makeControl(field, value))
   if (field.help) row.append(el('div', 'help', field.help))
@@ -576,7 +596,7 @@ function sectionPresets(section: SectionDef): HTMLElement {
 function welcomeRow(): HTMLDivElement {
   const row = el('div', 'section-presets welcome-row')
   const items: Array<[string, string, 'setup' | 'simple' | 'full']> = [
-    ['Быстрая настройка', 'Окно первого запуска: ключ, облик, роль, лимит', 'setup'],
+    ['Быстрая настройка', 'Окно первого запуска: ключ, облик, характер, лимит', 'setup'],
     ['Простое обучение', 'Подсказки по кнопкам, около минуты', 'simple'],
     ['Полное обучение', 'Обучение с заданиями, около 5 минут', 'full']
   ]
@@ -631,6 +651,7 @@ function renderSettings(): void {
   const rebuild = (query: string): void => {
     list.innerHTML = ''
     const q = query.trim().toLowerCase()
+    settingsSearching = q.length > 0
     updateCard.style.display = q.length > 0 ? 'none' : ''
     let shown = 0
     for (const section of sections) {
@@ -1517,6 +1538,8 @@ function applyBundle(bundle: SettingsBundle): void {
 window.deepe.onSettings((bundle) => {
   const themeBefore = values['ui.theme']
   applyBundle(bundle)
+  // облик сменили в меню у часов или Дипи по просьбе: зависимые поля открытых настроек следуют за ним
+  if (currentView === 'settings') syncFieldVisibility()
   if (themeBefore !== bundle.values['ui.theme'] && currentView === 'stats') render()
 })
 

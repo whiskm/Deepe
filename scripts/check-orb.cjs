@@ -2,7 +2,8 @@
 // (для перехода на модельку и обратно нужен WebGL: под Xvfb добавьте --ignore-gpu-blocklist --enable-unsafe-swiftshader --use-angle=swiftshader)
 // Облик «Сфера» (character.form = 'orb') в настоящем Electron с заглушкой DeepSeek (scripts/mock-deepseek.js):
 // сфера вместо модельки, режимы и реакции, показ анимации, «Погружение», клик, перетаскивание, прогулка,
-// попадание курсора по кругу, файл на сферу, знание Дипи о своём облике, значок в трее и смена облика на ходу.
+// попадание курсора по кругу, файл на сферу, знание Дипи о своём облике, значок в трее и смена облика на ходу,
+// свой размер сферы (character.orbScale) и значок большого чата на панели задач по облику.
 // DEEPE_SHOTS=<папка>: снимки окна персонажа.
 const assert = require('node:assert/strict')
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
@@ -49,6 +50,13 @@ const setImage = Tray.prototype.setImage
 Tray.prototype.setImage = function (image) {
   trayImages.push(typeof image === 'string' ? basename(image) : 'image')
   return setImage.call(this, image)
+}
+// значок окна на панели задач (applyWindowIcon в src/main/windows.ts): id окна и имя файла
+const windowIcons = []
+const setIcon = BrowserWindow.prototype.setIcon
+BrowserWindow.prototype.setIcon = function (icon) {
+  windowIcons.push({ id: this.id, name: typeof icon === 'string' ? basename(icon) : 'image' })
+  return setIcon.call(this, icon)
 }
 let trayMenu = null
 const setMenu = Tray.prototype.setContextMenu
@@ -290,10 +298,39 @@ async function checkKnowledge(host) {
   console.log('ok: Дипи знает про облик «Сфера»')
 }
 
+/** Размер сферы свой: меньше модельки, размер модельки сферу не трогает, низ и центр остаются на месте. */
+async function checkOrbSize(pet, popup) {
+  const setSetting = (key, value) => popup.webContents.executeJavaScript(`window.deepe.setSetting(${JSON.stringify(key)}, ${JSON.stringify(value)})`)
+  const before = pet.getBounds()
+  const foot = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height })
+  await setSetting('character.orbScale', 0.4)
+  // рамка 240 × 0.4 = 96 px, окно с полями в 1.5 раза шире (src/shared/layout.ts); при 100% окно ещё и упирается в 5% экрана
+  const small = await waitFor(() => {
+    const b = pet.getBounds()
+    return b.width < before.width ? b : null
+  }, 'окно сферы не уменьшилось: ' + JSON.stringify(pet.getBounds()))
+  assert.ok(Math.abs(small.width - 144) <= 1, `ширина окна сферы ${small.width}, ждали 144`)
+  assert.ok(Math.abs(foot(small).x - foot(before).x) <= 2 && Math.abs(foot(small).y - foot(before).y) <= 2, `сфера сдвинулась: ${JSON.stringify(before)} → ${JSON.stringify(small)}`)
+  // размер модельки сферу не меняет
+  await setSetting('character.scale', 1.5)
+  await wait(600)
+  assert.deepEqual(pet.getBounds(), small, 'размер модельки поменял сферу')
+  await setSetting('character.scale', 1)
+  await setSetting('character.orbScale', 1)
+  await waitFor(() => pet.getBounds().width === before.width, 'размер сферы не вернулся')
+  console.log('ok: размер сферы отдельно от модельки:', before.width, '→', small.width)
+}
+
 async function checkFormSwitch(popup) {
   const set = (value) => popup.webContents.executeJavaScript(`window.deepe.setSetting('character.form', ${JSON.stringify(value)})`)
+  // большой чат на панели задач: значок сферы, потом Дипи, потом снова сфера
+  await popup.webContents.executeJavaScript(`window.deepe.openPanel('chat')`)
+  const panel = await waitFor(() => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().endsWith('/panel/index.html')), 'большой чат не открылся')
+  const iconOf = () => windowIcons.filter((i) => i.id === panel.id).at(-1)?.name
+  await waitFor(() => iconOf() === 'icon-orb.png', 'у большого чата не значок сферы: ' + JSON.stringify(windowIcons))
   const marks = trayImages.length
   await set('chibi')
+  await waitFor(() => iconOf() === 'icon.png', 'значок большого чата не сменился на Дипи: ' + JSON.stringify(windowIcons))
   await waitFor(() => trayImages.slice(marks).includes('tray.png'), 'значок трея не сменился на лицо Дипи')
   const chibi = await waitFor(async () => {
     const pet = chibiWindow()
@@ -307,6 +344,8 @@ async function checkFormSwitch(popup) {
   await shot(chibi, 'chibi')
   await set('orb')
   await waitFor(() => trayImages.slice(marks).at(-1) === 'tray-orb.png', 'значок трея не вернулся к сфере')
+  await waitFor(() => iconOf() === 'icon-orb.png', 'значок большого чата не вернулся к сфере')
+  panel.hide()
   const back = await waitFor(async () => {
     const pet = chibiWindow()
     if (!pet) return null
@@ -316,7 +355,7 @@ async function checkFormSwitch(popup) {
     })()`).catch(() => false)
     return ok ? pet : null
   }, 'окно не вернулось к сфере', 30000)
-  console.log('ok: смена облика на ходу и значок трея', JSON.stringify(trayImages))
+  console.log('ok: смена облика на ходу, значок трея и большого чата', JSON.stringify(trayImages))
   return back
 }
 
@@ -335,6 +374,7 @@ async function main() {
   await checkDrag(pet)
   await checkWalk(pet)
   await checkKnowledge(host)
+  await checkOrbSize(pet, popup)
   await checkFormSwitch(popup)
 }
 

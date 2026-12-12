@@ -82,7 +82,7 @@ import { plural } from '../shared/plural'
 import { ROLE_BASE_LABELS, STANDARD_PROFILE_ID, parseProfileOp, parseRoleOp, roleUsage, type AdvisorCard, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
 import { implementAbilities, registerPluginAbility, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, unregisterPluginAbility, type Args, type Pace, type Source, type Target } from '../shared/abilities'
-import { SCHEMA, fieldByKey, setFieldOptions } from '../shared/schema'
+import { SCHEMA, fieldByKey, fieldVisible, setFieldOptions, type FieldDef } from '../shared/schema'
 import type { JsonValue } from '../shared/plugin-api'
 import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
 import { coversPoint, initCover, restack, stopCover } from './cover'
@@ -138,12 +138,14 @@ import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats
 import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
-import { finishSetup, initWelcome, openWelcome, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeView } from './welcome'
+import { finishSetup, initWelcome, openWelcome, refreshTourCard, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeSetupWindow, welcomeView } from './welcome'
 import { SAMPLE_QUESTION, USER_NAME_FACT, USER_NAME_MAX, isTourEvent, shouldShowWelcome, type TourMode, type TourOp, type WelcomeKeyResult, type WelcomeMode } from '../shared/welcome'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
 import type { AppStatus, ChibiMenuEntry, ChibiMenuIcon, ConfirmChoice, PanelView, PluginOpResult, Presence, RemoteDownloadRef, SettingsBundle } from '../shared/api'
 import {
+  APP_ID,
+  applyWindowIcon,
   besideChibi,
   chibiFromSaved,
   chibiSavePos,
@@ -151,10 +153,12 @@ import {
   clampToDisplay,
   defaultChibiPos,
   displayFor,
+  iconPath,
   loadPage,
-  preloadPath
+  preloadPath,
+  windowIconPath
 } from './windows'
-import { boxOf, orbCircle } from '../shared/layout'
+import { boxOf, orbCircle, scaleKeyFor } from '../shared/layout'
 
 const POPUP_W = 380
 const POPUP_H = 440
@@ -496,7 +500,7 @@ function createShield(): BrowserWindow {
 
 function createPanel(): BrowserWindow {
   panel = new BrowserWindow({
-    icon: iconPath('icon.png'),
+    icon: windowIconPath(),
     width: 430,
     height: 660,
     frame: false,
@@ -514,6 +518,8 @@ function createPanel(): BrowserWindow {
     alwaysOnTop: Boolean(get('system.alwaysOnTopPanel')),
     webPreferences: chatWebPrefs
   })
+  // кнопка большого чата на панели задач: значок Дипи или сферы
+  applyWindowIcon(panel)
   loadPage(panel, 'panel')
   const own = panel
   own.on('hide', () => {
@@ -1159,7 +1165,7 @@ async function statusText(): Promise<string> {
   const lines = [
     `Версия ${app.getVersion()}.`,
     `Состояние: ${presenceRu}${isWalking() ? ', иду' : ''}${isPilotActive() ? ', управляю ПК' : ''}${working ? ', работаю над задачей' : ''}.`,
-    b ? `Экран: монитор ${index} из ${displays.length}, ${placeText(b, d)}; окно ${b.width}×${b.height}, размер ${get('character.scale')}×, облик: ${get('character.form') === 'orb' ? 'сфера' : 'моделька'}.` : 'Окна персонажа нет.',
+    b ? `Экран: монитор ${index} из ${displays.length}, ${placeText(b, d)}; окно ${b.width}×${b.height}, размер ${get(scaleKeyFor(get('character.form')))}×, облик: ${get('character.form') === 'orb' ? 'сфера' : 'моделька'}.` : 'Окна персонажа нет.',
     balance.ok
       ? `Баланс DeepSeek: ${balance.total ?? '?'} ${balance.currency ?? ''}`.trimEnd() + '.'
       : balance.error === 'no-key'
@@ -1233,6 +1239,16 @@ function immersionSettingsText(): string {
   return lines.join('\n')
 }
 
+/** Условие поля словами: нужно «Облик» = Сфера без модельки. */
+function showIfText(f: FieldDef): string {
+  return (f.showIf ?? [])
+    .map((c) => {
+      const dep = fieldByKey(c.key)
+      return `нужно «${dep?.label ?? c.key}» = ${c.values.map((v) => formatValue(dep, v)).join(' или ')}`
+    })
+    .join(', ')
+}
+
 /**
  * get_settings: каждая настройка с текущим значением, вариантами, пояснением и пометкой, кто её меняет.
  * Значения ключа и адреса API не показываем. Всё собирается из схемы, новые настройки попадают сюда сами.
@@ -1259,7 +1275,9 @@ function settingsText(section?: string): string {
         lines.push(`- ${f.key} (${f.label}) = ${value}; только пользователь (пароль лимитов)`)
         continue
       }
-      lines.push(`- ${settingLine(f)}. Сейчас: ${value}`)
+      // поле с условием (showIf) сейчас ничего не меняет: Дипи не предлагает его зря
+      const idle = fieldVisible(f, getValues()) ? '' : `; сейчас не действует (${showIfText(f)})`
+      lines.push(`- ${settingLine(f)}. Сейчас: ${value}${idle}`)
     }
     // «Погружение» живёт в своём файле, а в настройках — сразу после модели
     if (sec.id === 'model' && !section) lines.push(immersionSettingsText())
@@ -1415,7 +1433,11 @@ function registerAbilityHandlers(): void {
       const what = closeDialog && closePanel ? 'маленький диалог и большое окно' : closeDialog ? 'маленький диалог' : 'большое окно'
       return `Закрыла ${what}.${source === 'agent' && working ? ' Открою снова, когда закончу задачу.' : ''}`
     },
-    set_setting: (args, source) => applyChange(args, source === 'agent' ? 'agent' : 'chat'),
+    set_setting: (args, source) => {
+      // «стань больше» в облике «Сфера» меняет размер сферы: у неё свой размер
+      const sized = source !== 'agent' && args.key === 'character.scale' ? { ...args, key: scaleKeyFor(get('character.form')) } : args
+      return applyChange(sized, source === 'agent' ? 'agent' : 'chat')
+    },
     get_settings: (args) => settingsText(typeof args.section === 'string' ? args.section : undefined),
     undo_settings: (args) => revertChanges(typeof args.key === 'string' && args.key ? args.key : undefined),
     settings_history: () => historyText(),
@@ -1579,6 +1601,7 @@ function setupWelcome(): void {
     chibi: () => chibi,
     popup: () => popup,
     panel: () => panel,
+    menu: () => menuWin,
     showPopup: () => {
       if (popup && !popup.isDestroyed() && popup.isVisible()) popup.moveTop()
       else openPopup()
@@ -1680,11 +1703,6 @@ function setWorking(value: boolean): void {
     if (presence === 'awake') resetSleepTimer()
   }
   rebuildTray()
-}
-
-function iconPath(name: 'icon.png' | 'tray.png' | 'tray-orb.png'): string {
-  const dir = app.isPackaged ? join(process.resourcesPath, 'icons') : join(app.getAppPath(), 'build')
-  return join(dir, name)
 }
 
 /**
@@ -1811,6 +1829,8 @@ function placeChibiMenu(width: number, height: number): void {
   win.show()
   win.moveTop()
   win.focus()
+  // обучение: карточка уходит с места меню
+  refreshTourCard()
 }
 
 function pickChibiMenu(id: string): void {
@@ -2024,7 +2044,7 @@ function openPluginWindow(view: { pluginId: string; viewId: string; title: strin
   }
   const light = get('ui.theme') === 'light'
   const win = new BrowserWindow({
-    icon: iconPath('icon.png'),
+    icon: windowIconPath(),
     title: view.title,
     width: options.width,
     height: options.height,
@@ -2037,6 +2057,7 @@ function openPluginWindow(view: { pluginId: string; viewId: string; title: strin
     webPreferences: chatWebPrefs
   })
   win.setMenu(null)
+  applyWindowIcon(win)
   pluginWindows.set(key, win)
   win.once('ready-to-show', () => win.show())
   win.on('closed', () => {
@@ -2248,12 +2269,19 @@ function applySettings(): void {
     restack()
     const b = chibi.getBounds()
     const size = chibiSize(displayFor(b))
-    const pos = clampToDisplay(b.x, b.y, size.width, size.height)
+    // новый размер (облик, размер модельки или сферы): персонаж остаётся стоять на том же месте, по низу и центру
+    const x = size.width !== b.width ? Math.round(b.x + (b.width - size.width) / 2) : b.x
+    const y = size.height !== b.height ? b.y + b.height - size.height : b.y
+    const pos = clampToDisplay(x, y, size.width, size.height)
     if (pos.x !== b.x || pos.y !== b.y || size.width !== b.width || size.height !== b.height) {
       chibi.setBounds({ x: pos.x, y: pos.y, width: size.width, height: size.height })
+      // сохраняется угол самой Дипи: после перезапуска она встанет туда же при новом размере
+      if (size.width !== b.width || size.height !== b.height) saveState({ chibiPos: chibiSavePos(chibi.getBounds()) })
     }
   }
   if (panel && !panel.isDestroyed()) panel.setAlwaysOnTop(Boolean(get('system.alwaysOnTopPanel')))
+  // облик сменился: значок на панели задач у большого чата, мастера и окон плагинов тоже
+  for (const win of [panel, welcomeSetupWindow(), ...pluginWindows.values()]) applyWindowIcon(win)
   if (popup && !popup.isDestroyed()) popup.setAlwaysOnTop(true, 'screen-saver')
   if (presence === 'awake' && !working) resetSleepTimer()
   registerHotkeys()
@@ -3102,7 +3130,7 @@ if (!gotLock) {
   guardNavigation()
 
   app.whenReady().then(() => {
-    app.setAppUserModelId('com.whiskm.deepe')
+    app.setAppUserModelId(APP_ID)
     registerMascotProtocol()
     servePluginFiles()
     guardViewNetwork()

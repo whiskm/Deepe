@@ -1,9 +1,55 @@
-import { BrowserWindow, screen } from 'electron'
+import { app, BrowserWindow, screen } from 'electron'
 import { join } from 'node:path'
 import { get } from './settings'
-import { BASE_H, BASE_W, boxOf, px, roomFor, windowForBox } from '../shared/layout'
+import { BASE_H, BASE_W, boxOf, px, roomFor, scaleKeyFor, windowForBox } from '../shared/layout'
 
 export { BASE_H, BASE_W } from '../shared/layout'
+
+/** AppUserModelID приложения: тот же, что appId в electron-builder.yml и у ярлыков установщика. */
+export const APP_ID = 'com.whiskm.deepe'
+
+type IconFile = 'icon.png' | 'icon.ico' | 'icon-orb.png' | 'icon-orb.ico' | 'tray.png' | 'tray-orb.png'
+
+/** Значки из build/ (в собранном приложении resources/icons, см. extraResources в electron-builder.yml). */
+export function iconPath(name: IconFile): string {
+  const dir = app.isPackaged ? join(process.resourcesPath, 'icons') : join(app.getAppPath(), 'build')
+  return join(dir, name)
+}
+
+/**
+ * Значок окна на панели задач по облику: лицо Дипи или сфера. На Windows .ico с размерами от 16 до 256 px:
+ * из PNG 512 px Windows сам делает мелкие значки и на кнопке панели задач бывал пустой значок.
+ */
+export function windowIconPath(): string {
+  const orb = get('character.form') === 'orb'
+  if (process.platform === 'win32') return iconPath(orb ? 'icon-orb.ico' : 'icon.ico')
+  return iconPath(orb ? 'icon-orb.png' : 'icon.png')
+}
+
+const appliedIcons = new WeakMap<BrowserWindow, string>()
+
+/**
+ * Значок окна, у которого есть кнопка на панели задач (большой чат, мастер, окна плагинов).
+ * На Windows ещё и свойства кнопки: значок берётся из них, даже если ярлык Deepe в «Пуске» устарел
+ * или его нет (portable). Повторный вызов с тем же значком ничего не делает: зовётся при каждой смене настроек.
+ */
+export function applyWindowIcon(win: BrowserWindow | null | undefined): void {
+  if (!win || win.isDestroyed()) return
+  const path = windowIconPath()
+  if (appliedIcons.get(win) === path) return
+  appliedIcons.set(win, path)
+  try {
+    win.setIcon(path)
+    if (process.platform === 'win32') {
+      // закреплённая кнопка запускает Deepe, а не голый Electron: команда только у собранного приложения
+      const exe = process.env['PORTABLE_EXECUTABLE_FILE'] || process.execPath
+      const relaunch = app.isPackaged ? { relaunchCommand: `"${exe}"`, relaunchDisplayName: 'Deepe' } : {}
+      win.setAppDetails({ appId: APP_ID, appIconPath: path, appIconIndex: 0, ...relaunch })
+    }
+  } catch (err) {
+    console.error('[windows] cannot set window icon', path, err)
+  }
+}
 
 export function preloadPath(): string {
   return join(__dirname, '../preload/index.js')
@@ -36,9 +82,9 @@ export function chibiSize(display?: Electron.Display): { width: number; height: 
   return windowForBox(box.width, box.height)
 }
 
-/** Рамка персонажа: BASE_W × BASE_H × масштаб, не больше 5% площади монитора. */
+/** Рамка персонажа: BASE_W × BASE_H × масштаб облика (моделька или сфера), не больше 5% площади монитора. */
 function boxSize(display?: Electron.Display): { width: number; height: number } {
-  const scale = Number(get('character.scale')) || 1
+  const scale = Number(get(scaleKeyFor(get('character.form')))) || 1
   let width = Math.round(BASE_W * scale)
   let height = Math.round(BASE_H * scale)
   const limit = maxArea(display)

@@ -3,8 +3,10 @@
  *
  * main шлёт `tour:mark` окну, где сейчас шаг: селекторы через запятую, первый найденный элемент
  * обводится. Элемент может появиться позже (вкладка плагинов грузится), поэтому рамка ищет его
- * и следит за его местом, пока подсветка не снята. Рамка не ловит мышь.
+ * и следит за его местом, пока подсветка не снята: на прокрутке и изменении размера в тот же кадр,
+ * остальное раз в 250 мс. Рамка не ловит мышь и обрезается по видимой части прокручиваемого списка.
  */
+import { orbCircle } from '../../shared/layout'
 import type { TourMark } from '../../shared/welcome'
 
 const CSS = `
@@ -17,7 +19,6 @@ const CSS = `
   border: 2px solid #c4b5fd;
   box-shadow: 0 0 0 4px rgba(167, 139, 250, 0.28), 0 0 22px rgba(167, 139, 250, 0.55);
   animation: tourPulse 1.6s ease-in-out infinite;
-  transition: left 0.18s ease, top 0.18s ease, width 0.18s ease, height 0.18s ease;
 }
 .tour-ring.round { border-radius: 50%; }
 @keyframes tourPulse {
@@ -59,6 +60,27 @@ function find(target: string): Element | null {
   return null
 }
 
+type Box = { left: number; top: number; right: number; bottom: number }
+
+/** Видимая часть элемента: пересечение с прокручиваемыми родителями и окном. null: элемент прокручен из вида. */
+function visiblePart(node: Element, r: Box): Box | null {
+  const out = { ...r }
+  for (let p = node.parentElement; p && p !== document.body; p = p.parentElement) {
+    const style = getComputedStyle(p)
+    if (!/(auto|scroll)/.test(style.overflowY + style.overflowX)) continue
+    const c = p.getBoundingClientRect()
+    out.left = Math.max(out.left, c.left)
+    out.top = Math.max(out.top, c.top)
+    out.right = Math.min(out.right, c.right)
+    out.bottom = Math.min(out.bottom, c.bottom)
+  }
+  out.left = Math.max(out.left, 2)
+  out.top = Math.max(out.top, 2)
+  out.right = Math.min(out.right, window.innerWidth - 2)
+  out.bottom = Math.min(out.bottom, window.innerHeight - 2)
+  return out.right - out.left > 4 && out.bottom - out.top > 4 ? out : null
+}
+
 function place(): void {
   if (!current || !ring) return
   const node = find(current.target)
@@ -71,15 +93,34 @@ function place(): void {
     node.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }
   const r = node.getBoundingClientRect()
-  const pad = current.round ? 0 : PAD
-  // рамка не выходит за окно: у края её срезало бы
-  const left = Math.max(2, r.left - pad)
-  const top = Math.max(2, r.top - pad)
-  const right = Math.min(window.innerWidth - 2, r.right + pad)
-  const bottom = Math.min(window.innerHeight - 2, r.bottom + pad)
-  Object.assign(ring.style, { left: `${left}px`, top: `${top}px`, width: `${Math.max(0, right - left)}px`, height: `${Math.max(0, bottom - top)}px` })
+  let box: Box | null
+  if (current.round) {
+    // сфера: круг по её геометрии, а не овал по рамке персонажа
+    const o = orbCircle({ x: r.left, y: r.top, width: r.width, height: r.height })
+    const radius = o.r + PAD
+    box = { left: o.x - radius, top: o.y - radius, right: o.x + radius, bottom: o.y + radius }
+  } else {
+    // рамка не выходит за окно и за видимую часть списка: у края её срезало бы, над шапкой она висела бы
+    box = visiblePart(node, { left: r.left - PAD, top: r.top - PAD, right: r.right + PAD, bottom: r.bottom + PAD })
+  }
+  if (!box) {
+    ring.hidden = true
+    return
+  }
+  Object.assign(ring.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.right - box.left}px`, height: `${box.bottom - box.top}px` })
   ring.classList.toggle('round', Boolean(current.round))
   ring.hidden = false
+}
+
+let frame = 0
+
+/** Прокрутка или новый размер окна: рамка встаёт на место в ближайший кадр, без скачков и опозданий. */
+function placeSoon(): void {
+  if (frame || !current) return
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    place()
+  })
 }
 
 export function showTourMark(mark: TourMark | null): void {
@@ -95,11 +136,14 @@ export function showTourMark(mark: TourMark | null): void {
   }
   ensureRing()
   place()
-  // место элемента меняется: вкладка дорисовалась, окно прокрутили или изменили размер
+  // место элемента меняется и без прокрутки: вкладка дорисовалась, карточки плагинов загрузились
   timer = window.setInterval(place, 250)
 }
 
 /** Подписка окна на подсветку обучения. */
 export function bindTourMark(): void {
   window.deepe.onTourMark((mark) => showTourMark(mark))
+  // прокрутка любого списка (capture: событие scroll не всплывает) и размер окна
+  window.addEventListener('scroll', placeSoon, { capture: true, passive: true })
+  window.addEventListener('resize', placeSoon, { passive: true })
 }
