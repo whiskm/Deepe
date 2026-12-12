@@ -22,6 +22,8 @@ import { plural } from '../../shared/plural'
   document.head.append(style)
 }
 import { applyTheme, characterName, recallLast } from '../shared/ui'
+import { bindTourMark } from '../shared/tour-mark'
+import { onPhone } from '../shared/remote'
 
 const content = document.getElementById('content') as HTMLDivElement
 const statusLine = document.getElementById('statusLine') as HTMLDivElement
@@ -570,6 +572,23 @@ function sectionPresets(section: SectionDef): HTMLElement {
   return row
 }
 
+/** Настройки → Система: мастер первого запуска и обучение заново (src/main/welcome.ts). */
+function welcomeRow(): HTMLDivElement {
+  const row = el('div', 'section-presets welcome-row')
+  const items: Array<[string, string, 'setup' | 'simple' | 'full']> = [
+    ['Быстрая настройка', 'Окно первого запуска: ключ, облик, роль, лимит', 'setup'],
+    ['Простое обучение', 'Подсказки по кнопкам, около минуты', 'simple'],
+    ['Полное обучение', 'Обучение с заданиями, около 5 минут', 'full']
+  ]
+  for (const [label, title, mode] of items) {
+    const b = el('button', 'tool-btn', label)
+    b.title = title
+    b.addEventListener('click', () => window.deepe.welcomeOpen(mode))
+    row.append(b)
+  }
+  return row
+}
+
 function renderSettings(): void {
   content.innerHTML = ''
 
@@ -653,6 +672,8 @@ function renderSettings(): void {
         errors.hidden = true
         card.append(errors)
       }
+      // обучение идёт в окнах на ПК: на телефоне кнопок нет
+      if (section.id === 'system' && !q && !onPhone()) card.append(welcomeRow())
       for (const field of fields) card.append(makeField(field))
       list.append(card)
     }
@@ -1310,6 +1331,8 @@ function setView(view: PanelView): void {
   const same = view === currentView && content.childElementCount > 0
   currentView = view
   for (const tab of document.querySelectorAll<HTMLElement>('.tab[data-view]')) tab.classList.toggle('active', tab.dataset.view === view)
+  // полное обучение ждёт перехода на вкладку «Плагины» (src/shared/welcome.ts)
+  if (view === 'plugins') window.deepe.welcomeEvent('view:plugins')
   // повторный переход на ту же вкладку чата не сбрасывает набранный текст
   if (same && view === 'chat') return
   render()
@@ -1510,3 +1533,6 @@ void window.deepe.getStatus().then((status) => {
 })
 
 setView('chat')
+
+// подсветка элемента на шаге обучения (src/main/welcome.ts)
+bindTourMark()

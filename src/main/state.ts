@@ -6,6 +6,8 @@ export interface RuntimeState {
   chibiPos?: { x: number; y: number }
   /** приветствие с просьбой вставить ключ уже показывали (первый запуск) */
   keyGreeted?: boolean
+  /** «Знакомство» пройдено или пропущено: мастер при запуске больше не открывается */
+  onboarded?: boolean
 }
 
 let state: RuntimeState = {}

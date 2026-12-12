@@ -1,0 +1,595 @@
+/* Окно «Знакомства»: мастер первого запуска и карточка обучения. Цвета как у панели. */
+
+:root {
+  --bg: linear-gradient(170deg, rgba(30, 23, 54, 0.985), rgba(18, 14, 34, 0.985));
+  --border: rgba(139, 92, 246, 0.32);
+  --line: rgba(139, 92, 246, 0.16);
+  --text: #ede9fe;
+  --muted: #b9b0dd;
+  --soft: rgba(139, 92, 246, 0.08);
+  --soft-strong: rgba(139, 92, 246, 0.2);
+  --accent: #a78bfa;
+  --accent-text: #c4b5fd;
+  --field: rgba(10, 7, 22, 0.55);
+  --ok: #86efac;
+  --bad: #fda4af;
+  --shadow: 0 10px 24px rgba(8, 3, 24, 0.35);
+}
+
+:root[data-theme='light'] {
+  --bg: linear-gradient(170deg, rgba(250, 248, 255, 0.99), rgba(240, 236, 252, 0.99));
+  --border: rgba(109, 74, 255, 0.28);
+  --line: rgba(109, 74, 255, 0.14);
+  --text: #2a2348;
+  --muted: #625a85;
+  --soft: rgba(124, 58, 237, 0.06);
+  --soft-strong: rgba(124, 58, 237, 0.14);
+  --accent: #7c3aed;
+  --accent-text: #6d28d9;
+  --field: rgba(255, 255, 255, 0.9);
+  --ok: #15803d;
+  --bad: #be123c;
+  --shadow: 0 10px 24px rgba(60, 40, 120, 0.2);
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.app {
+  width: 100%;
+  height: 100%;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+input,
+textarea,
+select {
+  font: inherit;
+  color: var(--text);
+}
+
+/* ------------------------------ мастер ------------------------------ */
+
+.wizard {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.titlebar {
+  -webkit-app-region: drag;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+.logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 14px;
+  color: #fff;
+  background: linear-gradient(140deg, #a78bfa, #6d4aff);
+  box-shadow: 0 6px 16px rgba(109, 74, 255, 0.35);
+}
+
+.titlebar .name {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.titlebar .counter {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.icon-btn {
+  -webkit-app-region: no-drag;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.icon-btn:hover {
+  background: var(--soft-strong);
+  color: var(--text);
+}
+
+.progress {
+  height: 3px;
+  background: var(--line);
+  flex: 0 0 auto;
+}
+
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #a78bfa, #6d4aff);
+  transition: width 0.25s ease;
+}
+
+.body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 20px 24px 12px;
+}
+
+.body h1 {
+  font-size: 19px;
+  font-weight: 650;
+  margin-bottom: 6px;
+}
+
+.body .lead {
+  color: var(--muted);
+  line-height: 1.5;
+  margin-bottom: 16px;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+.footer .spacer {
+  flex: 1;
+}
+
+.btn {
+  padding: 8px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--soft);
+  font-size: 12.5px;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--soft-strong);
+}
+
+.btn.primary {
+  border-color: transparent;
+  color: #fff;
+  background: linear-gradient(140deg, #a78bfa, #6d4aff);
+  box-shadow: 0 4px 12px rgba(109, 74, 255, 0.3);
+}
+
+.btn.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn.link {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.btn.link:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--soft);
+}
+
+.field-label {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 14px 0 6px;
+}
+
+.input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--field);
+  outline: none;
+}
+
+.input:focus {
+  border-color: var(--accent);
+}
+
+textarea.input {
+  resize: none;
+  min-height: 76px;
+  line-height: 1.45;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.row .input {
+  flex: 1;
+}
+
+.note {
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.note.ok {
+  color: var(--ok);
+}
+
+.note.bad {
+  color: var(--bad);
+}
+
+.note a {
+  color: var(--accent-text);
+}
+
+/* выбор одного из вариантов: карточки */
+.choices {
+  display: grid;
+  gap: 8px;
+}
+
+.choices.two {
+  grid-template-columns: 1fr 1fr;
+}
+
+.choices.three {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.choice:hover {
+  border-color: var(--border);
+}
+
+.choice.active {
+  border-color: var(--accent);
+  background: var(--soft-strong);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.choice .title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.choice .hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.choice .emoji {
+  font-size: 18px;
+}
+
+/* таблетки: короткие варианты в строку */
+.pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  font-size: 12px;
+}
+
+.pill.active {
+  border-color: var(--accent);
+  background: var(--soft-strong);
+  color: var(--accent-text);
+}
+
+.swatches {
+  display: flex;
+  gap: 8px;
+}
+
+.swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+.swatch.active {
+  border-color: var(--text);
+}
+
+input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+/* переключатель как в панели */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.toggle-row .text {
+  flex: 1;
+}
+
+.toggle-row .hint {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+input[type='checkbox'] {
+  appearance: none;
+  position: relative;
+  width: 34px;
+  height: 19px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.22);
+  cursor: pointer;
+  transition: background 0.16s ease;
+}
+
+input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #cfc6ea;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+input[type='checkbox']:checked {
+  background: linear-gradient(140deg, #a78bfa, #6d4aff);
+}
+
+input[type='checkbox']:checked::after {
+  transform: translateX(15px);
+  background: #fff;
+}
+
+/* превью облика */
+.look {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  gap: 18px;
+  align-items: start;
+}
+
+.preview {
+  position: relative;
+  height: 190px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: radial-gradient(circle at 50% 60%, var(--soft-strong), transparent 70%);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.preview-aura {
+  position: absolute;
+  width: 70%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  filter: blur(22px);
+  opacity: 0.35;
+}
+
+.preview-img {
+  position: relative;
+  width: 76%;
+  transform-origin: 50% 100%;
+  transition: transform 0.15s ease;
+}
+
+.preview-orb {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 50%;
+  transition: transform 0.15s ease;
+}
+
+.intro {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 20px;
+  align-items: center;
+  padding-top: 18px;
+}
+
+.intro .preview {
+  height: 220px;
+}
+
+.intro ul {
+  margin: 12px 0 0 18px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+/* ------------------------------ карточка обучения ------------------------------ */
+
+body.card-mode .app {
+  height: auto;
+}
+
+.card {
+  margin: 0;
+  border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 12px 14px 12px;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.card-head .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: linear-gradient(140deg, #a78bfa, #6d4aff);
+}
+
+.card-head .icon-btn {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  font-size: 13px;
+}
+
+.card h2 {
+  font-size: 14.5px;
+  font-weight: 650;
+  margin: 6px 0 5px;
+}
+
+.card .text {
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.card .wait {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 9px;
+  font-size: 12px;
+  color: var(--accent-text);
+}
+
+.card .wait .pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: wait 1.2s ease-in-out infinite;
+}
+
+.card .wait.done {
+  color: var(--ok);
+}
+
+.card .wait.done .pulse {
+  animation: none;
+  background: var(--ok);
+}
+
+@keyframes wait {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.card .card-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 11px;
+}
+
+.card .card-foot .spacer {
+  flex: 1;
+}
+
+.card .btn {
+  padding: 6px 11px;
+  font-size: 12px;
+}
+
+.steps-bar {
+  display: flex;
+  gap: 3px;
+  margin-top: 10px;
+}
+
+.steps-bar span {
+  flex: 1;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.steps-bar span.on {
+  background: var(--accent);
+}

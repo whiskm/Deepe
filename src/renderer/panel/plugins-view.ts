@@ -248,6 +248,7 @@ function permissionsBlock(info: InstalledPluginInfo): HTMLElement | null {
 
 function installedCard(info: InstalledPluginInfo): HTMLElement {
   const card = el('div', 'pl-card')
+  card.dataset['plugin'] = info.id
   const head = el('div', 'pl-head')
   head.append(el('span', 'pl-name', info.name))
   head.append(el('span', 'pl-ver', `v${info.version}`))
@@ -429,6 +430,7 @@ function needsAppNote(version: string): HTMLElement {
 function catalogRow(entry: CatalogEntry): HTMLElement {
   const installed = findInstalled(entry.id)
   const row = el('div', 'pl-cat-row')
+  row.dataset['plugin'] = entry.id
   const head = el('div', 'pl-head')
   head.append(el('span', 'pl-name', entry.name))
   head.append(el('span', 'pl-ver', `v${entry.version}`))
@@ -905,7 +907,10 @@ function render(): void {
 
   const toolbar = el('div', 'pl-toolbar')
   toolbar.append(toolBtn('⟳ Обновить каталог', () => void window.deepe.pluginsRefresh().then(showError)))
-  toolbar.append(toolBtn('Установить из файла…', () => void window.deepe.pluginsInstallFile().then(afterFilePicked)))
+  const fromFile = toolBtn('Установить из файла…', () => void window.deepe.pluginsInstallFile().then(afterFilePicked))
+  // метки data-tour: элементы, которые подсвечивает обучение (src/shared/welcome.ts)
+  fromFile.dataset['tour'] = 'plugins-file'
+  toolbar.append(fromFile)
   toolbar.append(el('span', 'pl-state grow'))
   toolbar.append(el('span', 'pl-state', `Папка плагинов: ${v.dir}`))
   page.append(toolbar)
@@ -931,6 +936,7 @@ function render(): void {
 
   /* установленные */
   const section = el('div', 'section')
+  section.dataset['tour'] = 'plugins-installed'
   const head = el('div', 'section-head')
   head.append(el('div', 'section-title', 'Установленные'))
   head.append(el('div', 'badge', String(v.installed.length)))
@@ -946,6 +952,7 @@ function render(): void {
 
   /* каталог */
   const cat = el('div', 'section')
+  cat.dataset['tour'] = 'plugins-catalog'
   const catHead = el('div', 'section-head')
   catHead.append(el('div', 'section-title', 'Каталог'))
   catHead.append(el('div', 'badge', String(v.catalog.length)))

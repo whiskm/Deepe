@@ -110,7 +110,12 @@ export const PARAMS: Record<string, ParamDef> = {
     description:
       'set_setting: на сколько предлагаешь изменить. permanent — навсегда, task — до конца этой задачи, minutes — на minutes минут, restart — до перезапуска. Окончательно выбирает пользователь в карточке'
   },
-  reason: { type: 'string', description: 'set_setting: зачем меняешь, одной фразой; пользователь увидит её в карточке' }
+  reason: { type: 'string', description: 'set_setting: зачем меняешь, одной фразой; пользователь увидит её в карточке' },
+  tour: {
+    type: 'string',
+    enum: ['simple', 'full', 'setup'],
+    description: 'tutorial: simple: подсказки по кнопкам (около минуты), full: обучение с заданиями (около 5 минут), setup: окно быстрой настройки'
+  }
 }
 
 export interface Phrase {
@@ -276,6 +281,21 @@ export const ABILITIES: AbilityDef[] = [
     description: 'Открыть настройки Deepe, можно сразу нужный раздел (section).',
     tier: 'free',
     params: ['section']
+  },
+  {
+    name: 'tutorial',
+    group: 'windows',
+    title: 'Обучение',
+    description:
+      'Показать обучение по Deepe или окно быстрой настройки (tour). Простое обучение подсвечивает кнопки по шагам, полное даёт задания: клик, вопрос, снимок, файл, плагины. ' +
+      'Когда пользователь спрашивает, как тобой пользоваться, предложи обучение.',
+    tier: 'free',
+    params: ['tour'],
+    phrases: [
+      { re: /^(?:обучение|простое обучение|покажи обучение|начни обучение|пройти обучение|пройдем обучение)$/, args: () => ({ tour: 'simple' }) },
+      { re: /^(?:полное обучение|покажи полное обучение|обучение с заданиями)$/, args: () => ({ tour: 'full' }) },
+      { re: /^(?:быстрая настройка|мастер настройки|настрой себя|первая настройка)$/, args: () => ({ tour: 'setup' }) }
+    ]
   },
   { name: 'open_stats', group: 'windows', title: 'Статистика', description: 'Открыть статистику расходов.', tier: 'free' },
   { name: 'open_chat', group: 'windows', title: 'Панель чата', description: 'Открыть большую панель чата.', tier: 'free' },

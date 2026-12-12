@@ -30,6 +30,7 @@ import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileRes
 import type { PluginUiView } from './plugins'
 import type { ExtendedReply, ExtendedState } from './extended'
 import type { JsonValue } from './plugin-api'
+import type { TourMark, WelcomeKeyResult, WelcomeView } from './welcome'
 
 /** Как вызовы доходят до главного процесса. Слушатель получает аргументы события без самого события. */
 export interface ApiTransport {
@@ -131,6 +132,20 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     chatRemoveAttachment: (index) => t.send('chat:removeAttachment', index),
     pathForFile: (file) => t.pathForFile(file),
     chibiDropFiles: (paths) => t.send('chibi:dropFiles', paths),
+    welcomeGet: () => t.invoke('welcome:get') as Promise<WelcomeView | null>,
+    welcomeKey: (key) => t.invoke('welcome:key', String(key)) as Promise<WelcomeKeyResult>,
+    welcomeName: (name) => t.invoke('welcome:name', String(name)) as Promise<boolean>,
+    welcomeFinish: (tour) => t.send('welcome:finish', tour),
+    welcomeSize: (height) => t.send('welcome:size', Number(height) || 0),
+    welcomeTour: (op) => t.send('welcome:tour', op),
+    welcomeOpen: (mode) => t.send('welcome:open', mode),
+    welcomeEvent: (event) => t.send('welcome:event', event),
+    onWelcomeView: (cb) => {
+      t.on('welcome:view', (view: WelcomeView | null) => cb(view ?? null))
+    },
+    onTourMark: (cb) => {
+      t.on('tour:mark', (mark: TourMark | null) => cb(mark && typeof mark === 'object' && typeof mark.target === 'string' ? mark : null))
+    },
     typing: (active) => t.send('chat:typing', Boolean(active)),
     chatCaptureScreen: () => t.send('chat:captureScreen'),
     closePopup: () => t.send('popup:close'),
