@@ -143,6 +143,24 @@ body {
   animation-duration: 1.4s;
 }
 
+/* облик «Сфера»: работу показывают кольца и ядро, аура за кругом не нужна */
+.deepe.orb .aura {
+  display: none;
+}
+
+/* сфера без Canvas 2D: неподвижный круг ростом с рамку (src/shared/layout.ts, ORB) */
+.deepe.orb-still .box::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  height: 84%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%, #fff 0 6%, color-mix(in srgb, var(--accent) 80%, #fff) 14%, color-mix(in srgb, var(--accent) 35%, #1a1033) 46%, #120a26 70%, color-mix(in srgb, var(--accent) 70%, transparent) 71% 73%, transparent 74%);
+}
+
 @keyframes auraPulse {
   0%,
   100% {
