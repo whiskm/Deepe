@@ -2,7 +2,8 @@
 // «Расширенные возможности» в настоящем Electron с заглушкой DeepSeek (scripts/mock-deepseek.js):
 // правила и инструменты в запросе, закреплённое, память чата и план (инструменты и правки из окна),
 // закрепление сообщения, настройки чата (окно и chat_settings), самопроверка, поиск по чатам,
-// постепенное забывание, шаблоны и новый чат по шаблону, строка и карточка в окнах, выключение плагина.
+// постепенное забывание, шаблоны и новый чат по шаблону, строка и карточка в окнах (список «⚙ Чат» без залипания),
+// выключение плагина.
 // DEEPE_SHOTS=<папка>: снимки мини-чата, панели и настроек плагина в тёмной и светлой темах.
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
@@ -301,6 +302,24 @@ async function main() {
   assert.equal(await ui('window.deepe.extendedPopupPin(true)'), true)
   assert.equal((await invoke('extended:state')).popupPinned, true)
   await waitFor(() => ui("document.getElementById('pinBtn').classList.contains('on')"), 'pin button did not turn on')
+  // карточка «⚙ Чат»: выбор в списке сразу помечает строку изменённой, фокус остаётся на списке
+  await ui("(() => { document.querySelector('.ext-card .ext-x')?.click(); document.querySelector('.ext-chip.settings').click() })()")
+  await waitFor(() => ui("Boolean(document.querySelector('.ext-card .ext-set select'))"), 'chat settings card did not open')
+  const keysBefore = Object.keys((await invoke('extended:state', chatB)).data.overrides)
+  const setLabel = await ui(`(() => {
+    const s = [...document.querySelectorAll('.ext-card .ext-set:not(.mod) select')].find((x) => x.options.length >= 3 && x.value === '__inherit')
+    s.focus()
+    return s.closest('.ext-set').querySelector('.ext-set-label').textContent
+  })()`)
+  popup.webContents.focus()
+  popup.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Down' })
+  popup.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Down' })
+  const setRow = `[...document.querySelectorAll('.ext-card .ext-set')].find((r) => r.querySelector('.ext-set-label').textContent === ${JSON.stringify(setLabel)})`
+  await waitFor(() => ui(`Boolean(${setRow}?.classList.contains('mod'))`), `chat setting «${setLabel}»: row is not marked while the list keeps focus`, 3000)
+  assert.equal(await ui(`document.activeElement === ${setRow}.querySelector('select')`), true, 'фокус ушёл со списка настройки чата')
+  const setKey = Object.keys((await invoke('extended:state', chatB)).data.overrides).find((k) => !keysBefore.includes(k))
+  assert.ok(setKey, 'настройка чата не сохранилась')
+  await invoke('extended:op', chatB, { op: 'reset', key: setKey })
   if (shots) await screenshots(chatA, ui)
   await ui('window.deepe.extendedPopupPin(false)')
 
