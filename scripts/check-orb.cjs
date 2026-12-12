@@ -327,10 +327,12 @@ async function checkFormSwitch(popup) {
   await popup.webContents.executeJavaScript(`window.deepe.openPanel('chat')`)
   const panel = await waitFor(() => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().endsWith('/panel/index.html')), 'большой чат не открылся')
   const iconOf = () => windowIcons.filter((i) => i.id === panel.id).at(-1)?.name
-  await waitFor(() => iconOf() === 'icon-orb.png', 'у большого чата не значок сферы: ' + JSON.stringify(windowIcons))
+  // на Windows значок .ico с мелкими размерами, на других системах PNG (windowIconPath)
+  const ext = process.platform === 'win32' ? 'ico' : 'png'
+  await waitFor(() => iconOf() === `icon-orb.${ext}`, 'у большого чата не значок сферы: ' + JSON.stringify(windowIcons))
   const marks = trayImages.length
   await set('chibi')
-  await waitFor(() => iconOf() === 'icon.png', 'значок большого чата не сменился на Дипи: ' + JSON.stringify(windowIcons))
+  await waitFor(() => iconOf() === `icon.${ext}`, 'значок большого чата не сменился на Дипи: ' + JSON.stringify(windowIcons))
   await waitFor(() => trayImages.slice(marks).includes('tray.png'), 'значок трея не сменился на лицо Дипи')
   const chibi = await waitFor(async () => {
     const pet = chibiWindow()
@@ -344,7 +346,7 @@ async function checkFormSwitch(popup) {
   await shot(chibi, 'chibi')
   await set('orb')
   await waitFor(() => trayImages.slice(marks).at(-1) === 'tray-orb.png', 'значок трея не вернулся к сфере')
-  await waitFor(() => iconOf() === 'icon-orb.png', 'значок большого чата не вернулся к сфере')
+  await waitFor(() => iconOf() === `icon-orb.${ext}`, 'значок большого чата не вернулся к сфере')
   panel.hide()
   const back = await waitFor(async () => {
     const pet = chibiWindow()
