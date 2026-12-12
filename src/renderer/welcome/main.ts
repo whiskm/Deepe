@@ -1,9 +1,8 @@
 import type { SettingsBundle } from '../../shared/api'
+import type { FieldDef } from '../../shared/schema'
 import { API_KEYS_URL } from '../../shared/keys'
 import {
   ACCENT_CHOICES,
-  ROLES,
-  ROLE_TEXT_MAX,
   SLEEP_CHOICES,
   TOUR_TITLE,
   USER_NAME_MAX,
@@ -11,6 +10,7 @@ import {
   type TourMode,
   type WelcomeView
 } from '../../shared/welcome'
+import { scaleKeyFor } from '../../shared/layout'
 import { OrbMascot } from '../chibi/orb'
 import { applyTheme } from '../shared/ui'
 
@@ -28,6 +28,8 @@ const app = document.getElementById('app') as HTMLDivElement
 const assetBase = window.location.protocol === 'file:' ? 'deepe://mascot/' : '../mascot/'
 
 let values: Record<string, Value> = {}
+/** Поля схемы из настроек: умолчание характера и пределы размера. */
+let fields: Record<string, FieldDef> = {}
 let view: WelcomeView | null = null
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', text = ''): HTMLElementTagNameMap[K] {
@@ -79,7 +81,7 @@ async function set(key: string, value: Value): Promise<void> {
 /* ------------------------------ мастер ------------------------------ */
 
 /** Шаги мастера между вступлением и выбором обучения. */
-const STEPS = ['key', 'look', 'name', 'role', 'autonomy', 'spend', 'screen'] as const
+const STEPS = ['key', 'look', 'name', 'character', 'autonomy', 'spend', 'screen'] as const
 type StepId = 'intro' | (typeof STEPS)[number] | 'finish'
 const ORDER: readonly StepId[] = ['intro', ...STEPS, 'finish']
 
@@ -91,6 +93,8 @@ let keyBusy = false
 let userName = ''
 let nameSent = ''
 let customLimit = ''
+/** Текст характера, пока поле открыто: пишется в настройки при уходе с шага. */
+let characterText: string | null = null
 let orb: OrbMascot | null = null
 
 function dropOrb(): void {
@@ -102,7 +106,7 @@ function dropOrb(): void {
 function preview(pose: string): HTMLDivElement {
   const box = el('div', 'preview')
   const accent = str('character.accentColor', '#C4B5FD')
-  const scale = Math.min(1.8, Math.max(0.5, num('character.scale', 1)))
+  const scale = Math.min(1.8, Math.max(0.3, num(scaleKeyFor(values['character.form']), 1)))
   // масштаб в превью мягче настоящего: окно превью маленькое
   const shown = 0.75 + (scale - 0.5) * 0.3
   const aura = el('div', 'preview-aura')
@@ -171,7 +175,7 @@ function stepIntro(body: HTMLElement): void {
   text.append(el('h1', '', 'Привет! Я Дипи 👋'))
   text.append(el('p', 'lead', 'Настроим меня за пару минут: 7 коротких шагов. Любой шаг можно пропустить, всё меняется потом в настройках.'))
   const list = el('ul')
-  for (const line of ['ключ DeepSeek, чтобы я могла отвечать', 'облик, роль и как к тебе обращаться', 'самостоятельность и лимит расходов', 'а потом короткое обучение']) list.append(el('li', '', line))
+  for (const line of ['ключ DeepSeek, чтобы я могла отвечать', 'облик, мой характер и как к тебе обращаться', 'самостоятельность и лимит расходов', 'а потом короткое обучение']) list.append(el('li', '', line))
   text.append(list)
   wrap.append(text)
   body.append(wrap)
@@ -247,18 +251,21 @@ function stepLook(body: HTMLElement): void {
     choice('Сфера', 'Светящийся шар без модельки', form === 'orb', () => choose('character.form', 'orb'))
   )
   side.append(forms)
-  const sizeLabel = label(`Размер: ${Math.round(num('character.scale', 1) * 100)}%`)
+  // у сферы свой размер, он бывает меньше модельки
+  const sizeKey = scaleKeyFor(form)
+  const sizeName = form === 'orb' ? 'Размер сферы' : 'Размер'
+  const sizeLabel = label(`${sizeName}: ${Math.round(num(sizeKey, 1) * 100)}%`)
   side.append(sizeLabel)
   const range = el('input')
   range.type = 'range'
-  range.min = '0.5'
-  range.max = '1.8'
-  range.step = '0.05'
-  range.value = String(num('character.scale', 1))
+  range.min = String(fields[sizeKey]?.min ?? 0.5)
+  range.max = String(fields[sizeKey]?.max ?? 1.8)
+  range.step = String(fields[sizeKey]?.step ?? 0.05)
+  range.value = String(num(sizeKey, 1))
   range.addEventListener('input', () => {
-    sizeLabel.textContent = `Размер: ${Math.round(Number(range.value) * 100)}%`
+    sizeLabel.textContent = `${sizeName}: ${Math.round(Number(range.value) * 100)}%`
   })
-  range.addEventListener('change', () => choose('character.scale', Number(range.value)))
+  range.addEventListener('change', () => choose(sizeKey, Number(range.value)))
   side.append(range)
   side.append(label('Цвет ауры и сферы'))
   const swatches = el('div', 'swatches')
@@ -305,24 +312,31 @@ function stepName(body: HTMLElement): void {
   requestAnimationFrame(() => input.focus())
 }
 
-function stepRole(body: HTMLElement): void {
-  body.append(el('h1', '', 'Чем я буду помогать'))
-  body.append(el('p', 'lead', 'Роль подстраивает мой стиль ответов. Помогать с остальным я всё равно буду.'))
-  const grid = el('div', 'choices two')
-  const current = str('character.role', 'universal')
-  for (const role of ROLES) {
-    grid.append(choice(role.label, role.hint, role.id === current, () => choose('character.role', role.id), role.emoji))
-  }
-  body.append(grid)
-  if (current === 'custom') {
-    body.append(label(`Своими словами, до ${ROLE_TEXT_MAX} символов`))
-    const area = el('textarea', 'input')
-    area.maxLength = ROLE_TEXT_MAX
-    area.placeholder = 'Например: помогаю вести домашний бюджет и напоминаю про счета'
-    area.value = str('character.roleText')
-    area.addEventListener('change', () => void set('character.roleText', area.value.trim()))
-    body.append(area)
-  }
+const CHARACTER_KEY = 'model.systemPrompt'
+
+function stepCharacter(body: HTMLElement): void {
+  body.append(el('h1', '', 'Мой характер'))
+  body.append(el('p', 'lead', 'Это моя главная инструкция: кто я, каким тоном говорю и как отвечаю. Опиши своими словами, какой мне быть.'))
+  const area = el('textarea', 'input character')
+  area.rows = 7
+  area.placeholder = 'Например: Ты Дипи, весёлая помощница. Объясняй простыми словами и шути к месту.'
+  area.value = characterText ?? str(CHARACTER_KEY)
+  area.addEventListener('input', () => {
+    characterText = area.value
+  })
+  body.append(area)
+  const row = el('div', 'row')
+  const fallback = String(fields[CHARACTER_KEY]?.default ?? '')
+  const reset = button('Вернуть стандартный', 'btn', () => {
+    characterText = fallback
+    area.value = fallback
+    void set(CHARACTER_KEY, fallback)
+  })
+  reset.disabled = !fallback
+  row.append(reset)
+  body.append(row)
+  body.append(el('p', 'note', 'Поменять позже: Настройки → Модель → «Характер». Умения, память и защитные настройки от характера не зависят.'))
+  requestAnimationFrame(() => area.focus())
 }
 
 function stepAutonomy(body: HTMLElement): void {
@@ -447,18 +461,24 @@ const RENDER: Record<StepId, (body: HTMLElement) => void> = {
   key: stepKey,
   look: stepLook,
   name: stepName,
-  role: stepRole,
+  character: stepCharacter,
   autonomy: stepAutonomy,
   spend: stepSpend,
   screen: stepScreen,
   finish: stepFinish
 }
 
-/** Уходим с шага: имя пишется в память один раз, когда поменялось. */
+/** Уходим с шага: имя пишется в память один раз, когда поменялось; характер, если его правили. */
 function leave(id: StepId): void {
   if (id === 'name' && userName.trim() !== nameSent) {
     nameSent = userName.trim()
     void window.deepe.welcomeName(nameSent)
+  }
+  if (id === 'character' && characterText !== null) {
+    const text = characterText.trim()
+    characterText = null
+    // пустой характер не сохраняем: без него Дипи теряет имя и тон
+    if (text && text !== str(CHARACTER_KEY).trim()) void set(CHARACTER_KEY, text)
   }
 }
 
@@ -577,6 +597,8 @@ function render(): void {
 
 function applyBundle(bundle: SettingsBundle): void {
   values = { ...bundle.values }
+  fields = {}
+  for (const section of bundle.sections) for (const field of section.fields) fields[field.key] = field
   applyTheme(values)
 }
 

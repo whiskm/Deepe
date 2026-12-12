@@ -11,7 +11,7 @@ export const API_KEY_MASK = '••••••••'
 type Value = string | number | boolean
 type Values = Record<string, Value>
 
-const SETTINGS_VERSION = 4
+const SETTINGS_VERSION = 5
 
 /**
  * Миграции сохранённых значений.
@@ -22,9 +22,15 @@ const SETTINGS_VERSION = 4
  * Реакция на исчерпание у обоих прежняя. Прежний файл копируется рядом (settings.v2.backup.json).
  * v4: «Засыпать через, мин» и «Гулять примерно раз в, мин» стали полями «время» в секундах. Прогулки
  * получили диапазон, равный прежнему скрытому разбросу ±40%: 5 мин стали «от 3 до 7 мин».
+ * v5: «Роль Дипи» и «Своя роль» убраны, характер задаёт только model.systemPrompt. Текст своей роли
+ * остаётся в settings.v4.backup.json: его можно перенести в «Характер» вручную.
  */
 function migrate(stored: Values, fromVersion: number): Values {
   const out = { ...stored }
+  if (fromVersion < 5) {
+    delete out['character.role']
+    delete out['character.roleText']
+  }
   if (fromVersion < 4) {
     const sleepMin = Number(out['presence.sleepTimeoutMin'])
     if (Number.isFinite(sleepMin) && sleepMin > 0) out['presence.sleepAfter'] = String(Math.round(sleepMin * 60))

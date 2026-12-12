@@ -1,7 +1,7 @@
 // Run after building, with: pnpm exec electron scripts/check-welcome.cjs
 // (облик меняется на сфере и обратно: под Xvfb добавьте --ignore-gpu-blocklist --enable-unsafe-swiftshader --use-angle=swiftshader)
 // «Знакомство» в настоящем Electron с заглушкой DeepSeek (scripts/mock-deepseek.js): мастер при первом запуске,
-// проверка ключа, настройки из мастера (облик, имя в памяти, роль в инструкции, подтверждения, лимит, экран),
+// проверка ключа, настройки из мастера (облик, имя в памяти, характер в инструкции, подтверждения, лимит, экран),
 // простое обучение с подсветкой в окнах, полное обучение с заданиями, запуск заново из настроек и из чата.
 // DEEPE_SHOTS=<папка>: снимки окна мастера и карточки.
 const assert = require('node:assert/strict')
@@ -14,6 +14,8 @@ const root = resolve(__dirname, '..')
 const profile = mkdtempSync(join(app.getPath('temp'), 'deepe-welcome-'))
 const mockLog = join(profile, 'mock.jsonl')
 const MOCK_PORT = 8798
+/** Свой характер из мастера: должен встать в начало инструкции модели. */
+const CHARACTER = 'Ты Дипи, внимательная помощница из проверки знакомства. Отвечай коротко.'
 const shots = process.env.DEEPE_SHOTS ? resolve(process.env.DEEPE_SHOTS) : ''
 app.setAppPath(root)
 app.setPath('userData', profile)
@@ -150,14 +152,18 @@ async function checkSetup(popup) {
   await press(win, 'Дальше')
   await waitFor(async () => String((await settings(win))['memory.notes']).includes('Как обращаться к пользователю: Саша'), 'имя не попало в память')
 
-  // роль
-  await heading(win, 'Чем я буду помогать')
-  await press(win, 'Свой вариант')
-  await waitFor(() => js(win, `!!document.querySelector('textarea')`), 'нет поля своей роли')
-  await press(win, 'Программирование')
-  await waitFor(async () => (await settings(win))['character.role'] === 'code', 'роль не сменилась')
-  await shot(win, 'role')
+  // характер: стандартный текст, «Вернуть стандартный», свой текст пишется при уходе с шага
+  await heading(win, 'Мой характер')
+  const area = (code) => js(win, `(() => { const a = document.querySelector('textarea.character'); ${code} })()`)
+  const original = await area('return a.value')
+  assert.ok(original.includes('Deepe'), 'в поле не стандартный характер: ' + original)
+  await area(`a.value = 'временно'; a.dispatchEvent(new Event('input')); return true`)
+  await press(win, 'Вернуть стандартный')
+  assert.equal(await area('return a.value'), original, 'стандартный характер не вернулся')
+  await area(`a.value = ${JSON.stringify(CHARACTER)}; a.dispatchEvent(new Event('input')); return true`)
+  await shot(win, 'character')
   await press(win, 'Дальше')
+  await waitFor(async () => (await settings(win))['model.systemPrompt'] === CHARACTER, 'характер не сохранился')
 
   // самостоятельность
   await heading(win, 'Самостоятельность')
@@ -197,7 +203,7 @@ async function checkSetup(popup) {
   await press(win, 'Начать обучение')
   await waitFor(() => win.isDestroyed(), 'окно мастера не закрылось')
   assert.equal(state().onboarded, true, 'мастер не отмечен пройденным')
-  console.log('ok: мастер: ключ, облик, имя, роль, подтверждения, лимит, экран, тема')
+  console.log('ok: мастер: ключ, облик, имя, характер, подтверждения, лимит, экран, тема')
 }
 
 /* ------------------------------ обучение ------------------------------ */
@@ -235,6 +241,46 @@ async function marked(win, selector, what) {
   })()`).then((v) => v === true), `нет подсветки: ${what}`)
 }
 
+/**
+ * Рамка идёт за элементом при прокрутке в тот же кадр и без плавного перехода: верх рамки = верх элемента
+ * минус запас 5 px, но не выше видимой части списка.
+ */
+async function followsScroll(win, selector, what) {
+  const result = await js(win, `(async () => {
+    const ring = document.querySelector('.tour-ring')
+    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.getClientRects().length > 0)
+    if (!ring || !el) return 'нет рамки или элемента'
+    if (getComputedStyle(ring).transitionDuration.split(',').some((d) => parseFloat(d) > 0)) return 'у рамки плавный переход'
+    let box = el.parentElement
+    while (box && !(/(auto|scroll)/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight + 40)) box = box.parentElement
+    if (!box) return 'нет прокрутки'
+    const frame = () => new Promise((r) => requestAnimationFrame(() => r()))
+    const expected = () => Math.max(el.getBoundingClientRect().top - 5, box.getBoundingClientRect().top, 2)
+    el.scrollIntoView({ block: 'center' })
+    for (let i = 0; i < 3; i++) await frame()
+    const seen = []
+    for (const dy of [30, -30, 30]) {
+      box.scrollTop += dy
+      await frame()
+      await frame()
+      seen.push([Math.round(ring.getBoundingClientRect().top), Math.round(expected())])
+    }
+    return seen.every(([a, b]) => Math.abs(a - b) <= 1) ? true : JSON.stringify(seen)
+  })()`)
+  assert.equal(result, true, `рамка не идёт за прокруткой: ${what}: ${result}`)
+}
+
+/** Карточка обучения не закрывает открытое меню по правому клику. */
+function menuClear(cardWin, what) {
+  const menu = byPage('menu')
+  if (!menu || !menu.isVisible()) return false
+  const a = cardWin.getBounds()
+  const b = menu.getBounds()
+  const overlap = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))
+  assert.equal(overlap, 0, `карточка закрывает меню: ${what}: ${JSON.stringify({ card: a, menu: b })}`)
+  return true
+}
+
 const ringHidden = (win) => js(win, `(() => { const r = document.querySelector('.tour-ring'); return !r || r.hidden })()`)
 
 /** Карточка рядом с окном шага и не закрывает его целиком. */
@@ -252,6 +298,9 @@ async function checkSimpleTour() {
   const pet = byPage('chibi')
   await marked(pet, '#deepe .box', 'рамка Дипи')
   assert.equal(await js(pet, `document.querySelector('.tour-ring').classList.contains('round')`), true, 'у сферы рамка не круглая')
+  // круг, а не овал по рамке персонажа: ширина равна высоте
+  const ring = await js(pet, `(() => { const r = document.querySelector('.tour-ring').getBoundingClientRect(); return [r.width, r.height] })()`)
+  assert.ok(Math.abs(ring[0] - ring[1]) <= 1, `рамка сферы овальная: ${ring}`)
   await shot(win, 'card-deepe')
 
   await press(win, 'Дальше')
@@ -291,6 +340,7 @@ async function checkSimpleTour() {
     win = await cardStep(title)
     await marked(panel, selector, title)
     if (title === 'Плагины') await shot(panel, 'panel-plugins')
+    if (title === 'Управление плагинами') await followsScroll(panel, selector, title)
   }
   besideCheck(win, panel, 'панель')
 
@@ -310,7 +360,7 @@ async function checkSimpleTour() {
   console.log('ok: простое обучение: 12 шагов, подсветка в окне Дипи, мини-чате и панели, «Назад»')
 }
 
-/** Роль и имя из мастера в инструкции модели. */
+/** Характер и имя из мастера в инструкции модели. */
 async function checkPrompt(popup) {
   const before = mockLines().length
   const sent = await js(popup, `window.deepe.chatSend('Привет, кто ты?')`)
@@ -318,9 +368,9 @@ async function checkPrompt(popup) {
   await waitFor(async () => !(await js(popup, 'window.deepe.chatCurrent()')).busy && mockLines().length > before, 'ход не закончился', 60000)
   const main = mockLines().filter((e) => typeof e.system === 'string' && e.system.includes('Дипи')).at(-1)
   assert.ok(main, 'нет запроса Дипи в журнале заглушки')
-  assert.ok(main.system.includes('помощница программиста'), 'роли нет в инструкции: ' + main.system.slice(0, 400))
+  assert.ok(main.system.startsWith(CHARACTER), 'характера нет в начале инструкции: ' + main.system.slice(0, 400))
   assert.ok(main.system.includes('Как обращаться к пользователю: Саша'), 'имени нет в инструкции')
-  console.log('ok: роль и имя из мастера в инструкции модели')
+  console.log('ok: характер и имя из мастера в инструкции модели')
 }
 
 async function checkFullTour(panel) {
@@ -378,8 +428,13 @@ async function checkFullTour(panel) {
   win = await cardStep('Правый клик по Дипи')
   await waitFor(() => !panel.isVisible(), 'панель не закрылась перед заданием с меню')
   await js(pet, 'window.deepe.chibiMenu()')
+  await waitFor(() => byPage('menu')?.isVisible(), 'меню по правому клику не открылось')
+  await wait(300)
+  menuClear(win, 'шаг с меню')
 
   win = await cardStep('Значок у часов')
+  menuClear(win, 'шаг со значком у часов')
+  await shot(win, 'card-menu')
   await press(win, 'Дальше')
   win = await cardStep('Готово')
   await press(win, 'Завершить')

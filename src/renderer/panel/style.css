@@ -488,6 +488,21 @@ body {
   margin: 0 12px 10px;
 }
 
+/* Настройки → Система: «Быстрая настройка», «Простое обучение», «Полное обучение» в три равные колонки */
+.welcome-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.welcome-row .tool-btn {
+  min-height: 32px;
+  padding: 6px 8px;
+  line-height: 1.25;
+  text-align: center;
+  white-space: normal;
+}
+
 .section-presets .tool-btn.active {
   color: #fff;
   border-color: rgba(167, 139, 250, 0.75);
@@ -795,6 +810,10 @@ body {
   font-size: 11px;
   color: #8f89ad;
   line-height: 1.45;
+}
+
+.field[hidden] {
+  display: none;
 }
 
 .field {

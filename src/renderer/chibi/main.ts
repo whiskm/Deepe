@@ -1,7 +1,7 @@
 import type { LimitState, SettingsBundle, ShowcaseItem, WalkState } from '../../shared/api'
 import { droppedPaths, guardWindowDrop } from '../shared/attachments'
 import type { ImmerseOp } from '../../shared/immersion'
-import { BASE_H, BASE_W, mascotPadding, roomFractions } from '../../shared/layout'
+import { BASE_H, BASE_W, mascotPadding, roomFractions, scaleKeyFor } from '../../shared/layout'
 import fallbackSvg from './deepe.svg?raw'
 import type { SkinOption } from '../../shared/plugins'
 import { resolveRig, wantedSkin } from './skin'
@@ -36,7 +36,7 @@ let values: Record<string, string | number | boolean> = {}
 let mascot: DeepeMascotInstance | null = null
 /** Плеер сразу после создания, до ready: вызовы «Погружения» он сам отложит до загрузки ассетов. */
 let playerRef: DeepeMascotInstance | null = null
-/** character.scale из настроек: во сколько раз просили увеличить персонажа. */
+/** Размер облика из настроек (character.scale или character.orbScale): во сколько раз просили увеличить персонажа. */
 let requestedScale = 1
 /** фоновое состояние (имя позы плеера): idle, sleep, thinking, read, … */
 let hidden = false
@@ -485,7 +485,7 @@ window.deepe.onPluginsChanged((view) => {
 function apply(bundle: SettingsBundle): void {
   values = bundle.values
   checkSkin()
-  requestedScale = num('character.scale', 1)
+  requestedScale = num(scaleKeyFor(values['character.form']), 1)
   syncUiScale()
   root.style.setProperty('--accent', String(values['character.accentColor'] ?? '#8FB8FF'))
   root.style.opacity = String(typeof values['character.opacity'] === 'number' ? values['character.opacity'] : 1)

@@ -11,6 +11,12 @@ export type FieldType =
   /** время: число с единицей (с, мин, ч) или диапазон «от … до»; хранится строкой в секундах (src/shared/duration.ts) */
   | 'duration'
 
+/** Условие показа поля: другая настройка key имеет одно из значений values. */
+export interface ShowIf {
+  key: string
+  values: ReadonlyArray<string | number | boolean>
+}
+
 export interface FieldDef {
   key: string
   label: string
@@ -39,6 +45,12 @@ export interface FieldDef {
    * не сбрасывается, пока его варианта нет: плагин могли выключить, а при включении выбор вернётся.
    */
   dynamic?: boolean
+  /**
+   * Поле видно в Настройках, только когда выполнены все условия: «Скин» только у облика «Дипи»,
+   * «Звук уведомлений» только при включённых уведомлениях. Скрытое поле хранит значение и появляется
+   * снова, когда условие вернулось. Проверка: fieldVisible.
+   */
+  showIf?: ShowIf[]
 }
 
 /** Быстрый набор значений раздела: кнопка над его полями. */
@@ -77,27 +89,9 @@ export const SCHEMA: SectionDef[] = [
         help: 'Сфера: светящийся фиолетовый шар с кольцами вместо модельки. Поведение то же: поверх окон, клик открывает диалог, файлы на сферу, прогулки, эмоции, «Погружение». Моделька не показывается, пока облик не вернут',
         agent: 'ask'
       },
-      { key: 'character.skin', label: 'Скин', type: 'select', default: '', options: [{ value: '', label: 'Дипи (стандартный)' }], dynamic: true, help: 'Скины добавляют плагины. Если плагин скина выключен, Дипи выглядит как обычно. В облике «Сфера» скин не используется', agent: 'ask' },
-      {
-        key: 'character.role',
-        label: 'Роль Дипи',
-        type: 'select',
-        default: 'universal',
-        // те же роли, что ROLES в src/shared/welcome.ts (схема без импортов: её читают тесты node); совпадение проверяет pnpm test:welcome
-        options: [
-          { value: 'universal', label: '✨ Универсальная помощница' },
-          { value: 'study', label: '📚 Учёба' },
-          { value: 'code', label: '💻 Программирование' },
-          { value: 'office', label: '📄 Документы и офис' },
-          { value: 'creative', label: '🎨 Творчество' },
-          { value: 'friend', label: '💬 Собеседник' },
-          { value: 'custom', label: '✏️ Свой вариант' }
-        ],
-        help: 'Чем Дипи в основном помогает: роль добавляет к характеру одну строку о главном занятии. Характер и умения остаются прежними',
-        agent: 'ask'
-      },
-      { key: 'character.roleText', label: 'Своя роль', type: 'textarea', default: '', help: `Для роли «Свой вариант»: своими словами, до 600 символов. Например: «помогаю вести домашний бюджет»`, agent: 'guarded' },
-      { key: 'character.scale', label: 'Общий размер', type: 'range', min: 0.5, max: 1.8, step: 0.05, default: 1, help: 'Ограничивается автоматически, чтобы не занимать больше 5% экрана', agent: 'ask' },
+      { key: 'character.skin', label: 'Скин', type: 'select', default: '', options: [{ value: '', label: 'Дипи (стандартный)' }], dynamic: true, help: 'Скины добавляют плагины. Если плагин скина выключен, Дипи выглядит как обычно. В облике «Сфера» скин не используется', agent: 'ask', showIf: [{ key: 'character.form', values: ['chibi'] }] },
+      { key: 'character.scale', label: 'Размер модельки', type: 'range', min: 0.5, max: 1.8, step: 0.05, default: 1, help: 'Для облика «Дипи». Ограничивается автоматически, чтобы не занимать больше 5% экрана', agent: 'ask', showIf: [{ key: 'character.form', values: ['chibi'] }] },
+      { key: 'character.orbScale', label: 'Размер сферы', type: 'range', min: 0.3, max: 1.8, step: 0.05, default: 1, help: 'Для облика «Сфера», отдельно от модельки. При 100% сфера ростом с Дипи. Тоже не больше 5% экрана', agent: 'ask', showIf: [{ key: 'character.form', values: ['orb'] }] },
       { key: 'character.opacity', label: 'Непрозрачность', type: 'range', min: 0.3, max: 1, step: 0.05, default: 1, agent: 'ask' },
       { key: 'character.accentColor', label: 'Акцентный цвет', type: 'color', default: '#C4B5FD', help: 'Аура, индикатор лимита и цвет сферы', agent: 'ask' },
       { key: 'character.breathSpeed', label: 'Скорость анимаций', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1, help: 'Дыхание, хвост, переходы между позами', agent: 'ask' },
@@ -139,18 +133,18 @@ export const SCHEMA: SectionDef[] = [
     description: 'Как Дипи ходит и бегает по экрану. По просьбе («иди сюда», «пробегись») и сама, когда скучает.',
     fields: [
       { key: 'walk.enabled', label: 'Ходить по экрану', type: 'boolean', default: true, help: 'Выключено: Дипи стоит на месте и не ходит даже по просьбе. Перепрыгнуть в угол или на другой монитор можно всегда', agent: 'ask' },
-      { key: 'walk.wander', label: 'Гулять самой', type: 'boolean', default: true, help: 'Иногда прохаживается вдоль экрана, когда ничего не делает и диалог закрыт', agent: 'ask' },
-      { key: 'walk.wanderEvery', label: 'Гулять примерно раз в', type: 'duration', min: 10, max: 2 * 3600, default: '180-420', range: true, help: 'Каждый раз случайное время из диапазона, чтобы прогулки не шли по часам', agent: 'ask' },
+      { key: 'walk.wander', label: 'Гулять самой', type: 'boolean', default: true, help: 'Иногда прохаживается вдоль экрана, когда ничего не делает и диалог закрыт', agent: 'ask', showIf: [{ key: 'walk.enabled', values: [true] }] },
+      { key: 'walk.wanderEvery', label: 'Гулять примерно раз в', type: 'duration', min: 10, max: 2 * 3600, default: '180-420', range: true, help: 'Каждый раз случайное время из диапазона, чтобы прогулки не шли по часам', agent: 'ask', showIf: [{ key: 'walk.enabled', values: [true] }, { key: 'walk.wander', values: [true] }] },
       { key: 'walk.distance', label: 'Как далеко уходить', type: 'select', default: 'medium', options: [
         { value: 'near', label: 'Рядом: пара шагов' },
         { value: 'medium', label: 'Средне' },
         { value: 'far', label: 'Далеко: через полэкрана' }
-      ], help: 'Для прогулок самой и «погуляй»', agent: 'ask' },
-      { key: 'walk.runChance', label: 'Бегом вместо шага', type: 'range', min: 0, max: 100, step: 5, default: 15, unit: '%', help: 'Как часто сама прогулка будет пробежкой', agent: 'ask' },
-      { key: 'walk.speed', label: 'Скорость', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1, help: 'И для шага, и для бега', agent: 'ask' },
+      ], help: 'Для прогулок самой и «погуляй»', agent: 'ask', showIf: [{ key: 'walk.enabled', values: [true] }] },
+      { key: 'walk.runChance', label: 'Бегом вместо шага', type: 'range', min: 0, max: 100, step: 5, default: 15, unit: '%', help: 'Как часто сама прогулка будет пробежкой', agent: 'ask', showIf: [{ key: 'walk.enabled', values: [true] }, { key: 'walk.wander', values: [true] }] },
+      { key: 'walk.speed', label: 'Скорость', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1, help: 'И для шага, и для бега', agent: 'ask', showIf: [{ key: 'walk.enabled', values: [true] }] },
       { key: 'walk.avoidWindows', label: 'Выходить из-за окон', type: 'boolean', default: true, help: 'Большое окно и диалог закрывают Дипи. Если окно закрывает её дольше 5 с, она выходит на видное место. С выключенной ходьбой перепрыгивает', agent: 'ask' },
       { key: 'walk.keepAway', label: 'Не мешать работе', type: 'boolean', default: false, help: 'Если Дипи перекрывает активное окно другой программы, она отходит на свободное место рядом. Если места нет, встаёт сбоку с отступом от края экрана. Остаётся видна поверх всех окон и сама в это окно не гуляет', agent: 'ask' },
-      { key: 'walk.keepAwayDelay', label: 'Отходить через', type: 'duration', min: 1, max: 600, default: '3-10', range: true, help: 'Сколько ждать после перехода в другое окно, чтобы не бегать на каждый Alt+Tab', agent: 'ask' }
+      { key: 'walk.keepAwayDelay', label: 'Отходить через', type: 'duration', min: 1, max: 600, default: '3-10', range: true, help: 'Сколько ждать после перехода в другое окно, чтобы не бегать на каждый Alt+Tab', agent: 'ask', showIf: [{ key: 'walk.keepAway', values: [true] }] }
     ]
   },
   {
@@ -238,7 +232,7 @@ export const SCHEMA: SectionDef[] = [
     description: 'Что Deepe помнит о тебе между разговорами.',
     fields: [
       { key: 'memory.enabled', label: 'Помнить между чатами', type: 'boolean', default: true, help: 'Попроси «запомни, что…», и Deepe будет знать это в каждом новом диалоге', agent: 'ask' },
-      { key: 'memory.auto', label: 'Запоминать самой', type: 'boolean', default: true, help: 'Deepe сама сохраняет устойчивые факты: имя, предпочтения, проекты. Пароли и ключи не сохраняет', agent: 'ask' },
+      { key: 'memory.auto', label: 'Запоминать самой', type: 'boolean', default: true, help: 'Deepe сама сохраняет устойчивые факты: имя, предпочтения, проекты. Пароли и ключи не сохраняет', agent: 'ask', showIf: [{ key: 'memory.enabled', values: [true] }] },
       {
         key: 'memory.notes',
         label: 'Что Deepe помнит',
@@ -360,7 +354,7 @@ export const SCHEMA: SectionDef[] = [
         { value: 'en', label: 'English' }
       ], help: 'Интерфейс пока только на русском', agent: 'ask' },
       { key: 'ui.toasts', label: 'Уведомления Windows', type: 'boolean', default: true, help: 'Когда задача закончилась, а окна Deepe закрыты', agent: 'ask' },
-      { key: 'ui.sound', label: 'Звук уведомлений', type: 'boolean', default: false, help: 'Короткий сигнал по завершении задачи', agent: 'ask' }
+      { key: 'ui.sound', label: 'Звук уведомлений', type: 'boolean', default: false, help: 'Короткий сигнал по завершении задачи', agent: 'ask', showIf: [{ key: 'ui.toasts', values: [true] }] }
     ]
   },
   {
@@ -370,7 +364,7 @@ export const SCHEMA: SectionDef[] = [
       { key: 'system.autostart', label: 'Запускать с Windows', type: 'boolean', default: true, agent: 'ask' },
       { key: 'system.alwaysOnTopPanel', label: 'Панель поверх окон', type: 'boolean', default: true, agent: 'ask' },
       { key: 'system.autoUpdate', label: 'Автоматически обновляться с GitHub', type: 'boolean', default: true, agent: 'ask' },
-      { key: 'system.updateIntervalHours', label: 'Проверять обновления, ч', type: 'number', min: 1, max: 72, step: 1, default: 6, agent: 'ask' }
+      { key: 'system.updateIntervalHours', label: 'Проверять обновления, ч', type: 'number', min: 1, max: 72, step: 1, default: 6, agent: 'ask', showIf: [{ key: 'system.autoUpdate', values: [true] }] }
     ]
   },
   {
@@ -405,4 +399,9 @@ export function setFieldOptions(key: string, options: Array<{ value: string; lab
 
 export function fieldByKey(key: string): FieldDef | undefined {
   return allFields().find((f) => f.key === key)
+}
+
+/** Видно ли поле при этих значениях (условия showIf). Значения нет: берётся умолчание из схемы. */
+export function fieldVisible(field: FieldDef, values: Record<string, string | number | boolean>): boolean {
+  return (field.showIf ?? []).every((c) => c.values.includes(values[c.key] ?? fieldByKey(c.key)?.default ?? ''))
 }

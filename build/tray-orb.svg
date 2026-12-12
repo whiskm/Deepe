@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <!-- Значок трея для облика «Сфера»: стеклянный шар, два полукруга и светлое ядро. PNG 32×32 из него: build/tray-orb.png -->
+  <!-- Значок трея для облика «Сфера»: стеклянный шар, два полукруга и светлое ядро. Из него PNG 32×32 build/tray-orb.png и значки окон build/icon-orb.png (512 px), build/icon-orb.ico (от 16 до 256 px) -->
   <defs>
     <radialGradient id="body" cx="40%" cy="34%" r="72%">
       <stop offset="0" stop-color="#5a35c0"/>
