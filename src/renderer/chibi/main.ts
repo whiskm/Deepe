@@ -5,66 +5,16 @@ import { BASE_H, BASE_W, mascotPadding, roomFractions } from '../../shared/layou
 import fallbackSvg from './deepe.svg?raw'
 import type { SkinOption } from '../../shared/plugins'
 import { resolveRig, wantedSkin } from './skin'
-
-interface DeepeMascotClass {
-  new (el: HTMLElement, options: Record<string, unknown>): DeepeMascotInstance
-  STATES?: Record<string, { loop?: boolean; dur?: number }>
-}
+import { OrbMascot } from './orb'
+import type { MascotPlayer, MascotPlayerClass, MascotStateDef } from './player'
 
 declare global {
   interface Window {
-    DeepeMascot?: DeepeMascotClass
+    DeepeMascot?: MascotPlayerClass
   }
 }
 
-interface DeepeMascotInstance {
-  ready: Promise<void>
-  play(name: string): void
-  effect(name: string): void
-  blink(): void
-  lookAt(x: number | null, y?: number): void
-  dragStart(): void
-  dragMove(dx: number): void
-  dragEnd(): void
-  face(dir: number): void
-  /** «тык»: первые вздрагивает, частые — злится (angry). Возвращает сыгранную реакцию */
-  poke(): string
-  /** «Погружение» (плеер 0.18.0): киты-помощники, пузырьки, позы этапов */
-  immerse(o: { helpers: number; stage?: string }): void
-  immerseStage(stage: string, o?: { helpers?: number[] }): void
-  helperTalk(slot: number, o?: { ms?: number; check?: boolean }): void
-  helperFail(slot: number): void
-  immerseEnd(kind: string): void
-  readonly immersed: boolean
-  /** поза текущего этапа «Погружения»; null — режим не идёт */
-  readonly stagePose: string | null
-  /** скорость ходьбы в CSS px/с со знаком, 0 — стоит или разворачивается */
-  walkVelocity(): number
-  /** сколько CSS px она ещё пройдёт, если начать тормозить сейчас (0 — не идёт) */
-  brakeDistance(): number
-  /** длина шага в CSS px: встать можно только через шаг */
-  stepLength(): number
-  /** остановить ходьбу сразу, без доигрывания шага */
-  stopWalk(): void
-  /** множитель скорости шага */
-  walkRate: number
-  rig?: { walk?: Record<string, unknown> }
-  /** увеличение персонажа от земли (1 — обычный размер); плеер подводит к нему плавно */
-  zoom: number
-  pause(): void
-  resume(): void
-  destroy(): void
-  // внутреннее состояние плеера: нужно, чтобы фоновые режимы не обрывали реакции
-  state: string
-  persist: string
-  stateDef?: { loop?: boolean; walk2?: string }
-  speed: number
-  /** предел кадров в секунду, 0: частота экрана */
-  maxFps: number
-  /** предел кадров во сне */
-  sleepFps: number
-  o: Record<string, unknown>
-}
+type DeepeMascotInstance = MascotPlayer
 
 const root = document.getElementById('deepe') as HTMLDivElement
 const mascotEl = document.getElementById('mascot') as HTMLDivElement
@@ -298,7 +248,7 @@ function playShowcaseItem(item: ShowcaseItem): number {
     if (item.kind === 'effect') {
       mascot.effect(item.name)
     } else {
-      const def = window.DeepeMascot?.STATES?.[item.name]
+      const def = playerStates()?.[item.name]
       if (def && !def.loop) mascot.persist = effectiveBase()
       mascot.play(item.name)
       if (def && !def.loop && def.dur) return def.dur + 250
@@ -334,6 +284,11 @@ function startShowcase(items: ShowcaseItem[]): void {
 
 function reactionPlaying(): boolean {
   return Boolean(mascot && mascot.stateDef && !mascot.stateDef.loop)
+}
+
+/** Состояния работающего плеера: у сферы и модельки одни имена, длительности реакций свои. */
+function playerStates(): Record<string, MascotStateDef> | undefined {
+  return loadedForm === 'orb' ? OrbMascot.STATES : window.DeepeMascot?.STATES
 }
 
 /** Поза, которую надо показывать в покое с учётом низкого лимита. */
@@ -492,14 +447,30 @@ function applyMascotOptions(): void {
   const fps = Number(values['character.fps'] ?? 60)
   mascot.maxFps = Number.isFinite(fps) && fps > 0 ? fps : 0
   mascot.sleepFps = 30
+  // сфера берёт цвета из акцентного цвета; моделька это поле не читает
+  mascot.o.accent = String(values['character.accentColor'] ?? '#C4B5FD')
 }
 
 /** Скин, с которым создан плеер; null: плеер ещё не создавался. Смена скина перезагружает окно. */
 let loadedSkin: string | null = null
 let skinList: SkinOption[] = []
+/**
+ * Облик, с которым создан плеер (character.form): 'chibi' моделька Дипи, 'orb' сфера; null: ещё не создавался.
+ * Смена облика перезагружает окно: плеер создаётся один раз, состояние окно берёт из main.
+ */
+let loadedForm: 'chibi' | 'orb' | null = null
+
+function formOf(v: Record<string, string | number | boolean>): 'chibi' | 'orb' {
+  return v['character.form'] === 'orb' ? 'orb' : 'chibi'
+}
 
 function checkSkin(): void {
-  if (loadedSkin === null) return
+  if (loadedForm !== null && formOf(values) !== loadedForm) {
+    window.location.reload()
+    return
+  }
+  // у сферы скина нет: смена скина её не трогает
+  if (loadedSkin === null || loadedForm === 'orb') return
   const want = wantedSkin(String(values['character.skin'] ?? ''), skinList)
   // плеер грузит позы один раз при создании: новый скин: новое окно, состояние берётся из main
   if (want !== loadedSkin) window.location.reload()
@@ -533,11 +504,16 @@ async function init(): Promise<void> {
     else if (status.pilot) base = 'pilot'
     else if (status.busy) base = 'thinking'
   }
+  const [settings, plugins] = await Promise.all([window.deepe.getSettings(), window.deepe.pluginsList()])
+  if (formOf(settings.values) === 'orb') {
+    initOrb()
+    return
+  }
+  loadedForm = 'chibi'
   if (!hasWebGL2() || !window.DeepeMascot) {
     initFallback()
     return
   }
-  const [settings, plugins] = await Promise.all([window.deepe.getSettings(), window.deepe.pluginsList()])
   skinList = plugins.skins
   const skinValue = String(settings.values['character.skin'] ?? '')
   loadedSkin = wantedSkin(skinValue, skinList)
@@ -569,6 +545,28 @@ async function init(): Promise<void> {
     console.error('[chibi] mascot init failed', err)
     mascot = null
     initFallback()
+  }
+}
+
+/** Облик «Сфера»: Canvas 2D, WebGL не нужен. Команды те же, что у модельки, поэтому всё ниже работает без изменений. */
+function initOrb(): void {
+  loadedForm = 'orb'
+  root.classList.add('orb')
+  try {
+    const player = new OrbMascot(mascotEl, { initialState: effectiveBase(), angerAfter: 2.5, autoIdle: true })
+    playerRef = player
+    mascot = player
+    mascot.zoom = hovered ? HOVER_ZOOM : 1
+    ;(window as unknown as { __deepeMascot?: DeepeMascotInstance }).__deepeMascot = mascot
+    applyMascotOptions()
+    showBase()
+    if (hidden) mascot.pause()
+  } catch (err) {
+    // запасная картинка нарисует модельку, а она выключена: вместо неё неподвижный круг из CSS
+    console.error('[chibi] orb init failed', err)
+    mascot = null
+    playerRef = null
+    root.classList.add('orb-still')
   }
 }
 

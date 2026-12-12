@@ -64,10 +64,22 @@ export const SCHEMA: SectionDef[] = [
     description: 'Размер и живость. Арт не перекрашивается и не искажается. Площадь виджета ограничена 5% экрана.',
     fields: [
       { key: 'character.name', label: 'Имя', type: 'text', default: 'Deepe', help: 'Показывается в заголовках окон', agent: 'ask' },
-      { key: 'character.skin', label: 'Скин', type: 'select', default: '', options: [{ value: '', label: 'Дипи (стандартный)' }], dynamic: true, help: 'Скины добавляют плагины. Если плагин скина выключен, Дипи выглядит как обычно', agent: 'ask' },
+      {
+        key: 'character.form',
+        label: 'Облик',
+        type: 'select',
+        default: 'chibi',
+        options: [
+          { value: 'chibi', label: 'Дипи (моделька)' },
+          { value: 'orb', label: 'Сфера без модельки' }
+        ],
+        help: 'Сфера: светящийся фиолетовый шар с кольцами вместо модельки. Поведение то же: поверх окон, клик открывает диалог, файлы на сферу, прогулки, эмоции, «Погружение». Моделька не показывается, пока облик не вернут',
+        agent: 'ask'
+      },
+      { key: 'character.skin', label: 'Скин', type: 'select', default: '', options: [{ value: '', label: 'Дипи (стандартный)' }], dynamic: true, help: 'Скины добавляют плагины. Если плагин скина выключен, Дипи выглядит как обычно. В облике «Сфера» скин не используется', agent: 'ask' },
       { key: 'character.scale', label: 'Общий размер', type: 'range', min: 0.5, max: 1.8, step: 0.05, default: 1, help: 'Ограничивается автоматически, чтобы не занимать больше 5% экрана', agent: 'ask' },
       { key: 'character.opacity', label: 'Непрозрачность', type: 'range', min: 0.3, max: 1, step: 0.05, default: 1, agent: 'ask' },
-      { key: 'character.accentColor', label: 'Акцентный цвет', type: 'color', default: '#C4B5FD', help: 'Аура и индикатор лимита', agent: 'ask' },
+      { key: 'character.accentColor', label: 'Акцентный цвет', type: 'color', default: '#C4B5FD', help: 'Аура, индикатор лимита и цвет сферы', agent: 'ask' },
       { key: 'character.breathSpeed', label: 'Скорость анимаций', type: 'range', min: 0.5, max: 2, step: 0.05, default: 1, help: 'Дыхание, хвост, переходы между позами', agent: 'ask' },
       { key: 'character.blinkMin', label: 'Моргание: пауза мин, с', type: 'range', min: 1, max: 8, step: 0.1, default: 2.4, agent: 'ask' },
       { key: 'character.blinkMax', label: 'Моргание: пауза макс, с', type: 'range', min: 2, max: 15, step: 0.1, default: 7, agent: 'ask' },

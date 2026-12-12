@@ -152,7 +152,7 @@ import {
   loadPage,
   preloadPath
 } from './windows'
-import { boxOf } from '../shared/layout'
+import { boxOf, orbCircle } from '../shared/layout'
 
 const POPUP_W = 380
 const POPUP_H = 440
@@ -934,9 +934,12 @@ function selfWindowsForShot(): SelfWindow[] {
   // «Видеть себя» выключено: на снимке её нет, и пояснения о ней тоже
   if (get('vision.seeSelf') === false) return out
   if (chibi && !chibi.isDestroyed() && chibi.isVisible()) {
+    const box = boxOf(chibi.getBounds())
+    const orb = get('character.form') === 'orb' ? orbCircle(box) : null
     out.push({
-      label: 'Ты (моделька Дипи)',
-      bounds: boxOf(chibi.getBounds()),
+      // у сферы на снимке занят только её круг
+      label: orb ? 'Ты (сфера Дипи)' : 'Ты (моделька Дипи)',
+      bounds: orb ? { x: Math.round(orb.x - orb.r), y: Math.round(orb.y - orb.r), width: Math.round(orb.r * 2), height: Math.round(orb.r * 2) } : box,
       hint: 'Клик по тебе проходит в окно под тобой, но на снимке ты его закрываешь: чтобы увидеть, что под тобой, отойди (app_control walk или move) и сними экран снова.'
     })
   }
@@ -1147,7 +1150,7 @@ async function statusText(): Promise<string> {
   const lines = [
     `Версия ${app.getVersion()}.`,
     `Состояние: ${presenceRu}${isWalking() ? ', иду' : ''}${isPilotActive() ? ', управляю ПК' : ''}${working ? ', работаю над задачей' : ''}.`,
-    b ? `Экран: монитор ${index} из ${displays.length}, ${placeText(b, d)}; окно ${b.width}×${b.height}, размер ${get('character.scale')}×.` : 'Окна персонажа нет.',
+    b ? `Экран: монитор ${index} из ${displays.length}, ${placeText(b, d)}; окно ${b.width}×${b.height}, размер ${get('character.scale')}×, облик: ${get('character.form') === 'orb' ? 'сфера' : 'моделька'}.` : 'Окна персонажа нет.',
     balance.ok
       ? `Баланс DeepSeek: ${balance.total ?? '?'} ${balance.currency ?? ''}`.trimEnd() + '.'
       : balance.error === 'no-key'
@@ -1604,7 +1607,7 @@ function setWorking(value: boolean): void {
   rebuildTray()
 }
 
-function iconPath(name: 'icon.png' | 'tray.png'): string {
+function iconPath(name: 'icon.png' | 'tray.png' | 'tray-orb.png'): string {
   const dir = app.isPackaged ? join(process.resourcesPath, 'icons') : join(app.getAppPath(), 'build')
   return join(dir, name)
 }
@@ -1754,10 +1757,22 @@ function trayActions(): Electron.MenuItemConstructorOptions[] {
     .map((a) => ({ label: a.title, click: () => void runAbility(a.name, a.args, 'tray') }))
 }
 
+/** Значок в трее: лицо Дипи, у облика «Сфера» маленькая сфера. */
+function trayIconName(): 'tray.png' | 'tray-orb.png' {
+  return get('character.form') === 'orb' ? 'tray-orb.png' : 'tray.png'
+}
+let trayIcon: 'tray.png' | 'tray-orb.png' | '' = ''
+
 function rebuildTray(): void {
+  const icon = trayIconName()
+  if (tray && trayIcon !== icon) {
+    trayIcon = icon
+    tray.setImage(iconPath(icon))
+  }
   if (!tray) {
     try {
-      tray = new Tray(iconPath('tray.png'))
+      trayIcon = icon
+      tray = new Tray(iconPath(icon))
       tray.setToolTip('Deepe')
       tray.on('click', () => {
         if (presence === 'awake') openPanel('chat')
@@ -2175,9 +2190,17 @@ function applySettings(): void {
   rebuildTray()
 }
 
-/** Попадание курсора в силуэт персонажа: эллипс по центру рамки Дипи. Поля окна вокруг пропускают клики. */
+/**
+ * Попадание курсора в персонажа: эллипс по центру рамки Дипи, у облика «Сфера» её круг.
+ * Поля окна вокруг пропускают клики.
+ */
 function overChibi(p: Electron.Point, win: Electron.Rectangle): boolean {
   const b = boxOf(win)
+  if (get('character.form') === 'orb') {
+    const o = orbCircle(b)
+    // запас 2% на увеличение под курсором
+    return Math.hypot(p.x - o.x, p.y - o.y) <= o.r * 1.02
+  }
   const cx = b.x + b.width / 2
   const cy = b.y + b.height * 0.52
   const rx = b.width * 0.45

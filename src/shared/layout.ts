@@ -57,6 +57,21 @@ export function mascotPadding(): [number, number, number, number] {
   return [10 + ROOM.top * unitH, side, 4 + ROOM.bottom * unitH, side]
 }
 
+/**
+ * Облик «Сфера» (character.form = 'orb'): центр в долях рамки персонажа, радиус в долях её высоты.
+ * Диаметр 84% высоты рамки: сфера ростом с Дипи. Окно то же, что у модельки, свечение уходит в поля.
+ */
+export const ORB = { cx: 0.5, cy: 0.5, r: 0.42 }
+
+/** Круг сферы в рамке персонажа box (в тех же координатах, что и рамка). */
+export function orbCircle(box: { x: number; y: number; width: number; height: number }): { x: number; y: number; r: number } {
+  return {
+    x: box.x + box.width * ORB.cx,
+    y: box.y + box.height * ORB.cy,
+    r: Math.min(box.height * ORB.r, box.width * 0.48)
+  }
+}
+
 /** Целое число пикселей для setPosition/setBounds: Electron падает на -0, NaN и дробных. */
 export function px(value: number): number {
   return Math.round(value) || 0
