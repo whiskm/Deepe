@@ -4,6 +4,7 @@ import { API_KEYS_URL } from '../../shared/keys'
 import {
   ACCENT_CHOICES,
   SLEEP_CHOICES,
+  TEXT_SIZES,
   TOUR_TITLE,
   USER_NAME_MAX,
   WEEK_LIMITS,
@@ -12,11 +13,11 @@ import {
 } from '../../shared/welcome'
 import { scaleKeyFor } from '../../shared/layout'
 import { OrbMascot } from '../chibi/orb'
-import { applyTheme } from '../shared/ui'
+import { applyTheme, fontScale } from '../shared/ui'
 
 /**
  * Окно «Знакомства» (src/main/welcome.ts). Два вида:
- * - мастер первого запуска: вступление, 7 шагов настройки и выбор обучения. Каждый выбор сразу пишется
+ * - мастер первого запуска: вступление, 8 шагов настройки и выбор обучения. Каждый выбор сразу пишется
  *   в настройки (settings:set), поэтому Дипи на экране меняется вместе с ним;
  * - карточка шага обучения: текст, ожидание действия (полное обучение) и кнопки. Высоту карточки окно
  *   сообщает main, тот ставит карточку рядом с окном шага.
@@ -81,7 +82,7 @@ async function set(key: string, value: Value): Promise<void> {
 /* ------------------------------ мастер ------------------------------ */
 
 /** Шаги мастера между вступлением и выбором обучения. */
-const STEPS = ['key', 'look', 'name', 'character', 'autonomy', 'spend', 'screen'] as const
+const STEPS = ['key', 'look', 'text', 'name', 'character', 'autonomy', 'spend', 'screen'] as const
 type StepId = 'intro' | (typeof STEPS)[number] | 'finish'
 const ORDER: readonly StepId[] = ['intro', ...STEPS, 'finish']
 
@@ -173,9 +174,9 @@ function stepIntro(body: HTMLElement): void {
   wrap.append(preview('greet'))
   const text = el('div')
   text.append(el('h1', '', 'Привет! Я Дипи 👋'))
-  text.append(el('p', 'lead', 'Настроим меня за пару минут: 7 коротких шагов. Любой шаг можно пропустить, всё меняется потом в настройках.'))
+  text.append(el('p', 'lead', 'Настроим меня за пару минут: 8 коротких шагов. Любой шаг можно пропустить, всё меняется потом в настройках.'))
   const list = el('ul')
-  for (const line of ['ключ DeepSeek, чтобы я могла отвечать', 'облик, мой характер и как к тебе обращаться', 'самостоятельность и лимит расходов', 'а потом короткое обучение']) list.append(el('li', '', line))
+  for (const line of ['ключ DeepSeek, чтобы я могла отвечать', 'облик, размер текста, мой характер и как к тебе обращаться', 'самостоятельность и лимит расходов', 'а потом короткое обучение']) list.append(el('li', '', line))
   text.append(list)
   wrap.append(text)
   body.append(wrap)
@@ -281,6 +282,41 @@ function stepLook(body: HTMLElement): void {
   side.append(swatches)
   wrap.append(side)
   body.append(wrap)
+}
+
+const TEXT_KEY = 'ui.fontScale'
+
+function stepText(body: HTMLElement): void {
+  body.append(el('h1', '', 'Размер текста'))
+  body.append(el('p', 'lead', 'Какими буквами писать в чате, настройках и меню. Это окно меняется сразу, чтобы было видно.'))
+  const current = Math.round(fontScale(values) * 100)
+  const pick = (percent: number): void => {
+    choose(TEXT_KEY, percent)
+    applyTheme(values)
+  }
+  body.append(pills(TEXT_SIZES, String(current), (v) => pick(Number(v))))
+  const sizeLabel = label(`Размер: ${current}%`)
+  body.append(sizeLabel)
+  const range = el('input')
+  range.type = 'range'
+  range.min = String(fields[TEXT_KEY]?.min ?? 80)
+  range.max = String(fields[TEXT_KEY]?.max ?? 150)
+  range.step = String(fields[TEXT_KEY]?.step ?? 5)
+  range.value = String(current)
+  // пока ползунок тянут, меняются только буквы этого окна; в настройки уходит, когда отпустили
+  range.addEventListener('input', () => {
+    sizeLabel.textContent = `Размер: ${range.value}%`
+    document.documentElement.style.setProperty('--font-scale', String(Number(range.value) / 100))
+  })
+  range.addEventListener('change', () => pick(Number(range.value)))
+  body.append(range)
+  const sample = el('div', 'text-sample')
+  sample.append(
+    el('div', 'bubble mine', 'Дипи, что у меня на рабочем столе?'),
+    el('div', 'bubble', 'Три папки и файл «отчёт.docx». Открыть его или разложить папки по местам?')
+  )
+  body.append(sample)
+  body.append(el('p', 'note', 'Поменять позже: Настройки → Интерфейс и уведомления → «Размер текста». Там же размеры маленького и большого окна чата.'))
 }
 
 function stepName(body: HTMLElement): void {
@@ -460,6 +496,7 @@ const RENDER: Record<StepId, (body: HTMLElement) => void> = {
   intro: stepIntro,
   key: stepKey,
   look: stepLook,
+  text: stepText,
   name: stepName,
   character: stepCharacter,
   autonomy: stepAutonomy,

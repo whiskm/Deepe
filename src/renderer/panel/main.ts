@@ -176,6 +176,24 @@ function syncFieldVisibility(next: Record<string, string | number | boolean> = v
   }
 }
 
+/**
+ * Числа, поменявшиеся не из этого поля (большое окно растянули мышью, Дипи поменяла по просьбе), видны
+ * в открытых настройках сразу. Поле, в котором сейчас курсор или ждёт сохранение, не трогается.
+ */
+function syncFieldValues(): void {
+  const byKey = new Map(sections.flatMap((s) => s.fields).map((f) => [f.key, f]))
+  for (const input of content.querySelectorAll<HTMLInputElement>('input[data-key]')) {
+    const key = input.dataset.key ?? ''
+    const value = values[key]
+    const field = byKey.get(key)
+    if (!field || typeof value !== 'number' || (input.type !== 'number' && input.type !== 'range')) continue
+    if (input === document.activeElement || timers.has(key) || Number(input.value) === value) continue
+    input.value = String(value)
+    const out = input.parentElement?.querySelector('.val')
+    if (out) out.textContent = formatValue(field, value)
+  }
+}
+
 function commit(key: string, value: string | number | boolean, delay = 110): void {
   // поле, от которого зависят другие: они прячутся или появляются сразу, не дожидаясь main
   if (sections.some((s) => s.fields.some((f) => f.showIf?.some((c) => c.key === key)))) {
@@ -1539,7 +1557,10 @@ window.deepe.onSettings((bundle) => {
   const themeBefore = values['ui.theme']
   applyBundle(bundle)
   // облик сменили в меню у часов или Дипи по просьбе: зависимые поля открытых настроек следуют за ним
-  if (currentView === 'settings') syncFieldVisibility()
+  if (currentView === 'settings') {
+    syncFieldVisibility()
+    syncFieldValues()
+  }
   if (themeBefore !== bundle.values['ui.theme'] && currentView === 'stats') render()
 })
 

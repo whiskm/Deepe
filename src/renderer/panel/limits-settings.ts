@@ -449,32 +449,32 @@ export function buildLimitsSettings(getValues: () => Values, setValue: (key: str
 }
 
 export const LIMITS_SETTINGS_CSS = `
-.limits-settings .lim-lock { margin: 0 12px 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.07); display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: #fde68a; }
+.limits-settings .lim-lock { margin: 0 12px 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.07); display: flex; flex-direction: column; gap: 6px; font-size: calc(11.5px * var(--font-scale, 1)); color: #fde68a; }
 .limits-settings .lim-lock.open { flex-direction: row; align-items: center; justify-content: space-between; border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.07); color: #a7f3d0; }
 .limits-settings .lim-list { display: flex; flex-direction: column; gap: 8px; padding: 4px 12px 8px; }
 .lim-card { display: flex; flex-direction: column; gap: 6px; padding: 9px 10px; border-radius: 10px; border: 1px solid rgba(139, 92, 246, 0.2); background: rgba(255, 255, 255, 0.03); }
 .lim-card.off { opacity: 0.75; }
 .lim-card .help { padding: 0; margin: 0; }
 .lim-head { display: flex; align-items: center; gap: 8px; }
-.lim-switch { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 12.5px; color: #ede9fe; cursor: pointer; }
-.lim-sum { margin-left: auto; font-size: 11px; color: #c4b5fd; font-variant-numeric: tabular-nums; }
+.lim-switch { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: calc(12.5px * var(--font-scale, 1)); color: #ede9fe; cursor: pointer; }
+.lim-sum { margin-left: auto; font-size: calc(11px * var(--font-scale, 1)); color: #c4b5fd; font-variant-numeric: tabular-nums; }
 .lim-usage { display: flex; flex-direction: column; gap: 3px; }
-.lim-usage-top { display: flex; justify-content: space-between; font-size: 11px; color: #c7c2e0; font-variant-numeric: tabular-nums; }
+.lim-usage-top { display: flex; justify-content: space-between; font-size: calc(11px * var(--font-scale, 1)); color: #c7c2e0; font-variant-numeric: tabular-nums; }
 .lim-left.over { color: #fca5a5; font-weight: 700; }
-.lim-when { font-size: 10.5px; color: #8f89ad; }
+.lim-when { font-size: calc(10.5px * var(--font-scale, 1)); color: #8f89ad; }
 .lim-fields { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .lim-field { display: flex; flex-direction: column; gap: 2px; }
-.lim-field-label { font-size: 10px; color: #8f89ad; }
+.lim-field-label { font-size: calc(10px * var(--font-scale, 1)); color: #8f89ad; }
 .lim-field-row { display: flex; gap: 4px; align-items: center; }
 .lim-field select { max-width: 220px; }
 .lim-field select.lim-unit { width: 64px; }
 .lim-actions { display: flex; gap: 6px; }
-.lim-reset { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.08); font-size: 11.5px; color: #fecdd3; animation: limIn 0.16s ease-out; }
+.lim-reset { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.08); font-size: calc(11.5px * var(--font-scale, 1)); color: #fecdd3; animation: limIn 0.16s ease-out; }
 .lim-reset input[hidden] { display: none; }
 .lim-pw { display: flex; flex-direction: column; gap: 6px; padding: 6px 12px 10px; border-top: 1px solid rgba(139, 92, 246, 0.12); }
 .lim-pw .help { padding: 0; }
 .lim-pw-line { display: flex; align-items: center; gap: 10px; }
-.lim-note { margin: 0 12px 10px; font-size: 11px; color: #86efac; }
+.lim-note { margin: 0 12px 10px; font-size: calc(11px * var(--font-scale, 1)); color: #86efac; }
 .lim-note.error { color: #fca5a5; }
 .lim-off { padding: 0 12px 8px; }
 .limits-settings .tool-btn.danger { border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.1); color: #fda4af; }

@@ -45,7 +45,7 @@ body {
   background: transparent;
   overflow: hidden;
   font-family: 'Segoe UI', system-ui, sans-serif;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   color: var(--text);
 }
 
@@ -102,7 +102,7 @@ select {
   display: grid;
   place-items: center;
   font-weight: 800;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale, 1));
   color: #fff;
   background: linear-gradient(140deg, #a78bfa, #6d4aff);
   box-shadow: 0 6px 16px rgba(109, 74, 255, 0.35);
@@ -110,12 +110,12 @@ select {
 
 .titlebar .name {
   font-weight: 600;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--font-scale, 1));
 }
 
 .titlebar .counter {
   margin-left: auto;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   color: var(--muted);
 }
 
@@ -127,7 +127,7 @@ select {
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale, 1));
   line-height: 1;
 }
 
@@ -155,7 +155,7 @@ select {
 }
 
 .body h1 {
-  font-size: 19px;
+  font-size: calc(19px * var(--font-scale, 1));
   font-weight: 650;
   margin-bottom: 6px;
 }
@@ -184,7 +184,7 @@ select {
   border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--soft);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
 }
 
 .btn:hover:not(:disabled) {
@@ -215,7 +215,7 @@ select {
 
 .field-label {
   display: block;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   color: var(--muted);
   margin: 14px 0 6px;
 }
@@ -256,7 +256,7 @@ textarea.input.character {
 
 .note {
   margin-top: 10px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   line-height: 1.5;
   color: var(--muted);
 }
@@ -312,17 +312,17 @@ textarea.input.character {
 
 .choice .title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
 }
 
 .choice .hint {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   line-height: 1.45;
   color: var(--muted);
 }
 
 .choice .emoji {
-  font-size: 18px;
+  font-size: calc(18px * var(--font-scale, 1));
 }
 
 /* таблетки: короткие варианты в строку */
@@ -337,7 +337,7 @@ textarea.input.character {
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--soft);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
 }
 
 .pill.active {
@@ -383,7 +383,7 @@ input[type='range'] {
 
 .toggle-row .hint {
   display: block;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   color: var(--muted);
   margin-top: 2px;
 }
@@ -504,7 +504,7 @@ body.card-mode {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   color: var(--muted);
 }
 
@@ -519,17 +519,17 @@ body.card-mode {
   margin-left: auto;
   width: 22px;
   height: 22px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
 }
 
 .card h2 {
-  font-size: 14.5px;
+  font-size: calc(14.5px * var(--font-scale, 1));
   font-weight: 650;
   margin: 6px 0 5px;
 }
 
 .card .text {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
   line-height: 1.5;
 }
 
@@ -538,7 +538,7 @@ body.card-mode {
   align-items: center;
   gap: 7px;
   margin-top: 9px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   color: var(--accent-text);
 }
 
@@ -584,7 +584,7 @@ body.card-mode {
 
 .card .btn {
   padding: 6px 11px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
 }
 
 .steps-bar {
@@ -602,4 +602,33 @@ body.card-mode {
 
 .steps-bar span.on {
   background: var(--accent);
+}
+
+/* образец переписки на шаге «Размер текста»: те же размеры букв, что в мини-чате */
+.text-sample {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--soft);
+}
+
+.text-sample .bubble {
+  align-self: flex-start;
+  max-width: 88%;
+  padding: 8px 11px;
+  border-radius: 13px 13px 13px 4px;
+  background: var(--soft-strong);
+  line-height: 1.5;
+  font-size: calc(12px * var(--font-scale, 1));
+}
+
+.text-sample .bubble.mine {
+  align-self: flex-end;
+  border-radius: 13px 13px 4px 13px;
+  background: linear-gradient(140deg, rgba(143, 184, 255, 0.95), rgba(79, 124, 240, 0.95));
+  color: #fff;
 }

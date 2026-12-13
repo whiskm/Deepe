@@ -1,8 +1,8 @@
 // Run after building, with: pnpm exec electron scripts/check-welcome.cjs
 // (облик меняется на сфере и обратно: под Xvfb добавьте --ignore-gpu-blocklist --enable-unsafe-swiftshader --use-angle=swiftshader)
 // «Знакомство» в настоящем Electron с заглушкой DeepSeek (scripts/mock-deepseek.js): мастер при первом запуске,
-// проверка ключа, настройки из мастера (облик, имя в памяти, характер в инструкции, подтверждения, лимит, экран),
-// простое обучение с подсветкой в окнах, полное обучение с заданиями, запуск заново из настроек и из чата.
+// проверка ключа, настройки из мастера (облик, размер текста, имя в памяти, характер в инструкции, подтверждения,
+// лимит, экран), простое обучение с подсветкой в окнах, полное обучение с заданиями, запуск заново из настроек и из чата.
 // DEEPE_SHOTS=<папка>: снимки окна мастера и карточки.
 const assert = require('node:assert/strict')
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
@@ -146,6 +146,20 @@ async function checkSetup(popup) {
   await shot(win, 'look')
   await press(win, 'Дальше')
 
+  // размер текста: готовый вариант и ползунок; буквы мастера и мини-чата меняются сразу
+  await heading(win, 'Размер текста')
+  const scaleVar = (w) => js(w, `getComputedStyle(document.documentElement).getPropertyValue('--font-scale').trim()`)
+  await press(win, 'Крупнее')
+  await waitFor(async () => (await settings(win))['ui.fontScale'] === 115, 'размер текста не сменился')
+  await waitFor(async () => (await scaleVar(win)) === '1.15', 'буквы мастера не выросли')
+  await waitFor(async () => (await js(popup, `getComputedStyle(document.getElementById('input')).fontSize`)) === '13.8px', 'буквы мини-чата не выросли')
+  await js(win, `(() => { const r = document.querySelector('input[type=range]'); r.value = '140'; r.dispatchEvent(new Event('input')); r.dispatchEvent(new Event('change')); return true })()`)
+  await waitFor(async () => (await settings(win))['ui.fontScale'] === 140, 'размер текста с ползунка не сохранился')
+  await shot(win, 'text')
+  await press(win, 'Обычный')
+  await waitFor(async () => (await settings(win))['ui.fontScale'] === 100 && (await scaleVar(win)) === '1', 'обычный размер текста не вернулся')
+  await press(win, 'Дальше')
+
   // имя в память, язык
   await heading(win, 'Давай знакомиться')
   await js(win, `(() => { const i = document.querySelector('input.input'); i.value = 'Саша'; i.dispatchEvent(new Event('input')); return true })()`)
@@ -203,7 +217,7 @@ async function checkSetup(popup) {
   await press(win, 'Начать обучение')
   await waitFor(() => win.isDestroyed(), 'окно мастера не закрылось')
   assert.equal(state().onboarded, true, 'мастер не отмечен пройденным')
-  console.log('ok: мастер: ключ, облик, имя, характер, подтверждения, лимит, экран, тема')
+  console.log('ok: мастер: ключ, облик, размер текста, имя, характер, подтверждения, лимит, экран, тема')
 }
 
 /* ------------------------------ обучение ------------------------------ */

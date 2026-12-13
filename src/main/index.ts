@@ -147,6 +147,7 @@ import {
   APP_ID,
   applyWindowIcon,
   besideChibi,
+  chatWindowSize,
   chibiFromSaved,
   chibiSavePos,
   chibiSize,
@@ -154,19 +155,21 @@ import {
   defaultChibiPos,
   displayFor,
   iconPath,
+  keepOnDisplay,
   loadPage,
   preloadPath,
-  windowIconPath
+  windowIconPath,
+  type ChatWindowKind
 } from './windows'
 import { boxOf, orbCircle, scaleKeyFor } from '../shared/layout'
-
-const POPUP_W = 380
-const POPUP_H = 440
 
 let chibi: BrowserWindow | null = null
 let panel: BrowserWindow | null = null
 let popup: BrowserWindow | null = null
 const chatPlacement = new WeakMap<BrowserWindow, 'beside' | 'manual'>()
+/** Размер, который окну чата поставило само приложение: его изменение событием resize не пишется в настройки. */
+const chatSizedByApp = new WeakMap<BrowserWindow, { width: number; height: number }>()
+let panelSizeTimer: NodeJS.Timeout | null = null
 let shield: BrowserWindow | null = null
 let tray: Tray | null = null
 let topmostTimer: NodeJS.Timeout | null = null
@@ -499,10 +502,11 @@ function createShield(): BrowserWindow {
 }
 
 function createPanel(): BrowserWindow {
+  const size = chatWindowSize('panel', displayFor(chibiBounds()))
   panel = new BrowserWindow({
     icon: windowIconPath(),
-    width: 430,
-    height: 660,
+    width: size.width,
+    height: size.height,
     frame: false,
     transparent: true,
     // скругление делает только CSS (18px): Windows 11 иначе скругляет окно само (~8px)
@@ -520,8 +524,17 @@ function createPanel(): BrowserWindow {
   })
   // кнопка большого чата на панели задач: значок Дипи или сферы
   applyWindowIcon(panel)
+  chatSizedByApp.set(panel, size)
   loadPage(panel, 'panel')
   const own = panel
+  // окно растянули за край: размер запоминается в настройках, когда мышь отпустили
+  own.on('resize', () => {
+    if (panelSizeTimer) clearTimeout(panelSizeTimer)
+    panelSizeTimer = setTimeout(() => {
+      panelSizeTimer = null
+      rememberPanelSize(own)
+    }, 400)
+  })
   own.on('hide', () => {
     if (panelRelease) clearTimeout(panelRelease)
     panelRelease = setTimeout(() => {
@@ -555,9 +568,10 @@ function createPanel(): BrowserWindow {
 }
 
 function createPopup(): BrowserWindow {
+  const size = chatWindowSize('popup', displayFor(chibiBounds()))
   popup = new BrowserWindow({
-    width: POPUP_W,
-    height: POPUP_H,
+    width: size.width,
+    height: size.height,
     frame: false,
     transparent: true,
     roundedCorners: false,
@@ -574,6 +588,7 @@ function createPopup(): BrowserWindow {
   })
   popup.setAlwaysOnTop(true, 'screen-saver')
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  chatSizedByApp.set(popup, size)
   const win = popup
   win.on('will-move', () => chatPlacement.set(win, 'manual'))
   loadPage(popup, 'popup')
@@ -613,10 +628,45 @@ function positionChatForOpen(win: BrowserWindow, gap: number): void {
   chatPlacement.set(win, 'beside')
 }
 
+/**
+ * Окно чата получает размер из настроек. Окно рядом с Дипи встаёт рядом с ней заново, перенесённое
+ * остаётся на месте и отходит от края монитора, если выросло. Развёрнутое на весь экран не трогается.
+ */
+function fitChatWindow(win: BrowserWindow | null, kind: ChatWindowKind): void {
+  if (!win || win.isDestroyed() || win.isMaximized() || win.isFullScreen()) return
+  const b = win.getBounds()
+  const display = displayFor(b)
+  const size = chatWindowSize(kind, display)
+  if (size.width === b.width && size.height === b.height) return
+  const pos =
+    chatPlacement.get(win) === 'beside'
+      ? besideChibi(presence === 'awake' ? chibiBounds() : null, size.width, size.height, kind === 'popup' ? 12 : 14)
+      : keepOnDisplay({ x: b.x, y: b.y, ...size }, display)
+  chatSizedByApp.set(win, size)
+  win.setBounds({ ...pos, ...size })
+}
+
+/** Большое окно растянули мышью: новый размер пишется в настройки «Большое окно чата». */
+function rememberPanelSize(win: BrowserWindow): void {
+  if (win.isDestroyed() || !win.isVisible() || win.isMaximized() || win.isFullScreen()) return
+  const { width, height } = win.getBounds()
+  // разница в 2 px: округление при масштабе экрана 125% и 150%
+  const near = (a: { width: number; height: number } | undefined): boolean =>
+    Boolean(a && Math.abs(a.width - width) <= 2 && Math.abs(a.height - height) <= 2)
+  if (near(chatSizedByApp.get(win)) || near({ width: Number(get('ui.panelWidth')), height: Number(get('ui.panelHeight')) })) return
+  chatSizedByApp.set(win, { width, height })
+  setValue('ui.panelWidth', width)
+  setValue('ui.panelHeight', height)
+  emitSettingChange('ui.panelWidth', width)
+  emitSettingChange('ui.panelHeight', height)
+  broadcastSettings()
+}
+
 function openPopup(): void {
   if (capturing) return
   touchActivity()
   if (!popup || popup.isDestroyed()) createPopup()
+  else fitChatWindow(popup, 'popup')
   popupOpenedAt = Date.now()
   if (process.env['DEEPE_DEBUG_WINDOWS']) console.log('[popup] open')
   positionChatForOpen(popup!, 12)
@@ -1085,8 +1135,9 @@ function afterMove(): void {
   const b = chibi.getBounds()
   saveState({ chibiPos: chibiSavePos(b) })
   if (popup && !popup.isDestroyed() && popup.isVisible() && chatPlacement.get(popup) === 'beside') {
-    const pos = besideChibi(b, POPUP_W, POPUP_H)
-    popup.setBounds({ x: pos.x, y: pos.y, width: POPUP_W, height: POPUP_H })
+    const { width, height } = popup.getBounds()
+    const pos = besideChibi(b, width, height)
+    popup.setBounds({ x: pos.x, y: pos.y, width, height })
   }
 }
 
@@ -2280,6 +2331,9 @@ function applySettings(): void {
     }
   }
   if (panel && !panel.isDestroyed()) panel.setAlwaysOnTop(Boolean(get('system.alwaysOnTopPanel')))
+  // размеры окон чата из настроек: открытые окна меняются сразу
+  fitChatWindow(popup, 'popup')
+  fitChatWindow(panel, 'panel')
   // облик сменился: значок на панели задач у большого чата, мастера и окон плагинов тоже
   for (const win of [panel, welcomeSetupWindow(), ...pluginWindows.values()]) applyWindowIcon(win)
   if (popup && !popup.isDestroyed()) popup.setAlwaysOnTop(true, 'screen-saver')
