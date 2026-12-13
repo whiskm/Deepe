@@ -24,6 +24,8 @@ let reclaimedAt = 0
 let taskRunning = false
 /** Когда началась пауза по TAB. 0: паузы нет. */
 let pausedAt = 0
+/** Когда началась последняя пауза, даже уже законченная. 0: пауз ещё не было. */
+let lastPauseAt = 0
 /** Чат закрывает карточку паузы: хоткей управления ПК во время паузы значит «Продолжить». */
 let resumeHandler: (() => void) | null = null
 
@@ -64,6 +66,14 @@ export function isPilotPaused(): boolean {
 /** true, если пауза по TAB идёт и началась после `since`. */
 export function pausedSince(since: number): boolean {
   return pausedAt > 0 && pausedAt >= since
+}
+
+/**
+ * true, если после `since` была пауза по TAB, идёт она ещё или уже решена. Действие, которое TAB прервал,
+ * возвращается позже события TAB (helper ещё проверяет реакцию экрана), и пользователь мог успеть ответить.
+ */
+export function pauseBegunSince(since: number): boolean {
+  return lastPauseAt > 0 && lastPauseAt >= since
 }
 
 export function onResumeRequest(cb: () => void): void {
@@ -198,7 +208,7 @@ export function exitPilot(reason = 'user'): void {
   active = false
   if (USER_REASONS.has(reason)) reclaimedAt = Date.now()
   // TAB во время задачи: ввод отпущен, задача ждёт решения пользователя (карточка в чате)
-  if (reason === 'pause') pausedAt = Date.now()
+  if (reason === 'pause') pausedAt = lastPauseAt = Date.now()
   if (watchdog) {
     clearTimeout(watchdog)
     watchdog = null

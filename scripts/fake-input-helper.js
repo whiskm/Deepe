@@ -8,6 +8,8 @@
 // FAKE_UIA_COVERED=1: uia_click отвечает, что элемент закрыт другим окном (reason covered).
 // uia по заголовку: «Electron» отвечает деревом из безымянных Pane (UIA бесполезен), «Many» 150 кнопками.
 // FAKE_TAB_ON=2,5: пользователь нажимает TAB посреди 2-го и 5-го действия ввода (move/click/key/type/scroll).
+// FAKE_TAB_LATE=5: ответ на 5-е действие, прерванное TAB, приходит через 1,5 с после события TAB (настоящий helper
+// ещё проверяет реакцию экрана), и пользователь успевает ответить на карточку паузы раньше.
 const { appendFileSync } = require('node:fs')
 const readline = require('node:readline')
 
@@ -25,7 +27,15 @@ let shiftyReads = 0
 let blocking = false
 // как в настоящем helper: после TAB ввод от Deepe отклоняется до следующего «block 1»
 let reclaimed = false
-const emit = (obj) => process.stdout.write(`${JSON.stringify(obj)}\n`)
+const tabLate = new Set(String(process.env.FAKE_TAB_LATE || '').split(',').filter(Boolean).map(Number))
+let delayReply = 0
+const emit = (obj) => {
+  const line = `${JSON.stringify(obj)}\n`
+  if (obj.event === 'result' && delayReply > 0) {
+    setTimeout(() => process.stdout.write(line), delayReply)
+    delayReply = 0
+  } else process.stdout.write(line)
+}
 const window = { cls: 'FakeWindow', rootCls: 'FakeWindow', title: 'Fake window', pid: 1, exe: 'fake', il: 'medium' }
 const winRect = () => (rectShift && rectCalls > 1 ? [30, 60, 400, 270] : [10, 40, 400, 270])
 
@@ -51,6 +61,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     blocking = false
     reclaimed = true
     emit({ event: 'tab' })
+    if (tabLate.has(inputCalls)) delayReply = 1500
   }
   switch (cmd) {
     case 'block':

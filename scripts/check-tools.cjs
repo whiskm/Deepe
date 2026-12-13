@@ -1,5 +1,6 @@
 // Unit tests for the agent tools helpers: loop protection (src/main/loops.ts), the coordinate grid
-// (src/main/shotGrid.ts), key names (src/shared/keyNames.ts) and confirmation rules (src/shared/risk.ts).
+// (src/main/shotGrid.ts), key names (src/shared/keyNames.ts), confirmation rules (src/shared/risk.ts)
+// and the text recognition helpers of screen_text (src/main/ocr.ts).
 // Run: node --test scripts/check-tools.cjs
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
@@ -13,6 +14,7 @@ const loops = require('../src/main/loops.ts')
 const grid = require('../src/main/shotGrid.ts')
 const keys = require('../src/shared/keyNames.ts')
 const risk = require('../src/shared/risk.ts')
+const ocr = require('../src/main/ocr.ts')
 if (tsLoader) require.extensions['.ts'] = tsLoader
 else delete require.extensions['.ts']
 
@@ -236,4 +238,77 @@ test('drawGrid paints lines and labels inside the image', () => {
   assert.ok(label[0] < 120 && label[1] < 120, JSON.stringify(label))
   // a pixel far from lines and labels stays white
   assert.deepEqual(px(150, 150), [255, 255, 255, 255])
+})
+
+/* ---------------- screen_text: OCR answer, coordinates, labels, search ---------------- */
+
+const OCR_OUT = JSON.stringify({
+  lang: 'ru-RU',
+  lines: [
+    [['Файл', 40, 20, 80, 30], ['Правка', 200, 20, 110, 30]],
+    [['Сохранить', 800, 500, 180, 30], ['изменения?', 1000, 500, 200, 30]],
+    [['Ёлка', 100, 900, 90, 30]],
+    [['   ', 0, 0, 1, 1], ['bad']]
+  ]
+})
+
+test('the OCR answer is parsed into lines of words, broken words are dropped', () => {
+  const res = ocr.parseOcrOutput(`\uFEFF${OCR_OUT}\r\n`)
+  assert.equal(res.ok, true)
+  assert.equal(res.page.language, 'ru-RU')
+  assert.equal(res.page.lines.length, 3)
+  assert.deepEqual(res.page.lines[0][1], { text: 'Правка', x: 200, y: 20, width: 110, height: 30 })
+})
+
+test('OCR errors keep their code, the installed languages and the size limit', () => {
+  let res = ocr.parseOcrOutput('{"error":"nolang","available":[]}')
+  assert.equal(res.ok, false)
+  assert.equal(res.code, 'nolang')
+  res = ocr.parseOcrOutput('{"error":"badlang","available":["ru-RU","en-US"]}')
+  assert.deepEqual([res.code, res.available], ['badlang', ['ru-RU', 'en-US']])
+  res = ocr.parseOcrOutput('{"error":"toolarge","max":10000}')
+  assert.deepEqual([res.code, res.max], ['toolarge', 10000])
+  res = ocr.parseOcrOutput('{"error":"exception","message":"Class not registered"}')
+  assert.deepEqual([res.code, res.message], ['exception', 'Class not registered'])
+  res = ocr.parseOcrOutput('Add-Type : Cannot add type')
+  assert.deepEqual([res.ok, res.code], [false, 'output'])
+})
+
+test('OCR boxes map from the picture back to screenshot pixels', () => {
+  // the window region (100, 50, 400×300) of the screenshot was captured as an 800×600 picture
+  const { page } = ocr.parseOcrOutput(JSON.stringify({ lang: 'en-US', lines: [[['OK', 400, 300, 40, 20]]] }))
+  const shot = ocr.toShot(page, { x: 100, y: 50, width: 400, height: 300 }, { width: 800, height: 600 })
+  assert.deepEqual(shot.lines[0][0], { text: 'OK', x: 300, y: 200, width: 20, height: 10 })
+  assert.equal(ocr.formatLine(shot.lines[0]), '(310, 205) OK')
+})
+
+test('a big gap splits a line into labels, a normal space does not', () => {
+  const { page } = ocr.parseOcrOutput(OCR_OUT)
+  // 80 px between «Файл» and «Правка» is more than the line height (30): two menu items
+  assert.equal(ocr.formatLine(page.lines[0]), '(80, 35) Файл | (255, 35) Правка')
+  // 20 px between the words of a sentence: one label
+  assert.equal(ocr.formatLine(page.lines[1]), '(1000, 515) Сохранить изменения?')
+})
+
+test('search ignores case and ё, matches parts of words and across words', () => {
+  const { page } = ocr.parseOcrOutput(OCR_OUT)
+  assert.deepEqual(ocr.findText(page, 'елка'), [{ x: 145, y: 915, text: 'Ёлка', line: 'Ёлка' }])
+  const [hit] = ocr.findText(page, 'СОХРАНИТЬ  изм')
+  assert.deepEqual([hit.x, hit.y, hit.text, hit.line], [1000, 515, 'Сохранить изменения?', 'Сохранить изменения?'])
+  assert.deepEqual(ocr.findText(page, 'правк').map((h) => [h.x, h.y]), [[255, 35]])
+  assert.deepEqual(ocr.findText(page, 'Отмена'), [])
+  assert.deepEqual(ocr.findText(page, '  '), [])
+})
+
+test('words inside Dipi windows are left out of the text', () => {
+  const { page } = ocr.parseOcrOutput(OCR_OUT)
+  const res = ocr.withoutAreas(page, [{ x: 700, y: 400, width: 600, height: 200 }])
+  assert.equal(res.dropped, 2)
+  assert.equal(res.page.lines.length, 2)
+  assert.equal(ocr.withoutAreas(page, []).dropped, 0)
+})
+
+test('OCR language codes from the model are checked before they reach PowerShell', () => {
+  for (const ok of ['ru', 'en', 'en-US', 'zh-Hans-CN']) assert.ok(ocr.OCR_LANG.test(ok), ok)
+  for (const bad of ['', 'english', 'ru;calc', "en'+(calc)", 'en-*', 'r']) assert.ok(!ocr.OCR_LANG.test(bad), bad)
 })

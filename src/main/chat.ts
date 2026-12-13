@@ -15,7 +15,7 @@ import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
 import { chatEffortTag } from './immersionBudget'
 import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore'
-import { endPause, enterPilot, exitPilot, isPilotActive, onPilotChange, onResumeRequest, pausedSince, reclaimedSince, setPilotTask, touchWatchdog } from './pilot'
+import { endPause, enterPilot, exitPilot, isPilotActive, onPilotChange, onResumeRequest, pauseBegunSince, pausedSince, reclaimedSince, setPilotTask, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
 import { moodsCatalog } from '../shared/animations'
 import { memoryEnabled, memoryPrompt } from './memory'
@@ -320,6 +320,8 @@ const EXTERNAL_TOOLS: Record<string, (args: Record<string, unknown>) => string> 
   shell_run: () => 'вывод команды',
   // заголовки окон пишут сайты и программы: это тоже чужой текст
   window_list: () => 'заголовки окон',
+  // надписи на экране пишут сайты и программы
+  screen_text: (a) => (typeof a.title === 'string' && a.title.trim() ? `текст окна «${a.title.trim().slice(0, 40)}»` : 'текст экрана'),
   // в буфер текст кладёт любая программа или сайт
   clipboard: (a) => (a.action === 'write' ? 'ответ буфера обмена' : 'буфер обмена'),
   source: (a) => `исходники на GitHub${a.path ? ` ${basename(String(a.path))}` : ''}`,
@@ -481,6 +483,8 @@ const PAUSE_TEXT: Record<Exclude<PauseOutcome, 'aborted'>, string> = {
 
 /** Текущая пауза: одна карточка «Продолжить / Остановить управление», её ждут все действия хода. */
 let pause: { id: string; done: Promise<PauseOutcome>; close: () => void } | null = null
+/** Решение по последней паузе, даже уже принятое: его узнаёт действие, прерванное TAB, если оно вернулось после ответа. */
+let lastPause: Promise<PauseOutcome> | null = null
 
 /**
  * Управление ПК отдали пользователю на паузу или на вопрос, и он ответил «да»: следующее действие
@@ -491,6 +495,7 @@ let pilotLent = false
 /** TAB во время задачи (src/main/pilot.ts): карточка в оба окна чата и на телефон. */
 function openPause(): void {
   if (pause) return
+  lastPause = null
   const turn = abortController
   const sessionId = activeSessionId
   if (!busy || !turn || !sessionId) {
@@ -508,6 +513,7 @@ function openPause(): void {
     return answer.approved ? 'resumed' : answer.reason === 'user' ? 'stopped' : answer.reason
   })
   pause = { id, done, close: stop }
+  lastPause = done
   void done.then((outcome) => {
     if (pause?.id === id) pause = null
     if (outcome === 'resumed') {
@@ -521,7 +527,8 @@ function openPause(): void {
 
 /** Дождаться решения по паузе. null: задачу остановили. */
 async function pauseNote(): Promise<string | null> {
-  const outcome = pause ? await pause.done : 'stopped'
+  const done = pause?.done ?? lastPause
+  const outcome = done ? await done : 'stopped'
   return outcome === 'aborted' ? null : PAUSE_TEXT[outcome]
 }
 
@@ -1078,7 +1085,7 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы — web_fetch.',
     'Выбор инструмента для задачи на компьютере, от надёжного к хрупкому: shell_run и файловые инструменты; open для ссылок, файлов и программ; ' +
       'browser для сайтов (войти, заполнить форму, нажать кнопку, пройти по страницам: элементы по номерам, без мыши); window_elements и window_click_element для окон программ; ' +
-      'мышь и screen_capture последними, когда без них нельзя.',
+      'screen_text, когда нужен текст на экране или точка надписи для ui_click (распознавание, дешевле снимка); мышь и screen_capture последними, когда без них нельзя.',
     'Собой и приложением управляй инструментом app_control: спрятаться, показаться, ходить и бегать по экрану, перейти на другой монитор, уснуть, открыть окна, менять свои настройки (имя, размер, цвет, прозрачность, тему и др.), узнать состояние, баланс и траты, обновиться. ' +
       'Прежде чем сказать «не могу» или «нет доступа», проверь список действий app_control. Если нужного действия нет или настройку меняет только пользователь, так и скажи и предложи открыть настройки. Не используй shell_run для управления Deepe.',
     'Управление компьютером. Открыть сайт, файл, папку или программу: инструмент open, а не поиск ярлыка мышью. Подождать загрузку: wait. ' +
@@ -1569,8 +1576,8 @@ export async function executeToolCalls(
     const external = Object.hasOwn(EXTERNAL_TOOLS, toolName) ? EXTERNAL_TOOLS[toolName] : isPluginTool(toolName) ? () => 'данные плагина ' + toolName : undefined
     if (external) output = wrapExternal(external(toolArgs(callArgs)), output)
     if (isUiTool) touchWatchdog()
-    // TAB посреди действия: helper прервал ввод, модель узнаёт решение по паузе
-    if (isUiTool && !signal.aborted && pausedSince(callStarted)) {
+    // TAB посреди действия: helper прервал ввод, модель узнаёт решение по паузе (и уже принятое, пока действие возвращалось)
+    if (isUiTool && !signal.aborted && pauseBegunSince(callStarted)) {
       const note = await pauseNote()
       if (note) {
         pauseSeen = note

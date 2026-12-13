@@ -211,6 +211,7 @@ const TOOL_LABELS: Record<string, string> = {
   web_search: 'поиск',
   web_fetch: 'страница',
   screen_capture: 'снимок экрана',
+  screen_text: 'текст экрана',
   ui_move: 'мышь',
   ui_click: 'клик',
   ui_type: 'ввод текста',

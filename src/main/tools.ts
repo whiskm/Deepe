@@ -21,6 +21,7 @@ import { parseKey } from '../shared/keyNames'
 import { plural } from '../shared/plural'
 import { drawGrid, gridLines } from './shotGrid'
 import { BROWSER_ACTIONS, browserAction } from './browser'
+import { OCR_LANG, findText, formatLine, ocrAvailable, recognizeText, toShot, withoutAreas, type Box, type OcrFailure } from './ocr'
 
 export interface ToolDef {
   name: string
@@ -786,10 +787,17 @@ export function setClickThrough(wrapper: PassThrough): void {
 
 /** Где на последнем снимке Дипи и её окна, в пикселях снимка. Пусто, если их на снимке нет. */
 function selfNote(display: Electron.Display): string {
-  if (!shotMapping) return ''
+  const lines = selfBoxes(display).map(({ win, box: r }) =>
+    `${win.label} на снимке в (${r.x}, ${r.y})…(${r.x + r.width}, ${r.y + r.height}).${win.hint ? ` ${win.hint}` : ''}`)
+  return lines.length ? `\n${lines.join('\n')}` : ''
+}
+
+/** Окна Дипи на мониторе display: рамки в пикселях последнего снимка (нужен shotMapping этого монитора). */
+function selfBoxes(display: Electron.Display): { win: SelfWindow; box: Box }[] {
+  if (!shotMapping) return []
   const m = shotMapping
   const b = display.bounds
-  const lines: string[] = []
+  const out: { win: SelfWindow; box: Box }[] = []
   for (const w of selfWindows()) {
     const r = w.bounds
     const x1 = Math.max(r.x, b.x)
@@ -798,9 +806,9 @@ function selfNote(display: Electron.Display): string {
     const y2 = Math.min(r.y + r.height, b.y + b.height)
     if (x2 <= x1 || y2 <= y1) continue
     const px = (v: number, o: number): number => Math.round((v - o) * m.scale)
-    lines.push(`${w.label} на снимке в (${px(x1, b.x)}, ${px(y1, b.y)})…(${px(x2, b.x)}, ${px(y2, b.y)}).${w.hint ? ` ${w.hint}` : ''}`)
+    out.push({ win: w, box: { x: px(x1, b.x), y: px(y1, b.y), width: px(x2, b.x) - px(x1, b.x), height: px(y2, b.y) - px(y1, b.y) } })
   }
-  return lines.length ? `\n${lines.join('\n')}` : ''
+  return out
 }
 
 function captureSize(display: Electron.Display): Electron.Size {
@@ -833,6 +841,24 @@ async function captureMonitor(target: Electron.Display): Promise<Screenshot> {
     primary: target.id === screen.getPrimaryDisplay().id
   }
   return shot
+}
+
+/**
+ * Пространство снимка монитора без самого снимка: тот же размер и пересчёт в экран, что дал бы screen_capture.
+ * После этого ui_click принимает координаты в пикселях такого снимка (screen_text, снимок окна по заголовку).
+ */
+function mapDisplay(target: Electron.Display): { size: Electron.Size; mapping: ShotMapping } {
+  const size = captureSize(target)
+  const mapping = {
+    scale: size.width / target.size.width,
+    offsetX: target.bounds.x,
+    offsetY: target.bounds.y,
+    primary: target.id === screen.getPrimaryDisplay().id
+  }
+  shotMapping = mapping
+  screenShotSize = size
+  windowShotLast = false
+  return { size, mapping }
 }
 
 /** Сетка координат: параметр grid, без него настройка «Сетка координат на снимке». */
@@ -933,39 +959,53 @@ const WINDOW_SHOT_WIDTH = 1280
  * Снимок одного окна по части заголовка (P0-5). Это фрагмент снимка экрана: числа сетки остаются
  * координатами всего экрана, поэтому по нему можно кликать ui_click, как по обычному снимку.
  */
-async function captureWindowShot(title: string, grid: boolean): Promise<string> {
+/** Окно по части заголовка на снимке экрана: область в пикселях снимка его монитора и монитор. */
+interface WindowArea {
+  name: string
+  region: ShotRegion
+  display: Electron.Display
+  /** активно другое окно: оно может перекрывать это */
+  coveredBy: string
+}
+
+/** Найти окно по заголовку и задать пространство снимка его монитора (mapDisplay). Строка: ответ модели. */
+async function windowArea(title: string, what: string): Promise<WindowArea | string> {
   const found = await input.windowRect(title)
-  if (found.missing) return 'Снимок окна по заголовку недоступен: нет helper управления ПК (только Windows). Сделай screen_capture всего экрана.'
+  if (found.missing) return `${what} по заголовку недоступен: нет helper управления ПК (только Windows). Сделай screen_capture всего экрана.`
   const r = found.result
   if (!found.ok || !r?.rect) return `Окно «${title}» не найдено (${INPUT_REASONS[String(r?.reason ?? 'no-window')] ?? r?.reason}). Список окон: window_list.`
   const [px, py, pw, ph] = r.rect
   const physical = { x: px, y: py, width: pw, height: ph }
   const dip = IS_WIN ? screen.screenToDipRect(null, physical) : physical
   const display = screen.getDisplayMatching(dip)
-  const full = await captureMonitor(display)
-  screenShotSize = { width: full.width, height: full.height }
-  windowShotLast = false
-  const m = shotMapping!
+  const { size: full, mapping: m } = mapDisplay(display)
   const x1 = Math.max(0, Math.round((dip.x - m.offsetX) * m.scale))
   const y1 = Math.max(0, Math.round((dip.y - m.offsetY) * m.scale))
   const x2 = Math.min(full.width, Math.round((dip.x + dip.width - m.offsetX) * m.scale))
   const y2 = Math.min(full.height, Math.round((dip.y + dip.height - m.offsetY) * m.scale))
   const name = r.window?.title || title
   if (x2 - x1 < 8 || y2 - y1 < 8) return `Окно «${name}» не видно на экране (свёрнуто или за краем). Разверни его: window_focus.`
-  const region = { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }
+  const other = r.fg && r.window && (r.fg.title !== r.window.title || r.fg.cls !== r.window.cls)
+  return { name, region: { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }, display, coveredBy: other && r.fg ? windowLabel(r.fg) : '' }
+}
+
+async function captureWindowShot(title: string, grid: boolean): Promise<string> {
+  const area = await windowArea(title, 'Снимок окна')
+  if (typeof area === 'string') return area
+  const { name, region } = area
+  const [x1, y1, x2, y2] = [region.x, region.y, region.x + region.width, region.y + region.height]
   const factor = Math.min(2, WINDOW_SHOT_WIDTH / region.width)
   const out = { width: Math.round(region.width * factor), height: Math.round(region.height * factor) }
   const shot = await captureShotRegion(region, out)
   lastScreenshot = { ...(grid ? withGrid(shot, region) : shot), zoom: true }
   prevShotHash = { key: 'window', hash: frameHash(shot.data) }
   void saveScreenshot(lastScreenshot.data)
-  const other = r.fg && r.window && (r.fg.title !== r.window.title || r.fg.cls !== r.window.cls)
   return (
     `Снимок окна «${name}» готов: область экрана от (${x1}, ${y1}) до (${x2}, ${y2}).` +
     (grid
       ? ' Числа на сетке: координаты всего экрана, по ним кликай ui_click и ui_move.'
       : ` Пиксель (px, py) картинки: точка (${x1} + px / ${factor.toFixed(2)}, ${y1} + py / ${factor.toFixed(2)}) экрана, её передавай в ui_click.`) +
-    (other ? ` Активное сейчас другое окно (${windowLabel(r.fg!)}): если оно перекрывает это, на снимке будет оно. Сначала window_focus.` : '')
+    (area.coveredBy ? ` Активное сейчас другое окно (${area.coveredBy}): если оно перекрывает это, на снимке будет оно. Сначала window_focus.` : '')
   )
 }
 
@@ -1999,10 +2039,135 @@ export const TOOLS: ToolDef[] = [
       if (lastScreenshot || out.startsWith(UNCHANGED_SCREEN)) noteScreenLook()
       return out
     }
+  },
+  {
+    name: 'screen_text',
+    description:
+      'Прочитать текст на экране распознаванием (OCR), без картинки: дешевле снимка, буквы и числа точнее. ' +
+      'Ответ: строки текста, у каждой надписи центр (x, y) в пикселях снимка экрана. Эту точку сразу передавай в ui_click или ui_move, screen_capture для этого не нужен. ' +
+      'find: найти надпись и получить точку для клика. title: читать одно окно. Значки, картинки и цвета распознавание не видит: для них screen_capture. ' +
+      'Для сайтов лучше browser, для окон с элементами UI Automation лучше window_elements. Работает в Windows 10 и 11.',
+    parameters: {
+      type: 'object',
+      properties: {
+        find: { type: 'string', description: 'Найти надпись (без учёта регистра, можно часть слова): ответ даст точки для ui_click. Не нашлась: весь распознанный текст' },
+        title: { type: 'string', description: 'Читать только окно с этой частью заголовка. Координаты в ответе всё равно в пикселях снимка всего экрана' },
+        display: { type: 'number', description: 'Номер монитора, начиная с 1 (по умолчанию 1, основной). Без title' },
+        lang: { type: 'string', description: 'Язык распознавания: ru, en и другие, установленные в Windows. По умолчанию язык Windows. Английский текст на русской Windows точнее читается с en' }
+      },
+      additionalProperties: false
+    },
+    run: (args, signal) => readScreenText(args, signal)
   }
 ]
 
 const UNCHANGED_SCREEN = 'Экран не изменился с прошлого снимка'
+
+/** Монитор по номеру из аргумента display: 1 основной, дальше остальные. */
+function displayByNumber(arg: unknown): Electron.Display {
+  const primary = screen.getPrimaryDisplay()
+  const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
+  const index = Math.max(0, Math.floor(Number(arg ?? 1)) - 1)
+  return displays[index] ?? primary
+}
+
+/**
+ * Плотность картинки для распознавания: пикселей картинки на логический пиксель экрана. Мелкий шрифт при масштабе
+ * 100% Windows OCR читает с ошибками, вдвое увеличенный читает уверенно. На мониторе с масштабом больше 200%
+ * берутся его физические пиксели.
+ */
+const OCR_DENSITY = 2
+/** Наибольшая сторона картинки для распознавания: время растёт с площадью, движок принимает не больше своего предела. */
+const OCR_MAX_SIDE = 4000
+/** Строк в ответе screen_text без find: экран текста, дальше сужать title или find. */
+const OCR_ROWS = 150
+
+function ocrFailureText(f: OcrFailure): string {
+  const langs = f.available.length ? ` Установлены: ${f.available.join(', ')}.` : ''
+  switch (f.code) {
+    case 'platform':
+      return 'Распознавание текста есть только в Windows 10 и 11. Сделай screen_capture.'
+    case 'nolang':
+      return 'В Windows нет языка для распознавания текста. Его добавляет пользователь: Параметры, Время и язык, Язык и регион, язык с компонентом «Оптическое распознавание символов». Пока что: screen_capture.' + langs
+    case 'badlang':
+      return `Для этого языка распознавания в Windows нет.${langs || ' Других языков распознавания тоже нет.'} Вызови screen_text без lang или с одним из них.`
+    case 'toolarge':
+      return `Картинка больше, чем принимает распознавание (${f.max} px). Прочитай одно окно: screen_text с title.`
+    default:
+      return `Распознать текст не вышло: ${f.message || 'нет ответа'}. Сделай screen_capture.`
+  }
+}
+
+/**
+ * screen_text: текст экрана или одного окна распознаванием Windows (OCR). Координаты в ответе в пикселях снимка
+ * того монитора, как у screen_capture: ui_click принимает их сразу, снимок для этого не нужен.
+ */
+async function readScreenText(args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+  const find = typeof args.find === 'string' ? args.find.trim() : ''
+  const lang = typeof args.lang === 'string' ? args.lang.trim() : ''
+  const title = typeof args.title === 'string' ? args.title.trim() : ''
+  if (lang && !OCR_LANG.test(lang)) return `Язык «${lang.slice(0, 40)}» не подходит: нужен код вроде ru, en или en-US.`
+  if (!ocrAvailable()) return ocrFailureText({ code: 'platform', message: '', available: [], max: 0 })
+  let region: ShotRegion
+  let display: Electron.Display
+  let where: string
+  let covered = ''
+  if (title) {
+    const area = await windowArea(title, 'Текст окна')
+    if (typeof area === 'string') return area
+    region = area.region
+    display = area.display
+    where = `окна «${area.name}» (область экрана от (${region.x}, ${region.y}) до (${region.x + region.width}, ${region.y + region.height}))`
+    if (area.coveredBy) covered = ` Активно другое окно (${area.coveredBy}): если оно перекрывает это, прочитан его текст. Сначала window_focus.`
+  } else {
+    display = displayByNumber(args.display)
+    const { size } = mapDisplay(display)
+    region = { x: 0, y: 0, width: size.width, height: size.height }
+    where = `экрана ${size.width}×${size.height}`
+  }
+  const scale = shotMapping?.scale ?? 1
+  const dip = { width: region.width / scale, height: region.height / scale }
+  let density = Math.min(Math.max(OCR_DENSITY, display.scaleFactor), OCR_MAX_SIDE / Math.max(dip.width, dip.height))
+  let image = { width: Math.max(1, Math.round(dip.width * density)), height: Math.max(1, Math.round(dip.height * density)) }
+  // окна Дипи прячутся (настройка «Видеть себя») только на время съёмки, распознавание идёт уже без этого
+  const capture = (size: Electron.Size): Promise<Screenshot> => withCapture('agent', () => captureShotRegion(region, size))
+  let res = await recognizeText((await capture(image)).data, image, lang, signal)
+  if (!res.ok && res.code === 'toolarge' && res.max > 0) {
+    density *= res.max / Math.max(image.width, image.height)
+    image = { width: Math.max(1, Math.floor(dip.width * density)), height: Math.max(1, Math.floor(dip.height * density)) }
+    res = await recognizeText((await capture(image)).data, image, lang, signal)
+  }
+  if (!res.ok) return ocrFailureText(res)
+  // модель посмотрела на экран: клики по точкам ответа принимаются без screen_capture (пространство снимка задано выше)
+  noteScreenLook()
+  const own = selfBoxes(display).map((b) => b.box)
+  const { page, dropped } = withoutAreas(toShot(res.page, region, image), own)
+  const ownNote = dropped ? ' Надписи в окнах Дипи пропущены.' : ''
+  const langNote = page.language ? `, язык ${page.language}` : ''
+  if (find) {
+    const hits = findText(page, find)
+    if (hits.length) {
+      const list = hits.slice(0, 20).map((h, i) => `${i + 1}. (${h.x}, ${h.y}) «${h.text}» в строке «${h.line}»`)
+      return (
+        `«${find}» в тексте ${where}${langNote}: ${plural(hits.length, 'место', 'места', 'мест')}. ` +
+        `(x, y): центр надписи в пикселях снимка экрана, эту точку передавай в ui_click.${covered}${ownNote}\n${list.join('\n')}` +
+        (hits.length > 20 ? `\nПоказаны первые 20 из ${hits.length}.` : '')
+      )
+    }
+  }
+  if (!page.lines.length) {
+    return `Текста ${where} не распознано${find ? `, «${find}» нет` : ''}. Если он есть, он мелкий или на пёстром фоне: screen_capture с zoom_x и zoom_y.${covered}${ownNote}`
+  }
+  const rows = page.lines.slice(0, OCR_ROWS).map(formatLine)
+  const head = find
+    ? `«${find}» в тексте ${where} не нашлось (распознавание иногда путает буквы: поищи часть слова). Весь распознанный текст, ${plural(page.lines.length, 'строка', 'строки', 'строк')}${langNote}.`
+    : `Текст ${where}, распознано ${plural(page.lines.length, 'строка', 'строки', 'строк')}${langNote}.`
+  return (
+    `${head} (x, y): центр надписи в пикселях снимка экрана, эту точку передавай в ui_click. Надписи одной строки разделены «|».${covered}${ownNote}\n` +
+    rows.join('\n') +
+    (page.lines.length > OCR_ROWS ? `\nПоказаны первые ${OCR_ROWS} строк: сузь чтение (title, find).` : '')
+  )
+}
 
 /** screen_capture: весь монитор, увеличение, окно по заголовку или активное окно. */
 function captureForAgent(args: Record<string, unknown>): Promise<string> {
@@ -2029,10 +2194,7 @@ function captureForAgent(args: Record<string, unknown>): Promise<string> {
     const title = typeof args.title === 'string' ? args.title.trim() : ''
     if (title) return captureWindowShot(title, grid)
     const wantDelta = args.if_changed === true
-    const primary = screen.getPrimaryDisplay()
-    const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
-    const index = Math.max(0, Math.floor(Number(args.display ?? 1)) - 1)
-    const target = displays[index] ?? primary
+    const target = displayByNumber(args.display)
     const defaultTarget = String(get<string>('vision.captureMode') ?? 'full-screen') === 'active-window' ? 'window' : 'screen'
     const wantWindow = (args.target ?? defaultTarget) === 'window'
 
