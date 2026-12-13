@@ -10,8 +10,8 @@
 /** Инструменты, которые только смотрят: повтор снимка не действие. */
 const LOOK_TOOLS = new Set(['screen_capture', 'screen_text', 'window_list', 'window_elements', 'get_time', 'wait'])
 
-/** Повтор этих действий обычен: листать страницу, стрелкой идти по списку. Им порог выше. */
-const REPEATABLE = new Set(['ui_scroll', 'ui_key'])
+/** Повтор этих действий обычен: листать страницу, стрелкой идти по списку, ждать вывод фоновой команды. Им порог выше. */
+const REPEATABLE = new Set(['ui_scroll', 'ui_key', 'shell_job'])
 
 /** Действия браузера Дипи (инструмент browser), которые только смотрят на страницу или листают её. */
 const BROWSER_LOOKS = new Set(['read', 'text', 'tabs', 'screenshot'])

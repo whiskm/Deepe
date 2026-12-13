@@ -4,7 +4,8 @@
 // проверка координат кликов, снимок окна по заголовку, флаг «UIA бесполезен», filter, offset и скрытые контейнеры у window_elements,
 // клик по номеру с повторным поиском элемента и отказ при двойниках, перетаскивание ui_drag, текст экрана распознаванием (screen_text,
 // поддельный движок scripts/fake-ocr.js) с точками для ui_click,
-// клавиши по именам, ввод с Enter, прокрутка в точке, буфер обмена, wait, open,
+// клавиши по именам, ввод с Enter, прокрутка в точке, буфер обмена, wait, open, read_file по строкам, edit_file,
+// file_search в отдельном потоке (с зависшим выражением), фоновая команда shell_run и shell_job,
 // защита от циклов и остаток шагов. DEEPE_SHOTS=<папка>: сохранить снимки, которые видела модель.
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
@@ -32,7 +33,7 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
     'plugins.catalogUrl': '', 'presence.startAsleep': false, 'system.autostart': false, 'system.autoUpdate': false,
     'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': '',
     'model.baseUrl': `http://127.0.0.1:${MOCK_PORT}`,
-    'agent.confirmations': 'never', 'agent.shellMode': 'full', 'agent.maxSteps': 20,
+    'agent.confirmations': 'never', 'agent.shellMode': 'full', 'agent.maxSteps': 20, 'agent.allowedDirs': join(profile, 'work'),
     'vision.keepScreenshots': 20, 'character.reactToMessages': false
   }
 }))
@@ -308,6 +309,33 @@ async function main() {
   assert.match(out, /5-й одинаковый вызов clipboard/)
   assert.match(out, /До лимита шагов осталось 2 ответа/)
   assert.match(out, /Остался один ответ до лимита шагов/)
+
+  // 9. файлы по строкам, точная правка, поиск в потоке, фоновая команда
+  const work = join(profile, 'work')
+  mkdirSync(work, { recursive: true })
+  const notes = join(work, 'notes.txt')
+  writeFileSync(notes, Array.from({ length: 50 }, (_, i) => `строка ${i + 1}`).join('\r\n') + '\r\n')
+  out = await tool('read_file', { path: notes, offset: 10, limit: 3 })
+  assert.match(out, /строки 10-12 из 50/)
+  assert.match(out, /10\tстрока 10\n11\tстрока 11\n12\tстрока 12/)
+  out = await tool('edit_file', { path: notes, old_text: 'строка 11', new_text: 'строка одиннадцать' })
+  assert.match(out, /1 замена \(строка 11\), UTF-8, переводы строк CRLF/)
+  assert.match(readFileSync(notes, 'utf8'), /\r\nстрока одиннадцать\r\nстрока 12\r\n/)
+  out = await tool('edit_file', { path: notes, old_text: 'строка 1', new_text: 'x' })
+  assert.match(out, /Файл не изменён\. Фрагмент встречается/)
+  out = await tool('file_search', { path: work, text: 'одиннадцать' })
+  assert.match(out, /notes\.txt\n {2}11:строка одиннадцать/)
+  // тяжёлое регулярное выражение зависает в потоке поиска: поток завершается, Дипи отвечает дальше
+  writeFileSync(join(work, 'slow.txt'), `${'a'.repeat(40)}!\n`)
+  out = await tool('file_search', { path: work, text: '(a+)+$', regex: true, name: 'slow.txt' })
+  assert.match(out, /Поиск не уложился в 20 с/)
+  out = await tool('shell_run', { command: `node -e "console.log('dev ready');setTimeout(()=>{},60000)"`, background: true })
+  assert.match(out, /Запущено в фоне\. №1 /)
+  assert.match(out, /dev ready/)
+  out = await tool('shell_job', { action: 'list' })
+  assert.match(out, /№1 .*работает/)
+  out = await tool('shell_job', { action: 'stop', id: 1 })
+  assert.match(out, /№1 .*остановлена/)
 
   // снимки, которые видела модель
   const shotsDir = join(profile, 'screenshots')

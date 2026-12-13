@@ -12,5 +12,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["./**/*.ts", "../../src/main/pdfjs-worker.d.ts"]
+  "include": ["./**/*.ts", "../../src/main/pdfjs-worker.d.ts", "../../src/main/env.d.ts"]
 }

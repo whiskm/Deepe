@@ -137,6 +137,7 @@ import {
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, clickLoopGuard, clickRemember, describeDrag, describeInput, inputDiagnosticsReport, noteScreenLook, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { closeBrowser } from './browser'
+import { stopAllJobs } from './jobs'
 import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
 import { finishSetup, initWelcome, openWelcome, refreshTourCard, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeSetupWindow, welcomeView } from './welcome'
@@ -254,9 +255,12 @@ function toolToState(name: string): string {
   switch (name) {
     case 'read_file':
     case 'list_dir':
+    case 'file_search':
       return 'read'
     case 'write_file':
+    case 'edit_file':
     case 'shell_run':
+    case 'shell_job':
       return 'type'
     case 'web_fetch':
     case 'web_search':
@@ -3418,6 +3422,8 @@ if (!gotLock) {
     shutdownUpdater()
     persistActivity()
     shutdownPilot()
+    // фоновые команды Дипи (серверы, сборки) не остаются после выхода
+    stopAllJobs()
     stopForegroundWatcher()
     globalShortcut.unregisterAll()
     tray?.destroy()

@@ -8,7 +8,7 @@
  * - выполнить произвольный код (Invoke-Expression, -EncodedCommand, powershell -Command);
  * - удалить, перезаписать или переместить файлы (>, Set-Content, move, ren, robocopy /mir…);
  * - изменить систему (реестр, службы, планировщик, брандмауэр, права, переменные среды, завершить процесс);
- * - создать файл, который можно запустить (.bat, .ps1, .exe…), или перезаписать существующий файл;
+ * - создать файл, который можно запустить (.bat, .ps1, .exe…), перезаписать или изменить существующий файл (edit_file);
  * - нажать опасное сочетание клавиш (Win+R, Alt+F4, Ctrl+Shift+Esc, Shift+Delete).
  *
  * Безопасно (не спрашивать): чтение и просмотр (dir, type, git status, ipconfig, ping…), создание
@@ -137,6 +137,14 @@ export function writeRisk(path: string, exists: boolean, append: boolean): Risk 
   return SAFE
 }
 
+/** Риск edit_file: правка существующего файла спрашивается, как его перезапись в write_file. */
+export function editRisk(path: string): Risk {
+  const name = String(path ?? '').split(/[\\/]/).pop() ?? ''
+  if (RUNNABLE_EXT.test(name)) return risky(`меняет файл, который можно запустить (${name})`)
+  if (/(^|[\\/])(startup|автозагрузка)([\\/]|$)/i.test(path)) return risky('меняет файл в автозагрузке')
+  return risky(`меняет существующий файл ${name}`)
+}
+
 /** Виртуальные коды клавиш Windows. */
 const VK = { R: 0x52, X: 0x58, ESC: 0x1b, DELETE: 0x2e, F4: 0x73, L: 0x4c }
 
@@ -193,6 +201,8 @@ export function toolRisk(name: string, args: Record<string, unknown>, exists = f
       return shellRisk(String(args.command ?? ''))
     case 'write_file':
       return writeRisk(String(args.path ?? ''), exists, Boolean(args.append))
+    case 'edit_file':
+      return editRisk(String(args.path ?? ''))
     case 'ui_key': {
       // клавиша по имени («alt+f4») проверяется так же, как по коду
       const named = typeof args.key === 'string' && args.key.trim() ? parseKey(args.key) : null
