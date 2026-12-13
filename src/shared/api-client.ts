@@ -16,6 +16,7 @@ import type {
   HeatmapData,
   LimitState,
   PanelView,
+  PilotStatus,
   PluginOpResult,
   PluginsView,
   ShowcaseItem,
@@ -183,10 +184,10 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
       }>,
     hotkeyErrors: () => t.invoke('settings:hotkeyErrors') as Promise<string[]>,
     showItem: (path) => t.send('shell:showItem', path),
-    pilotState: () => t.invoke('pilot:state') as Promise<{ active: boolean }>,
+    pilotState: () => t.invoke('pilot:state') as Promise<PilotStatus>,
     pilotToggle: () => t.send('pilot:toggle'),
     onPilot: (cb) => {
-      t.on('pilot:state', (state: { active: boolean }) => cb(state))
+      t.on('pilot:state', (state: PilotStatus) => cb(state))
     },
     onShield: (cb) => {
       t.on('shield:state', (state: { active: boolean }) => cb(state))

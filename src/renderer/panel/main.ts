@@ -118,6 +118,7 @@ function syncImmersionBar(): void {
 }
 let presence: Presence = 'asleep'
 let pilotActive = false
+let pilotPaused = false
 document.addEventListener('keydown', () => window.deepe.activity())
 document.addEventListener('pointerdown', () => window.deepe.activity())
 document.addEventListener('input', () => window.deepe.activity())
@@ -133,7 +134,8 @@ const timers = new Map<string, number>()
 /* ----------------------------- общее ----------------------------- */
 
 function statusText(p: Presence): string {
-  if (pilotActive) return 'Управляет ПК · TAB — вернуть'
+  if (pilotActive) return 'Управляет ПК · пауза по TAB'
+  if (pilotPaused) return 'Пауза · ждёт «Продолжить»'
   if (busy) return 'Работает…'
   if (p === 'awake') return 'На экране'
   if (p === 'hidden') return 'Скрыта'
@@ -1513,6 +1515,7 @@ window.deepe.onPanelSection((id) => {
 window.deepe.onPresence((p) => setPresence(p))
 window.deepe.onPilot((state) => {
   pilotActive = state.active
+  pilotPaused = Boolean(state.paused)
   refreshStatus()
 })
 window.deepe.onChatEvent((event) => {
@@ -1572,6 +1575,7 @@ void window.deepe.getSettings().then((bundle: SettingsBundle) => {
 void window.deepe.getStatus().then((status) => {
   setPresence(status.presence)
   pilotActive = status.pilot
+  pilotPaused = status.pilotPaused
   busy = status.busy
   refreshStatus()
 })

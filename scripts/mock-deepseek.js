@@ -331,8 +331,8 @@ const server = http.createServer((req, res) => {
       return
     }
 
-    // сквозные сценарии «инструмент …» и «повтори …» отвечают текстом инструмента и со снимком в запросе
-    if (hasImage && !/^(инструмент|повтори)\s/i.test(userText.trim())) {
+    // сквозные сценарии «инструмент …», «повтори …», «цепочка …» и «пачка …» отвечают текстом инструмента и со снимком в запросе
+    if (hasImage && !/^(инструмент|повтори|цепочка|пачка)\s/i.test(userText.trim())) {
       answer(res, [
         'Вижу',
         ' экран',
@@ -378,6 +378,31 @@ const server = http.createServer((req, res) => {
       // послушная модель: на подсказку о лимите шагов отвечает отчётом
       const budget = last && last.role === 'tool' && /Остался один ответ до лимита/.test(String(last.content))
       if (results.length < Number(repeat[1]) && !budget) toolCalls(res, [[repeat[2], repeat[3]]], thinking)
+      else reply(['Ответы:\n', results.map((m) => String(m.content)).join('\n---\n').slice(0, 8000)], 'none')
+      return
+    }
+    // «цепочка NAME [{json}, ...]»: вызовы с разными аргументами, по одному на шаг, потом все ответы.
+    // Шаг с ключом "$tool" вызывает другой инструмент: {"$tool":"screen_capture"}
+    const chain = /^цепочка\s+(\w+)\s+(\[.*\])\s*$/i.exec(userText.trim())
+    if (chain) {
+      let lastUser = messages.length - 1
+      // снимок экрана приходит отдельным сообщением user с картинкой: шаги считаются от вопроса (isAsk)
+      while (lastUser >= 0 && !isAsk(messages[lastUser])) lastUser--
+      const results = messages.slice(lastUser).filter((m) => m.role === 'tool')
+      const steps = JSON.parse(chain[2])
+      if (results.length < steps.length) {
+        const { $tool, ...args } = steps[results.length]
+        toolCalls(res, [[$tool || chain[1], JSON.stringify(args)]], thinking)
+      } else reply(['Ответы:\n', results.map((m) => String(m.content)).join('\n---\n').slice(0, 8000)], 'none')
+      return
+    }
+    // «пачка N NAME {json}»: N одинаковых вызовов в одном ответе, потом все ответы (пауза по TAB посреди пачки)
+    const batch = /^пачка\s+(\d+)\s+(\w+)\s+(\{.*\})\s*$/i.exec(userText.trim())
+    if (batch) {
+      let lastUser = messages.length - 1
+      while (lastUser >= 0 && messages[lastUser].role !== 'user') lastUser--
+      const results = messages.slice(lastUser).filter((m) => m.role === 'tool')
+      if (results.length === 0) toolCalls(res, Array.from({ length: Number(batch[1]) }, () => [batch[2], batch[3]]), thinking)
       else reply(['Ответы:\n', results.map((m) => String(m.content)).join('\n---\n').slice(0, 8000)], 'none')
       return
     }

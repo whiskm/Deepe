@@ -389,8 +389,11 @@ export interface DeepeHost {
     pilotActive(): Promise<boolean>
     /** включить режим управления ПК (щит и блокировка ввода) */
     ensurePilot(): Promise<boolean>
-    /** общая с ядром защита от кликов по кругу: текст отказа или null */
-    guard(x: number, y: number): Promise<string | null>
+    /**
+     * Общая с ядром защита от кликов по кругу: текст отказа или null. Вызывать перед каждым кликом:
+     * force снимает блок после 4 промахов в области и 2 в точке, свежий снимок после 2 промахов нужен всё равно.
+     */
+    guard(x: number, y: number, force?: boolean): Promise<string | null>
     remember(x: number, y: number, changed?: boolean): Promise<void>
   }
   /** разрешение memory */

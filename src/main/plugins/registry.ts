@@ -58,7 +58,7 @@ export interface PluginHostAdapters {
   windowClick?(query: string, x: number, y: number, button: 'left' | 'right', count: number, force: boolean): Promise<HelperClick>
   pilotActive?(): boolean
   pilotEnsure?(): Promise<boolean>
-  clickGuard?(x: number, y: number): string | null
+  clickGuard?(x: number, y: number, force: boolean): string | null
   clickRemember?(x: number, y: number, changed: boolean | undefined): void
   chatRecent?(n: number): Array<{ role: string; text: string }>
   windowForeground?(): { title: string; fullscreen?: boolean } | null

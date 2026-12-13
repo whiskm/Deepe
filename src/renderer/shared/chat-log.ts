@@ -682,12 +682,66 @@ export class ChatLog {
     this.opts.onConfirmPending?.(true)
   }
 
+  /** Пауза по TAB (src/main/chat.ts): задача ждёт, пока пользователь не вернёт управление Дипи или не остановит его. */
+  private pauseCard(id: string): void {
+    const card = document.createElement('div')
+    card.className = 'confirm-card pause'
+    const title = document.createElement('div')
+    title.className = 'confirm-title'
+    title.innerHTML = '<b>Пауза</b>: управление ПК у тебя'
+    const note = document.createElement('div')
+    note.className = 'confirm-note'
+    note.textContent = 'Задача ждёт. «Продолжить» отдаст мышь и клавиатуру Дипи, она сначала посмотрит на экран. Хоткей управления ПК тоже продолжает. Без ответа 10 минут управление закончится.'
+    const actions = document.createElement('div')
+    actions.className = 'confirm-actions'
+    const yes = document.createElement('button')
+    yes.className = 'confirm-yes'
+    yes.textContent = 'Продолжить'
+    const no = document.createElement('button')
+    no.className = 'confirm-no'
+    no.textContent = 'Остановить управление'
+    actions.append(yes, no)
+    card.append(title, note, actions)
+
+    const resolve = (approved: boolean, reason?: string): void => {
+      if (card.classList.contains('resolved')) return
+      card.classList.add('resolved', approved ? 'approved' : 'declined')
+      const line = document.createElement('div')
+      line.className = 'confirm-resolved-title'
+      const verdict = approved
+        ? 'продолжено'
+        : reason === 'timeout'
+          ? 'нет ответа 10 минут, управление закончено'
+          : reason === 'aborted'
+            ? 'задача закончилась'
+            : 'управление остановлено'
+      line.textContent = `${approved ? '▶' : '■'} пауза управления ПК: ${verdict}`
+      card.replaceChildren(line)
+      this.opts.onConfirmPending?.(this.pendingConfirms() > 0)
+    }
+    yes.addEventListener('click', () => {
+      window.deepe.chatConfirm(id, true)
+      resolve(true)
+    })
+    no.addEventListener('click', () => {
+      window.deepe.chatConfirm(id, false)
+      resolve(false)
+    })
+    this.cards.set(id, { card, resolve })
+    this.append(card, true)
+    this.opts.onConfirmPending?.(true)
+  }
+
   private confirmCard(payload: Record<string, unknown>): void {
     const id = String(payload.id ?? '')
     if (!id) return
     if (this.cards.has(id)) return
     if (payload.kind === 'setting' && payload.setting && typeof payload.setting === 'object') {
       this.settingCard(id, payload.setting as SettingRequest)
+      return
+    }
+    if (payload.kind === 'pause') {
+      this.pauseCard(id)
       return
     }
     const name = String(payload.name ?? '')

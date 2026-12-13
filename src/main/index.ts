@@ -92,7 +92,7 @@ import { dropUpdateToken, getApiKey, hasApiKey, saveApiKey } from './secrets'
 import { computeState, checkBudget, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, recordSpend, summary } from './ledger'
-import { attachShield, enterPilot, exitPilot, isPilotActive, onPanic, onPilotChange, shutdownPilot, setShieldFactory, togglePilot } from './pilot'
+import { attachShield, enterPilot, exitPilot, isPilotActive, isPilotPaused, onPanic, onPilotChange, shutdownPilot, setShieldFactory, togglePilot } from './pilot'
 import { input } from './input'
 import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
@@ -135,7 +135,7 @@ import {
   updatePlugin
 } from './plugins'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
+import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, noteScreenLook, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
 import { finishSetup, initWelcome, openWelcome, refreshTourCard, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeSetupWindow, welcomeView } from './welcome'
@@ -336,7 +336,8 @@ function sendChatEvent(channel: string, payload: unknown): void {
   } else if (type === 'start' || type === 'confirmResolved') {
     chibiMode('working')
   } else if (type === 'confirm') {
-    chibiMode('permission')
+    // пауза по TAB: Дипи только что отдала управление, поза «тянусь к кнопке» тут не к месту
+    if (data.kind !== 'pause') chibiMode('permission')
   } else if (type === 'mood') {
     // в «Погружении» реакцию на итог показывает слой китов (immerseEnd)
     if (immerseActive()) return
@@ -660,6 +661,43 @@ function rememberPanelSize(win: BrowserWindow): void {
   emitSettingChange('ui.panelWidth', width)
   emitSettingChange('ui.panelHeight', height)
   broadcastSettings()
+}
+
+/** Окна чата, спрятанные на время управления ПК (настройка agent.hideChatInPilot). */
+let pilotHidden: BrowserWindow[] = []
+
+/** Управление ПК началось: окна чата не закрывают экран и не попадают на снимки Дипи. */
+function hideChatForPilot(): void {
+  if (get('agent.hideChatInPilot') === false) return
+  for (const win of [popup, panel]) {
+    if (!win || win.isDestroyed() || !win.isVisible() || pilotHidden.includes(win)) continue
+    pilotHidden.push(win)
+    win.hide()
+  }
+}
+
+/**
+ * Управление ПК закончилось: спрятанные окна возвращаются без фокуса, клавиатура остаётся у программы.
+ * На паузе и при вопросе кнопки ждут в карточке чата: мини-чат появляется, даже если до режима окон не было.
+ */
+function restoreChatAfterPilot(reason: string | undefined): void {
+  const back = pilotHidden.filter((win) => !win.isDestroyed())
+  pilotHidden = []
+  for (const win of back) win.showInactive()
+  const visible = [popup, panel].some((win) => win && !win.isDestroyed() && win.isVisible())
+  if ((reason === 'pause' || reason === 'confirm') && !visible) showPopupQuiet()
+}
+
+/** Мини-чат без фокуса: карточка паузы или вопроса во время задачи. */
+function showPopupQuiet(): void {
+  if (capturing) return
+  if (!popup || popup.isDestroyed()) createPopup()
+  else fitChatWindow(popup, 'popup')
+  popupOpenedAt = Date.now()
+  positionChatForOpen(popup!, 12)
+  popup!.setAlwaysOnTop(true, 'screen-saver')
+  popup!.showInactive()
+  if (pendingConfirm) popup!.webContents.send('chat:event', pendingConfirm)
 }
 
 function openPopup(): void {
@@ -1932,7 +1970,7 @@ function rebuildTray(): void {
     }
   }
   const name = String(get('character.name') || 'Deepe')
-  const statusText = isPilotActive() ? 'Управляю ПК' : working ? 'Работаю…' : presence === 'awake' ? 'На экране' : presence === 'hidden' ? 'Спряталась' : 'Дремлю'
+  const statusText = isPilotActive() ? 'Управляю ПК' : isPilotPaused() ? 'Пауза управления ПК' : working ? 'Работаю…' : presence === 'awake' ? 'На экране' : presence === 'hidden' ? 'Спряталась' : 'Дремлю'
   const items: Electron.MenuItemConstructorOptions[] = [
     { label: `${name} — ${statusText}`, enabled: false },
     { type: 'separator' },
@@ -1945,6 +1983,7 @@ function rebuildTray(): void {
   ]
   if (working) items.push({ label: 'Остановить задачу', click: () => stopGeneration() })
   if (isPilotActive()) items.push({ label: 'Вернуть управление', click: () => exitPilot('user') })
+  if (isPilotPaused()) items.push({ label: 'Продолжить управление ПК', click: () => togglePilot() })
   items.push(
     { type: 'separator' },
     ...(getUpdateState().status === 'downloaded'
@@ -2166,6 +2205,8 @@ function startPlugins(): Promise<void> {
     },
     windowElements: async (query, depth, wake) => {
       const out = await input.uiaElements(query, depth, wake)
+      // список элементов окна тоже взгляд на экран: после паузы и двух промахов клик ждёт его или снимок
+      if (out.ok) noteScreenLook()
       return {
         missing: out.missing,
         ok: out.ok,
@@ -2204,7 +2245,7 @@ function startPlugins(): Promise<void> {
     /* режим управления ПК и общая память кликов */
     pilotActive: () => isPilotActive(),
     pilotEnsure: () => enterPilot('agent'),
-    clickGuard: (x, y) => clickLoopGuard(x, y),
+    clickGuard: (x, y, force) => clickLoopGuard(x, y, force),
     clickRemember: (x, y, changed) => clickRemember(x, y, changed),
     /* разговор, экран и модель — для плагинов вроде «Любопытства» */
     chatRecent: (n) => {
@@ -2821,7 +2862,8 @@ function registerIpc(): void {
       version: app.getVersion(),
       display: { width: d.bounds.width, height: d.bounds.height },
       busy: isBusy(),
-      pilot: isPilotActive()
+      pilot: isPilotActive(),
+      pilotPaused: isPilotPaused()
     }
   })
 
@@ -3027,7 +3069,7 @@ function registerIpc(): void {
   routeSend('clipboard:write', (_ctx, text: unknown) => {
     clipboard.writeText(String(text ?? '').slice(0, 1_000_000)).catch((err: unknown) => console.error('[clipboard] cannot write', err))
   })
-  routeInvoke('pilot:state', () => ({ active: isPilotActive() }))
+  routeInvoke('pilot:state', () => ({ active: isPilotActive(), paused: isPilotPaused() }))
   routeSend('pilot:toggle', () => togglePilot())
 
   /* ---------- плагины ---------- */
@@ -3274,13 +3316,15 @@ if (!gotLock) {
 
     onPilotChange((state) => {
       broadcast('pilot:state', state)
+      if (state.active) hideChatForPilot()
+      else restoreChatAfterPilot(state.reason)
       if (state.active) {
         stopWalk('pilot')
         if (presence !== 'awake') wake()
         clearSleepTimer()
         chibiMode('pilot')
       }
-      else if (state.reason === 'tab') chibiMode('tab-pressed')
+      else if (state.reason === 'tab' || state.reason === 'pause') chibiMode('tab-pressed')
       else if (state.reason === 'panic' || state.reason === 'timeout') chibiMode('relieved')
       else chibiMode(working ? 'working' : 'awake')
       if (!state.active && presence === 'awake') {

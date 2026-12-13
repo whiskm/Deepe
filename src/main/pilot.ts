@@ -9,6 +9,8 @@ import { pilotStart, pilotStop } from './activity'
 export interface PilotState {
   active: boolean
   reason?: string
+  /** TAB во время задачи: ввод отпущен, задача ждёт «Продолжить» */
+  paused?: boolean
 }
 
 let active = false
@@ -18,6 +20,12 @@ let shield: BrowserWindow | null = null
 let helperListenerAttached = false
 /** Когда пользователь сам забрал управление (TAB, хоткей, кнопка). Агент не должен перехватывать его обратно. */
 let reclaimedAt = 0
+/** Идёт задача чата: TAB в это время ставит паузу, а не забирает управление насовсем. */
+let taskRunning = false
+/** Когда началась пауза по TAB. 0: паузы нет. */
+let pausedAt = 0
+/** Чат закрывает карточку паузы: хоткей управления ПК во время паузы значит «Продолжить». */
+let resumeHandler: (() => void) | null = null
 
 const USER_REASONS = new Set(['tab', 'panic', 'user', 'toggle'])
 
@@ -41,6 +49,37 @@ export function isPilotActive(): boolean {
 /** true, если пользователь вернул себе управление после момента `since`. */
 export function reclaimedSince(since: number): boolean {
   return reclaimedAt >= since
+}
+
+/** Задача чата началась или закончилась. Конец задачи снимает паузу. */
+export function setPilotTask(running: boolean): void {
+  taskRunning = running
+  if (!running) endPause(false, 'turn-end')
+}
+
+export function isPilotPaused(): boolean {
+  return pausedAt > 0
+}
+
+/** true, если пауза по TAB идёт и началась после `since`. */
+export function pausedSince(since: number): boolean {
+  return pausedAt > 0 && pausedAt >= since
+}
+
+export function onResumeRequest(cb: () => void): void {
+  resumeHandler = cb
+}
+
+/**
+ * Пауза закончилась. resumed: пользователь нажал «Продолжить», следующий инструмент снова включит режим.
+ * Иначе управление в этой задаче закончено так же, как раньше после TAB.
+ */
+export function endPause(resumed: boolean, reason = resumed ? 'resume' : 'pause-stop'): void {
+  if (pausedAt === 0) return
+  pausedAt = 0
+  if (!resumed) reclaimedAt = Date.now()
+  logPilot({ event: 'pause-end', reason })
+  notify({ active: false, reason, paused: false })
 }
 
 function notify(state: PilotState): void {
@@ -85,7 +124,7 @@ function attachHelperListener(): void {
   helperListenerAttached = true
   input.onEvent((event) => {
     if (!active) return
-    if (event.event === 'tab') exitPilot('tab')
+    if (event.event === 'tab') exitPilot(taskRunning ? 'pause' : 'tab')
     else if (event.event === 'panic') {
       exitPilot('panic')
       panicHandler?.()
@@ -117,6 +156,11 @@ function showShield(): void {
 }
 
 export async function enterPilot(reason = 'agent'): Promise<boolean> {
+  if (pausedAt > 0) {
+    // пауза: агент ждёт «Продолжить», команда пользователя и есть «Продолжить»
+    if (reason !== 'agent') resumeHandler?.()
+    return false
+  }
   if (active) {
     touchWatchdog()
     return true
@@ -153,6 +197,8 @@ export function exitPilot(reason = 'user'): void {
   if (!active) return
   active = false
   if (USER_REASONS.has(reason)) reclaimedAt = Date.now()
+  // TAB во время задачи: ввод отпущен, задача ждёт решения пользователя (карточка в чате)
+  if (reason === 'pause') pausedAt = Date.now()
   if (watchdog) {
     clearTimeout(watchdog)
     watchdog = null
@@ -170,7 +216,7 @@ export function exitPilot(reason = 'user'): void {
   }
   logPilot({ event: 'exit', reason })
   pilotStop()
-  notify({ active: false, reason })
+  notify({ active: false, reason, paused: pausedAt > 0 })
 }
 
 /** Выполнить действие со спрятанным щитом (клик попал в окно Deepe). Щит возвращается, если pilot ещё идёт. */
@@ -186,7 +232,8 @@ export async function withShieldHidden<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export function togglePilot(): void {
-  if (active) exitPilot('toggle')
+  if (pausedAt > 0) resumeHandler?.()
+  else if (active) exitPilot('toggle')
   else void enterPilot('toggle')
 }
 
