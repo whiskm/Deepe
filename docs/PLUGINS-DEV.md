@@ -166,7 +166,7 @@ esbuild собирает `index.ts` с импортами в один CommonJS-�
 | `agent` | `runTool(name, args)` |
 | `screen` | `capture()`: `{ data: base64, mime, width, height }` |
 | `windows` | `foreground()`, `focus(q)`, `rect(q)`, `elements(q, { depth, wake })` |
-| `input` | `click(q, x, y, opts)`, `clickElement(q, kind, needle, opts)`, `pilotActive()`, `ensurePilot()`, `guard(x, y)`, `remember(x, y, changed)` |
+| `input` | `click(q, x, y, opts)`, `clickElement(q, kind, needle, opts)`, `pilotActive()`, `ensurePilot()`, `guard(x, y, force)`, `remember(x, y, changed)` |
 | `memory` | `facts(n)` |
 | `prompt` | `set(text)`; пустая строка убирает дополнение |
 | `app` | `getSetting`, `setSetting`, `storedSetting`, `run(action, args)`, `register(ability, run)`, `unregister(name)` |

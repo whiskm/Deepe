@@ -7,7 +7,7 @@ import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
-import { controlsComputer, isPluginTool, installDir, pluginControlConfirmText, resetInputMemory, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import { controlsComputer, isPluginTool, installDir, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import { REPO_URL } from './source'
 import { pluginToolAsk, TAKE_CONTROL, toolRisk } from '../shared/risk'
 import { auditOverride, checkBudget, computeState } from './limits'
@@ -507,7 +507,11 @@ function openPause(): void {
   pause = { id, done, close: stop }
   void done.then((outcome) => {
     if (pause?.id === id) pause = null
-    if (outcome === 'resumed') pilotLent = true
+    if (outcome === 'resumed') {
+      pilotLent = true
+      // экран за паузу другой: старые промахи не в счёт, ввод ждёт нового снимка (src/main/tools.ts)
+      resumeAfterPause()
+    }
     endPause(outcome === 'resumed', `pause-${outcome}`)
   })
 }

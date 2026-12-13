@@ -4,7 +4,8 @@
 // Проверяется: карточка паузы, «Продолжить» из карточки и хоткеем, устаревшие действия пачки не выполняются,
 // «Остановить управление» заканчивает управление в задаче, новая задача снова управляет ПК.
 // Ещё: окна чата прячутся на время управления и возвращаются на паузе и после, карточка подтверждения
-// внутри режима отпускает мышь и клавиатуру, повтор клика без реакции в радиусе 40 px отклоняется.
+// внутри режима отпускает мышь и клавиатуру. После «Продолжить» ввод ждёт свежего снимка.
+// Повтор клика без реакции: в области 40 px после 2 промахов нужен новый снимок, после 4 force, в точке 6 px force после 2.
 const assert = require('node:assert/strict')
 const { mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
@@ -109,8 +110,8 @@ async function main() {
   const resolvedOf = (id) => events.find((e) => e.type === 'confirmResolved' && e.payload.id === id)
   const inputCalls = () => readFileSync(helperLog, 'utf8').split('\n').filter((l) => /^(@\d+ )?(move|click|key|type|scroll) /.test(l)).length
 
-  // 1. TAB посреди действия: пауза, «Продолжить» в карточке, следующее действие снова управляет ПК
-  let finish = await start('повтори 3 раз ui_key {"key":"down"}')
+  // 1. TAB посреди действия: пауза, «Продолжить» в карточке. Ввод ждёт свежего снимка, после него снова управляет ПК
+  let finish = await start('цепочка ui_key [{"key":"down"},{"key":"down"},{"key":"down"},{"$tool":"screen_capture"},{"key":"down"}]')
   let card = await waitFor(() => pauseCards()[0], 'pause card did not appear')
   let status = await call('app:status')
   assert.equal(status.pilotPaused, true, 'app:status без паузы')
@@ -129,7 +130,8 @@ async function main() {
   assert.equal(resolvedOf(card.payload.id)?.payload.approved, true)
   assert.match(out, /действие прервано/)
   assert.match(out, /потом «Продолжить»\. Экран мог измениться/)
-  assert.equal(inputCalls(), 3, 'после «Продолжить» третье действие не дошло до helper')
+  assert.match(out, /Действие не выполнено: после паузы экран и окно в фокусе могли смениться/)
+  assert.equal(inputCalls(), 3, 'после «Продолжить» и снимка действие не дошло до helper')
   assert.equal((await call('app:status')).pilotPaused, false)
   assert.ok(hides.popup >= 2, 'после «Продолжить» окна не спрятались снова')
   await waitFor(() => popup.isVisible() && panel.isVisible(), 'окна не вернулись после задачи')
@@ -160,14 +162,25 @@ async function main() {
   assert.equal(inputCalls(), 6)
   assert.equal(pauseCards().length, 3, 'лишняя карточка паузы')
 
-  // 5. повтор клика без реакции: точки в 40 px считаются одной областью, третий клик не выполняется
+  // 5. повтор клика без реакции: точки в 40 px одна область. После 2 промахов клик ждёт нового снимка,
+  // после 4 только с force. В точке 6 px после 2 промахов только с force
   finish = await start('инструмент screen_capture {}')
   await finish()
-  finish = await start('цепочка ui_click [{"x":300,"y":300},{"x":322,"y":291},{"x":285,"y":326}]')
+  const look = '{"$tool":"screen_capture"}'
+  // точки дальше 12 px друг от друга: LoopWatch (src/main/loops.ts) считает их разными вызовами
+  finish = await start(
+    `цепочка ui_click [{"x":280,"y":280},{"x":320,"y":280},{"x":280,"y":320},${look},{"x":280,"y":320},${look},{"x":320,"y":320},${look},` +
+      '{"x":300,"y":300},{"x":300,"y":300,"force":true}]'
+  )
   out = await finish()
-  assert.equal((out.match(/Видимой реакции нет/g) || []).length, 2, out)
-  assert.match(out, /Два клика в эту область уже не дали видимой реакции/)
-  assert.equal(inputCalls(), 8, 'третий клик в ту же область дошёл до helper')
+  assert.equal((out.match(/Видимой реакции нет/g) || []).length, 5, out)
+  assert.match(out, /Два клика в эту область \(40 px\) уже не дали видимой реакции\. Клик не выполнен: сначала посмотри/)
+  assert.match(out, /4 клика в эту область \(40 px\) не дали видимой реакции\..*только с параметром force: true/)
+  assert.equal(inputCalls(), 11, 'клик без нового снимка или без force дошёл до helper')
+  finish = await start(`цепочка ui_click [{"x":600,"y":600},${look},{"x":602,"y":601},${look},{"x":601,"y":599}]`)
+  out = await finish()
+  assert.match(out, /Два клика в эту точку уже не дали видимой реакции\..*Третий клик в эту точку только с параметром force: true/)
+  assert.equal(inputCalls(), 13, 'третий клик в ту же точку дошёл до helper')
 
   // 6. вопрос внутри режима: карточка отпускает ввод, после «Разрешить» режим возвращается без второго вопроса
   await js(popup, "window.deepe.setSetting('agent.confirmations', 'dangerous')")

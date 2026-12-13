@@ -22,7 +22,18 @@ const ACTIONABLE = new Set([
   'DataItem', 'TabItem', 'TreeItem', 'Hyperlink', 'Slider', 'Spinner'
 ])
 
+/** Безымянные элементы этих типов: рамка без смысла, по ним не кликают. В список без filter не попадают. */
+const HIDDEN_UNNAMED = new Set(['Pane', 'Group', 'Custom', 'Text', 'Image', 'Separator'])
+
 const typeOf = (e: WindowElement): string => e.type.replace('ControlType.', '')
+
+/** Порядок в списке: именованные кнопки и поля, кликабельные паттерном, прочие именованные, безымянные кнопки и поля. */
+function rankOf(e: WindowElement): number {
+  const named = e.name.trim().length > 0
+  if (e.p) return 1
+  if (named) return ACTIONABLE.has(typeOf(e)) ? 0 : 2
+  return ACTIONABLE.has(typeOf(e)) ? 3 : 4
+}
 
 /**
  * UI Automation ничего полезного не отдал: кроме корня окна только безымянные контейнеры (Pane, Group, Custom).
@@ -134,7 +145,7 @@ export default definePlugin(async (host: DeepeHost) => {
           y: { type: 'number', description: 'Y от верхнего края клиентской области окна' },
           button: { type: 'string', enum: ['left', 'right'], description: 'Кнопка мыши' },
           double: { type: 'boolean', description: 'Двойной клик' },
-          force: { type: 'boolean', description: 'Повторить клик в точку, где дважды не было видимой реакции (защита от цикла)' }
+          force: { type: 'boolean', description: 'Кликнуть туда, где клики уже не дали реакции (2 в ту же точку или 4 рядом). Новый снимок force не заменяет' }
         },
         required: ['x', 'y'],
         additionalProperties: false
@@ -155,10 +166,8 @@ export default definePlugin(async (host: DeepeHost) => {
       }
       const sx = Math.round(win.client[0] + x)
       const sy = Math.round(win.client[1] + y)
-      if (!force) {
-        const blocked = await host.input.guard(sx, sy)
-        if (blocked) return blocked
-      }
+      const blocked = await host.input.guard(sx, sy, force)
+      if (blocked) return blocked
       const pilot = await pilotFirst()
       if (pilot) return pilot
       const r = await host.input.click(win.query, x, y, { button: args.button === 'right' ? 'right' : 'left', double: args.double === true, force })
@@ -174,13 +183,15 @@ export default definePlugin(async (host: DeepeHost) => {
       name: 'window_elements',
       description:
         'Список элементов окна через UI Automation: тип, имя и прямоугольник (в координатах клиентской области окна, как у window_click). ' +
-        'Позволяет найти кнопку, поле или пункт меню и кликнуть по нему window_click_element. filter оставляет только нужное. ' +
+        'Позволяет найти кнопку, поле или пункт меню и кликнуть по нему window_click_element. Сначала идут кнопки и поля с именами. ' +
+        'filter оставляет только нужное, offset продолжает длинный список. ' +
         'Если ответ «UI Automation здесь бесполезен», не повторяй вызов: работай по снимку screen_capture с title окна.',
       parameters: {
         type: 'object',
         properties: {
           window: { type: 'string', description: 'Заголовок окна; не указан: окно из window_focus' },
-          filter: { type: 'string', description: 'Часть имени или типа элемента без учёта регистра: «Сохран», «Button», «MenuItem»' }
+          filter: { type: 'string', description: 'Часть имени или типа элемента без учёта регистра: «Сохран», «Button», «MenuItem»' },
+          offset: { type: 'number', description: 'С какого элемента продолжить: число из подсказки «Дальше: offset N»' }
         },
         additionalProperties: false
       }
@@ -209,31 +220,41 @@ export default definePlugin(async (host: DeepeHost) => {
         )
       }
       const filter = typeof args.filter === 'string' ? args.filter.trim().toLowerCase() : ''
-      const elements = filter ? all.filter((e) => `${typeOf(e)} ${e.name}`.toLowerCase().includes(filter)) : all
-      if (elements.length === 0) {
+      const matched = filter ? all.filter((e) => `${typeOf(e)} ${e.name}`.toLowerCase().includes(filter)) : all
+      if (matched.length === 0) {
         return `В окне ${title}нет элементов, где имя или тип содержит «${filter}» (всего элементов ${all.length}). Вызови без filter или с другим словом.`
       }
-      const named = elements.filter((e) => e.name.trim().length > 0 && !e.p)
-      const rest = elements.filter((e) => e.name.trim().length === 0 && !e.p)
-      const patterned = elements.filter((e) => e.p)
-      const limit = setting.maxElements()
-      const pickedPatterned = patterned.slice(0, limit)
-      const picked = named.concat(rest).slice(0, Math.max(0, limit - pickedPatterned.length))
+      // безымянные контейнеры занимают место и ничего не говорят; с filter модель просит их сама
+      const hidden = (e: WindowElement): boolean => !filter && !e.p && e.name.trim().length === 0 && HIDDEN_UNNAMED.has(typeOf(e))
+      const elements = matched
+        .filter((e) => !hidden(e))
+        .map((e, i) => ({ e, i }))
+        .sort((a, b) => rankOf(a.e) - rankOf(b.e) || a.i - b.i)
+        .map(({ e }) => e)
+      const hiddenCount = matched.length - elements.length
+      const hiddenNote = hiddenCount > 0 ? ` Скрыто безымянных контейнеров (Pane, Group и похожих): ${hiddenCount}, по ним не кликают.` : ''
+      if (elements.length === 0) {
+        return `В окне ${title}только безымянные контейнеры (${hiddenCount}): кнопок и полей с именами нет. Сделай screen_capture с title «${win.query}» и кликай по снимку.`
+      }
+      const offset = Math.max(0, Math.floor(Number(args.offset) || 0))
+      if (offset >= elements.length) {
+        return `В списке окна ${title}${elements.length} элементов, offset ${offset} за его концом. Вызови с offset 0 или с filter.`
+      }
+      const picked = elements.slice(offset, offset + setting.maxElements())
       const [cx, cy] = win.client
       const lines = picked.map((e, i) => {
-        const rel = `(${Math.round(e.x - cx)}, ${Math.round(e.y - cy)}, ${Math.round(e.w)}×${Math.round(e.h)})`
-        return `${i + 1}. ${typeOf(e)}${e.name ? ` «${e.name}»` : ''} ${rel}`
+        const head = `${offset + i + 1}. ${typeOf(e)}${e.name ? ` «${e.name}»` : ''}`
+        if (e.p) return `${head}: кликается UIA-паттерном (${e.p}, без координат)`
+        return `${head} (${Math.round(e.x - cx)}, ${Math.round(e.y - cy)}, ${Math.round(e.w)}×${Math.round(e.h)})`
       })
-      for (const e of pickedPatterned) {
-        lines.push(`${lines.length + 1}. ${typeOf(e)}${e.name ? ` «${e.name}»` : ''}: кликается UIA-паттерном (${e.p}, без координат)`)
-      }
       const calibNote = r.calib && (r.calib[0] !== 0 || r.calib[1] !== 0) ? ` Координаты скорректированы на (${r.calib[0]}, ${r.calib[1]}).` : ''
-      const shown = lines.length < elements.length ? `показано ${lines.length} из ${elements.length}` : `${lines.length}`
+      const shown = picked.length < elements.length ? `показано ${picked.length} из ${elements.length}${offset > 0 ? `, с ${offset + 1}-го` : ''}` : `${picked.length}`
       const filterNote = filter ? `, filter «${filter}»` : ''
-      const cut = lines.length < elements.length ? ' Остальные не показаны: сузь список параметром filter.' : ''
+      const next = offset + picked.length
+      const cut = next < elements.length ? ` Дальше: window_elements с offset ${next}, или сузь список параметром filter.` : ''
       const helperCut = all.length >= HELPER_MAX ? ` Окно большое: прочитаны первые ${HELPER_MAX} элементов дерева, нужного может не быть в списке.` : ''
       return (
-        `Элементы окна ${title}(${shown}${filterNote}, координаты от левого верхнего угла клиентской области).${calibNote}${cut}${helperCut}\n` +
+        `Элементы окна ${title}(${shown}${filterNote}, координаты от левого верхнего угла клиентской области).${calibNote}${hiddenNote}${cut}${helperCut}\n` +
         lines.join('\n') +
         '\nКликнуть: window_click_element с name или type элемента.'
       )

@@ -135,7 +135,7 @@ import {
   updatePlugin
 } from './plugins'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
+import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, noteScreenLook, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
 import { finishSetup, initWelcome, openWelcome, refreshTourCard, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeSetupWindow, welcomeView } from './welcome'
@@ -2205,6 +2205,8 @@ function startPlugins(): Promise<void> {
     },
     windowElements: async (query, depth, wake) => {
       const out = await input.uiaElements(query, depth, wake)
+      // список элементов окна тоже взгляд на экран: после паузы и двух промахов клик ждёт его или снимок
+      if (out.ok) noteScreenLook()
       return {
         missing: out.missing,
         ok: out.ok,
@@ -2243,7 +2245,7 @@ function startPlugins(): Promise<void> {
     /* режим управления ПК и общая память кликов */
     pilotActive: () => isPilotActive(),
     pilotEnsure: () => enterPilot('agent'),
-    clickGuard: (x, y) => clickLoopGuard(x, y),
+    clickGuard: (x, y, force) => clickLoopGuard(x, y, force),
     clickRemember: (x, y, changed) => clickRemember(x, y, changed),
     /* разговор, экран и модель — для плагинов вроде «Любопытства» */
     chatRecent: (n) => {

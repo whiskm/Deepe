@@ -100,6 +100,16 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         emit({ ...result, cmd: 'uia', ok: true, count: 12, elements: [{ type: 'ControlType.Window', name: 'Electron app', x: 10, y: 10, w: 400, h: 300 }, ...panes] })
         break
       }
+      if (/mixed/i.test(query)) {
+        // диалог с безымянными контейнерами: они скрываются, именованные кнопки идут первыми
+        const box = (type, name, y) => ({ type: `ControlType.${type}`, name, x: 20, y, w: 120, h: 24 })
+        const elements = [
+          box('Window', 'Mixed dialog', 10), box('Pane', '', 30), box('Text', 'Подпись', 40), box('Group', '', 50), box('Pane', '', 60),
+          box('Edit', '', 70), box('Custom', '', 80), box('Button', 'ОК', 90), box('CheckBox', 'Запомнить', 120)
+        ]
+        emit({ ...result, cmd: 'uia', ok: true, count: elements.length, elements })
+        break
+      }
       if (/many/i.test(query)) {
         const buttons = Array.from({ length: 150 }, (_, i) => ({ type: 'ControlType.Button', name: `Кнопка ${i + 1}`, x: 20, y: 60 + i * 2, w: 80, h: 20 }))
         emit({ ...result, cmd: 'uia', ok: true, count: 151, elements: [{ type: 'ControlType.Window', name: 'Many buttons', x: 10, y: 10, w: 400, h: 300 }, ...buttons] })

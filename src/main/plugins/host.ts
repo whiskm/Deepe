@@ -475,9 +475,9 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
         const a = adapters()
         return a.pilotEnsure ? a.pilotEnsure() : false
       },
-      guard: async (x, y) => {
+      guard: async (x, y, force) => {
         need(p, 'input')
-        return adapters().clickGuard?.(Math.round(Number(x)), Math.round(Number(y))) ?? null
+        return adapters().clickGuard?.(Math.round(Number(x)), Math.round(Number(y)), force === true) ?? null
       },
       remember: async (x, y, changed) => {
         need(p, 'input')

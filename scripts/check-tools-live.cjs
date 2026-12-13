@@ -1,7 +1,7 @@
 // Run after building, with: DEEPE_FAKE_HELPER=scripts/fake-input-helper.js pnpm exec electron scripts/check-tools-live.cjs
 // Инструменты Дипи в настоящем Electron: модель (scripts/mock-deepseek.js) вызывает инструменты, поддельный helper
 // ввода отвечает за Windows. Проверяется: «Не спрашивать» без карточек и для Пилот+, снимок с сеткой и увеличение,
-// проверка координат кликов, снимок окна по заголовку, флаг «UIA бесполезен» и filter у window_elements,
+// проверка координат кликов, снимок окна по заголовку, флаг «UIA бесполезен», filter, offset и скрытые контейнеры у window_elements,
 // клавиши по именам, ввод с Enter, прокрутка в точке, буфер обмена, wait, open,
 // защита от циклов и остаток шагов. DEEPE_SHOTS=<папка>: сохранить снимки, которые видела модель.
 const assert = require('node:assert/strict')
@@ -114,7 +114,20 @@ async function main() {
   assert.match(out, /screen_capture с title «Electron»/)
   out = await tool('window_elements', { window: 'Many' })
   assert.match(out, /показано 100 из 151/)
-  assert.match(out, /сузь список параметром filter/)
+  assert.match(out, /Дальше: window_elements с offset 100, или сузь список параметром filter/)
+  out = await tool('window_elements', { window: 'Many', offset: 100 })
+  assert.match(out, /показано 51 из 151, с 101-го/)
+  assert.match(out, /\n101\. Button «Кнопка 101»/)
+  assert.doesNotMatch(out, /Дальше/)
+  out = await tool('window_elements', { window: 'Many', offset: 400 })
+  assert.match(out, /offset 400 за его концом/)
+  // безымянные Pane, Group, Custom и пустой Text скрыты, именованные кнопки и поля первыми
+  out = await tool('window_elements', { window: 'Mixed' })
+  assert.match(out, /\(5, координаты/)
+  assert.match(out, /Скрыто безымянных контейнеров \(Pane, Group и похожих\): 4/)
+  assert.match(out, /\n1\. Button «ОК».*\n2\. CheckBox «Запомнить».*\n3\. Window «Mixed dialog».*\n4\. Text «Подпись».*\n5\. Edit \(/s)
+  out = await tool('window_elements', { window: 'Mixed', filter: 'pane' })
+  assert.match(out, /\(2, filter «pane»/)
   out = await tool('window_elements', { window: 'Many', filter: 'кнопка 14' })
   assert.match(out, /\(11, filter «кнопка 14»/)
   assert.match(out, /«Кнопка 149»/)

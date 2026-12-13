@@ -168,32 +168,84 @@ interface ClickMemory {
 }
 
 let clickMemory: ClickMemory[] = []
+/** Клик в пределах 6 px от прежнего: тот же клик в ту же точку. */
+const SAME_POINT_RADIUS = 6
 /**
  * Область повтора: модель целится по уменьшенному снимку, и повторный клик в ту же кнопку уходит на 10-30 px.
  * При радиусе 6 px такие повторы не считались повтором и шли по кругу.
  */
 const LOOP_RADIUS = 40
+/** Промахи в области: после SOFT клик ждёт нового взгляда на экран, после HARD только с force. */
+const SOFT_MISSES = 2
+const HARD_MISSES = 4
 const LOOP_WINDOW_MS = 5 * 60_000
 
-/** Новый ход (сообщение пользователя) — память кликов чистая. */
+/** Когда модель последний раз смотрела на экран: screen_capture или window_elements «Пилот+». */
+let lastLookAt = 0
+/** Когда пользователь нажал «Продолжить» после паузы по TAB: ввод ждёт взгляда после этого момента. */
+let lookNeededSince = 0
+
+/** Новый ход (сообщение пользователя): память кликов чистая, свежий снимок не требуется. */
 export function resetInputMemory(): void {
   clickMemory = []
+  lookNeededSince = 0
 }
 
-/** Два безрезультатных клика в одну область (до LOOP_RADIUS px): третий отклоняем, пока модель не попросит force. */
-function loopGuard(x: number, y: number): string | null {
-  clickMemory = clickMemory.filter((c) => Date.now() - c.at < LOOP_WINDOW_MS)
-  const misses = clickMemory.filter((c) => !c.changed && Math.abs(c.x - x) <= LOOP_RADIUS && Math.abs(c.y - y) <= LOOP_RADIUS)
-  if (misses.length < 2) return null
+/** Модель посмотрела на экран: снимок или список элементов окна. */
+export function noteScreenLook(): void {
+  lastLookAt = Date.now()
+}
+
+/**
+ * После паузы по TAB экран другой: старые промахи не считаются, а мышь и клавиатура
+ * ждут свежего screen_capture или window_elements (LOOK_FIRST).
+ */
+export function resumeAfterPause(): void {
+  clickMemory = []
+  lookNeededSince = Date.now()
+}
+
+/** Ввод, который идёт в точку снимка или в окно в фокусе: после паузы сначала взгляд на экран. */
+const LOOK_FIRST = new Set(['ui_click', 'ui_move', 'ui_scroll', 'ui_type', 'ui_key'])
+
+function lookAfterPause(): string | null {
+  if (lookNeededSince === 0 || lastLookAt >= lookNeededSince) return null
   return (
-    'Два клика в эту область уже не дали видимой реакции. Остановись: сделай screen_capture и посмотри ' +
-    'или спроси пользователя. Третий клик в эту точку — только с параметром force: true.'
+    'Действие не выполнено: после паузы экран и окно в фокусе могли смениться. ' +
+    'Сначала screen_capture (или window_elements для окна), потом действие по новым координатам.'
   )
 }
 
+/**
+ * Защита от кликов по кругу, считаются клики без видимой реакции за 5 минут.
+ * В области 40 px: после 2 промахов клик ждёт нового снимка, после 4 только с force.
+ * В точке 6 px: после 2 промахов только с force. Новый снимок force не заменяет.
+ */
+function loopGuard(x: number, y: number, force: boolean): string | null {
+  clickMemory = clickMemory.filter((c) => Date.now() - c.at < LOOP_WINDOW_MS)
+  const near = (radius: number) => (c: ClickMemory): boolean => !c.changed && Math.abs(c.x - x) <= radius && Math.abs(c.y - y) <= radius
+  const zone = clickMemory.filter(near(LOOP_RADIUS))
+  const same = zone.filter(near(SAME_POINT_RADIUS))
+  const stop = 'Остановись: спроси пользователя или попробуй другой путь (клавиатура ui_key, window_click_element).'
+  if (!force && same.length >= 2) {
+    return `Два клика в эту точку уже не дали видимой реакции. ${stop} Третий клик в эту точку только с параметром force: true.`
+  }
+  if (!force && zone.length >= HARD_MISSES) {
+    return `${HARD_MISSES} клика в эту область (${LOOP_RADIUS} px) не дали видимой реакции. ${stop} Ещё один клик сюда только с параметром force: true.`
+  }
+  const lastMiss = Math.max(0, ...zone.map((c) => c.at))
+  if (zone.length >= SOFT_MISSES && lastLookAt < lastMiss) {
+    return (
+      `Два клика в эту область (${LOOP_RADIUS} px) уже не дали видимой реакции. Клик не выполнен: сначала посмотри, ` +
+      'что там, через screen_capture (лучше с zoom_x и zoom_y вокруг цели), потом кликай по новым координатам.'
+    )
+  }
+  return null
+}
+
 /** Для плагинов («Пилот+»): проверить клик по экранным координатам перед выполнением. */
-export function clickLoopGuard(x: number, y: number): string | null {
-  return loopGuard(x, y)
+export function clickLoopGuard(x: number, y: number, force = false): string | null {
+  return lookAfterPause() ?? loopGuard(x, y, force)
 }
 
 /** Для плагинов («Пилот+»): запомнить клик по экранным координатам с признаком видимой реакции. */
@@ -1729,7 +1781,7 @@ export const TOOLS: ToolDef[] = [
         y: { type: 'number', description: 'Y в пикселях последнего снимка' },
         button: { type: 'string', enum: ['left', 'right'], description: 'left (обычный клик) или right (контекстное меню)' },
         double: { type: 'boolean', description: 'Двойной клик: открыть файл или папку, выделить слово' },
-        force: { type: 'boolean', description: 'Кликнуть в точку, где два клика уже не дали реакции. Только если уверена, что точка верная' }
+        force: { type: 'boolean', description: 'Кликнуть туда, где клики уже не дали реакции (2 в ту же точку или 4 рядом). Только если уверена, что точка верная. Новый снимок не заменяет' }
       },
       required: ['x', 'y'],
       additionalProperties: false
@@ -1741,10 +1793,8 @@ export const TOOLS: ToolDef[] = [
       if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Нужны числовые координаты.'
       const p = toScreen(x, y)
       if (p.error) return p.error
-      if (args.force !== true) {
-        const blocked = loopGuard(x, y)
-        if (blocked) return blocked
-      }
+      const blocked = loopGuard(x, y, args.force === true)
+      if (blocked) return blocked
       const count = args.double ? 2 : 1
       let outcome = await input.click(p.x, p.y, button, count)
       if (outcome.result?.reason === 'owner') {
@@ -1896,88 +1946,100 @@ export const TOOLS: ToolDef[] = [
       },
       additionalProperties: false
     },
-    run: (args) => withCapture('agent', async () => {
-      lastScreenshot = null
-      const grid = gridWanted(args.grid)
-      if (args.zoom_x !== undefined || args.zoom_y !== undefined) {
-        const zx = Number(args.zoom_x)
-        const zy = Number(args.zoom_y)
-        if (!Number.isFinite(zx) || !Number.isFinite(zy)) return 'Для увеличения нужны оба числа: zoom_x и zoom_y.'
-        const zoomed = await captureZoom(zx, zy, Number(args.zoom_size ?? 320) || 320, grid)
-        if (typeof zoomed === 'string') return zoomed
-        const { region: r, factor } = zoomed
-        lastScreenshot = zoomed.shot
-        void saveScreenshot(zoomed.shot.data)
-        const scale = factor.toFixed(1).replace(/\.0$/, '')
-        return (
-          `Увеличенный фрагмент последнего снимка: от (${r.x}, ${r.y}) до (${r.x + r.width}, ${r.y + r.height}), крупнее в ${scale} раза. ` +
-          (grid
-            ? 'Числа на сетке фрагмента: координаты полного снимка. Для ui_click бери их, а не пиксели этой картинки.'
-            : `Пиксель (px, py) этой картинки: точка (${r.x} + px / ${scale}, ${r.y} + py / ${scale}) полного снимка, её и передавай в ui_click.`)
-        )
-      }
-      const title = typeof args.title === 'string' ? args.title.trim() : ''
-      if (title) return captureWindowShot(title, grid)
-      const wantDelta = args.if_changed === true
-      const primary = screen.getPrimaryDisplay()
-      const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
-      const index = Math.max(0, Math.floor(Number(args.display ?? 1)) - 1)
-      const target = displays[index] ?? primary
-      const defaultTarget = String(get<string>('vision.captureMode') ?? 'full-screen') === 'active-window' ? 'window' : 'screen'
-      const wantWindow = (args.target ?? defaultTarget) === 'window'
-
-      const size = captureSize(target)
-
-      if (wantWindow) {
-        const title = lastForeground()?.title ?? ''
-        if (title) {
-          const own = new Set(BrowserWindow.getAllWindows().map(w => w.getMediaSourceId()))
-          const windows = (await desktopCapturer.getSources({ types: ['window'], thumbnailSize: size })).filter(w => !own.has(w.id))
-          const win = windows.find((s) => s.name === title) ?? windows.find((s) => title && s.name.includes(title))
-          if (win && !win.thumbnail.isEmpty()) {
-            const jpeg = win.thumbnail.toJPEG(82)
-            const s = win.thumbnail.getSize()
-            lastScreenshot = { data: jpeg, mime: 'image/jpeg', width: s.width, height: s.height }
-            prevShotHash = { key: 'window', hash: frameHash(jpeg) }
-            shotMapping = null
-            windowShotLast = true
-            void saveScreenshot(jpeg)
-            return `Снимок активного окна «${title}» готов (${s.width}×${s.height}). По нему кликать нельзя: для кликов мышью сделай снимок всего экрана (target: screen).`
-          }
-        }
-      }
-
-      // окно не нашлось: снимаем весь экран и говорим об этом, чтобы модель не думала, что видит окно
-      const fallbackNote = wantWindow ? ' Активное окно снять не вышло, это снимок всего экрана.' : ''
-      const shot = await captureMonitor(target)
-      screenShotSize = { width: shot.width, height: shot.height }
-      windowShotLast = false
-      const hash = frameHash(shot.data)
-      const prev = prevShotHash && prevShotHash.key === 'screen' ? prevShotHash.hash : null
-      prevShotHash = { key: 'screen', hash }
-      // курсор на снимке не рисуется: сообщаем его место словами, чтобы модель видела, куда он встал
-      const cursor = screen.getCursorScreenPoint()
-      const b = target.bounds
-      const scale = shotMapping?.scale ?? 1
-      const inside = cursor.x >= b.x && cursor.x < b.x + b.width && cursor.y >= b.y && cursor.y < b.y + b.height
-      const cursorNote = inside
-        ? ` Курсор мыши (на снимке не нарисован) сейчас в (${Math.round((cursor.x - b.x) * scale)}, ${Math.round((cursor.y - b.y) * scale)}).`
-        : ' Курсор мыши сейчас на другом мониторе.'
-      if (wantDelta && prev && framesDiffer(prev, hash) < 0.005) {
-        // экран не изменился: картинку в модель не отправляем, текст дешевле
-        return `Экран не изменился с прошлого снимка, координаты прежние.${cursorNote}`
-      }
-      lastScreenshot = grid ? withGrid(shot, { x: 0, y: 0, width: shot.width, height: shot.height }) : shot
-      // в папку снимков идёт то, что увидела модель: с сеткой
-      void saveScreenshot(lastScreenshot.data)
-      const gridNote = grid ? ' На нём сетка: пурпурные линии через каждые 100 пикселей, числа на линиях. Координату цели считай от ближайших чисел.' : ''
-      return (
-        `Снимок экрана готов (${shot.width}×${shot.height}).${fallbackNote}${gridNote} Координаты для ui_click и ui_move: пиксели этого снимка. ` +
-        `Мелкую цель сначала увеличь: screen_capture с zoom_x и zoom_y.${cursorNote}${selfNote(target)}`
-      )
-    })
+    run: async (args) => {
+      const out = await captureForAgent(args)
+      // снимок получился: клики после паузы и после двух промахов ждут именно его
+      if (lastScreenshot || out.startsWith(UNCHANGED_SCREEN)) noteScreenLook()
+      return out
+    }
   }
 ]
+
+const UNCHANGED_SCREEN = 'Экран не изменился с прошлого снимка'
+
+/** screen_capture: весь монитор, увеличение, окно по заголовку или активное окно. */
+function captureForAgent(args: Record<string, unknown>): Promise<string> {
+  return withCapture('agent', async () => {
+    lastScreenshot = null
+    const grid = gridWanted(args.grid)
+    if (args.zoom_x !== undefined || args.zoom_y !== undefined) {
+      const zx = Number(args.zoom_x)
+      const zy = Number(args.zoom_y)
+      if (!Number.isFinite(zx) || !Number.isFinite(zy)) return 'Для увеличения нужны оба числа: zoom_x и zoom_y.'
+      const zoomed = await captureZoom(zx, zy, Number(args.zoom_size ?? 320) || 320, grid)
+      if (typeof zoomed === 'string') return zoomed
+      const { region: r, factor } = zoomed
+      lastScreenshot = zoomed.shot
+      void saveScreenshot(zoomed.shot.data)
+      const scale = factor.toFixed(1).replace(/\.0$/, '')
+      return (
+        `Увеличенный фрагмент последнего снимка: от (${r.x}, ${r.y}) до (${r.x + r.width}, ${r.y + r.height}), крупнее в ${scale} раза. ` +
+        (grid
+          ? 'Числа на сетке фрагмента: координаты полного снимка. Для ui_click бери их, а не пиксели этой картинки.'
+          : `Пиксель (px, py) этой картинки: точка (${r.x} + px / ${scale}, ${r.y} + py / ${scale}) полного снимка, её и передавай в ui_click.`)
+      )
+    }
+    const title = typeof args.title === 'string' ? args.title.trim() : ''
+    if (title) return captureWindowShot(title, grid)
+    const wantDelta = args.if_changed === true
+    const primary = screen.getPrimaryDisplay()
+    const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
+    const index = Math.max(0, Math.floor(Number(args.display ?? 1)) - 1)
+    const target = displays[index] ?? primary
+    const defaultTarget = String(get<string>('vision.captureMode') ?? 'full-screen') === 'active-window' ? 'window' : 'screen'
+    const wantWindow = (args.target ?? defaultTarget) === 'window'
+
+    const size = captureSize(target)
+
+    if (wantWindow) {
+      const title = lastForeground()?.title ?? ''
+      if (title) {
+        const own = new Set(BrowserWindow.getAllWindows().map(w => w.getMediaSourceId()))
+        const windows = (await desktopCapturer.getSources({ types: ['window'], thumbnailSize: size })).filter(w => !own.has(w.id))
+        const win = windows.find((s) => s.name === title) ?? windows.find((s) => title && s.name.includes(title))
+        if (win && !win.thumbnail.isEmpty()) {
+          const jpeg = win.thumbnail.toJPEG(82)
+          const s = win.thumbnail.getSize()
+          lastScreenshot = { data: jpeg, mime: 'image/jpeg', width: s.width, height: s.height }
+          prevShotHash = { key: 'window', hash: frameHash(jpeg) }
+          shotMapping = null
+          windowShotLast = true
+          void saveScreenshot(jpeg)
+          return `Снимок активного окна «${title}» готов (${s.width}×${s.height}). По нему кликать нельзя: для кликов мышью сделай снимок всего экрана (target: screen).`
+        }
+      }
+    }
+
+    // окно не нашлось: снимаем весь экран и говорим об этом, чтобы модель не думала, что видит окно
+    const fallbackNote = wantWindow ? ' Активное окно снять не вышло, это снимок всего экрана.' : ''
+    const shot = await captureMonitor(target)
+    screenShotSize = { width: shot.width, height: shot.height }
+    windowShotLast = false
+    const hash = frameHash(shot.data)
+    const prev = prevShotHash && prevShotHash.key === 'screen' ? prevShotHash.hash : null
+    prevShotHash = { key: 'screen', hash }
+    // курсор на снимке не рисуется: сообщаем его место словами, чтобы модель видела, куда он встал
+    const cursor = screen.getCursorScreenPoint()
+    const b = target.bounds
+    const scale = shotMapping?.scale ?? 1
+    const inside = cursor.x >= b.x && cursor.x < b.x + b.width && cursor.y >= b.y && cursor.y < b.y + b.height
+    const cursorNote = inside
+      ? ` Курсор мыши (на снимке не нарисован) сейчас в (${Math.round((cursor.x - b.x) * scale)}, ${Math.round((cursor.y - b.y) * scale)}).`
+      : ' Курсор мыши сейчас на другом мониторе.'
+    if (wantDelta && prev && framesDiffer(prev, hash) < 0.005) {
+      // экран не изменился: картинку в модель не отправляем, текст дешевле
+      return `${UNCHANGED_SCREEN}, координаты прежние.${cursorNote}`
+    }
+    lastScreenshot = grid ? withGrid(shot, { x: 0, y: 0, width: shot.width, height: shot.height }) : shot
+    // в папку снимков идёт то, что увидела модель: с сеткой
+    void saveScreenshot(lastScreenshot.data)
+    const gridNote = grid ? ' На нём сетка: пурпурные линии через каждые 100 пикселей, числа на линиях. Координату цели считай от ближайших чисел.' : ''
+    return (
+      `Снимок экрана готов (${shot.width}×${shot.height}).${fallbackNote}${gridNote} Координаты для ui_click и ui_move: пиксели этого снимка. ` +
+      `Мелкую цель сначала увеличь: screen_capture с zoom_x и zoom_y.${cursorNote}${selfNote(target)}`
+    )
+  })
+}
 
 /** Снимок всего основного экрана прямо сейчас (хоткей «Снимок экрана для Deepe»). */
 export async function captureScreenNow(): Promise<Screenshot | null> {
@@ -2062,6 +2124,10 @@ export async function runTool(name: string, rawArgs: string, signal?: AbortSigna
   }
   const tool = TOOLS.find((t) => t.name === name)
   if (!tool) return `Неизвестный инструмент: ${name}`
+  if (LOOK_FIRST.has(name)) {
+    const stale = lookAfterPause()
+    if (stale) return stale
+  }
   // после команды, клика или клавиш могут открыться окна: их Дипи потом закрывает без вопроса
   const opens = OPENS_WINDOWS.has(name)
   if (opens) noteDeepeAction()
