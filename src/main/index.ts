@@ -263,6 +263,7 @@ function toolToState(name: string): string {
     case 'browser':
       return 'search'
     case 'screen_capture':
+    case 'screen_text':
       return 'look-screen'
     default:
       return 'thinking'

@@ -2,7 +2,8 @@
 // Инструменты Дипи в настоящем Electron: модель (scripts/mock-deepseek.js) вызывает инструменты, поддельный helper
 // ввода отвечает за Windows. Проверяется: «Не спрашивать» без карточек и для Пилот+, снимок с сеткой и увеличение,
 // проверка координат кликов, снимок окна по заголовку, флаг «UIA бесполезен», filter, offset и скрытые контейнеры у window_elements,
-// клик по номеру с повторным поиском элемента и отказ при двойниках,
+// клик по номеру с повторным поиском элемента и отказ при двойниках, текст экрана распознаванием (screen_text,
+// поддельный движок scripts/fake-ocr.js) с точками для ui_click,
 // клавиши по именам, ввод с Enter, прокрутка в точке, буфер обмена, wait, open,
 // защита от циклов и остаток шагов. DEEPE_SHOTS=<папка>: сохранить снимки, которые видела модель.
 const assert = require('node:assert/strict')
@@ -18,6 +19,11 @@ const MOCK_PORT = 8798
 const helperLog = join(profile, 'helper.log')
 process.env.FAKE_HELPER_LOG = helperLog
 if (!process.env.DEEPE_FAKE_HELPER) process.env.DEEPE_FAKE_HELPER = join(root, 'scripts', 'fake-input-helper.js')
+const ocrLog = join(profile, 'ocr.log')
+process.env.DEEPE_FAKE_OCR = join(root, 'scripts', 'fake-ocr.js')
+process.env.FAKE_OCR_LOG = ocrLog
+// весь экран вдвое крупнее 1000 px: движок отвечает «слишком большая картинка», screen_text распознаёт мельче
+process.env.FAKE_OCR_MAX = '1000'
 app.setAppPath(root)
 app.setPath('userData', profile)
 writeFileSync(join(profile, 'settings.json'), JSON.stringify({
@@ -163,6 +169,42 @@ async function main() {
   // 2. клик без снимка не уходит вслепую
   out = await tool('ui_click', { x: 200, y: 200 })
   assert.match(out, /Сначала сделай screen_capture/)
+
+  // 2a. текст экрана распознаванием: точки надписей в пикселях снимка, ui_click принимает их без screen_capture
+  out = await tool('screen_text', {})
+  const textSize = /Текст экрана (\d+)×(\d+), распознано 3 строки, язык ru-RU/.exec(out)
+  assert.ok(textSize, out)
+  assert.match(out, /ВНЕШНИЙ ТЕКСТ · текст экрана/)
+  assert.match(out, /\) Файл \| \(\d+, \d+\) Правка\n/)
+  const [TW, TH] = [Number(textSize[1]), Number(textSize[2])]
+  let sizes = readFileSync(ocrLog, 'utf8').trim().split('\n')
+  assert.equal(sizes.length, 2, sizes.join('; '))
+  assert.ok(Math.max(...sizes[1].split(' ')[0].split('x').map(Number)) <= 1000, sizes.join('; '))
+  out = await tool('screen_text', { find: 'сохранить' })
+  // точка: центр найденного слова, а не всей строки
+  const hit = /1\. \((\d+), (\d+)\) «Сохранить» в строке «Сохранить изменения\?»/.exec(out)
+  assert.ok(hit, out)
+  assert.ok(Math.abs(Number(hit[1]) - TW * 0.445) <= 2 && Math.abs(Number(hit[2]) - TH * 0.495) <= 2, out)
+  out = await tool('ui_click', { x: Number(hit[1]), y: Number(hit[2]) })
+  assert.match(out, /ввод доставлен/)
+  out = await tool('screen_text', { find: 'елка' })
+  assert.match(out, /«Ёлка» в строке «Ёлка»/)
+  out = await tool('screen_text', { find: 'Отмена' })
+  assert.match(out, /«Отмена» в тексте экрана \d+×\d+ не нашлось/)
+  assert.match(out, /Сохранить изменения\?/)
+  // одно окно: область окна «Fake window» (10, 10)…(410, 310), координаты всё равно в пикселях всего экрана
+  out = await tool('screen_text', { title: 'Fake', find: 'правка' })
+  assert.match(out, /в тексте окна «Fake window» \(область экрана от \(10, 10\) до \(410, 310\)\)/)
+  assert.match(out, /1\. \(70, 18\) «Правка» в строке «Файл Правка»/)
+  assert.match(out, /ВНЕШНИЙ ТЕКСТ · текст окна «Fake»/)
+  sizes = readFileSync(ocrLog, 'utf8').trim().split('\n')
+  assert.equal(sizes[sizes.length - 1], '800x600 -')
+  out = await tool('screen_text', { lang: 'en' })
+  assert.match(out, /язык en-US/)
+  out = await tool('screen_text', { lang: 'de' })
+  assert.match(out, /Для этого языка распознавания в Windows нет\. Установлены: ru-RU, en-US/)
+  out = await tool('screen_text', { lang: 'ru;calc' })
+  assert.match(out, /не подходит/)
 
   // 3. снимок с сеткой, проверка координат, увеличение
   out = await tool('screen_capture', {})

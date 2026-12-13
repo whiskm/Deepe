@@ -17,6 +17,8 @@ const MOCK_PORT = 8799
 const helperLog = join(profile, 'helper.log')
 process.env.FAKE_HELPER_LOG = helperLog
 process.env.FAKE_TAB_ON = '2,4,5'
+// TAB посреди 5-го действия: ответ helper приходит после «Остановить управление», решение всё равно доходит до модели
+process.env.FAKE_TAB_LATE = '5'
 process.env.DEEPE_FAKE_HELPER = join(root, 'scripts', 'fake-input-helper.js')
 app.setAppPath(root)
 app.setPath('userData', profile)
