@@ -112,7 +112,10 @@ async function checkPanel(popup) {
     const p = byPage('panel')
     return p && p.isVisible() ? p : null
   }, 'большое окно не открылось заново')
-  assert.ok(near(size(panel), [820, 720]), `новое большое окно не 820 × 720: ${size(panel)}`)
+  // на экране ниже 736 px (раннер Windows: рабочая область 720 px) окно ограничено рабочей областью без отступов по 8 px
+  const area = screen.getDisplayMatching(panel.getBounds()).workArea
+  const fit = [Math.min(820, area.width - 16), Math.min(720, area.height - 16)]
+  assert.ok(near(size(panel), fit), `новое большое окно не ${fit.join(' × ')}: ${size(panel)}`)
   // обычный размер из настроек: окно уменьшается и не пишет размер обратно
   await set(panel, 'ui.panelWidth', 430)
   await set(panel, 'ui.panelHeight', 660)
@@ -120,7 +123,7 @@ async function checkPanel(popup) {
   await wait(800)
   const v = await values(panel)
   assert.deepEqual([v['ui.panelWidth'], v['ui.panelHeight']], [430, 660], 'размер, поставленный настройкой, переписан событием resize')
-  console.log('ok: большое окно чата: 430 × 660 → 700, растянуто до 820 × 720 и запомнено, новое окно того же размера')
+  console.log(`ok: большое окно чата: 430 × 660 → 700, растянуто до 820 × 720 и запомнено, новое окно ${fit.join(' × ')}`)
   return panel
 }
 
