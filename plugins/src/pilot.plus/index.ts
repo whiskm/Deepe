@@ -8,11 +8,29 @@
  * Ядро даёт только сырые возможности хелпера (host.windows, host.input). Вся логика здесь: выбор окна,
  * защита от устаревших координат, отбор элементов и текст ответа модели.
  */
-import { definePlugin, type ClickResult, type DeepeHost, type WindowInfo } from '../../sdk'
+import { definePlugin, type ClickResult, type DeepeHost, type WindowElement, type WindowInfo } from '../../sdk'
 
 const NO_HELPER = 'Управление ПК недоступно: helper ввода не запущен (нужна Windows и build/helper/deepe-input.exe v5 или новее).'
 /** Координаты из window_elements считаются свежими 15 минут. */
 const SNAPSHOT_MS = 15 * 60 * 1000
+/** Столько элементов helper отдаёт за раз (UIA_MAX в build/helper/InputHelper.cs). */
+const HELPER_MAX = 200
+
+/** Типы, на которые нажимают или в которые пишут: по ним видно, что UI Automation отдаёт интерфейс окна. */
+const ACTIONABLE = new Set([
+  'Button', 'SplitButton', 'Edit', 'Document', 'MenuItem', 'CheckBox', 'RadioButton', 'ComboBox', 'ListItem',
+  'DataItem', 'TabItem', 'TreeItem', 'Hyperlink', 'Slider', 'Spinner'
+])
+
+const typeOf = (e: WindowElement): string => e.type.replace('ControlType.', '')
+
+/**
+ * UI Automation ничего полезного не отдал: кроме корня окна только безымянные контейнеры (Pane, Group, Custom).
+ * Так бывает у Electron, Qt, игр и окон, которые рисуют интерфейс сами.
+ */
+function uiaUseless(elements: WindowElement[]): boolean {
+  return !elements.some((e) => typeOf(e) !== 'Window' && (e.name.trim().length > 0 || Boolean(e.p) || ACTIONABLE.has(typeOf(e))))
+}
 
 interface Client {
   query: string
@@ -52,7 +70,7 @@ export default definePlugin(async (host: DeepeHost) => {
 
   const setting = {
     maxDepth: () => Math.max(1, Math.min(10, Math.round(Number(host.settings.get('maxDepth')) || 8))),
-    maxElements: () => Math.max(10, Math.min(60, Math.round(Number(host.settings.get('maxElements')) || 60))),
+    maxElements: () => Math.max(10, Math.min(HELPER_MAX, Math.round(Number(host.settings.get('maxElements')) || 100))),
     wake: () => host.settings.get('wakeAccessibility') !== false
   }
 
@@ -156,10 +174,14 @@ export default definePlugin(async (host: DeepeHost) => {
       name: 'window_elements',
       description:
         'Список элементов окна через UI Automation: тип, имя и прямоугольник (в координатах клиентской области окна, как у window_click). ' +
-        'Позволяет найти кнопку, поле или пункт меню и кликнуть по нему window_click_element. Работает для обычных программ Windows; там, где элементов не видно, используй window_click по координатам.',
+        'Позволяет найти кнопку, поле или пункт меню и кликнуть по нему window_click_element. filter оставляет только нужное. ' +
+        'Если ответ «UI Automation здесь бесполезен», не повторяй вызов: работай по снимку screen_capture с title окна.',
       parameters: {
         type: 'object',
-        properties: { window: { type: 'string', description: 'Заголовок окна; не указан — окно из window_focus' } },
+        properties: {
+          window: { type: 'string', description: 'Заголовок окна; не указан: окно из window_focus' },
+          filter: { type: 'string', description: 'Часть имени или типа элемента без учёта регистра: «Сохран», «Button», «MenuItem»' }
+        },
         additionalProperties: false
       }
     },
@@ -173,26 +195,45 @@ export default definePlugin(async (host: DeepeHost) => {
         return 'Не удалось прочитать элементы окна (UI Automation).'
       }
       snapshot = { at: Date.now(), rect: win.client }
-      const elements = r.elements
+      const title = win.name ? `«${win.name}» ` : ''
+      const all = r.elements
+      if (all.length === 0) {
+        return `В окне ${title}не видно элементов UI Automation. Сделай screen_capture с title «${win.query}» и кликай по снимку.`
+      }
+      if (uiaUseless(all)) {
+        const kinds = [...new Set(all.map(typeOf))].join(', ')
+        return (
+          `UI Automation здесь бесполезен: в окне ${title}${all.length} элементов (${kinds}), ни одного с именем или кнопки. ` +
+          'Программа рисует интерфейс сама (так бывает у Electron, Qt и игр). Не вызывай window_elements снова: ' +
+          `сделай screen_capture с title «${win.query}» и кликай по снимку ui_click или window_click.`
+        )
+      }
+      const filter = typeof args.filter === 'string' ? args.filter.trim().toLowerCase() : ''
+      const elements = filter ? all.filter((e) => `${typeOf(e)} ${e.name}`.toLowerCase().includes(filter)) : all
+      if (elements.length === 0) {
+        return `В окне ${title}нет элементов, где имя или тип содержит «${filter}» (всего элементов ${all.length}). Вызови без filter или с другим словом.`
+      }
       const named = elements.filter((e) => e.name.trim().length > 0 && !e.p)
       const rest = elements.filter((e) => e.name.trim().length === 0 && !e.p)
       const patterned = elements.filter((e) => e.p)
-      const picked = named.concat(rest).slice(0, Math.max(0, setting.maxElements() - patterned.length))
+      const limit = setting.maxElements()
+      const pickedPatterned = patterned.slice(0, limit)
+      const picked = named.concat(rest).slice(0, Math.max(0, limit - pickedPatterned.length))
       const [cx, cy] = win.client
       const lines = picked.map((e, i) => {
         const rel = `(${Math.round(e.x - cx)}, ${Math.round(e.y - cy)}, ${Math.round(e.w)}×${Math.round(e.h)})`
-        return `${i + 1}. ${e.type.replace('ControlType.', '')}${e.name ? ` «${e.name}»` : ''} ${rel}`
+        return `${i + 1}. ${typeOf(e)}${e.name ? ` «${e.name}»` : ''} ${rel}`
       })
-      for (const e of patterned) {
-        lines.push(`${lines.length + 1}. ${e.type.replace('ControlType.', '')}${e.name ? ` «${e.name}»` : ''} — кликается UIA-паттерном (${e.p}, без координат)`)
-      }
-      if (lines.length === 0) {
-        return `В окне ${win.name ? `«${win.name}» ` : ''}не видно элементов UI Automation (бывает у современных приложений). Кликай window_click по координатам.`
+      for (const e of pickedPatterned) {
+        lines.push(`${lines.length + 1}. ${typeOf(e)}${e.name ? ` «${e.name}»` : ''}: кликается UIA-паттерном (${e.p}, без координат)`)
       }
       const calibNote = r.calib && (r.calib[0] !== 0 || r.calib[1] !== 0) ? ` Координаты скорректированы на (${r.calib[0]}, ${r.calib[1]}).` : ''
-      const total = elements.length > picked.length + patterned.length ? ` из ${elements.length}` : ''
+      const shown = lines.length < elements.length ? `показано ${lines.length} из ${elements.length}` : `${lines.length}`
+      const filterNote = filter ? `, filter «${filter}»` : ''
+      const cut = lines.length < elements.length ? ' Остальные не показаны: сузь список параметром filter.' : ''
+      const helperCut = all.length >= HELPER_MAX ? ` Окно большое: прочитаны первые ${HELPER_MAX} элементов дерева, нужного может не быть в списке.` : ''
       return (
-        `Элементы окна ${win.name ? `«${win.name}» ` : ''}(${lines.length}${total}, координаты от левого верхнего угла клиентской области).${calibNote}\n` +
+        `Элементы окна ${title}(${shown}${filterNote}, координаты от левого верхнего угла клиентской области).${calibNote}${cut}${helperCut}\n` +
         lines.join('\n') +
         '\nКликнуть: window_click_element с name или type элемента.'
       )

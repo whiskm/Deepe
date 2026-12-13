@@ -56,7 +56,8 @@ pnpm typecheck    # проверка типов
 
 `DEEPE_FAKE_HELPER=scripts/fake-input-helper.js xvfb-run -a -s "-screen 0 1920x1080x24" pnpm exec electron --no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist scripts/check-tools-live.cjs`
 вызывает инструменты Дипи через заглушку модели в настоящем Electron, около 60 с: «Пилот+» без карточек при
-«Не спрашивать», снимок с сеткой и увеличение, проверку координат клика, клавиши по именам, ввод с Enter,
+«Не спрашивать», флаг «UI Automation здесь бесполезен» и `filter` у `window_elements`, снимок с сеткой и
+увеличение, снимок окна по заголовку, проверку координат клика, клавиши по именам, ввод с Enter,
 прокрутку, буфер обмена, `wait`, `open`, защиту от циклов и подсказку о лимите шагов. `DEEPE_SHOTS=<папка>`
 сохраняет снимки, которые видела модель, и отчёт `report.md` с ответами инструментов.
 
@@ -196,7 +197,13 @@ mcs -nostdlib -noconfig -r:$R/mscorlib.dll -r:$R/System.dll -r:$R/System.Core.dl
 Pilot-режим на Linux проверяется поддельным helper: `DEEPE_FAKE_HELPER=scripts/fake-input-helper.js`
 (Electron запускает его как Node). `FAKE_TAB_AFTER=<мс>` присылает TAB через столько после `block 1`,
 `FAKE_HELPER_LOG=<файл>` пишет все полученные команды. `FAKE_UIA_COVERED=1` отвечает на `uia_click`
-`reason: "covered"`.
+`reason: "covered"`. `FAKE_TAB_ON=2,5` нажимает TAB посреди 2-го и 5-го действия ввода. `uia` для окна
+«Electron» отвечает деревом из безымянных Pane, для «Many» 150 кнопками.
+
+`xvfb-run -a pnpm exec electron --no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist scripts/check-pilot.cjs`
+проверяет паузу по TAB (карточка, «Продолжить» кнопкой и хоткеем, остановка, устаревшие действия ответа),
+окна чата в режиме управления, карточку подтверждения внутри режима и повтор клика в радиусе 40 px.
+Поддельный helper скрипт подключает сам, около 20 с. Идёт и в CI на Windows.
 
 До v3 одиночный клик не работал совсем: строка `click X Y left` резалась на 3 части,
 `int.Parse("Y left")` падал, а инструмент всё равно отвечал «клик выполнен».

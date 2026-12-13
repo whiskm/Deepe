@@ -34,6 +34,7 @@ const attachmentDrop = document.getElementById('attachmentDrop') as HTMLButtonEl
 
 let presence: Presence = 'awake'
 let pilot = false
+let pilotPaused = false
 let waitingConfirm = false
 let attached = false
 let typing = false
@@ -132,8 +133,9 @@ void renderWidgets()
 
 function statusText(): string {
   if (!hasKey) return 'Ждёт API-ключ'
+  if (pilotPaused) return 'Пауза · ждёт «Продолжить»'
   if (waitingConfirm) return 'Ждёт разрешения…'
-  if (pilot) return 'Управляет ПК · TAB — вернуть'
+  if (pilot) return 'Управляет ПК · пауза по TAB'
   if (log.busy) return 'Думает…'
   if (presence === 'awake') return 'На экране'
   if (presence === 'hidden') return 'Скрыта'
@@ -299,6 +301,7 @@ window.deepe.onPresence((p) => {
 
 window.deepe.onPilot((state) => {
   pilot = state.active
+  pilotPaused = Boolean(state.paused)
   refreshStatus()
 })
 
@@ -330,6 +333,7 @@ window.deepe.onPopupFocus(() => {
 void window.deepe.getStatus().then((status) => {
   presence = status.presence
   pilot = status.pilot
+  pilotPaused = status.pilotPaused
   refreshStatus()
 })
 

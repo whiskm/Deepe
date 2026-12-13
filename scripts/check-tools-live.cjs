@@ -1,7 +1,8 @@
 // Run after building, with: DEEPE_FAKE_HELPER=scripts/fake-input-helper.js pnpm exec electron scripts/check-tools-live.cjs
 // Инструменты Дипи в настоящем Electron: модель (scripts/mock-deepseek.js) вызывает инструменты, поддельный helper
 // ввода отвечает за Windows. Проверяется: «Не спрашивать» без карточек и для Пилот+, снимок с сеткой и увеличение,
-// проверка координат кликов, клавиши по именам, ввод с Enter, прокрутка в точке, буфер обмена, wait, open,
+// проверка координат кликов, снимок окна по заголовку, флаг «UIA бесполезен» и filter у window_elements,
+// клавиши по именам, ввод с Enter, прокрутка в точке, буфер обмена, wait, open,
 // защита от циклов и остаток шагов. DEEPE_SHOTS=<папка>: сохранить снимки, которые видела модель.
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
@@ -107,6 +108,18 @@ async function main() {
   assert.match(out, /Клик по элементу/)
   out = await tool('window_click', { window: 'Fake', x: 50, y: 40 })
   assert.match(out, /Клик \(50, 40\)/)
+  // UIA без имён и кнопок: честный флаг и совет снимать окно, длинный список: показано N из M и filter
+  out = await tool('window_elements', { window: 'Electron' })
+  assert.match(out, /UI Automation здесь бесполезен: в окне «Fake window» 12 элементов \(Window, Group, Pane\)/)
+  assert.match(out, /screen_capture с title «Electron»/)
+  out = await tool('window_elements', { window: 'Many' })
+  assert.match(out, /показано 100 из 151/)
+  assert.match(out, /сузь список параметром filter/)
+  out = await tool('window_elements', { window: 'Many', filter: 'кнопка 14' })
+  assert.match(out, /\(11, filter «кнопка 14»/)
+  assert.match(out, /«Кнопка 149»/)
+  out = await tool('window_elements', { window: 'Many', filter: 'Слайдер' })
+  assert.match(out, /нет элементов, где имя или тип содержит «слайдер» \(всего элементов 151\)/)
   assert.equal(confirms.length, 0, `cards with «Не спрашивать»: ${JSON.stringify(confirms)}`)
 
   // 2. клик без снимка не уходит вслепую
@@ -135,6 +148,12 @@ async function main() {
     assert.match(out, /ввод доставлен/)
   }
   await tool('screen_capture', { grid: false })
+  // снимок одного окна по заголовку: фрагмент экрана, сетка в координатах экрана, по нему можно кликать
+  out = await tool('screen_capture', { title: 'Fake' })
+  assert.match(out, /Снимок окна «Fake window» готов: область экрана от \(10, 10\) до \(410, 310\)/)
+  assert.match(out, /координаты всего экрана/)
+  out = await tool('ui_click', { x: 200, y: 150 })
+  assert.match(out, /ввод доставлен/)
 
   // 4. клавиши по именам, повтор, ввод с Enter, прокрутка в точке
   out = await tool('ui_key', { key: 'ctrl+c' })

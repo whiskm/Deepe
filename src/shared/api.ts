@@ -81,12 +81,20 @@ export interface SettingsBundle {
   version: string
 }
 
+/** Режим управления ПК: active во время ввода, paused после TAB посреди задачи. */
+export interface PilotStatus {
+  active: boolean
+  paused?: boolean
+}
+
 export interface AppStatus {
   presence: Presence
   version: string
   display: { width: number; height: number }
   busy: boolean
   pilot: boolean
+  /** пауза управления ПК по TAB: задача ждёт «Продолжить» */
+  pilotPaused: boolean
 }
 
 export interface HeatmapData {
@@ -380,9 +388,9 @@ export interface DeepeApi {
   settingsImport(): Promise<{ ok: boolean; count?: number; bundle?: SettingsBundle; error?: string; canceled?: boolean }>
   hotkeyErrors(): Promise<string[]>
   showItem(path: string): void
-  pilotState(): Promise<{ active: boolean }>
+  pilotState(): Promise<PilotStatus>
   pilotToggle(): void
-  onPilot(cb: (state: { active: boolean }) => void): void
+  onPilot(cb: (state: PilotStatus) => void): void
   onShield(cb: (state: { active: boolean }) => void): void
   updateState(): Promise<UpdateState>
   updateCheck(): Promise<UpdateState>

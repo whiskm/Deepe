@@ -3,9 +3,11 @@
 // FAKE_TAB_AFTER=<мс> — через столько после «block 1» прислать событие TAB, как будто пользователь нажал его.
 // FAKE_HELPER_LOG=<файл> — сюда пишется каждая полученная команда.
 // FAKE_CLICK_CHANGED=1 — click/key/type отвечают changed:true (по умолчанию false — «видимой реакции нет»).
-// FAKE_CLICK_SCREEN_CHANGED=1 — changed:false, но changedScreen:true (сработало в другой части экрана).
+// FAKE_CLICK_SCREEN_CHANGED=1: changed:false, но changedScreen:true (экран изменился где-то ещё).
 // FAKE_RECT_SHIFT=1 — второй и последующие rect/focus отвечают сдвинутым окном (+20,+20): проверка «координаты устарели».
 // FAKE_UIA_COVERED=1: uia_click отвечает, что элемент закрыт другим окном (reason covered).
+// uia по заголовку: «Electron» отвечает деревом из безымянных Pane (UIA бесполезен), «Many» 150 кнопками.
+// FAKE_TAB_ON=2,5: пользователь нажимает TAB посреди 2-го и 5-го действия ввода (move/click/key/type/scroll).
 const { appendFileSync } = require('node:fs')
 const readline = require('node:readline')
 
@@ -15,6 +17,8 @@ const clickChanged = process.env.FAKE_CLICK_CHANGED === '1'
 const clickScreenChanged = process.env.FAKE_CLICK_SCREEN_CHANGED === '1'
 const rectShift = process.env.FAKE_RECT_SHIFT === '1'
 const uiaCovered = process.env.FAKE_UIA_COVERED === '1'
+const tabOn = new Set(String(process.env.FAKE_TAB_ON || '').split(',').filter(Boolean).map(Number))
+let inputCalls = 0
 let rectCalls = 0
 let blocking = false
 // как в настоящем helper: после TAB ввод от Deepe отклоняется до следующего «block 1»
@@ -40,6 +44,12 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (parts[0] && parts[0].startsWith('@')) id = Number(parts.shift().slice(1))
   const [cmd, ...args] = parts
   const result = { event: 'result', id, cmd, ok: true, desktop: 'Default', selfIl: 'medium', fg: window }
+  if (['move', 'click', 'key', 'type', 'scroll'].includes(cmd) && tabOn.has(++inputCalls) && blocking) {
+    // TAB посреди действия: как настоящий helper, блокировка снята, действие прервано
+    blocking = false
+    reclaimed = true
+    emit({ event: 'tab' })
+  }
   switch (cmd) {
     case 'block':
       blocking = args[0] === '1'
@@ -83,7 +93,18 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       emit({ ...result, cmd: 'rect', query, ok: true, window, rect: [client[0], client[1] - 30, 400, 300], client })
       break
     }
-    case 'uia':
+    case 'uia': {
+      const query = b64d(args[0])
+      if (/electron/i.test(query)) {
+        const panes = Array.from({ length: 11 }, (_, i) => ({ type: i % 3 ? 'ControlType.Pane' : 'ControlType.Group', name: '', x: 20 + i, y: 60 + i, w: 300, h: 200 }))
+        emit({ ...result, cmd: 'uia', ok: true, count: 12, elements: [{ type: 'ControlType.Window', name: 'Electron app', x: 10, y: 10, w: 400, h: 300 }, ...panes] })
+        break
+      }
+      if (/many/i.test(query)) {
+        const buttons = Array.from({ length: 150 }, (_, i) => ({ type: 'ControlType.Button', name: `Кнопка ${i + 1}`, x: 20, y: 60 + i * 2, w: 80, h: 20 }))
+        emit({ ...result, cmd: 'uia', ok: true, count: 151, elements: [{ type: 'ControlType.Window', name: 'Many buttons', x: 10, y: 10, w: 400, h: 300 }, ...buttons] })
+        break
+      }
       emit({
         ...result,
         cmd: 'uia',
@@ -99,6 +120,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         ]
       })
       break
+    }
     case 'uia_click': {
       const kind = b64d(args[1])
       const needle = b64d(args[2])

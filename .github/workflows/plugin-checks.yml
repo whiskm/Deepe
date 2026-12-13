@@ -24,5 +24,6 @@ jobs:
       - run: pnpm exec electron scripts/check-orb.cjs
       - run: pnpm exec electron scripts/check-windows.cjs
       - run: pnpm exec electron scripts/check-welcome.cjs
+      - run: pnpm exec electron scripts/check-pilot.cjs
       - run: .\build\helper\deepe-input.exe --diag
       - run: pnpm exec electron-builder --win --x64 --dir --publish never

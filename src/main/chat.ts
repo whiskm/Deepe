@@ -15,7 +15,7 @@ import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
 import { chatEffortTag } from './immersionBudget'
 import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore'
-import { enterPilot, exitPilot, isPilotActive, reclaimedSince, touchWatchdog } from './pilot'
+import { endPause, enterPilot, exitPilot, isPilotActive, onPilotChange, onResumeRequest, pausedSince, reclaimedSince, setPilotTask, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
 import { moodsCatalog } from '../shared/animations'
 import { memoryEnabled, memoryPrompt } from './memory'
@@ -397,7 +397,7 @@ export interface ConfirmRequest {
   name: string
   args: string
   pilot?: boolean
-  kind?: 'tool' | 'budget' | 'setting'
+  kind?: 'tool' | 'budget' | 'setting' | 'pause'
   message?: string
   setting?: SettingRequest
   /** почему спрашиваем: «скачивает из интернета», «запускает setup.exe» */
@@ -412,10 +412,24 @@ const PHONE_CONFIRM_TIMEOUT_MS = 600_000
 let turnOrigin: 'pc' | 'phone' = 'pc'
 
 export function requestConfirmation(sessionId: string, request: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
+  // в режиме управления ПК мышь и клавиатура заблокированы: без этого кнопку карточки не нажать до автовозврата
+  if (isPilotActive()) exitPilot('confirm')
+  const timeout = turnOrigin === 'phone' ? PHONE_CONFIRM_TIMEOUT_MS : CONFIRM_TIMEOUT_MS
+  return askUser(sessionId, request, signal, timeout).then((answer) => answer.approved)
+}
+
+interface AskAnswer {
+  approved: boolean
+  /** user: нажали кнопку, timeout: никто не ответил, aborted: задачу остановили */
+  reason: 'user' | 'timeout' | 'aborted'
+}
+
+/** Карточка с двумя кнопками в чате: ответ пользователя, тайм-аут или остановка задачи. */
+function askUser(sessionId: string, request: ConfirmRequest, signal: AbortSignal, timeoutMs: number): Promise<AskAnswer> {
   return new Promise((resolvePromise) => {
     const { id } = request
     let settled = false
-    const settle = (approved: boolean, reason: string): void => {
+    const settle = (approved: boolean, reason: AskAnswer['reason']): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -423,10 +437,10 @@ export function requestConfirmation(sessionId: string, request: ConfirmRequest, 
       pendingConfirmations.delete(id)
       // обе витрины (панель и диалог) убирают кнопки у этой карточки
       emit('chat:confirmResolved', { sessionId, id, approved, reason })
-      resolvePromise(approved)
+      resolvePromise({ approved, reason })
     }
     const phone = turnOrigin === 'phone'
-    const timer = setTimeout(() => settle(false, 'timeout'), phone ? PHONE_CONFIRM_TIMEOUT_MS : CONFIRM_TIMEOUT_MS)
+    const timer = setTimeout(() => settle(false, 'timeout'), timeoutMs)
     const onAbort = (): void => settle(false, 'aborted')
     pendingConfirmations.set(id, (approved) => settle(approved, 'user'))
     signal.addEventListener('abort', onAbort, { once: true })
@@ -448,6 +462,62 @@ export function requestConfirmation(sessionId: string, request: ConfirmRequest, 
   })
 }
 
+/** Пауза управления ПК по TAB: столько ждём «Продолжить», потом управление в этой задаче заканчивается. */
+const PAUSE_TIMEOUT_MS = 10 * 60_000
+type PauseOutcome = 'resumed' | 'stopped' | 'timeout' | 'aborted'
+
+/** Что модель узнаёт о паузе. Действие, которое ждало паузу, не выполняется: экран за это время мог измениться. */
+const PAUSE_TEXT: Record<Exclude<PauseOutcome, 'aborted'>, string> = {
+  resumed:
+    'Пользователь нажал TAB (пауза), потом «Продолжить». Экран мог измениться: сначала screen_capture или window_elements, потом решай заново.',
+  stopped:
+    'Пользователь нажал TAB, потом «Остановить управление». Больше не управляй ПК в этой задаче: расскажи, что успела, и спроси, как быть дальше.',
+  timeout:
+    'Пауза по TAB шла 10 минут без ответа, управление ПК закончено. Больше не управляй ПК в этой задаче: расскажи, что успела, и спроси пользователя.'
+}
+
+/** Текущая пауза: одна карточка «Продолжить / Остановить управление», её ждут все действия хода. */
+let pause: { id: string; done: Promise<PauseOutcome>; close: () => void } | null = null
+
+/**
+ * Управление ПК отдали пользователю на паузу или на вопрос, и он ответил «да»: следующее действие
+ * снова берёт мышь без карточки «Дипи возьмёт управление». После автовозврата карточка остаётся.
+ */
+let pilotLent = false
+
+/** TAB во время задачи (src/main/pilot.ts): карточка в оба окна чата и на телефон. */
+function openPause(): void {
+  if (pause) return
+  const turn = abortController
+  const sessionId = activeSessionId
+  if (!busy || !turn || !sessionId) {
+    endPause(false, 'no-task')
+    return
+  }
+  // своя отмена: карточка закрывается и когда ход закончился сам, без «Остановить»
+  const local = new AbortController()
+  const stop = (): void => local.abort()
+  turn.signal.addEventListener('abort', stop, { once: true })
+  const id = `pause-${Date.now()}`
+  const request: ConfirmRequest = { id, name: 'pause', args: '', kind: 'pause', message: 'Пауза управления ПК' }
+  const done = askUser(sessionId, request, local.signal, PAUSE_TIMEOUT_MS).then((answer): PauseOutcome => {
+    turn.signal.removeEventListener('abort', stop)
+    return answer.approved ? 'resumed' : answer.reason === 'user' ? 'stopped' : answer.reason
+  })
+  pause = { id, done, close: stop }
+  void done.then((outcome) => {
+    if (pause?.id === id) pause = null
+    if (outcome === 'resumed') pilotLent = true
+    endPause(outcome === 'resumed', `pause-${outcome}`)
+  })
+}
+
+/** Дождаться решения по паузе. null: задачу остановили. */
+async function pauseNote(): Promise<string | null> {
+  const outcome = pause ? await pause.done : 'stopped'
+  return outcome === 'aborted' ? null : PAUSE_TEXT[outcome]
+}
+
 /** Журнал текущей задачи (src/shared/liveTurn.ts): окно, открытое посреди задачи, видит все её шаги. */
 let live: LiveTurn | null = null
 
@@ -463,6 +533,13 @@ export function initChat(emitter: Emitter, busyHandler: BusyHandler): void {
     emitter(channel, payload)
   }
   onBusyChange = busyHandler
+  onPilotChange((state) => {
+    if (state.paused) openPause()
+  })
+  // хоткей управления ПК во время паузы значит «Продолжить»
+  onResumeRequest(() => {
+    if (pause) resolveConfirmation(pause.id, true)
+  })
 }
 
 /**
@@ -1307,6 +1384,8 @@ export async function executeToolCalls(
   opts: ToolRunOptions
 ): Promise<'done' | 'aborted'> {
   const { sessionId } = turn
+  // была пауза в этом ответе: остальные действия ответа задуманы для старого экрана
+  let pauseSeen = ''
   for (let index = 0; index < calls.length; index++) {
     const call = calls[index]
     if (signal.aborted) {
@@ -1331,6 +1410,19 @@ export async function executeToolCalls(
       continue
     }
     opts.onAction?.(toolName)
+
+    // пауза по TAB: действие ждёт решения пользователя и не выполняется, экран за это время мог измениться
+    if (isUiTool && (pauseSeen || pausedSince(turn.startedAt))) {
+      const note = pauseSeen || (await pauseNote())
+      if (note === null || signal.aborted) {
+        for (const rest of calls.slice(index)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
+        return 'aborted'
+      }
+      pauseSeen = note
+      opts.store(toolMessage(call, `Действие не выполнено. ${note}${modeNote}`))
+      emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: call.function.arguments, output: 'пауза: не выполнено' })
+      continue
+    }
 
     if (isUiTool && reclaimedSince(turn.startedAt)) {
       // пользователь нажал TAB (или аварийную комбинацию): не забираем управление обратно
@@ -1366,8 +1458,10 @@ export async function executeToolCalls(
       continue
     }
 
-    const askWhy = needsConfirmation(toolName, callArgs, isUiTool && isPilotActive())
+    const askWhy = needsConfirmation(toolName, callArgs, isUiTool && (isPilotActive() || pilotLent))
     if (askWhy !== null) {
+      // карточка отпускает мышь и клавиатуру (requestConfirmation): после «Разрешить» режим возвращается без второго вопроса
+      const lent = isPilotActive() || pilotLent
       const approved = await requestConfirmation(
         sessionId,
         {
@@ -1386,6 +1480,7 @@ export async function executeToolCalls(
         for (const rest of calls.slice(index)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
         return 'aborted'
       }
+      pilotLent = lent && approved
       if (!approved) {
         opts.store(toolMessage(call, 'Пользователь отклонил выполнение инструмента.'))
         emit('chat:tool', {
@@ -1407,12 +1502,25 @@ export async function executeToolCalls(
       callArgs = JSON.stringify({ ...toolArgs(callArgs), duration: choice.duration, minutes: choice.minutes })
     }
 
+    if (isUiTool && pausedSince(turn.startedAt)) {
+      // TAB нажали, пока ждали подтверждения: решение по паузе важнее
+      const note = await pauseNote()
+      if (note === null || signal.aborted) {
+        for (const rest of calls.slice(index)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
+        return 'aborted'
+      }
+      pauseSeen = note
+      opts.store(toolMessage(call, `Действие не выполнено. ${note}${modeNote}`))
+      emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: call.function.arguments, output: 'пауза: не выполнено' })
+      continue
+    }
     if (isUiTool && reclaimedSince(turn.startedAt)) {
       opts.store(toolMessage(call, 'Пользователь вернул управление. Действие отменено.'))
       continue
     }
     if (isUiTool && !isPilotActive()) {
       const entered = await enterPilot('agent')
+      pilotLent = false
       if (entered && reclaimedSince(turn.startedAt)) {
         // TAB успели нажать, пока режим включался: действие уже не выполняем
         opts.store(toolMessage(call, 'Пользователь вернул себе управление компьютером. Не управляй ПК дальше в этой задаче, спроси пользователя.'))
@@ -1440,6 +1548,7 @@ export async function executeToolCalls(
       name: toolName,
       args: callArgs
     })
+    const callStarted = Date.now()
     let output = await untilStopped(runTool(toolName, callArgs, signal), signal)
     // исходящие файлы (send_file): событие чата и привязка к ответу Дипи в этом ходе
     for (const file of takeTurnFiles()) {
@@ -1450,6 +1559,14 @@ export async function executeToolCalls(
     const external = Object.hasOwn(EXTERNAL_TOOLS, toolName) ? EXTERNAL_TOOLS[toolName] : isPluginTool(toolName) ? () => 'данные плагина ' + toolName : undefined
     if (external) output = wrapExternal(external(toolArgs(callArgs)), output)
     if (isUiTool) touchWatchdog()
+    // TAB посреди действия: helper прервал ввод, модель узнаёт решение по паузе
+    if (isUiTool && !signal.aborted && pausedSince(callStarted)) {
+      const note = await pauseNote()
+      if (note) {
+        pauseSeen = note
+        output = `${output}\n\n${note}`
+      }
+    }
     // подсказка защиты от циклов и остаток шагов: вне меток внешнего текста, это указания Deepe
     const hint = loops.after(toolName, callArgs, output, isUiTool)
     if (hint) output = `${output}\n\n${hint}`
@@ -1871,6 +1988,8 @@ function startInterceptedTurn(sessionId: string, apiKey: string, images: Screens
   emit('chat:start', { sessionId, immersion: false, ...(origin ? { origin } : {}) })
   busy = true
   onBusyChange(true)
+  setPilotTask(true)
+  pilotLent = false
   const controller = new AbortController()
   abortController = controller
   const turn: TurnState = { sessionId, origin, startedAt: Date.now(), closed: false, budgetApproved: false, notices: new Set() }
@@ -1909,6 +2028,9 @@ function startInterceptedTurn(sessionId: string, apiKey: string, images: Screens
       busy = false
       if (abortController === controller) abortController = null
       exitPilot('turn-end')
+      // ход закончился посреди паузы: карточка закрывается, TAB снова значит «забрать управление»
+      pause?.close()
+      setPilotTask(false)
       closeTurn(turn, 'chat:done', { aborted: controller.signal.aborted })
       turnOrigin = 'pc'
       onBusyChange(false)
@@ -1945,6 +2067,8 @@ function startTurn(
 
   busy = true
   onBusyChange(true)
+  setPilotTask(true)
+  pilotLent = false
   const controller = new AbortController()
   abortController = controller
   const turn: TurnState = {
@@ -1975,6 +2099,9 @@ function startTurn(
       busy = false
       if (abortController === controller) abortController = null
       exitPilot('turn-end')
+      // ход закончился посреди паузы: карточка закрывается, TAB снова значит «забрать управление»
+      pause?.close()
+      setPilotTask(false)
       try {
         delegated?.finish?.({ aborted: controller.signal.aborted, error: failure })
       } catch (err) {

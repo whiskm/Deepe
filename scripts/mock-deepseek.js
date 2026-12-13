@@ -381,6 +381,27 @@ const server = http.createServer((req, res) => {
       else reply(['Ответы:\n', results.map((m) => String(m.content)).join('\n---\n').slice(0, 8000)], 'none')
       return
     }
+    // «цепочка NAME [{json}, ...]»: вызовы с разными аргументами, по одному на шаг, потом все ответы
+    const chain = /^цепочка\s+(\w+)\s+(\[.*\])\s*$/i.exec(userText.trim())
+    if (chain) {
+      let lastUser = messages.length - 1
+      while (lastUser >= 0 && messages[lastUser].role !== 'user') lastUser--
+      const results = messages.slice(lastUser).filter((m) => m.role === 'tool')
+      const steps = JSON.parse(chain[2])
+      if (results.length < steps.length) toolCalls(res, [[chain[1], JSON.stringify(steps[results.length])]], thinking)
+      else reply(['Ответы:\n', results.map((m) => String(m.content)).join('\n---\n').slice(0, 8000)], 'none')
+      return
+    }
+    // «пачка N NAME {json}»: N одинаковых вызовов в одном ответе, потом все ответы (пауза по TAB посреди пачки)
+    const batch = /^пачка\s+(\d+)\s+(\w+)\s+(\{.*\})\s*$/i.exec(userText.trim())
+    if (batch) {
+      let lastUser = messages.length - 1
+      while (lastUser >= 0 && messages[lastUser].role !== 'user') lastUser--
+      const results = messages.slice(lastUser).filter((m) => m.role === 'tool')
+      if (results.length === 0) toolCalls(res, Array.from({ length: Number(batch[1]) }, () => [batch[2], batch[3]]), thinking)
+      else reply(['Ответы:\n', results.map((m) => String(m.content)).join('\n---\n').slice(0, 8000)], 'none')
+      return
+    }
     // «инструмент NAME {json}»: вызвать любой инструмент, потом вернуть его ответ текстом (сквозные проверки)
     const direct = /^инструмент\s+(\w+)\s+(\{.*\})\s*$/i.exec(userText.trim())
     if (direct) {

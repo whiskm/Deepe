@@ -168,7 +168,11 @@ interface ClickMemory {
 }
 
 let clickMemory: ClickMemory[] = []
-const LOOP_RADIUS = 6
+/**
+ * Область повтора: модель целится по уменьшенному снимку, и повторный клик в ту же кнопку уходит на 10-30 px.
+ * При радиусе 6 px такие повторы не считались повтором и шли по кругу.
+ */
+const LOOP_RADIUS = 40
 const LOOP_WINDOW_MS = 5 * 60_000
 
 /** Новый ход (сообщение пользователя) — память кликов чистая. */
@@ -176,7 +180,7 @@ export function resetInputMemory(): void {
   clickMemory = []
 }
 
-/** Два безрезультатных клика в ту же область (≤6 px) — третий отклоняем, пока модель не попросит force. */
+/** Два безрезультатных клика в одну область (до LOOP_RADIUS px): третий отклоняем, пока модель не попросит force. */
 function loopGuard(x: number, y: number): string | null {
   clickMemory = clickMemory.filter((c) => Date.now() - c.at < LOOP_WINDOW_MS)
   const misses = clickMemory.filter((c) => !c.changed && Math.abs(c.x - x) <= LOOP_RADIUS && Math.abs(c.y - y) <= LOOP_RADIUS)
@@ -505,7 +509,7 @@ const INPUT_REASONS: Record<string, string> = {
   offscreen: 'точка за пределами экрана. Координаты бери с последнего снимка screen_capture.',
   covered: 'элемент закрыт другим окном. Закрой или сдвинь это окно, либо нажми элемент клавиатурой.',
   owner: 'под курсором окно самого Deepe.',
-  reclaimed: 'пользователь нажал TAB и забрал управление. Больше не управляй ПК в этой задаче, спроси пользователя.',
+  reclaimed: 'пользователь нажал TAB: ввод отпущен, действие прервано.',
   hooks: 'не удалось заблокировать мышь и клавиатуру пользователя.',
   timeout: 'helper не ответил вовремя.',
   'old-helper': 'старая версия helper, нужна v3 (пересобери build/helper/deepe-input.exe).',
@@ -571,11 +575,9 @@ export function describeInput(action: string, outcome: InputOutcome): string {
   if (r.changed === true) {
     parts.push('Видимая реакция в точке есть.')
   } else if (r.changed === false) {
-    if (r.changedScreen) {
-      parts.push('Видимой реакции в точке нет, но экран в целом изменился — похоже, действие сработало в другой части (например, сообщение ушло из поля ввода). Проверь screen_capture.')
-    } else {
-      parts.push('Видимой реакции нет: не повторяй действие в ту же точку, сделай screen_capture и посмотри.')
-    }
+    // changedScreen не упоминаем: экран меняют часы, анимации и сама Дипи, а модель читала это как «сработало».
+    // Фразу «Видимой реакции нет» ищет защита от циклов (src/main/loops.ts)
+    parts.push('Видимой реакции нет: не повторяй действие в ту же точку, сделай screen_capture и посмотри.')
   } else {
     parts.push(
       outcome.ok
@@ -828,12 +830,20 @@ async function captureZoom(cx: number, cy: number, side: number, grid: boolean):
   const y = Math.max(0, Math.min(H - height, Math.round(cy - height / 2)))
   const factor = Math.min(4, ZOOM_OUT_WIDTH / width)
   const out = { width: Math.round(width * factor), height: Math.round(height * factor) }
+  const region = { x, y, width, height }
+  const shot = await captureShotRegion(region, out)
+  return { shot: { ...(grid ? withGrid(shot, region) : shot), zoom: true }, region, factor }
+}
+
+/** Часть последнего снимка экрана (в его пикселях), снятая заново в разрешении out. Нужен shotMapping. */
+async function captureShotRegion(region: ShotRegion, out: Electron.Size): Promise<Screenshot> {
   const m = shotMapping
+  if (!m) throw new Error('Нет снимка экрана.')
   const dip = {
-    x: Math.round(m.offsetX + x / m.scale),
-    y: Math.round(m.offsetY + y / m.scale),
-    width: Math.max(1, Math.round(width / m.scale)),
-    height: Math.max(1, Math.round(height / m.scale))
+    x: Math.round(m.offsetX + region.x / m.scale),
+    y: Math.round(m.offsetY + region.y / m.scale),
+    width: Math.max(1, Math.round(region.width / m.scale)),
+    height: Math.max(1, Math.round(region.height / m.scale))
   }
   let shot: Screenshot
   if (IS_WIN) {
@@ -860,8 +870,50 @@ async function captureZoom(cx: number, cy: number, side: number, grid: boolean):
     })
     shot = { data: crop.resize({ ...out, quality: 'best' }).toJPEG(85), mime: 'image/jpeg', ...out }
   }
-  const region = { x, y, width, height }
-  return { shot: { ...(grid ? withGrid(shot, region) : shot), zoom: true }, region, factor }
+  return shot
+}
+
+/** Ширина снимка одного окна в пикселях картинки: меньше токенов, чем весь экран. */
+const WINDOW_SHOT_WIDTH = 1280
+
+/**
+ * Снимок одного окна по части заголовка (P0-5). Это фрагмент снимка экрана: числа сетки остаются
+ * координатами всего экрана, поэтому по нему можно кликать ui_click, как по обычному снимку.
+ */
+async function captureWindowShot(title: string, grid: boolean): Promise<string> {
+  const found = await input.windowRect(title)
+  if (found.missing) return 'Снимок окна по заголовку недоступен: нет helper управления ПК (только Windows). Сделай screen_capture всего экрана.'
+  const r = found.result
+  if (!found.ok || !r?.rect) return `Окно «${title}» не найдено (${INPUT_REASONS[String(r?.reason ?? 'no-window')] ?? r?.reason}). Список окон: window_list.`
+  const [px, py, pw, ph] = r.rect
+  const physical = { x: px, y: py, width: pw, height: ph }
+  const dip = IS_WIN ? screen.screenToDipRect(null, physical) : physical
+  const display = screen.getDisplayMatching(dip)
+  const full = await captureMonitor(display)
+  screenShotSize = { width: full.width, height: full.height }
+  windowShotLast = false
+  const m = shotMapping!
+  const x1 = Math.max(0, Math.round((dip.x - m.offsetX) * m.scale))
+  const y1 = Math.max(0, Math.round((dip.y - m.offsetY) * m.scale))
+  const x2 = Math.min(full.width, Math.round((dip.x + dip.width - m.offsetX) * m.scale))
+  const y2 = Math.min(full.height, Math.round((dip.y + dip.height - m.offsetY) * m.scale))
+  const name = r.window?.title || title
+  if (x2 - x1 < 8 || y2 - y1 < 8) return `Окно «${name}» не видно на экране (свёрнуто или за краем). Разверни его: window_focus.`
+  const region = { x: x1, y: y1, width: x2 - x1, height: y2 - y1 }
+  const factor = Math.min(2, WINDOW_SHOT_WIDTH / region.width)
+  const out = { width: Math.round(region.width * factor), height: Math.round(region.height * factor) }
+  const shot = await captureShotRegion(region, out)
+  lastScreenshot = { ...(grid ? withGrid(shot, region) : shot), zoom: true }
+  prevShotHash = { key: 'window', hash: frameHash(shot.data) }
+  void saveScreenshot(lastScreenshot.data)
+  const other = r.fg && r.window && (r.fg.title !== r.window.title || r.fg.cls !== r.window.cls)
+  return (
+    `Снимок окна «${name}» готов: область экрана от (${x1}, ${y1}) до (${x2}, ${y2}).` +
+    (grid
+      ? ' Числа на сетке: координаты всего экрана, по ним кликай ui_click и ui_move.'
+      : ` Пиксель (px, py) картинки: точка (${x1} + px / ${factor.toFixed(2)}, ${y1} + py / ${factor.toFixed(2)}) экрана, её передавай в ui_click.`) +
+    (other ? ` Активное сейчас другое окно (${windowLabel(r.fg!)}): если оно перекрывает это, на снимке будет оно. Сначала window_focus.` : '')
+  )
 }
 
 /** Пауза, которую прерывает «Остановить». */
@@ -1834,7 +1886,8 @@ export const TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         display: { type: 'number', description: 'Номер монитора, начиная с 1 (по умолчанию 1, основной)' },
-        target: { type: 'string', enum: ['screen', 'window'], description: 'screen: весь монитор (для кликов только он), window: только активное окно' },
+        target: { type: 'string', enum: ['screen', 'window'], description: 'screen: весь монитор, window: только активное окно (по нему кликать нельзя). Для одного окна лучше title' },
+        title: { type: 'string', description: 'Снять одно окно по части заголовка: меньше пикселей, без чужих окон. Числа сетки на нём остаются координатами экрана, по ним можно кликать' },
         if_changed: { type: 'boolean', description: 'true: если экран не изменился с прошлого снимка, вернуть текст без картинки (дешевле)' },
         grid: { type: 'boolean', description: 'Сетка координат на снимке. По умолчанию по настройке (обычно включена)' },
         zoom_x: { type: 'number', description: 'Увеличить район вокруг этой точки последнего снимка: X' },
@@ -1863,6 +1916,8 @@ export const TOOLS: ToolDef[] = [
             : `Пиксель (px, py) этой картинки: точка (${r.x} + px / ${scale}, ${r.y} + py / ${scale}) полного снимка, её и передавай в ui_click.`)
         )
       }
+      const title = typeof args.title === 'string' ? args.title.trim() : ''
+      if (title) return captureWindowShot(title, grid)
       const wantDelta = args.if_changed === true
       const primary = screen.getPrimaryDisplay()
       const displays = [primary, ...screen.getAllDisplays().filter((d) => d.id !== primary.id)]
