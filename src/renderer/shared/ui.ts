@@ -337,6 +337,19 @@ export function applyTheme(values: Record<string, string | number | boolean>): v
   document.documentElement.dataset.theme = theme
   // строка расхода под ответами Дипи (Расход токенов → Расход под ответом)
   document.documentElement.dataset.usage = values['tokens.showUsage'] === false ? 'off' : 'on'
+  document.documentElement.style.setProperty('--font-scale', String(fontScale(values)))
+}
+
+/**
+ * Множитель букв из настройки «Размер текста» (проценты): 1.25 при 125%. Стили окон пишут размер
+ * шрифта как calc(12px * var(--font-scale, 1)), меняются только буквы, отступы остаются.
+ */
+export function fontScale(values: Record<string, string | number | boolean>): number {
+  const field = fieldByKey('ui.fontScale')
+  const percent = Number(values['ui.fontScale'] ?? field?.default ?? 100)
+  const min = field?.min ?? 80
+  const max = field?.max ?? 150
+  return (Number.isFinite(percent) ? Math.min(max, Math.max(min, percent)) : 100) / 100
 }
 
 export function characterName(values: Record<string, string | number | boolean>): string {

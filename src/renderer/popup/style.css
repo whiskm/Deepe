@@ -11,7 +11,7 @@ body {
   background: transparent;
   overflow: hidden;
   font-family: 'Segoe UI', system-ui, sans-serif;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
   color: #ede9fe;
   user-select: none;
   -webkit-user-select: none;
@@ -48,7 +48,7 @@ body {
   display: grid;
   place-items: center;
   font-weight: 800;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   color: #fff;
   background: linear-gradient(140deg, #8fb8ff, #4f7cf0);
   box-shadow: 0 5px 14px rgba(79, 124, 240, 0.4);
@@ -60,13 +60,13 @@ body {
 }
 
 .name {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
   font-weight: 700;
   letter-spacing: 0.2px;
 }
 
 .status {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   color: #9c96bb;
 }
 
@@ -79,7 +79,7 @@ body {
   background: transparent;
   color: #b9b3d6;
   cursor: pointer;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
 }
 
 .close:hover {
@@ -126,7 +126,7 @@ body {
   background: linear-gradient(140deg, rgba(143, 184, 255, 0.95), rgba(79, 124, 240, 0.95));
   color: #fff;
   line-height: 1.45;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   word-break: break-word;
 }
 
@@ -138,13 +138,13 @@ body {
   border: 1px solid rgba(139, 92, 246, 0.22);
   color: #e6e0ff;
   line-height: 1.5;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   word-break: break-word;
 }
 
 .bubble-assistant code {
   font-family: 'Cascadia Mono', Consolas, monospace;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   background: rgba(0, 0, 0, 0.3);
   padding: 1px 4px;
   border-radius: 4px;
@@ -156,7 +156,7 @@ body {
   padding: 7px;
   margin: 5px 0;
   overflow-x: auto;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
 }
 
 .bubble-assistant ul {
@@ -172,7 +172,7 @@ body {
   max-width: 94%;
   padding: 7px 10px;
   border-radius: 10px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   line-height: 1.4;
   color: #fda4af;
   background: rgba(244, 63, 94, 0.1);
@@ -183,7 +183,7 @@ body {
   max-width: 94%;
   padding: 6px 10px;
   border-radius: 10px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   line-height: 1.4;
   color: #c9c1ec;
   background: rgba(139, 92, 246, 0.08);
@@ -232,7 +232,7 @@ body {
   max-width: 100%;
   padding: 3px 8px;
   border-radius: 7px;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   font-family: 'Cascadia Mono', Consolas, monospace;
   color: #a79fd0;
   background: rgba(255, 255, 255, 0.04);
@@ -283,13 +283,13 @@ body {
 }
 
 .confirm-resolved-title {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   font-family: 'Cascadia Mono', Consolas, monospace;
   color: #cfc8ee;
 }
 
 .confirm-title {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   color: #fde68a;
 }
 
@@ -306,7 +306,7 @@ body {
 .confirm-actions button {
   padding: 6px 10px;
   border-radius: 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   font-family: inherit;
   cursor: pointer;
   border: 1px solid transparent;
@@ -328,9 +328,18 @@ body {
   margin: auto;
   text-align: center;
   color: #9c96bb;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   line-height: 1.5;
   padding: 16px;
+}
+
+/* ссылка на страницу ключей: цвет ссылок в ответах, системный синий на тёмном фоне не читался */
+.chat-empty a {
+  color: #9cc0ff;
+}
+
+:root[data-theme='light'] .chat-empty a {
+  color: #2f5fd0;
 }
 
 /* ---------- ввод ---------- */
@@ -354,7 +363,7 @@ body {
   resize: none;
   overflow-y: auto;
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   line-height: 1.4;
   padding: 7px 9px;
   max-height: 88px;
@@ -375,7 +384,7 @@ body {
   border-radius: 9px;
   border: none;
   cursor: pointer;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   flex: 0 0 auto;
   display: grid;
   place-items: center;
@@ -429,7 +438,7 @@ body {
   background: transparent;
   color: #b9b3d6;
   cursor: pointer;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   line-height: 1;
 }
 
@@ -455,7 +464,7 @@ body {
 .image-tag {
   display: block;
   margin-top: 4px;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   opacity: 0.85;
 }
 
@@ -468,7 +477,7 @@ body {
   margin: 0 8px;
   padding: 5px 8px;
   border-radius: 9px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   color: #cfe0ff;
   background: rgba(143, 184, 255, 0.12);
   border: 1px solid rgba(143, 184, 255, 0.3);
@@ -487,7 +496,7 @@ body {
   background: transparent;
   color: inherit;
   cursor: pointer;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
 }
 
 .eye {
@@ -497,7 +506,7 @@ body {
   border: 1px solid rgba(139, 92, 246, 0.25);
   background: rgba(139, 92, 246, 0.08);
   cursor: pointer;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale, 1));
   flex: 0 0 auto;
   display: grid;
   place-items: center;
@@ -528,7 +537,7 @@ body {
 .confirm-row {
   display: flex;
   gap: 8px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   line-height: 1.4;
 }
 
@@ -565,7 +574,7 @@ body {
 .bubble-assistant h4,
 .bubble-assistant h5,
 .bubble-assistant h6 {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
   margin: 6px 0 4px;
   color: #ddd6fe;
 }
@@ -601,7 +610,7 @@ body {
 
 .bubble-assistant table {
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
 }
 
 .bubble-assistant th,
@@ -785,7 +794,7 @@ body {
 }
 
 .confirm-warn {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   line-height: 1.4;
   padding: 6px 8px;
   border-radius: 8px;
@@ -803,7 +812,7 @@ body {
 .confirm-select {
   padding: 5px 6px;
   border-radius: 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   font-family: inherit;
   color: #ede9fe;
   background: rgba(0, 0, 0, 0.3);
@@ -848,7 +857,7 @@ body {
 }
 
 .head-btn.pin-btn {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   filter: grayscale(1);
   opacity: 0.7;
 }
@@ -862,7 +871,7 @@ body {
 .head-btn.tpl-btn {
   width: 16px;
   margin-left: -7px;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
 }
 
 .head-btn:disabled {

@@ -9,17 +9,17 @@ const CSS = `
 .att-tray { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px 0; }
 .att-tray[hidden] { display: none; }
 .att-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 3px 4px 3px 3px; border-radius: 8px;
-  border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font-size: 11px; }
+  border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font-size: calc(11px * var(--font-scale, 1)); }
 .att-chip img, .att-chip .att-icon { width: 28px; height: 28px; border-radius: 5px; object-fit: cover; flex: 0 0 auto; }
-.att-chip .att-icon { display: grid; place-items: center; background: rgba(255, 255, 255, 0.06); font-size: 14px; }
+.att-chip .att-icon { display: grid; place-items: center; background: rgba(255, 255, 255, 0.06); font-size: calc(14px * var(--font-scale, 1)); }
 .att-chip .att-text { display: flex; flex-direction: column; min-width: 0; }
 .att-chip .att-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.att-chip .att-note { color: #9c96bb; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.att-chip button { border: none; background: transparent; color: #b9b3d6; cursor: pointer; font-size: 12px; padding: 0 3px; flex: 0 0 auto; }
+.att-chip .att-note { color: #9c96bb; font-size: calc(10px * var(--font-scale, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.att-chip button { border: none; background: transparent; color: #b9b3d6; cursor: pointer; font-size: calc(12px * var(--font-scale, 1)); padding: 0 3px; flex: 0 0 auto; }
 .att-chip button:hover { color: #fda4af; }
 .file-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
 .file-tag { display: inline-flex; align-items: center; gap: 4px; max-width: 200px; padding: 2px 6px 2px 2px; border-radius: 6px;
-  background: rgba(0, 0, 0, 0.18); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  background: rgba(0, 0, 0, 0.18); font-size: calc(10.5px * var(--font-scale, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-tag img { width: 22px; height: 22px; border-radius: 4px; object-fit: cover; }
 .out-files { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; max-width: 100%; }
 /* файлы от Дипи — снизу сообщения, на всю ширину (как вложения в DeepSeek Harness) */
@@ -27,18 +27,18 @@ const CSS = `
 .msg.msg-with-files .out-files { width: 100%; }
 .msg.msg-with-files .out-file { max-width: 100%; }
 .msg.msg-with-usage { flex-direction: column; align-items: flex-start; }
-.msg-usage { margin: 3px 0 0 6px; font-size: 10.5px; line-height: 1.3; color: rgba(205, 195, 245, 0.5); font-variant-numeric: tabular-nums; cursor: default; }
+.msg-usage { margin: 3px 0 0 6px; font-size: calc(10.5px * var(--font-scale, 1)); line-height: 1.3; color: rgba(205, 195, 245, 0.5); font-variant-numeric: tabular-nums; cursor: default; }
 .msg-usage:hover { color: rgba(205, 195, 245, 0.85); }
 :root[data-theme='light'] .msg-usage { color: rgba(60, 50, 110, 0.5); }
 :root[data-theme='light'] .msg-usage:hover { color: rgba(60, 50, 110, 0.85); }
 :root[data-usage='off'] .msg-usage, :root[data-usage='off'] .session-spent { display: none; }
 /* сообщение с телефона: подпись внизу пузыря */
-.msg-origin { display: block; margin-top: 3px; font-size: 10px; line-height: 1.2; opacity: 0.78; text-align: right; user-select: none; }
+.msg-origin { display: block; margin-top: 3px; font-size: calc(10px * var(--font-scale, 1)); line-height: 1.2; opacity: 0.78; text-align: right; user-select: none; }
 /* «Копировать» у ответа и у блока кода: видны при наведении */
 .bubble-assistant { position: relative; }
 .bubble-assistant pre { position: relative; }
 .msg-copy, .code-copy { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; padding: 0; border-radius: 6px; cursor: pointer;
-  font: inherit; font-size: 12px; line-height: 20px; text-align: center; user-select: none; opacity: 0; transition: opacity 0.15s, background 0.15s, color 0.15s;
+  font: inherit; font-size: calc(12px * var(--font-scale, 1)); line-height: 20px; text-align: center; user-select: none; opacity: 0; transition: opacity 0.15s, background 0.15s, color 0.15s;
   border: 1px solid rgba(139, 92, 246, 0.3); background: rgba(30, 22, 60, 0.92); color: rgba(221, 214, 254, 0.8); }
 .msg-assistant:hover .msg-copy, .bubble-assistant pre:hover .code-copy, .msg-copy:focus-visible, .code-copy:focus-visible { opacity: 1; }
 .bubble-assistant pre:hover ~ .msg-copy { opacity: 0; }
@@ -51,7 +51,7 @@ const CSS = `
 @keyframes chatEnter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
 .chat-enter { animation: chatEnter 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 @media (prefers-reduced-motion: reduce) { .chat-enter, .chat-jump { animation: none; } .msg-copy, .code-copy { transition: none; } }
-.chat-earlier { align-self: center; margin: 2px auto 10px; padding: 5px 12px; border-radius: 999px; cursor: pointer; font: inherit; font-size: 11.5px;
+.chat-earlier { align-self: center; margin: 2px auto 10px; padding: 5px 12px; border-radius: 999px; cursor: pointer; font: inherit; font-size: calc(11.5px * var(--font-scale, 1));
   border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.1); color: rgba(221, 214, 254, 0.85); transition: background 0.15s, color 0.15s; }
 .chat-earlier:hover { background: rgba(139, 92, 246, 0.2); color: #ede9fe; }
 :root[data-theme='light'] .chat-earlier { color: #5b21b6; background: rgba(139, 92, 246, 0.08); }
@@ -59,7 +59,7 @@ const CSS = `
 .messages-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .messages-wrap > .messages { flex: 1 1 auto; min-height: 0; }
 .chat-jump { position: absolute; right: 14px; bottom: 10px; z-index: 2; min-width: 30px; height: 30px; padding: 0 10px; border-radius: 15px; cursor: pointer;
-  font: inherit; font-size: 12px; font-weight: 600; color: #e9e3ff; background: rgba(40, 30, 72, 0.94); border: 1px solid rgba(167, 139, 250, 0.45);
+  font: inherit; font-size: calc(12px * var(--font-scale, 1)); font-weight: 600; color: #e9e3ff; background: rgba(40, 30, 72, 0.94); border: 1px solid rgba(167, 139, 250, 0.45);
   box-shadow: 0 4px 14px rgba(8, 3, 24, 0.35); animation: chatEnter 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .chat-jump[hidden] { display: none; }
 .chat-jump:hover { background: rgba(76, 52, 140, 0.96); }
@@ -68,15 +68,15 @@ const CSS = `
 :root[data-theme='light'] .chat-jump:hover { background: #f3eeff; }
 :root[data-theme='light'] .chat-jump.fresh { color: #fff; background: #7c3aed; border-color: #7c3aed; }
 .out-file { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px; border-radius: 8px;
-  border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font-size: 11.5px; }
+  border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font-size: calc(11.5px * var(--font-scale, 1)); }
 .out-file-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 6px;
-  background: rgba(255, 255, 255, 0.06); font-size: 15px; flex: 0 0 auto; }
+  background: rgba(255, 255, 255, 0.06); font-size: calc(15px * var(--font-scale, 1)); flex: 0 0 auto; }
 .out-file-text { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
 .out-file-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
-.out-file-size { color: #9c96bb; font-size: 10.5px; }
+.out-file-size { color: #9c96bb; font-size: calc(10.5px * var(--font-scale, 1)); }
 .out-file-actions { display: flex; gap: 4px; flex: 0 0 auto; }
 .out-file-actions button { border: 1px solid rgba(139, 92, 246, 0.4); background: rgba(139, 92, 246, 0.16);
-  color: #ddd6fe; cursor: pointer; font-size: 10.5px; padding: 3px 7px; border-radius: 6px; font-family: inherit; }
+  color: #ddd6fe; cursor: pointer; font-size: calc(10.5px * var(--font-scale, 1)); padding: 3px 7px; border-radius: 6px; font-family: inherit; }
 .out-file-actions button:hover { background: rgba(139, 92, 246, 0.3); }
 .drop-hint { outline: 2px dashed rgba(167, 139, 250, 0.8); outline-offset: -6px; }
 :root[data-theme='light'] .att-chip { color: #3b2f86; background: rgba(139, 92, 246, 0.08); }

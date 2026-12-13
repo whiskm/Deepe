@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import {
   FULL_TOUR,
   SIMPLE_TOUR,
+  TEXT_SIZES,
   TOUR_EVENTS,
   isTourEvent,
   shouldShowWelcome,
@@ -44,6 +45,35 @@ test('размер сферы отдельно от модельки и може
   assert.equal(scaleKeyFor(undefined), 'character.scale')
   assert.ok((orb.min ?? 1) < (chibi.min ?? 0), `сфера не меньше модельки: ${orb.min} и ${chibi.min}`)
   assert.equal(orb.default, 1)
+})
+
+test('размер текста и окон чата: обычные значения прежние, готовые размеры мастера в пределах настройки', () => {
+  const text = field('ui.fontScale')
+  assert.ok(text, 'нет ui.fontScale')
+  assert.equal(text.type, 'range')
+  assert.equal(text.default, 100)
+  assert.equal(text.agent, 'ask')
+  for (const size of TEXT_SIZES) {
+    const v = Number(size.value)
+    assert.ok(v >= Number(text.min) && v <= Number(text.max), `«${size.label}» вне пределов: ${v}`)
+    assert.equal((v - Number(text.min)) % Number(text.step), 0, `«${size.label}» не на шаге ползунка`)
+  }
+  assert.ok(TEXT_SIZES.some((s) => Number(s.value) === text.default), 'среди готовых размеров нет обычного')
+  // до настройки окна были 380 × 440 и 430 × 660; меньше 380 × 520 большое окно мышью не сжать (minWidth, minHeight)
+  const sizes: Array<[string, number, number]> = [
+    ['ui.popupWidth', 380, 320],
+    ['ui.popupHeight', 440, 360],
+    ['ui.panelWidth', 430, 380],
+    ['ui.panelHeight', 660, 520]
+  ]
+  for (const [key, value, min] of sizes) {
+    const f = field(key)
+    assert.ok(f, `нет ${key}`)
+    assert.equal(f.type, 'number')
+    assert.equal(f.default, value, `${key}: обычный размер сменился`)
+    assert.equal(f.min, min, `${key}: нижняя граница`)
+    assert.ok(Number(f.max) > value)
+  }
 })
 
 test('условия показа полей: зависимости существуют, скрытое поле видно при нужном значении', () => {

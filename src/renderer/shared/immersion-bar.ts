@@ -9,7 +9,7 @@ import { TOGGLE_HINT } from '../../shared/immersion'
 import { ProfilePicker } from './profile-picker'
 
 const CSS = `
-.imm-bar { display: flex; flex-direction: column; gap: 4px; padding: 4px 2px 0; font-size: 11px; color: #a9a2cc; }
+.imm-bar { display: flex; flex-direction: column; gap: 4px; padding: 4px 2px 0; font-size: calc(11px * var(--font-scale, 1)); color: #a9a2cc; }
 .imm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 20px; }
 .imm-toggle { position: relative; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; flex: 0 0 auto; }
 .imm-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
@@ -20,7 +20,7 @@ const CSS = `
 .imm-toggle input:focus-visible + .imm-track { outline: 2px solid rgba(167, 139, 250, 0.8); outline-offset: 2px; }
 .imm-label { font-weight: 600; color: #c9c2ea; }
 .imm-toggle input:checked ~ .imm-label { color: #e4defc; }
-.imm-tip { position: absolute; left: 0; bottom: calc(100% + 6px); white-space: nowrap; padding: 5px 8px; border-radius: 7px; background: #120d24; border: 1px solid rgba(139, 92, 246, 0.45); color: #e4defc; font-size: 11px; opacity: 0; pointer-events: none; transform: translateY(3px); transition: opacity 0.12s, transform 0.12s; z-index: 20; box-shadow: 0 6px 18px rgba(0,0,0,0.35); }
+.imm-tip { position: absolute; left: 0; bottom: calc(100% + 6px); white-space: nowrap; padding: 5px 8px; border-radius: 7px; background: #120d24; border: 1px solid rgba(139, 92, 246, 0.45); color: #e4defc; font-size: calc(11px * var(--font-scale, 1)); opacity: 0; pointer-events: none; transform: translateY(3px); transition: opacity 0.12s, transform 0.12s; z-index: 20; box-shadow: 0 6px 18px rgba(0,0,0,0.35); }
 .imm-toggle:hover .imm-tip, .imm-toggle input:focus-visible ~ .imm-tip { opacity: 1; transform: none; }
 .imm-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; flex: 1 1 170px; }
 .imm-status[hidden] { display: none; }
@@ -31,11 +31,11 @@ const CSS = `
 .imm-line { color: #ddd6fe; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
 .imm-note { color: #fcd34d; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .imm-note:empty { display: none; }
-.imm-btn { border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: 10.5px; padding: 2px 7px; cursor: pointer; flex: 0 0 auto; white-space: nowrap; }
+.imm-btn { border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: calc(10.5px * var(--font-scale, 1)); padding: 2px 7px; cursor: pointer; flex: 0 0 auto; white-space: nowrap; }
 /* свой класс: правило .stop маленького диалога (кнопка ■ 30×30) иначе задевает и эту кнопку */
 .imm-btn.imm-stop { border-color: rgba(244, 63, 94, 0.4); background: rgba(244, 63, 94, 0.12); color: #fda4af; }
 .imm-btn[hidden] { display: none; }
-.imm-meta { color: #8a84ab; font-size: 10.5px; display: flex; flex-wrap: wrap; column-gap: 10px; row-gap: 1px; padding-left: 34px; }
+.imm-meta { color: #8a84ab; font-size: calc(10.5px * var(--font-scale, 1)); display: flex; flex-wrap: wrap; column-gap: 10px; row-gap: 1px; padding-left: 34px; }
 .imm-meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .imm-meta[hidden] { display: none; }
 @keyframes immPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }

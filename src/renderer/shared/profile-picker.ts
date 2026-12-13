@@ -20,7 +20,7 @@ export interface PickerHandlers {
 const CSS = `
 .imm-pp { display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 0; opacity: 0; overflow: hidden; padding: 2px; margin: -2px -2px -2px -10px; transform: translateX(-6px); transition: max-width 0.22s ease, opacity 0.16s ease, transform 0.22s ease, margin 0.22s ease; }
 .imm-pp.shown { max-width: 172px; opacity: 1; transform: none; margin: -2px; }
-.imm-pp-btn { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 168px; height: 20px; padding: 0 6px 0 7px; border-radius: 7px; border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font: inherit; font-size: 10.5px; cursor: pointer; transition: background 0.12s, border-color 0.12s; }
+.imm-pp-btn { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 168px; height: 20px; padding: 0 6px 0 7px; border-radius: 7px; border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font: inherit; font-size: calc(10.5px * var(--font-scale, 1)); cursor: pointer; transition: background 0.12s, border-color 0.12s; }
 .imm-pp-btn:hover, .imm-pp-btn[aria-expanded='true'] { background: rgba(139, 92, 246, 0.22); border-color: rgba(167, 139, 250, 0.6); }
 .imm-pp-btn:focus-visible { outline: 2px solid rgba(167, 139, 250, 0.8); outline-offset: 1px; }
 .imm-pp-btn:disabled { opacity: 0.55; cursor: default; }
@@ -28,10 +28,10 @@ const CSS = `
 .imm-pp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .imm-pp-chev { flex: 0 0 auto; width: 8px; height: 8px; color: #a59fc9; transition: transform 0.16s ease; }
 .imm-pp-btn[aria-expanded='true'] .imm-pp-chev { transform: rotate(180deg); }
-.imm-pp-menu { position: fixed; z-index: 1000; display: flex; flex-direction: column; padding: 4px; border-radius: 10px; background: #160f2c; border: 1px solid rgba(139, 92, 246, 0.45); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); overflow-y: auto; scrollbar-width: thin; font-size: 11.5px; color: #e4defc; opacity: 0; transform: translateY(-4px) scale(0.98); transform-origin: top left; transition: opacity 0.14s ease, transform 0.14s ease; }
+.imm-pp-menu { position: fixed; z-index: 1000; display: flex; flex-direction: column; padding: 4px; border-radius: 10px; background: #160f2c; border: 1px solid rgba(139, 92, 246, 0.45); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); overflow-y: auto; scrollbar-width: thin; font-size: calc(11.5px * var(--font-scale, 1)); color: #e4defc; opacity: 0; transform: translateY(-4px) scale(0.98); transform-origin: top left; transition: opacity 0.14s ease, transform 0.14s ease; }
 .imm-pp-menu.up { transform: translateY(4px) scale(0.98); transform-origin: bottom left; }
 .imm-pp-menu.open { opacity: 1; transform: none; }
-.imm-pp-head { padding: 4px 8px 5px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; color: #8f89ad; }
+.imm-pp-head { padding: 4px 8px 5px; font-size: calc(9.5px * var(--font-scale, 1)); font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; color: #8f89ad; }
 .imm-pp-item { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 7px; cursor: pointer; outline: none; white-space: nowrap; }
 .imm-pp-item:hover, .imm-pp-item:focus { background: rgba(139, 92, 246, 0.2); }
 .imm-pp-item[aria-checked='true'] { color: #fff; font-weight: 600; }

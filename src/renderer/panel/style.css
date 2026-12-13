@@ -12,7 +12,7 @@ body {
   overflow: hidden;
   font-family: 'Segoe UI', system-ui, sans-serif;
   color: #ede9fe;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
 }
 
 .panel {
@@ -54,20 +54,20 @@ body {
   display: grid;
   place-items: center;
   font-weight: 800;
-  font-size: 16px;
+  font-size: calc(16px * var(--font-scale, 1));
   color: #fff;
   background: linear-gradient(140deg, #a78bfa, #6d4aff);
   box-shadow: 0 6px 16px rgba(109, 74, 255, 0.4);
 }
 
 .brand-text .name {
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale, 1));
   font-weight: 700;
   letter-spacing: 0.2px;
 }
 
 .brand-text .sub {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   color: #9c96bb;
 }
 
@@ -84,7 +84,7 @@ body {
   border: none;
   background: transparent;
   color: #b9b3d6;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
 }
@@ -110,7 +110,7 @@ body {
   border: none;
   background: rgba(139, 92, 246, 0.08);
   color: #b3adda;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   font-weight: 600;
   cursor: pointer;
   font-family: inherit;
@@ -169,7 +169,7 @@ body {
   border: 1px solid rgba(139, 92, 246, 0.28);
   background: rgba(139, 92, 246, 0.1);
   color: #cfc8ee;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   font-family: inherit;
   cursor: pointer;
   transition: background 0.12s ease;
@@ -224,7 +224,7 @@ body {
   background: linear-gradient(140deg, rgba(167, 139, 250, 0.95), rgba(109, 74, 255, 0.95));
   color: #fff;
   line-height: 1.45;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
   box-shadow: 0 6px 16px rgba(109, 74, 255, 0.28);
   word-break: break-word;
 }
@@ -237,14 +237,14 @@ body {
   border: 1px solid rgba(139, 92, 246, 0.22);
   color: #e6e0ff;
   line-height: 1.5;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
   word-break: break-word;
 }
 
 .bubble-assistant code,
 .bubble-assistant pre code {
   font-family: 'Cascadia Mono', Consolas, monospace;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
 }
 
 .bubble-assistant code {
@@ -292,7 +292,7 @@ body {
   max-width: 100%;
   padding: 4px 9px;
   border-radius: 8px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   font-family: 'Cascadia Mono', Consolas, monospace;
   color: #a79fd0;
   background: rgba(255, 255, 255, 0.04);
@@ -333,7 +333,7 @@ body {
 }
 
 .confirm-resolved-title {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   font-family: 'Cascadia Mono', Consolas, monospace;
   color: #cfc8ee;
 }
@@ -347,7 +347,7 @@ body {
 }
 
 .confirm-title {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   color: #fde68a;
 }
 
@@ -364,7 +364,7 @@ body {
   border-radius: 8px;
   background: rgba(0, 0, 0, 0.32);
   color: #e6dfc4;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   font-family: 'Cascadia Mono', Consolas, monospace;
   white-space: pre-wrap;
   word-break: break-word;
@@ -378,7 +378,7 @@ body {
 .confirm-actions button {
   padding: 7px 12px;
   border-radius: 9px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   font-family: inherit;
   cursor: pointer;
   border: 1px solid transparent;
@@ -402,7 +402,7 @@ body {
 }
 
 .confirm-note {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   color: #a49dc7;
 }
 
@@ -410,7 +410,7 @@ body {
   max-width: 92%;
   padding: 8px 11px;
   border-radius: 12px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   line-height: 1.45;
   color: #fda4af;
   background: rgba(244, 63, 94, 0.1);
@@ -421,7 +421,7 @@ body {
   max-width: 92%;
   padding: 7px 11px;
   border-radius: 11px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   line-height: 1.4;
   color: #c9c1ec;
   background: rgba(139, 92, 246, 0.08);
@@ -474,7 +474,7 @@ body {
 }
 
 .preset-label {
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   color: #8f89ad;
 }
 
@@ -540,14 +540,14 @@ body {
 }
 
 .update-status {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   color: #cfc8ee;
 }
 
 .update-hint {
   padding: 7px 9px;
   border-radius: 9px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   line-height: 1.4;
   color: #fde68a;
   background: rgba(251, 191, 36, 0.08);
@@ -582,13 +582,13 @@ body {
 }
 
 .hello {
-  font-size: 17px;
+  font-size: calc(17px * var(--font-scale, 1));
   font-weight: 700;
   color: #ddd6fe;
 }
 
 .hello-sub {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   line-height: 1.55;
   max-width: 270px;
 }
@@ -617,7 +617,7 @@ body {
   resize: none;
   overflow-y: auto;
   font: inherit;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
   line-height: 1.45;
   max-height: 110px;
   padding: 4px 2px;
@@ -635,7 +635,7 @@ body {
   border-radius: 9px;
   border: none;
   cursor: pointer;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale, 1));
   line-height: 1;
   flex: 0 0 auto;
   display: grid;
@@ -678,7 +678,7 @@ body {
 
 .history-head {
   padding: 6px 8px 8px;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   font-weight: 700;
   letter-spacing: 0.4px;
   text-transform: uppercase;
@@ -691,7 +691,7 @@ body {
   margin: 0 0 10px;
   padding: 7px 10px;
   border-radius: 9px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   color: #c9c1ec;
   background: rgba(74, 222, 128, 0.1);
   border: 1px solid rgba(74, 222, 128, 0.25);
@@ -717,7 +717,7 @@ body {
   padding: 7px 8px;
   border-radius: 8px;
   cursor: pointer;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   color: #cfc8ee;
 }
 
@@ -737,7 +737,7 @@ body {
   border: none;
   color: #8f89ad;
   cursor: pointer;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale, 1));
   line-height: 1;
   padding: 2px;
 }
@@ -757,7 +757,7 @@ body {
   color: #ede9fe;
   outline: none;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
 }
 
 .search::placeholder {
@@ -789,13 +789,13 @@ body {
 }
 
 .section-title {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
   font-weight: 700;
   letter-spacing: 0.2px;
 }
 
 .badge {
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--font-scale, 1));
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.6px;
@@ -807,7 +807,7 @@ body {
 
 .section-desc {
   padding: 0 12px 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   color: #8f89ad;
   line-height: 1.45;
 }
@@ -838,7 +838,7 @@ body {
 }
 
 .field-label {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   color: #d6d0ee;
 }
 
@@ -862,7 +862,7 @@ body {
 
 .dur .dur-word,
 .dur .dur-flag {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   color: #b9b3d6;
   white-space: nowrap;
 }
@@ -880,7 +880,7 @@ body {
 
 .help {
   grid-column: 1 / -1;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   color: #7f799e;
   line-height: 1.4;
 }
@@ -907,7 +907,7 @@ input[type='range']::-webkit-slider-thumb {
 .val {
   min-width: 42px;
   text-align: right;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   color: #b9b3d6;
   font-variant-numeric: tabular-nums;
 }
@@ -923,7 +923,7 @@ textarea {
   background: rgba(12, 9, 26, 0.6);
   color: #ede9fe;
   font-family: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   outline: none;
   max-width: 160px;
 }
@@ -996,7 +996,7 @@ input[type='checkbox']:checked::after {
   border: 1px solid rgba(244, 63, 94, 0.3);
   background: rgba(244, 63, 94, 0.1);
   color: #fda4af;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   cursor: pointer;
   font-family: inherit;
 }
@@ -1024,14 +1024,14 @@ input[type='checkbox']:checked::after {
 }
 
 .stat-card .k {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   color: #9c96bb;
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
 .stat-card .v {
-  font-size: 19px;
+  font-size: calc(19px * var(--font-scale, 1));
   font-weight: 700;
   margin-top: 4px;
   color: #ddd6fe;
@@ -1043,13 +1043,13 @@ input[type='checkbox']:checked::after {
   border-radius: 12px;
   border: 1px dashed rgba(167, 139, 250, 0.3);
   color: #a49dc7;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   line-height: 1.5;
 }
 
 .stat-hint {
   margin-top: 3px;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   color: #8f89ad;
 }
 
@@ -1070,7 +1070,7 @@ input[type='checkbox']:checked::after {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   color: #cfc8ee;
 }
 
@@ -1105,14 +1105,14 @@ input[type='checkbox']:checked::after {
   background: rgba(12, 9, 26, 0.6);
   color: #ede9fe;
   font-family: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   outline: none;
   max-width: none;
 }
 
 .pw-msg {
   padding: 0 12px 10px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   color: #a49dc7;
 }
 
@@ -1122,7 +1122,7 @@ input[type='checkbox']:checked::after {
   gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid rgba(139, 92, 246, 0.09);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   color: #d6d0ee;
 }
 
@@ -1158,7 +1158,7 @@ input[type='checkbox']:checked::after {
   display: flex;
   justify-content: space-between;
   padding: 0 12px 6px;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   color: #8f89ad;
 }
 
@@ -1171,7 +1171,7 @@ input[type='checkbox']:checked::after {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   color: #8f89ad;
   text-align: right;
 }
@@ -1181,7 +1181,7 @@ input[type='checkbox']:checked::after {
   flex: none;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   font-variant-numeric: tabular-nums;
   color: #b9b0de;
   background: rgba(139, 92, 246, 0.12);
@@ -1206,7 +1206,7 @@ input[type='checkbox']:checked::after {
 .image-tag {
   display: block;
   margin-top: 4px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   opacity: 0.85;
 }
 
@@ -1218,7 +1218,7 @@ input[type='checkbox']:checked::after {
   border: 1px solid rgba(139, 92, 246, 0.25);
   background: rgba(139, 92, 246, 0.08);
   cursor: pointer;
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale, 1));
   display: grid;
   place-items: center;
 }
@@ -1233,7 +1233,7 @@ input[type='checkbox']:checked::after {
   gap: 6px;
   padding: 6px 10px;
   border-radius: 10px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   color: #cfe0ff;
   background: rgba(143, 184, 255, 0.12);
   border: 1px solid rgba(143, 184, 255, 0.3);
@@ -1296,7 +1296,7 @@ input[type='checkbox']:checked::after {
 .bubble-assistant h4,
 .bubble-assistant h5,
 .bubble-assistant h6 {
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
   margin: 8px 0 4px;
   color: #ddd6fe;
 }
@@ -1332,7 +1332,7 @@ input[type='checkbox']:checked::after {
 
 .bubble-assistant table {
   border-collapse: collapse;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
 }
 
 .bubble-assistant th,
@@ -1365,7 +1365,7 @@ input[type='checkbox']:checked::after {
   background: rgba(12, 9, 26, 0.6);
   color: #ede9fe;
   font: inherit;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   outline: none;
 }
 
@@ -1376,7 +1376,7 @@ input[type='checkbox']:checked::after {
 }
 
 .history-date {
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   color: #8f89ad;
 }
 
@@ -1391,7 +1391,7 @@ input[type='checkbox']:checked::after {
   margin: 0 0 8px;
   padding: 7px 10px;
   border-radius: 9px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   line-height: 1.45;
   white-space: pre-line;
   color: #fda4af;
@@ -1416,7 +1416,7 @@ input[type='checkbox']:checked::after {
   background: transparent;
   color: #a78bfa;
   font: inherit;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   cursor: pointer;
   text-decoration: underline;
 }
@@ -1445,14 +1445,14 @@ input[type='checkbox']:checked::after {
 }
 
 .hm-hour {
-  font-size: 9px;
+  font-size: calc(9px * var(--font-scale, 1));
   color: #8f89ad;
   text-align: left;
   height: 12px;
 }
 
 .hm-day {
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   color: #a49dc7;
 }
 
@@ -1469,7 +1469,7 @@ input[type='checkbox']:checked::after {
 
 .heatmap-note {
   padding: 2px 12px 8px;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   color: #8f89ad;
   line-height: 1.4;
 }
@@ -1721,7 +1721,7 @@ input[type='checkbox']:checked::after {
 }
 
 .confirm-warn {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   line-height: 1.4;
   padding: 6px 8px;
   border-radius: 8px;
@@ -1739,7 +1739,7 @@ input[type='checkbox']:checked::after {
 .confirm-select {
   padding: 5px 6px;
   border-radius: 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   font-family: inherit;
   color: #ede9fe;
   background: rgba(0, 0, 0, 0.3);
@@ -1785,14 +1785,14 @@ input[type='checkbox']:checked::after {
 }
 
 .change-title {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale, 1));
   color: #ede9fe;
   word-break: break-word;
 }
 
 .change-meta {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale, 1));
   color: #9c96bb;
 }
 
@@ -1825,7 +1825,7 @@ input[type='checkbox']:checked::after {
   display: flex;
   flex-direction: column;
   padding: 4px 12px 8px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--font-scale, 1));
   font-variant-numeric: tabular-nums;
 }
 
@@ -1844,12 +1844,12 @@ input[type='checkbox']:checked::after {
 .mode-head {
   border-top: none;
   color: #8f89ad;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
 }
 
 /* Статистика → Лимиты: когда обнулится, кнопка «Настроить» */
 .limit-when {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--font-scale, 1));
   color: #8f89ad;
 }
 
@@ -1895,7 +1895,7 @@ input[type='checkbox']:checked::after {
 :root[data-remote='phone'] .icon-btn {
   width: 44px;
   height: 44px;
-  font-size: 16px;
+  font-size: calc(16px * var(--font-scale, 1));
 }
 :root[data-remote='phone'] .tabs {
   overflow-x: auto;
@@ -1927,7 +1927,7 @@ input[type='checkbox']:checked::after {
 :root[data-remote='phone'] input,
 :root[data-remote='phone'] select,
 :root[data-remote='phone'] textarea {
-  font-size: 16px;
+  font-size: calc(16px * var(--font-scale, 1));
 }
 :root[data-remote='phone'] .field {
   grid-template-columns: 1fr;

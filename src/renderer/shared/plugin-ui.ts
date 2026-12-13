@@ -5,9 +5,9 @@
 import type { PluginUiView } from '../../shared/plugins'
 
 export const PLUGIN_UI_CSS = `
-.pui { display: flex; flex-direction: column; gap: 4px; padding: 4px 2px 0; font-size: 11px; color: #a9a2cc; }
+.pui { display: flex; flex-direction: column; gap: 4px; padding: 4px 2px 0; font-size: calc(11px * var(--font-scale, 1)); color: #a9a2cc; }
 .pui-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 20px; }
-.pui-title { font-weight: 700; color: #c9c2ea; font-size: 11px; }
+.pui-title { font-weight: 700; color: #c9c2ea; font-size: calc(11px * var(--font-scale, 1)); }
 .pui-toggle { position: relative; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; flex: 0 0 auto; }
 .pui-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
 .pui-track { width: 26px; height: 15px; border-radius: 8px; background: rgba(139, 92, 246, 0.22); border: 1px solid rgba(139, 92, 246, 0.35); position: relative; transition: background 0.15s; }
@@ -16,9 +16,9 @@ export const PLUGIN_UI_CSS = `
 .pui-toggle input:checked + .pui-track .pui-thumb { transform: translateX(11px); background: #fff; }
 .pui-label { font-weight: 600; color: #c9c2ea; }
 .pui-hint { color: #8a84ab; }
-.pui-select { background: rgba(12, 9, 26, 0.65); border: 1px solid rgba(139, 92, 246, 0.35); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: 11px; padding: 2px 6px; max-width: 170px; }
+.pui-select { background: rgba(12, 9, 26, 0.65); border: 1px solid rgba(139, 92, 246, 0.35); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: calc(11px * var(--font-scale, 1)); padding: 2px 6px; max-width: 170px; }
 .pui-status { color: #ddd6fe; min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pui-btn { border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: 10.5px; padding: 2px 8px; cursor: pointer; flex: 0 0 auto; white-space: nowrap; }
+.pui-btn { border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: calc(10.5px * var(--font-scale, 1)); padding: 2px 8px; cursor: pointer; flex: 0 0 auto; white-space: nowrap; }
 .pui-btn:disabled { opacity: 0.55; cursor: default; }
 :root[data-theme='light'] .pui { color: #5b5677; }
 :root[data-theme='light'] .pui-title, :root[data-theme='light'] .pui-label, :root[data-theme='light'] .pui-status { color: #2e2a45; }

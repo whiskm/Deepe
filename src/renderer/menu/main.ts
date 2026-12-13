@@ -30,6 +30,11 @@ function iconSvg(name: ChibiMenuIcon): SVGSVGElement {
 const menuEl = document.getElementById('menu') as HTMLDivElement
 let buttons: HTMLButtonElement[] = []
 let active = -1
+/** Тема и «Размер текста» стоят: от них зависит размер меню. */
+const themed = window.deepe.getSettings().then(
+  (b) => applyTheme(b.values),
+  () => undefined
+)
 
 function setActive(index: number): void {
   active = index
@@ -61,11 +66,13 @@ function render(items: ChibiMenuEntry[]): void {
     buttons.push(btn)
     menuEl.append(btn)
   }
-  // размер меню вместе с полями под тень (padding body)
-  requestAnimationFrame(() => {
-    const r = menuEl.getBoundingClientRect()
-    window.deepe.menuReady(Math.ceil(r.width) + 20, Math.ceil(r.height) + 20)
-  })
+  // размер меню вместе с полями под тень (padding body); мерить после темы и «Размера текста»
+  void themed.then(() =>
+    requestAnimationFrame(() => {
+      const r = menuEl.getBoundingClientRect()
+      window.deepe.menuReady(Math.ceil(r.width) + 20, Math.ceil(r.height) + 20)
+    })
+  )
 }
 
 // мышь ушла с пунктов: подсветка гаснет, как у системного меню
@@ -87,4 +94,3 @@ document.body.addEventListener('mousedown', (e) => {
 
 window.deepe.onMenuItems(render)
 window.deepe.onSettings((b) => applyTheme(b.values))
-void window.deepe.getSettings().then((b) => applyTheme(b.values))

@@ -120,6 +120,34 @@ export function clampToDisplay(x: number, y: number, width: number, height: numb
   }
 }
 
+/** Окна чата: маленькое у Дипи (popup) и большое с вкладками (panel). */
+export type ChatWindowKind = 'popup' | 'panel'
+
+/** Отступ окна чата от краёв рабочей области монитора, px. */
+const CHAT_MARGIN = 8
+
+/**
+ * Размер окна чата из настроек «Маленькое окно чата» и «Большое окно чата», не больше рабочей области
+ * монитора без отступов: высота 1200 px на экране 768 px даёт окно во всю высоту над панелью задач.
+ */
+export function chatWindowSize(kind: ChatWindowKind, display: Electron.Display): { width: number; height: number } {
+  const area = display.workArea
+  const width = Math.round(Number(get(`ui.${kind}Width`)))
+  const height = Math.round(Number(get(`ui.${kind}Height`)))
+  return {
+    width: Math.max(200, Math.min(width, area.width - CHAT_MARGIN * 2)),
+    height: Math.max(200, Math.min(height, area.height - CHAT_MARGIN * 2))
+  }
+}
+
+/** Угол окна так, чтобы оно целиком стояло на рабочей области монитора: выросшее окно отходит от края. */
+export function keepOnDisplay(bounds: { x: number; y: number; width: number; height: number }, display: Electron.Display): { x: number; y: number } {
+  const a = display.workArea
+  const x = Math.min(Math.max(bounds.x, a.x + CHAT_MARGIN), a.x + a.width - bounds.width - CHAT_MARGIN)
+  const y = Math.min(Math.max(bounds.y, a.y + CHAT_MARGIN), a.y + a.height - bounds.height - CHAT_MARGIN)
+  return { x: px(Math.max(x, a.x)), y: px(Math.max(y, a.y)) }
+}
+
 /** Позиция окна рядом с персонажем (слева, иначе справа), в пределах того же монитора. chibiBounds — границы окна персонажа. */
 export function besideChibi(
   chibiBounds: { x: number; y: number; width: number; height: number } | null,
