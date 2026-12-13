@@ -20,6 +20,8 @@ const uiaCovered = process.env.FAKE_UIA_COVERED === '1'
 const tabOn = new Set(String(process.env.FAKE_TAB_ON || '').split(',').filter(Boolean).map(Number))
 let inputCalls = 0
 let rectCalls = 0
+// окно «Shifty»: при каждом чтении UIA кнопка «Плывущая» уезжает на 30 px, «Исчезающая» есть только в нечётных чтениях
+let shiftyReads = 0
 let blocking = false
 // как в настоящем helper: после TAB ввод от Deepe отклоняется до следующего «block 1»
 let reclaimed = false
@@ -98,6 +100,26 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       if (/electron/i.test(query)) {
         const panes = Array.from({ length: 11 }, (_, i) => ({ type: i % 3 ? 'ControlType.Pane' : 'ControlType.Group', name: '', x: 20 + i, y: 60 + i, w: 300, h: 200 }))
         emit({ ...result, cmd: 'uia', ok: true, count: 12, elements: [{ type: 'ControlType.Window', name: 'Electron app', x: 10, y: 10, w: 400, h: 300 }, ...panes] })
+        break
+      }
+      if (/dupes/i.test(query)) {
+        // два элемента «Сохранить»: клик по имени отказывает, клик по номеру попадает в нужный
+        const box = (type, name, x, y, w) => ({ type: `ControlType.${type}`, name, x, y, w, h: 24 })
+        const elements = [
+          box('Window', 'Dupes dialog', 10, 10, 400), box('Button', 'Сохранить', 20, 60, 80), box('MenuItem', 'Сохранить', 20, 200, 120),
+          box('Button', 'Отмена', 110, 100, 80), box('Edit', '', 20, 150, 200)
+        ]
+        emit({ ...result, cmd: 'uia', ok: true, count: elements.length, elements })
+        break
+      }
+      if (/shifty/i.test(query)) {
+        shiftyReads += 1
+        const elements = [
+          { type: 'ControlType.Window', name: 'Shifty', x: 10, y: 10, w: 400, h: 300 },
+          { type: 'ControlType.Button', name: 'Плывущая', x: 20 + 30 * (shiftyReads - 1), y: 60, w: 80, h: 24 },
+          ...(shiftyReads % 2 === 1 ? [{ type: 'ControlType.Button', name: 'Исчезающая', x: 20, y: 120, w: 80, h: 24 }] : [])
+        ]
+        emit({ ...result, cmd: 'uia', ok: true, count: elements.length, elements })
         break
       }
       if (/mixed/i.test(query)) {
