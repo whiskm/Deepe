@@ -2,7 +2,7 @@
 // Инструменты Дипи в настоящем Electron: модель (scripts/mock-deepseek.js) вызывает инструменты, поддельный helper
 // ввода отвечает за Windows. Проверяется: «Не спрашивать» без карточек и для Пилот+, снимок с сеткой и увеличение,
 // проверка координат кликов, снимок окна по заголовку, флаг «UIA бесполезен», filter, offset и скрытые контейнеры у window_elements,
-// клик по номеру с повторным поиском элемента и отказ при двойниках, текст экрана распознаванием (screen_text,
+// клик по номеру с повторным поиском элемента и отказ при двойниках, перетаскивание ui_drag, текст экрана распознаванием (screen_text,
 // поддельный движок scripts/fake-ocr.js) с точками для ui_click,
 // клавиши по именам, ввод с Enter, прокрутка в точке, буфер обмена, wait, open,
 // защита от циклов и остаток шагов. DEEPE_SHOTS=<папка>: сохранить снимки, которые видела модель.
@@ -152,6 +152,19 @@ async function main() {
   assert.match(out, /№5 Edit: Клик \(110, 122\) в окне/)
   out = await tool('window_click_element', { index: 9 })
   assert.match(out, /В последнем списке 5 элементов, номера 9 в нём нет/)
+  // перетаскивание: номера ищутся в окне заново, координаты от угла клиентской области, helper получает точки экрана
+  out = await tool('window_drag', { from_index: 3, to_index: 5 })
+  assert.match(out, /^№3 Button «Отмена» в №5 Edit: Перетаскивание \(140, 72\) в \(110, 122\) в окне «Fake window»: ввод доставлен/m)
+  assert.match(out, /Начальная точка не изменилась, конечная не изменилась/)
+  out = await tool('window_drag', { from_index: 3, to_index: 9 })
+  assert.match(out, /номера 9 в нём нет/)
+  out = await tool('window_drag', { window: 'Fake', from_x: 20, from_y: 20, to_x: 200, to_y: 100, button: 'right' })
+  assert.match(out, /^Перетаскивание \(20, 20\) в \(200, 100\) в окне «Fake window»: ввод доставлен/m)
+  out = await tool('window_drag', { window: 'Fake', from_x: 20, from_y: 20, to_x: 21, to_y: 20 })
+  assert.match(out, /точки совпадают/)
+  out = await tool('window_drag', { window: 'Fake', from_x: 20, to_x: 200, to_y: 100 })
+  assert.match(out, /Нужна точка from/)
+  assert.match(readFileSync(helperLog, 'utf8'), /drag 150 112 120 162 left\n[^]*drag 30 60 210 140 right\n/)
   out = await tool('window_elements', { window: 'Shifty' })
   assert.match(out, /\n2\. Button «Исчезающая»/)
   out = await tool('window_click_element', { index: 2 })
@@ -234,6 +247,16 @@ async function main() {
   assert.match(out, /координаты всего экрана/)
   out = await tool('ui_click', { x: 200, y: 150 })
   assert.match(out, /ввод доставлен/)
+  // перетаскивание по точкам того же снимка: helper получает обе точки, ответ про начальную и конечную точку
+  out = await tool('ui_drag', { from_x: 60, from_y: 60, to_x: 300, to_y: 200 })
+  assert.match(out, /Перетаскивание \(60, 60\) в \(300, 200\): ввод доставлен/)
+  assert.match(out, /Начальная точка не изменилась, конечная не изменилась/)
+  assert.match(out, /Видимой реакции нет/)
+  out = await tool('ui_drag', { from_x: 60, from_y: 60, to_x: 61, to_y: 60 })
+  assert.match(out, /совпадают/)
+  out = await tool('ui_drag', { from_x: 60, from_y: 60, to_x: 100000, to_y: 60 })
+  assert.match(out, /вне снимка/)
+  assert.match(readFileSync(helperLog, 'utf8'), /drag 60 60 300 200 left\n/)
 
   // 4. клавиши по именам, повтор, ввод с Enter, прокрутка в точке
   out = await tool('ui_key', { key: 'ctrl+c' })

@@ -145,7 +145,7 @@ test('plugin manager', async t => {
       assert.equal(info.error, '', `${entry.id}: ${info.error}`)
       assert.ok(info.permissions.every(p => p.granted), 'official plugins get every permission they declare')
     }
-    assert.equal(manager.pluginTools().filter(t => t.name.startsWith('window_')).length, 4)
+    assert.equal(manager.pluginTools().filter(t => t.name.startsWith('window_')).length, 5)
     assert.ok(manager.pluginTools().some(t => t.name === 'curiosity'))
     assert.match(await manager.pluginRunTool('curiosity', { action: 'add', text: 'Что читаешь?' }), /Добавила/)
     assert.equal(armed, true, 'immersion plugin owns the chat turn while enabled')

@@ -135,7 +135,7 @@ import {
   updatePlugin
 } from './plugins'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
-import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, noteScreenLook, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
+import { captureScreenNow, clickLoopGuard, clickRemember, describeDrag, describeInput, inputDiagnosticsReport, noteScreenLook, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { closeBrowser } from './browser'
 import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
@@ -2244,6 +2244,27 @@ function startPlugins(): Promise<void> {
       const out = await input.clickPhysical(point[0], point[1], button, count, force)
       const name = rc.result.window?.title || query
       return { missing: out.missing, ok: out.ok, reason: out.result?.reason, changed: out.result?.changed, point, summary: describeInput(`Клик (${Math.round(x)}, ${Math.round(y)}) в окне «${name}»`, out) }
+    },
+    windowDrag: async (query, x1, y1, x2, y2, button, force) => {
+      const rc = await input.windowRect(query)
+      if (rc.missing) return { missing: true, ok: false, reason: 'helper', summary: '' }
+      if (!rc.result?.ok || !rc.result.client) return { missing: false, ok: false, reason: 'no-window', summary: '' }
+      const [cx, cy] = rc.result.client
+      const from: [number, number] = [cx + x1, cy + y1]
+      const point: [number, number] = [cx + x2, cy + y2]
+      const out = await input.dragPhysical(from[0], from[1], point[0], point[1], button, force)
+      const name = rc.result.window?.title || query
+      const r = out.result
+      return {
+        missing: out.missing,
+        ok: out.ok,
+        reason: r?.reason,
+        changed: r?.changed,
+        changedFrom: r?.changedFrom,
+        from,
+        point,
+        summary: describeDrag(`Перетаскивание (${x1}, ${y1}) в (${x2}, ${y2}) в окне «${name}»`, out)
+      }
     },
     /* режим управления ПК и общая память кликов */
     pilotActive: () => isPilotActive(),

@@ -161,6 +161,7 @@ const host: RemoteHost = {
   input: {
     click: rpc('input.click'),
     clickElement: rpc('input.clickElement'),
+    drag: rpc('input.drag'),
     pilotActive: rpc('input.pilotActive'),
     ensurePilot: rpc('input.ensurePilot'),
     guard: rpc('input.guard'),

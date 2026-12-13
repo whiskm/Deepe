@@ -36,6 +36,9 @@ export interface HelperClick {
   invoked?: boolean
   method?: string
   point?: [number, number]
+  /** drag: реакция у точки нажатия и сама точка на экране */
+  changedFrom?: boolean
+  from?: [number, number]
   /** описание доставки ввода, как у ui_click */
   summary: string
 }
@@ -56,6 +59,7 @@ export interface PluginHostAdapters {
   windowElements?(query: string, depth: number, wake: boolean): Promise<HelperElements>
   windowClickElement?(query: string, kind: 'name' | 'type', needle: string, button: 'left' | 'right', force: boolean, wake: boolean): Promise<HelperClick>
   windowClick?(query: string, x: number, y: number, button: 'left' | 'right', count: number, force: boolean): Promise<HelperClick>
+  windowDrag?(query: string, x1: number, y1: number, x2: number, y2: number, button: 'left' | 'right', force: boolean): Promise<HelperClick>
   pilotActive?(): boolean
   pilotEnsure?(): Promise<boolean>
   clickGuard?(x: number, y: number, force: boolean): string | null

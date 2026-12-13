@@ -73,6 +73,15 @@ export interface HelperResult extends HelperEvent {
   element?: string
   elementType?: string
   elementRect?: [number, number, number, number]
+  /** v7: drag. from: точка нажатия, target: точка отпускания, drop: окно под точкой отпускания */
+  from?: [number, number]
+  drop?: WindowDiag
+  /** v7: drag. Где курсор после отпускания и на сколько пикселей мимо target */
+  end?: [number, number]
+  endMiss?: number
+  /** v7: drag. Изменилась ли область вокруг точки нажатия (changed: вокруг точки отпускания) */
+  changedFrom?: boolean
+  steps?: number
 }
 
 /** Итог команды ввода для инструмента: доставлено ли и почему нет. */
@@ -357,6 +366,19 @@ class InputHelper {
   /** Клик в физических пикселях экрана (без пересчёта DIP→physical): для «Пилот+» — координаты от клиентской области окна. */
   async clickPhysical(x: number, y: number, button: 'left' | 'right' = 'left', count = 1, force = false): Promise<InputOutcome> {
     return this.request(`click ${Math.round(x)} ${Math.round(y)} ${button} ${count}${force ? ' force' : ''}`)
+  }
+
+  /** v7: нажать в (x1, y1), плавно довести до (x2, y2) и отпустить. Координаты в DIP, как у click. */
+  async drag(x1: number, y1: number, x2: number, y2: number, button: 'left' | 'right' = 'left', force = false): Promise<InputOutcome> {
+    const a = toPhysical(x1, y1)
+    const b = toPhysical(x2, y2)
+    return this.dragPhysical(a.x, a.y, b.x, b.y, button, force)
+  }
+
+  /** Перетаскивание в физических пикселях экрана: для «Пилот+», как clickPhysical. */
+  async dragPhysical(x1: number, y1: number, x2: number, y2: number, button: 'left' | 'right' = 'left', force = false): Promise<InputOutcome> {
+    const points = [x1, y1, x2, y2].map((v) => Math.round(v)).join(' ')
+    return this.request(`drag ${points} ${button}${force ? ' force' : ''}`, 15000)
   }
 
   /** v5: найти видимое окно по заголовку/классу и вывести на передний план. */

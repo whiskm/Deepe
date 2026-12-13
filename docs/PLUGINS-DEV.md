@@ -102,7 +102,7 @@ my.plugin/
 | `agent` | Инструменты ядра | высокий | `agent.runTool`: команды, файлы, браузер, управление ПК |
 | `screen` | Снимок экрана | высокий | `screen.capture` |
 | `windows` | Окна программ | средний | `windows.*`: заголовки, положение, элементы |
-| `input` | Мышь и клавиатура | высокий | `input.*`: клики и режим управления ПК |
+| `input` | Мышь и клавиатура | высокий | `input.*`: клики, перетаскивание и режим управления ПК |
 | `memory` | Память | средний | `memory.facts` |
 | `prompt` | Поведение Дипи | средний | `prompt.set`: дополнение системного промпта |
 | `app.settings` | Настройки приложения | высокий | `app.getSetting`, `app.setSetting`, `app.storedSetting` |
@@ -166,7 +166,7 @@ esbuild собирает `index.ts` с импортами в один CommonJS-�
 | `agent` | `runTool(name, args)` |
 | `screen` | `capture()`: `{ data: base64, mime, width, height }` |
 | `windows` | `foreground()`, `focus(q)`, `rect(q)`, `elements(q, { depth, wake })` |
-| `input` | `click(q, x, y, opts)`, `clickElement(q, kind, needle, opts)`, `pilotActive()`, `ensurePilot()`, `guard(x, y, force)`, `remember(x, y, changed)` |
+| `input` | `click(q, x, y, opts)`, `clickElement(q, kind, needle, opts)`, `drag(q, x1, y1, x2, y2, opts)` (helper v7), `pilotActive()`, `ensurePilot()`, `guard(x, y, force)`, `remember(x, y, changed)` |
 | `memory` | `facts(n)` |
 | `prompt` | `set(text)`; пустая строка убирает дополнение |
 | `app` | `getSetting`, `setSetting`, `storedSetting`, `run(action, args)`, `register(ability, run)`, `unregister(name)` |

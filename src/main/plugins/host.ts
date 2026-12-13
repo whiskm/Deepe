@@ -466,6 +466,16 @@ export function makeHost(p: PluginInstance, signal: AbortSignal): DeepeHost {
         if (!a.windowClickElement) throw unavailable('ввод')
         return clickResult(await a.windowClickElement(String(query), kind === 'type' ? 'type' : 'name', String(needle), options?.button === 'right' ? 'right' : 'left', options?.force === true, options?.wake !== false))
       },
+      drag: async (query, x1, y1, x2, y2, options) => {
+        need(p, 'input')
+        const a = adapters()
+        if (!a.windowDrag) throw unavailable('перетаскивание')
+        const points = [x1, y1, x2, y2].map(Number)
+        if (!points.every(Number.isFinite)) throw new Error('Нужны четыре числовые координаты')
+        const [ax, ay, bx, by] = points.map(Math.round)
+        const r = await a.windowDrag(String(query), ax, ay, bx, by, options?.button === 'right' ? 'right' : 'left', options?.force === true)
+        return { ...clickResult(r), changedFrom: r.changedFrom, from: r.from }
+      },
       pilotActive: async () => {
         need(p, 'input')
         return adapters().pilotActive?.() ?? false

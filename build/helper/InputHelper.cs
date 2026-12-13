@@ -19,11 +19,13 @@ using System.Windows.Automation;
 //   uia <title b64> [depth]  — дерево элементов окна (UIA): тип, имя, прямоугольник в пикселях экрана
 //   uia_click <title b64> <kind b64> <needle b64> [left|right] — найти элемент по kind=name|type
 //                              (подстрока needle) и кликнуть в его центр (с хэшем до/после, как click)
+// v7: drag, перетаскивание шагами по 15 мс; кнопка отпускается всегда, после TAB сначала Esc.
 // Протокол: построчно через stdin/stdout. Перед командой можно поставить номер запроса: "@12 click 25 1065 left 1".
 //   block 1 | block 0
 //   move X Y
 //   click X Y [left|right] [count] [force]   — count 2 = двойной клик; force = кликать даже в окно Deepe
 //   dblclick X Y                              — старая форма двойного клика
+//   drag X1 Y1 X2 Y2 [left|right] [force]     v7: нажать в X1 Y1, плавно довести до X2 Y2, отпустить
 //   type <base64 UTF-8>
 //   key <VK> [ctrl+alt+shift+win]
 //   scroll <delta>
@@ -35,7 +37,7 @@ using System.Windows.Automation;
 // Асинхронные события: {"event":"ready"...}, {"event":"tab"}, {"event":"panic"}.
 class InputHelper
 {
-    const int VERSION = 6;
+    const int VERSION = 7;
 
     // v4: локальная проверка реакции (хэш области экрана до/после действия)
     const int REGION = 96;
@@ -834,6 +836,131 @@ class InputHelper
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
 
+    // ---- v7: перетаскивание ----
+
+    /// Шаг движения с зажатой кнопкой: абсолютный SendInput, при отказе mouse_event с теми же координатами.
+    /// SetCursorPos здесь не годится: часть программ не видит перенос без событий движения мыши.
+    static void DragStep(int x, int y, bool legacy)
+    {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        uint flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        int dx = Abs(x, vx, vw), dy = Abs(y, vy, vh);
+        if (!legacy)
+        {
+            INPUT input = Mouse(flags, 0);
+            input.u.mi.dx = dx;
+            input.u.mi.dy = dy;
+            if (SendOne(input) == 1) return;
+        }
+        mouse_event(flags, dx, dy, 0, UIntPtr.Zero);
+    }
+
+    /// Нажать в (x1, y1), плавно довести до (x2, y2), подержать над целью и отпустить.
+    /// Кнопка отпускается всегда, даже после TAB: зажатая кнопка мыши ломает ввод пользователя.
+    static void HandleDrag(int id, int x1, int y1, int x2, int y2, string button, bool force)
+    {
+        if (RefuseReclaimed(id, "drag")) return;
+        Json r = Result(id, "drag");
+        POINT before;
+        GetCursorPos(out before);
+        r.Pt("from", new POINT { x = x1, y = y1 }).Pt("target", new POINT { x = x2, y = y2 }).Pt("before", before).Str("button", button);
+        WindowInfo fg;
+        bool deskOk = AddEnvironment(r, out fg);
+        if (!deskOk) { Emit(r.Bool("ok", false).Str("reason", "desktop").ToString()); return; }
+        _lastError = 0;
+        if (!OnScreen(x1, y1) || !OnScreen(x2, y2)) { Emit(r.Bool("ok", false).Str("reason", "offscreen").ToString()); return; }
+        string fromBefore = HashRegion(x1, y1);
+        string toBefore = HashRegion(x2, y2);
+        string screenBefore = HashScreenCoarse();
+        POINT after;
+        bool reached;
+        string move = MoveTo(x1, y1, out after, out reached);
+        if (!reached)
+        {
+            Thread.Sleep(40);
+            move = MoveTo(x1, y1, out after, out reached) + "+retry";
+        }
+        int miss = Math.Max(Math.Abs(after.x - x1), Math.Abs(after.y - y1));
+        r.Pt("after", after).Str("move", move).Bool("reached", reached).Int("miss", miss);
+        if (miss > NEAR_PX) { Emit(r.Bool("ok", false).Str("reason", "position").ToString()); return; }
+        WindowInfo under = Describe(WindowFromPoint(after));
+        WindowInfo drop = Describe(WindowFromPoint(new POINT { x = x2, y = y2 }));
+        r.Raw("under", under.json).Raw("drop", drop.json);
+        if (!force && _ownerPid != 0 && (under.pid == _ownerPid || drop.pid == _ownerPid)) { Emit(r.Bool("ok", false).Str("reason", "owner").ToString()); return; }
+        if (Uipi(under) || Uipi(drop)) { Emit(r.Bool("ok", false).Str("reason", "uipi").ToString()); return; }
+        if (button == "left" && under.root != IntPtr.Zero && under.root != fg.root && !IsShellWindow(ClassOf(under.root)))
+        {
+            r.Bool("focused", ForceForeground(under.root));
+            Thread.Sleep(80);
+        }
+
+        uint downFlag = button == "right" ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN;
+        uint upFlag = button == "right" ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
+        string why = null;
+        int sent = 0, steps = 0;
+        bool pressed = false, legacy = false;
+        try
+        {
+            if (_reclaimed) { why = "reclaimed"; return; }
+            if (SendOne(Mouse(downFlag, 0)) == 1) sent++;
+            else { legacy = true; mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero); }
+            pressed = true;
+            Thread.Sleep(120);
+            // шаги по 15 мс: программа видит движение с зажатой кнопкой и начинает перенос (порог Windows 4 px)
+            double dist = Math.Sqrt((double)(x2 - x1) * (x2 - x1) + (double)(y2 - y1) * (y2 - y1));
+            int n = Math.Max(8, Math.Min(40, (int)(dist / 25)));
+            for (int k = 1; k <= n; k++)
+            {
+                if (_reclaimed) { why = "reclaimed"; return; }
+                DragStep(x1 + (int)Math.Round((x2 - x1) * (double)k / n), y1 + (int)Math.Round((y2 - y1) * (double)k / n), legacy);
+                steps++;
+                Thread.Sleep(k == 1 ? 60 : 15);
+            }
+            // наведение над целью: списки, вкладки и папки подсвечивают место вставки не сразу
+            for (int k = 0; k < 6; k++)
+            {
+                if (_reclaimed) { why = "reclaimed"; return; }
+                DragStep(x2 + (k % 2 == 0 ? 1 : 0), y2, legacy);
+                Thread.Sleep(50);
+            }
+            DragStep(x2, y2, legacy);
+            Thread.Sleep(80);
+            if (_reclaimed) why = "reclaimed";
+        }
+        finally
+        {
+            if (pressed)
+            {
+                // TAB посреди переноса: Esc отменяет перенос, потом кнопка отпускается
+                if (why == "reclaimed") { SendOne(Key(0x1B, false)); SendOne(Key(0x1B, true)); Thread.Sleep(40); }
+                if (!legacy && SendOne(Mouse(upFlag, 0)) == 1) sent++;
+                else mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+            }
+            r.Int("steps", steps);
+            if (why != null) Emit(r.Bool("ok", false).Str("reason", why).ToString());
+        }
+        if (why != null) return;
+
+        Thread.Sleep(60);
+        WindowInfo fgAfter = Describe(GetForegroundWindow());
+        Thread.Sleep(HASH_WAIT_MS - 60);
+        POINT end;
+        GetCursorPos(out end);
+        int endMiss = Math.Max(Math.Abs(end.x - x2), Math.Abs(end.y - y2));
+        r.Pt("end", end).Int("endMiss", endMiss);
+        AddRegionChange(r, toBefore, HashRegion(x2, y2));
+        string fromAfter = HashRegion(x1, y1);
+        r.Bool("changedFrom", fromBefore.Length > 0 && fromAfter.Length > 0 && fromBefore != fromAfter);
+        string screenAfter = HashScreenCoarse();
+        if (screenBefore.Length > 0 && screenAfter.Length > 0) r.Bool("changedScreen", screenAfter != screenBefore);
+        // mouse_event не сообщает о доставке: считаем ожидаемое, реакцию покажут хэши
+        if (legacy) sent = 2;
+        r.Int("sent", sent).Int("expected", 2).Int("err", _lastError).Str("method", legacy ? "mouse_event" : "sendinput").Raw("fgAfter", fgAfter.json);
+        string reason = sent < 2 ? "sendinput" : endMiss > NEAR_PX ? "position" : "";
+        Emit(r.Bool("ok", reason.Length == 0).Str("reason", reason).ToString());
+    }
+
     static ushort ModifierVk(string name)
     {
         switch (name)
@@ -1521,6 +1648,12 @@ class InputHelper
                     int count = a.Length > 3 ? Math.Max(1, Math.Min(3, ParseInt(a[3]))) : 1;
                     bool force = Array.IndexOf(a, "force") >= 0;
                     HandleClick(id, ParseInt(a[0]), ParseInt(a[1]), button, count, force);
+                    break;
+                }
+                case "drag":
+                {
+                    string db = a.Length > 4 && a[4].ToLowerInvariant() == "right" ? "right" : "left";
+                    HandleDrag(id, ParseInt(a[0]), ParseInt(a[1]), ParseInt(a[2]), ParseInt(a[3]), db, Array.IndexOf(a, "force") >= 0);
                     break;
                 }
                 case "dblclick":

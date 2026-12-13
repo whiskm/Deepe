@@ -84,6 +84,10 @@ class Cdp {
     this.listeners.add(listener)
   }
 
+  off(listener: Listener): void {
+    this.listeners.delete(listener)
+  }
+
   close(): void {
     this.closed = true
     try {
@@ -545,7 +549,7 @@ async function snapshot(c: Cdp, t: Tab, opts: { filter?: string; offset?: number
   else {
     const what = filter ? `под filter «${filter}» ${matched} из ${total}` : `${total}`
     const range = rows.length < matched ? `, показано ${rows.length}${offset ? ` с ${offset + 1}-го` : ''}` : ''
-    out.push(`Элементы (${what}${range}). Номер нужен для click, type, select, hover:`)
+    out.push(`Элементы (${what}${range}). Номер нужен для click, type, select, hover, drag:`)
     for (const r of rows) out.push(rowLine(r))
     if (offset + rows.length < matched) out.push(`Ещё ${matched - offset - rows.length}: action read с offset ${offset + rows.length} или с filter.`)
   }
@@ -660,6 +664,68 @@ async function mouseClick(c: Cdp, t: Tab, x: number, y: number): Promise<void> {
   await untilDialog(t, c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 }, s))
 }
 
+interface Point {
+  x: number
+  y: number
+}
+
+/**
+ * Перетащить мышью из from в to (CSS-пиксели окна страницы). Перенос HTML5 (draggable, dataTransfer) Chrome
+ * отдаёт событием Input.dragIntercepted: тогда drop идёт событиями dispatchDragEvent с теми же данными.
+ * Без него (ползунки, доски на pointer events) достаточно движения с зажатой кнопкой. Кнопка отпускается всегда.
+ */
+async function mouseDrag(c: Cdp, t: Tab, from: Point, to: Point, signal?: AbortSignal): Promise<'html5' | 'mouse' | 'dialog'> {
+  const s = t.sessionId
+  const got: { data: Json | null } = { data: null }
+  const listener: Listener = (method, params, sessionId) => {
+    if (method === 'Input.dragIntercepted' && sessionId === s) got.data = rec(params.data)
+  }
+  c.on(listener)
+  // перехват только на время действия: иначе пользователь не сможет сам перетаскивать в этом окне
+  await c.send('Input.setInterceptDrags', { enabled: true }, s).catch(() => undefined)
+  let pressed = false
+  let at: Point = from
+  const move = (p: Point): Promise<Json> => {
+    at = p
+    return c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y, button: pressed ? 'left' : 'none', buttons: pressed ? 1 : 0 }, s)
+  }
+  try {
+    await move(from)
+    await untilDialog(t, c.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1 }, s))
+    if (t.dialog) return 'dialog'
+    pressed = true
+    await sleep(60, signal)
+    const dist = Math.hypot(to.x - from.x, to.y - from.y)
+    const steps = 12
+    for (let k = 1; k <= steps && !got.data; k++) {
+      // первый шаг 6 px: страница замечает начало переноса (порог у библиотек 3-5 px)
+      const f = k === 1 ? Math.min(1, 6 / Math.max(1, dist)) : k / steps
+      await move({ x: from.x + (to.x - from.x) * f, y: from.y + (to.y - from.y) * f })
+      await sleep(16, signal)
+    }
+    if (!got.data) await sleep(150, signal)
+    const data = got.data
+    if (data) {
+      for (const type of ['dragEnter', 'dragOver', 'dragOver', 'drop']) {
+        await c.send('Input.dispatchDragEvent', { type, x: to.x, y: to.y, data }, s)
+        if (type !== 'drop') await sleep(50, signal)
+      }
+      at = to
+      return 'html5'
+    }
+    // наведение над целью: списки и доски показывают место вставки не сразу
+    await move({ x: to.x + 1, y: to.y })
+    await sleep(80, signal)
+    await move(to)
+    await sleep(80, signal)
+    return 'mouse'
+  } finally {
+    c.off(listener)
+    if (pressed) await c.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button: 'left', buttons: 0, clickCount: 1 }, s).catch(() => undefined)
+    await c.send('Input.setInterceptDrags', { enabled: false }, s).catch(() => undefined)
+  }
+}
+
 interface KeyDef {
   key: string
   code: string
@@ -724,7 +790,7 @@ async function pressKey(c: Cdp, t: Tab, combo: string): Promise<string | null> {
 /* ------------------------------ действия ------------------------------ */
 
 export const BROWSER_ACTIONS = [
-  'open', 'read', 'text', 'click', 'type', 'select', 'key', 'hover', 'scroll',
+  'open', 'read', 'text', 'click', 'type', 'select', 'key', 'hover', 'scroll', 'drag',
   'back', 'forward', 'reload', 'tabs', 'switch', 'close', 'screenshot', 'dialog'
 ] as const
 
@@ -859,6 +925,84 @@ async function clickAction(c: Cdp, t: Tab, args: Json, signal?: AbortSignal): Pr
   await mouseClick(c, t, num(p.x), num(p.y))
   const moved = p.moved === true ? ' Сайт перерисовал элемент, нашла его заново по подписи.' : ''
   return afterAction(c, before, `Клик по №${index} ${str(p.kind)} «${str(p.label)}».${moved}`, signal)
+}
+
+const finite = (v: unknown): boolean => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))
+
+/** Точка элемента-цели в окне или текст отказа. */
+async function dragTarget(c: Cdp, t: Tab, args: Json, scroll: boolean): Promise<(Point & { label: string; scrolled: boolean }) | string> {
+  const toIndex = intArg(args.to_index)
+  if (toIndex) {
+    const q = await page(c, t, 'reveal', toIndex, scroll)
+    if (q.error) return refusal(c, t, toIndex, q)
+    return { x: num(q.x), y: num(q.y), label: `№${toIndex} ${str(q.kind)}${str(q.label) ? ` «${str(q.label)}»` : ''}`, scrolled: q.scrolled === true }
+  }
+  const q = await page(c, t, 'textPoint', str(args.to_text))
+  if (str(q.error) === 'many') {
+    const samples = Array.isArray(q.samples) ? q.samples.map((v) => `«${str(v)}»`).join(', ') : ''
+    return `Текст «${str(args.to_text)}» есть на странице ${plural(num(q.count), 'раз', 'раза', 'раз')} (${samples}). Перетаскивание НЕ выполнено: уточни to_text или возьми to_index.`
+  }
+  if (q.error) return `Видимого текста «${str(args.to_text)}» на странице нет. Перетаскивание НЕ выполнено: проверь текст (action text с find) или возьми to_index.`
+  return { x: num(q.x), y: num(q.y), label: `текст «${str(q.text)}»`, scrolled: q.scrolled === true }
+}
+
+async function dragAction(c: Cdp, t: Tab, args: Json, signal?: AbortSignal): Promise<string> {
+  const index = intArg(args.index)
+  const fromShot = finite(args.x) && finite(args.y)
+  const toShot = finite(args.to_x) && finite(args.to_y)
+  if (!index && !fromShot) return 'Укажи, что тащить: index из списка read или x и y по снимку screenshot.'
+  if (!intArg(args.to_index) && !str(args.to_text).trim() && !toShot) {
+    return 'Укажи, куда тащить: to_index из списка read, to_text (видимый текст на странице, например заголовок колонки) или to_x и to_y по снимку screenshot.'
+  }
+  const metrics = await c.send('Page.getLayoutMetrics', {}, t.sessionId)
+  const vp = rec(metrics.cssLayoutViewport)
+  const inView = (p: Point): boolean => p.x >= 0 && p.y >= 0 && p.x <= num(vp.clientWidth) && p.y <= num(vp.clientHeight)
+  const scale = t.shotScale || 1
+  const before = await beforeAction(c, t)
+  const scrollBefore = num(rec(await page(c, t, 'scrollInfo')).y)
+  let from: Point
+  let fromLabel: string
+  if (index) {
+    const p = await page(c, t, 'point', index, true)
+    if (p.error) return refusal(c, t, index, p)
+    from = { x: num(p.x), y: num(p.y) }
+    fromLabel = `№${index} ${str(p.kind)}${str(p.label) ? ` «${str(p.label)}»` : ''}`
+  } else {
+    from = { x: Number(args.x) / scale, y: Number(args.y) / scale }
+    if (!inView(from)) return `Точка (${Number(args.x)}, ${Number(args.y)}) вне окна страницы. Координаты берутся со снимка screenshot.`
+    fromLabel = `точку (${Number(args.x)}, ${Number(args.y)}) снимка`
+  }
+  let to: Point
+  let toLabel: string
+  if (toShot) {
+    // точка снимка верна, только пока страница не прокрутилась
+    if (num(rec(await page(c, t, 'scrollInfo')).y) !== scrollBefore) {
+      return `Чтобы показать ${fromLabel}, страница прокрутилась, и точка снимка устарела. Перетаскивание НЕ выполнено: сделай screenshot и повтори.`
+    }
+    to = { x: Number(args.to_x) / scale, y: Number(args.to_y) / scale }
+    if (!inView(to)) return `Точка (${Number(args.to_x)}, ${Number(args.to_y)}) вне окна страницы. Координаты берутся со снимка screenshot.`
+    toLabel = `точку (${Number(args.to_x)}, ${Number(args.to_y)}) снимка`
+  } else {
+    const target = await dragTarget(c, t, args, true)
+    if (typeof target === 'string') return target
+    to = target
+    toLabel = target.label
+    if (target.scrolled) {
+      // цель была за краем окна: страница прокрутилась, источник ищется заново и должен остаться в окне
+      if (!index) return `Чтобы показать ${toLabel}, страница прокрутилась, и точка снимка устарела. Перетаскивание НЕ выполнено: сделай screenshot и повтори.`
+      const p = await page(c, t, 'reveal', index, false)
+      if (p.error) return refusal(c, t, index, p)
+      from = { x: num(p.x), y: num(p.y) }
+      if (!inView(from)) {
+        return `${fromLabel} и ${toLabel} не помещаются в окне вместе. Перетаскивание НЕ выполнено: перетащи в два шага через точку у края окна или прокрути блок (scroll с index).`
+      }
+    }
+  }
+  if (Math.hypot(to.x - from.x, to.y - from.y) < 3) return `${fromLabel} уже в этом месте: начало и конец совпадают. Перетаскивание НЕ выполнено.`
+  const how = await mouseDrag(c, t, from, to, signal)
+  if (how === 'dialog') return afterAction(c, before, `Нажатие на ${fromLabel} открыло окно, перетаскивание прервано.`, signal)
+  const note = how === 'html5' ? ' Сайт принял перенос как drag and drop (HTML5).' : ''
+  return afterAction(c, before, `Перетащила ${fromLabel} на ${toLabel}.${note}`, signal)
 }
 
 async function typeAction(c: Cdp, t: Tab, args: Json, signal?: AbortSignal): Promise<string> {
@@ -1088,6 +1232,8 @@ async function run(args: Json, signal?: AbortSignal): Promise<BrowserResult> {
       return { text: await keyAction(c, t, args, signal) }
     case 'hover':
       return { text: await hoverAction(c, t, args, signal) }
+    case 'drag':
+      return { text: await dragAction(c, t, args, signal) }
     case 'scroll':
       return { text: await scrollAction(c, t, args, signal) }
     case 'back':

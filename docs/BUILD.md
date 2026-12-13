@@ -58,7 +58,8 @@ pnpm typecheck    # проверка типов
 `DEEPE_FAKE_HELPER=scripts/fake-input-helper.js xvfb-run -a -s "-screen 0 1920x1080x24" pnpm exec electron --no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist scripts/check-tools-live.cjs`
 вызывает инструменты Дипи через заглушку модели в настоящем Electron, около 60 с: «Пилот+» без карточек при
 «Не спрашивать», флаг «UI Automation здесь бесполезен», `filter`, `offset` и скрытые контейнеры у `window_elements`,
-клик по номеру `index` и отказ при двойниках (окна Dupes и Shifty поддельного helper), снимок с сеткой и
+клик по номеру `index` и отказ при двойниках (окна Dupes и Shifty поддельного helper), `window_drag` по номерам
+и по точкам окна, `ui_drag` по точкам снимка (команда `drag` уходит в helper), снимок с сеткой и
 увеличение, снимок окна по заголовку, проверку координат клика, текст экрана `screen_text` с поддельным
 движком `scripts/fake-ocr.js` (поиск, окно по заголовку, языки, повтор мельче на «слишком большая картинка»,
 клик по точке надписи без снимка), клавиши по именам, ввод с Enter,
@@ -135,7 +136,7 @@ mcs -nostdlib -noconfig -r:$R/mscorlib.dll -r:$R/System.dll -r:$R/System.Core.dl
   -out:build/helper/deepe-input.exe -platform:x64 -target:exe -optimize+ build/helper/InputHelper.cs
 ```
 
-Так собран helper v6 в 0.23.0. Он запускается на .NET Framework 4.x, который есть в Windows 10/11.
+Так собраны helper v6 в 0.23.0 и v7 (команда `drag`). Он запускается на .NET Framework 4.x, который есть в Windows 10/11.
 
 Собирается в `build/helper/deepe-input.exe`, в установщик попадает как `extraResources` → `resources/helper`.
 
@@ -214,7 +215,9 @@ Pilot-режим на Linux проверяется поддельным helper: 
 `DEEPE_BROWSER=<путь к chrome> pnpm exec electron scripts/check-browser.cjs` (на Linux под `xvfb-run -a` с
 теми же флагами) проверяет браузер Дипи на страницах локального сервера: список элементов, баннер поверх
 кнопки, флажок под подписью, теневой DOM, фрейм, ввод и `confirm`, перерисованные элементы и двойники,
-подгрузку при прокрутке, вкладки, снимок и клик по точке, скачивание, перезапуск закрытого браузера и
+подгрузку при прокрутке, вкладки, снимок и клик по точке, скачивание, перетаскивание (страница `/board`:
+перенос HTML5 на текст колонки, ползунок на событиях мыши, цель за краем окна, текст цели несколько раз),
+перезапуск закрытого браузера и
 закрытие при выходе из Deepe. Без `DEEPE_BROWSER` берётся Chrome или Edge, как у пользователя;
 `DEEPE_BROWSER_HEADLESS=1` (по умолчанию в проверке) запускает его без окна, `0` с окном. Около 60 с.
 Идёт и в CI на Windows.
