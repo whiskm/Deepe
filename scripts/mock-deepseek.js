@@ -271,6 +271,8 @@ const server = http.createServer((req, res) => {
       // MOCK_TOOL_DEFS=1: полные описания инструментов (проверка схем, которые уходят в API)
       toolDefs: process.env.MOCK_TOOL_DEFS && Array.isArray(payload.tools) ? payload.tools : undefined,
       messages: messages.map((m) => ({ role: m.role, len: textOf(m).length, head: textOf(m).slice(0, 160), tail: textOf(m).slice(-600), reasoning: typeof m.reasoning_content === 'string', tool_calls: (m.tool_calls || []).map((c) => c.function.name), image: Array.isArray(m.content) && m.content.some((x) => x.type === 'image_url') })),
+      // снимки экрана в запросе (в messages их нет): подпись каждого
+      shots: all.filter(isShotExtra).map((m) => textOf(m).slice(0, 160)),
       system: String((messages[0] && messages[0].content) || '').slice(0, 20000),
       last: textOf(messages[messages.length - 1]).slice(0, 4000),
       error: invalid
@@ -409,7 +411,8 @@ const server = http.createServer((req, res) => {
     // «инструмент NAME {json}»: вызвать любой инструмент, потом вернуть его ответ текстом (сквозные проверки)
     const direct = /^инструмент\s+(\w+)\s+(\{.*\})\s*$/i.exec(userText.trim())
     if (direct) {
-      if (last && last.role === 'tool') reply(['Ответ ', last.name, ': ', String(last.content).slice(0, 1500)], 'none')
+      // MOCK_TOOL_SLICE: сколько символов ответа инструмента вернуть (проверка браузера смотрит длинные списки)
+      if (last && last.role === 'tool') reply(['Ответ ', last.name, ': ', String(last.content).slice(0, Number(process.env.MOCK_TOOL_SLICE) || 1500)], 'none')
       else toolCalls(res, [[direct[1], direct[2]]], thinking)
       return
     }

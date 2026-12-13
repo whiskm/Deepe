@@ -136,6 +136,7 @@ import {
 } from './plugins'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, clickLoopGuard, clickRemember, describeInput, inputDiagnosticsReport, noteScreenLook, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
+import { closeBrowser } from './browser'
 import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
 import { finishSetup, initWelcome, openWelcome, refreshTourCard, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeSetupWindow, welcomeView } from './welcome'
@@ -259,6 +260,7 @@ function toolToState(name: string): string {
       return 'type'
     case 'web_fetch':
     case 'web_search':
+    case 'browser':
       return 'search'
     case 'screen_capture':
       return 'look-screen'
@@ -3371,7 +3373,11 @@ if (!gotLock) {
     quitting = true
     if (pluginsStopped) return
     event.preventDefault()
-    stoppingPlugins ??= stopPlugins().catch(err => console.error('[plugins] shutdown failed', err)).finally(() => {
+    // браузер Дипи закрывается вместе с Deepe, если она его запустила
+    stoppingPlugins ??= Promise.all([
+      stopPlugins().catch(err => console.error('[plugins] shutdown failed', err)),
+      closeBrowser().catch(err => console.error('[browser] shutdown failed', err))
+    ]).then(() => undefined).finally(() => {
       pluginsStopped = true
       app.quit()
     })
