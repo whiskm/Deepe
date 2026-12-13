@@ -24,6 +24,7 @@ import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
 import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOptions } from './history'
 import { LoopWatch } from './loops'
+import { browserHost } from './browser'
 import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest, TurnSpent } from '../shared/api'
 
 /** Вложение в истории: подпись, миниатюра картинки, текст файла (модель видит его в каждом следующем шаге). */
@@ -321,7 +322,9 @@ const EXTERNAL_TOOLS: Record<string, (args: Record<string, unknown>) => string> 
   window_list: () => 'заголовки окон',
   // в буфер текст кладёт любая программа или сайт
   clipboard: (a) => (a.action === 'write' ? 'ответ буфера обмена' : 'буфер обмена'),
-  source: (a) => `исходники на GitHub${a.path ? ` ${basename(String(a.path))}` : ''}`
+  source: (a) => `исходники на GitHub${a.path ? ` ${basename(String(a.path))}` : ''}`,
+  // страницы в браузере Дипи пишут сайты
+  browser: () => `страница ${browserHost() || 'браузера'}`
 }
 
 const EXTERNAL_OPEN = '[ВНЕШНИЙ ТЕКСТ'
@@ -1073,6 +1076,9 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
     language,
     'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы — web_fetch.',
+    'Выбор инструмента для задачи на компьютере, от надёжного к хрупкому: shell_run и файловые инструменты; open для ссылок, файлов и программ; ' +
+      'browser для сайтов (войти, заполнить форму, нажать кнопку, пройти по страницам: элементы по номерам, без мыши); window_elements и window_click_element для окон программ; ' +
+      'мышь и screen_capture последними, когда без них нельзя.',
     'Собой и приложением управляй инструментом app_control: спрятаться, показаться, ходить и бегать по экрану, перейти на другой монитор, уснуть, открыть окна, менять свои настройки (имя, размер, цвет, прозрачность, тему и др.), узнать состояние, баланс и траты, обновиться. ' +
       'Прежде чем сказать «не могу» или «нет доступа», проверь список действий app_control. Если нужного действия нет или настройку меняет только пользователь, так и скажи и предложи открыть настройки. Не используй shell_run для управления Deepe.',
     'Управление компьютером. Открыть сайт, файл, папку или программу: инструмент open, а не поиск ярлыка мышью. Подождать загрузку: wait. ' +
@@ -1572,15 +1578,16 @@ export async function executeToolCalls(
       }
     }
     // подсказка защиты от циклов и остаток шагов: вне меток внешнего текста, это указания Deepe
-    const hint = loops.after(toolName, callArgs, output, isUiTool)
+    // действие в браузере с реакцией страницы, как клик мышью, повтором не считается
+    const hint = loops.after(toolName, callArgs, output, isUiTool || toolName === 'browser')
     if (hint) output = `${output}\n\n${hint}`
     output += budgetNote + modeNote
 
-    if (toolName === 'screen_capture') {
+    if (toolName === 'screen_capture' || toolName === 'browser') {
       const shot = takeScreenshot()
       if (shot) {
         markOldShots(extra)
-        extra.push(imageMessage(shot, `${SHOT_LABEL} (screen_capture, ${shot.width}×${shot.height}).`))
+        extra.push(imageMessage(shot, `${SHOT_LABEL} (${toolName === 'browser' ? 'browser screenshot' : 'screen_capture'}, ${shot.width}×${shot.height}).`))
         while (extra.filter((m) => Array.isArray(m.content)).length > 2) {
           const imageIndex = extra.findIndex((m) => Array.isArray(m.content))
           if (imageIndex >= 0) extra.splice(imageIndex, 1)

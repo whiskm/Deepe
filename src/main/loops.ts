@@ -13,6 +13,29 @@ const LOOK_TOOLS = new Set(['screen_capture', 'window_list', 'window_elements', 
 /** Повтор этих действий обычен: листать страницу, стрелкой идти по списку. Им порог выше. */
 const REPEATABLE = new Set(['ui_scroll', 'ui_key'])
 
+/** Действия браузера Дипи (инструмент browser), которые только смотрят на страницу или листают её. */
+const BROWSER_LOOKS = new Set(['read', 'text', 'tabs', 'screenshot'])
+const BROWSER_REPEATABLE = new Set(['scroll', 'key'])
+
+function browserAction(name: string, rawArgs: string): string {
+  if (name !== 'browser') return ''
+  try {
+    const args: unknown = JSON.parse(rawArgs || '{}')
+    return args && typeof args === 'object' && !Array.isArray(args) ? String((args as Record<string, unknown>).action ?? '') : ''
+  } catch {
+    return ''
+  }
+}
+
+/** Вызов только смотрит: снимок, список окон, чтение страницы в браузере. */
+export function looksOnly(name: string, rawArgs: string): boolean {
+  return LOOK_TOOLS.has(name) || BROWSER_LOOKS.has(browserAction(name, rawArgs))
+}
+
+function repeatable(name: string, rawArgs: string): boolean {
+  return REPEATABLE.has(name) || BROWSER_REPEATABLE.has(browserAction(name, rawArgs))
+}
+
 /** Точки кликов сравниваются с допуском: клики в 12 пикселях друг от друга считаются одним кликом. */
 const POINT_TOLERANCE = 12
 
@@ -97,7 +120,7 @@ export class LoopWatch {
    * ui: вызов управляет ПК. Клик с видимой реакцией (кнопка «Далее» в мастере) повтором не считается.
    */
   before(name: string, rawArgs: string): LoopVerdict {
-    if (LOOK_TOOLS.has(name)) {
+    if (looksOnly(name, rawArgs)) {
       if (this.looks + 1 >= LOOKS_BLOCK_AT) {
         return this.block(
           `Не выполнено: это ${this.looks + 1}-й просмотр подряд без единого действия. Экран не меняется от того, что ты на него смотришь. ` +
@@ -108,7 +131,7 @@ export class LoopWatch {
     }
     const signature = callSignature(name, rawArgs)
     const same = this.repeats(signature) + 1
-    const limit = REPEATABLE.has(name) ? REPEATABLE_BLOCK_AT : BLOCK_AT
+    const limit = repeatable(name, rawArgs) ? REPEATABLE_BLOCK_AT : BLOCK_AT
     if (same >= limit) {
       return this.block(
         `Не выполнено: это ${same}-й одинаковый вызов ${name} с теми же аргументами в этой задаче. Повтор даёт тот же результат. ` +
@@ -121,7 +144,7 @@ export class LoopWatch {
 
   /** После вызова: запомнить и вернуть подсказку для модели (пустая строка, если всё в порядке). */
   after(name: string, rawArgs: string, output: string, ui: boolean): string {
-    if (LOOK_TOOLS.has(name)) {
+    if (looksOnly(name, rawArgs)) {
       this.looks += 1
       if (this.looks === LOOKS_HINT_AT) {
         return `Это ${this.looks}-й просмотр подряд без действий. Хватит смотреть: выбери действие или ответь пользователю.`
@@ -135,8 +158,8 @@ export class LoopWatch {
     if (this.entries.length > 40) this.entries.shift()
     const hints: string[] = []
     const same = this.repeats(signature)
-    const limit = REPEATABLE.has(name) ? REPEATABLE_BLOCK_AT : BLOCK_AT
-    if (same >= HINT_AT && !REPEATABLE.has(name)) {
+    const limit = repeatable(name, rawArgs) ? REPEATABLE_BLOCK_AT : BLOCK_AT
+    if (same >= HINT_AT && !repeatable(name, rawArgs)) {
       hints.push(
         `Ты уже ${same} раза вызвала ${name} с теми же аргументами. На ${limit}-й раз вызов не выполнится. Если результат не тот, смени подход.`
       )
@@ -145,7 +168,12 @@ export class LoopWatch {
     }
     if (missed) {
       this.noEffect += 1
-      if (this.noEffect >= NO_EFFECT_HINT_AT) {
+      if (this.noEffect >= NO_EFFECT_HINT_AT && name === 'browser') {
+        hints.push(
+          `${this.noEffect} действия подряд без видимой реакции. Проверь по свежему списку (browser read), тот ли это элемент; ` +
+            'посмотри страницу снимком (browser screenshot); попробуй клавиатуру (key) или другой элемент.'
+        )
+      } else if (this.noEffect >= NO_EFFECT_HINT_AT) {
         hints.push(
           `${this.noEffect} действия подряд без видимой реакции. Проверь: то ли окно активно (window_list), не закрывает ли точку другое окно, ` +
             'не промахиваешься ли (screen_capture с zoom на нужную область). Попробуй клавиатуру или window_click_element.'

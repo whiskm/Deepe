@@ -169,6 +169,39 @@ test('three actions without a visible reaction in a row get advice', () => {
   assert.doesNotMatch(w.after('ui_click', '{"x":900,"y":1}', EFFECT, true), /без видимой реакции/)
 })
 
+test('browser: a click on the page with a reaction is not a loop, without a reaction it is', () => {
+  const w = new loops.LoopWatch()
+  const next = JSON.stringify({ action: 'click', index: 7 })
+  for (let i = 0; i < 8; i++) {
+    assert.equal(w.before('browser', next).block, undefined, `«Далее» ${i + 1}`)
+    w.after('browser', next, 'Клик по №7 кнопка «Далее».\n\nСтраница «Шаг»', true)
+  }
+  const dead = JSON.stringify({ action: 'click', index: 3 })
+  for (let i = 0; i < 4; i++) {
+    w.before('browser', dead)
+    const hint = w.after('browser', dead, 'Клик по №3 кнопка «Нет».\nВидимой реакции нет: адрес, текст и поля страницы не изменились.', true)
+    if (i === 2) assert.match(hint, /browser read/)
+  }
+  assert.match(w.before('browser', dead).block, /5-й одинаковый вызов browser/)
+})
+
+test('browser: reading the page counts as a look, scrolling may repeat longer', () => {
+  const w = new loops.LoopWatch()
+  for (let i = 1; i <= 5; i++) {
+    assert.equal(w.before('browser', '{"action":"read"}').block, undefined)
+    w.after('browser', '{"action":"read"}', 'Страница «Главная»', true)
+  }
+  assert.match(w.before('browser', '{"action":"text"}').block, /6-й просмотр подряд/)
+  const scroll = '{"action":"scroll","direction":"down"}'
+  for (let i = 0; i < 9; i++) {
+    assert.equal(w.before('browser', scroll).block, undefined, `scroll ${i + 1}`)
+    w.after('browser', scroll, 'Страница не прокрутилась вниз', false)
+  }
+  assert.ok(w.before('browser', scroll).block)
+  assert.equal(loops.looksOnly('browser', '{"action":"click","index":1}'), false)
+  assert.equal(loops.looksOnly('browser', 'не json'), false)
+})
+
 /* ---------------- coordinate grid ---------------- */
 
 test('grid lines every 100 px on a full screenshot', () => {

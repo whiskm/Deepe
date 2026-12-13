@@ -20,6 +20,7 @@ import { PERMISSIONS } from '../shared/plugin-api'
 import { parseKey } from '../shared/keyNames'
 import { plural } from '../shared/plural'
 import { drawGrid, gridLines } from './shotGrid'
+import { BROWSER_ACTIONS, browserAction } from './browser'
 
 export interface ToolDef {
   name: string
@@ -1592,6 +1593,52 @@ export const TOOLS: ToolDef[] = [
     }
   },
   {
+    name: 'browser',
+    description:
+      'Твой браузер: отдельный Chrome или Edge со своим профилем. Открыть сайт, прочитать страницу, нажимать кнопки и ссылки, заполнять формы. ' +
+      'Работает без мыши и снимков экрана, пользователь в это время может работать. Для сайтов бери его, а не ui_* и screen_capture; web_fetch проще для чтения статьи по ссылке. ' +
+      'Действия: open (url, new_tab) открыть адрес; read: начало текста и элементы с номерами (filter, offset); text: весь текст частями (offset) или поиск фразы (find); ' +
+      'click (index) нажать элемент по номеру; type (index, text, enter, clear) ввести текст в поле, clear по умолчанию true; select (index, option) выбрать вариант в списке select; ' +
+      'key (key: enter, tab, esc, down, ctrl+a); hover (index); scroll (direction, index); back, forward, reload; tabs: вкладки; switch (tab); close (tab); ' +
+      'screenshot: снимок страницы, по нему click с x и y (картинки, капча, canvas, фреймы чужих сайтов); dialog (accept, text): ответить на окно alert, confirm, prompt. ' +
+      'Ответ click, type, select и key уже содержит свежий список: номера берутся только из последнего списка. ' +
+      'Входы пользователя из его обычного браузера здесь не действуют: если сайт просит войти, попроси пользователя войти в окне твоего браузера, вход сохранится.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: [...BROWSER_ACTIONS] },
+        url: { type: 'string', description: 'open: адрес сайта' },
+        new_tab: { type: 'boolean', description: 'open: в новой вкладке' },
+        index: { type: 'integer', minimum: 1, description: 'Номер элемента из последнего списка' },
+        text: { type: 'string', description: 'type: что ввести; dialog: ответ для prompt' },
+        enter: { type: 'boolean', description: 'type: нажать Enter после ввода' },
+        clear: { type: 'boolean', description: 'type: сначала стереть поле (по умолчанию true)' },
+        option: { type: 'string', description: 'select: текст варианта' },
+        key: { type: 'string', description: 'key: клавиша или сочетание' },
+        direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'scroll: куда' },
+        filter: { type: 'string', description: 'read: только элементы с этим текстом' },
+        offset: { type: 'integer', minimum: 0, description: 'read: с какого элемента списка; text: с какого символа' },
+        find: { type: 'string', description: 'text: найти фразу на странице' },
+        tab: { type: 'integer', minimum: 1, description: 'switch, close: номер вкладки из tabs' },
+        x: { type: 'number', description: 'click: точка на снимке screenshot' },
+        y: { type: 'number', description: 'click: точка на снимке screenshot' },
+        force: { type: 'boolean', description: 'click: нажать, даже если элемент закрыт другим' },
+        accept: { type: 'boolean', description: 'dialog: true это ОК, false это Отмена' }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    run: async (args, signal) => {
+      const res = await browserAction(args, signal)
+      if (res.shot) {
+        // снимок страницы уходит модели как screen_capture, но кликать по нему можно только через browser
+        const shot: Screenshot = res.shot
+        lastScreenshot = gridWanted(undefined) ? withGrid(shot, { x: 0, y: 0, width: shot.width, height: shot.height }) : shot
+      }
+      return res.text
+    }
+  },
+  {
     name: 'source',
     description:
       `Твои исходники на GitHub (${REPO_URL}, публичный репозиторий): list — список файлов (можно папку path), read — прочитать файл path, search — найти текст query. ` +
@@ -2103,7 +2150,7 @@ export function toolIsDangerous(name: string): boolean {
 }
 
 /** Действия, после которых может открыться окно программы. */
-const OPENS_WINDOWS = new Set(['shell_run', 'ui_click', 'ui_key', 'ui_type', 'open'])
+const OPENS_WINDOWS = new Set(['shell_run', 'ui_click', 'ui_key', 'ui_type', 'open', 'browser'])
 
 export async function runTool(name: string, rawArgs: string, signal?: AbortSignal): Promise<string> {
   let args: Record<string, unknown> = {}
