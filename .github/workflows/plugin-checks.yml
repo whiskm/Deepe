@@ -17,6 +17,7 @@ jobs:
       - run: pnpm test:plugins
       - run: pnpm test:chat
       - run: pnpm test:welcome
+      - run: pnpm test:files
       - run: pnpm build
       - run: pnpm exec electron scripts/check-sleep-wake.cjs
       - run: pnpm exec electron scripts/check-plugin-sandbox.cjs

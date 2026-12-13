@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, desktopCapturer, nativeImage, screen, shell } from 'electron'
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
@@ -22,6 +22,10 @@ import { plural } from '../shared/plural'
 import { drawGrid, gridLines } from './shotGrid'
 import { BROWSER_ACTIONS, browserAction } from './browser'
 import { OCR_LANG, findText, formatLine, ocrAvailable, recognizeText, toShot, withoutAreas, type Box, type OcrFailure } from './ocr'
+import { MAX_WAIT_SEC, jobOutput, killTree, listJobs, spawnShell, startJob, stopJobText, type ShellKind } from './jobs'
+import { applyEdits, decodeText, editSnippet, encodeText, encodingLabel, lineAt, lineRange, looksBinary, splitLines, type DecodedText, type Edit } from './fileEdit'
+import { formatSearch, type SearchOptions, type SearchReport } from './fileSearch'
+import createSearchWorker from './fileSearchWorker?nodeWorker'
 
 export interface ToolDef {
   name: string
@@ -319,6 +323,21 @@ async function isReadable(target: string): Promise<boolean> {
   return startsWithPath(await realPath(target), await realPath(installDir()))
 }
 
+/** Текстовый файл для read_file и edit_file: размер, двоичное содержимое, кодировка и переводы строк. */
+async function loadText(path: string): Promise<{ decoded: DecodedText; size: number } | string> {
+  let stat
+  try {
+    stat = await fs.stat(path)
+  } catch {
+    return `Файл не найден: ${path}. Проверь путь через list_dir или file_search.`
+  }
+  if (stat.isDirectory()) return 'Это папка, а не файл. Используй list_dir или file_search.'
+  if (stat.size > 8 * 1024 * 1024) return `Файл слишком большой (${Math.round(stat.size / 1024 / 1024)} МБ).`
+  const buffer = await fs.readFile(path)
+  if (looksBinary(buffer)) return `Это двоичный файл (${Math.round(stat.size / 1024)} КБ), текст прочитать нельзя.`
+  return { decoded: decodeText(buffer), size: stat.size }
+}
+
 /** Предел ответа инструмента из настроек чата (плагин «Расширенные возможности»): только на время хода. */
 let turnResultLimit: number | null = null
 
@@ -407,19 +426,9 @@ async function readBody(res: Response, limit = 2 * 1024 * 1024): Promise<string>
   }
 }
 
-function runProcess(
-  file: string | null,
-  args: string[],
-  command: string,
-  cwd: string,
-  timeoutMs: number,
-  signal?: AbortSignal
-): Promise<string> {
+function runProcess(command: string, kind: ShellKind, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
   return new Promise((resolvePromise) => {
-    // своя группа процессов (Linux, macOS): остановка завершает и то, что запустила команда.
-    // spawn, а не exec: exec не передаёт detached
-    const options = { cwd, windowsHide: true, detached: !IS_WIN }
-    const child = file ? spawn(file, args, options) : spawn(command, { ...options, shell: true })
+    const child = spawnShell(command, kind, cwd)
     const out: Buffer[] = []
     const err: Buffer[] = []
     let size = 0
@@ -444,8 +453,9 @@ function runProcess(
       if (stdout.trim()) parts.push(stdout.trim())
       if (stderr.trim()) parts.push(`stderr:\n${stderr.trim()}`)
       if (stopped === 'user') parts.push('остановлено пользователем')
-      else if (stopped === 'timeout') parts.push(`остановлено по таймауту (${Math.round(timeoutMs / 1000)} с)`)
-      else if (failure) parts.push(`не удалось запустить: ${failure.message}`)
+      else if (stopped === 'timeout') {
+        parts.push(`остановлено по таймауту (${Math.round(timeoutMs / 1000)} с). Долгую команду или сервер запускай с background: true и читай вывод shell_job.`)
+      } else if (failure) parts.push(`не удалось запустить: ${failure.message}`)
       else if (code !== 0) parts.push(`код выхода: ${code ?? 'ошибка'}`)
       resolvePromise(truncate(parts.join('\n\n') || '(пустой вывод)'))
     }
@@ -471,40 +481,6 @@ function runProcess(
     else signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
-
-/** Завершить команду вместе с тем, что она запустила (сервер, сборка). */
-function killTree(pid: number | undefined, fallback: () => void): void {
-  if (!pid) return fallback()
-  if (IS_WIN) {
-    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, (err) => {
-      if (err) fallback()
-    })
-    return
-  }
-  try {
-    process.kill(-pid, 'SIGKILL')
-  } catch {
-    fallback()
-  }
-}
-
-function runShell(command: string, cwd: string, timeoutMs: number, kind: 'cmd' | 'powershell', signal?: AbortSignal): Promise<string> {
-  if (!IS_WIN) return runProcess(null, [], command, cwd, timeoutMs, signal)
-  if (kind === 'powershell') {
-    const script = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`
-    return runProcess(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-      '',
-      cwd,
-      timeoutMs,
-      signal
-    )
-  }
-  // chcp 65001: иначе cmd отдаёт вывод в CP866 и русские имена превращаются в «кракозябры»
-  return runProcess(null, [], `chcp 65001>nul & ${command}`, cwd, timeoutMs, signal)
-}
-
 
 let animationHandler: ((names: string[], seconds: number) => string) | null = null
 
@@ -1325,6 +1301,58 @@ async function pluginControlTool(action: string, id: string, key = '', value = '
   return 'action: enable (включить), disable (выключить), install (установить), uninstall (удалить) или set (изменить настройку).'
 }
 
+/** Правки edit_file из аргументов: одна (old_text, new_text) или список edits. */
+function editsFrom(args: Record<string, unknown>): Edit[] | string {
+  if (Array.isArray(args.edits) && args.edits.length > 0) {
+    if (args.edits.length > 50) return 'Не больше 50 правок за раз.'
+    const out: Edit[] = []
+    for (const [i, raw] of args.edits.entries()) {
+      const e = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
+      if (!e || typeof e.old_text !== 'string' || typeof e.new_text !== 'string') return `Правка ${i + 1}: нужны old_text и new_text строками.`
+      out.push({ old: e.old_text, new: e.new_text, all: e.replace_all === true })
+    }
+    return out
+  }
+  if (typeof args.old_text !== 'string' || typeof args.new_text !== 'string') return 'Нужны old_text и new_text или edits со списком правок.'
+  return [{ old: args.old_text, new: args.new_text, all: args.replace_all === true }]
+}
+
+/** Запас поверх предела обхода: поток, который не ответил за это время, завис (тяжёлое регулярное выражение). */
+const SEARCH_GRACE_MS = 5000
+
+/** Поиск в отдельном потоке: предел времени и «Остановить» завершают поток, даже если выражение зависло. */
+function searchInWorker(opts: SearchOptions, signal?: AbortSignal): Promise<SearchReport | string> {
+  return new Promise((resolvePromise) => {
+    let worker: ReturnType<typeof createSearchWorker>
+    try {
+      worker = createSearchWorker({ workerData: opts })
+    } catch (err) {
+      resolvePromise(`Поиск не запустился: ${err instanceof Error ? err.message : String(err)}`)
+      return
+    }
+    let settled = false
+    const finish = (value: SearchReport | string): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      void worker.terminate()
+      resolvePromise(value)
+    }
+    const limitMs = (opts.timeMs ?? 15000) + SEARCH_GRACE_MS
+    const timer = setTimeout(
+      () => finish(`Поиск не уложился в ${Math.round(limitMs / 1000)} с: регулярное выражение слишком тяжёлое или папка огромная. Упрости выражение или укажи папку глубже.`),
+      limitMs
+    )
+    const onAbort = (): void => finish('Поиск остановлен пользователем.')
+    worker.once('message', (report: SearchReport) => finish(report))
+    worker.once('error', (err) => finish(`Поиск не удался: ${err.message}`))
+    worker.once('exit', (code) => finish(`Поиск прервался (код ${code}).`))
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export const TOOLS: ToolDef[] = [
   {
     name: 'app_control',
@@ -1433,11 +1461,16 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'read_file',
-    description: 'Прочитать текстовый файл. Для больших файлов возвращает начало и конец.',
+    description:
+      'Прочитать текстовый файл. Без offset и limit: весь файл, у большого начало и конец. ' +
+      'С offset (первая строка, с 1) и limit (сколько строк): только эти строки, каждая с номером и табуляцией перед текстом. ' +
+      'Номер и табуляция в файл не входят: в edit_file текст копируй без них.',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Абсолютный путь к файлу' },
+        offset: { type: 'number', description: 'С какой строки читать, с 1' },
+        limit: { type: 'number', description: 'Сколько строк прочитать (по умолчанию 400)' },
         maxChars: { type: 'number', description: 'Сколько символов прочитать (по умолчанию 12000)' }
       },
       required: ['path'],
@@ -1448,20 +1481,28 @@ export const TOOLS: ToolDef[] = [
       const maxChars = Math.min(60000, Math.max(500, Number(args.maxChars ?? 12000) || 12000))
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
       if (!(await isReadable(path))) return `Доступ к файлу запрещён настройками: ${path}`
-      const stat = await fs.stat(path)
-      if (stat.isDirectory()) return 'Это папка, а не файл. Используй list_dir.'
-      if (stat.size > 8 * 1024 * 1024) return `Файл слишком большой (${Math.round(stat.size / 1024 / 1024)} МБ).`
-      const buffer = await fs.readFile(path)
-      if (buffer.subarray(0, 8000).includes(0)) return `Это двоичный файл (${Math.round(stat.size / 1024)} КБ), текст прочитать нельзя.`
-      let text = buffer.toString('utf8').replace(/^﻿/, '')
-      if (text.includes('�')) {
-        // не UTF-8: на русской Windows почти всегда windows-1251
-        text = new TextDecoder('windows-1251').decode(buffer)
+      const loaded = await loadText(path)
+      if (typeof loaded === 'string') return loaded
+      const { text } = loaded.decoded
+      const offset = Number(args.offset)
+      const limit = Number(args.limit)
+      if (Number.isFinite(offset) || Number.isFinite(limit)) {
+        const from = Number.isFinite(offset) ? Math.max(1, Math.floor(offset)) : 1
+        const count = Number.isFinite(limit) ? Math.min(5000, Math.max(1, Math.floor(limit))) : 400
+        const range = lineRange(text, from, count, maxChars)
+        if (range.total === 0) return `${path}: файл пустой.`
+        if (from > range.total) return `${path}: в файле ${plural(range.total, 'строка', 'строки', 'строк')}, строки ${from} нет.`
+        const more = range.to < range.total ? `\n… дальше строки ${range.to + 1}-${range.total}: offset ${range.to + 1}` : ''
+        return `${path} · строки ${range.from}-${range.to} из ${range.total}\n${range.text}${more}`
       }
       if (text.length <= maxChars) return text
-      const head = text.slice(0, Math.floor(maxChars * 0.7))
-      const tail = text.slice(-Math.floor(maxChars * 0.3))
-      return `${head}\n\n… пропущено ${text.length - maxChars} символов …\n\n${tail}`
+      const headEnd = Math.floor(maxChars * 0.7)
+      const tailStart = text.length - Math.floor(maxChars * 0.3)
+      const head = text.slice(0, headEnd)
+      const tail = text.slice(tailStart)
+      const total = splitLines(text).length
+      const skipped = `строки ${lineAt(text, headEnd)}-${lineAt(text, tailStart)} из ${total}`
+      return `${head}\n\n… пропущено ${tailStart - headEnd} символов (${skipped}): прочитай их с offset и limit …\n\n${tail}`
     }
   },
   {
@@ -1545,18 +1586,119 @@ export const TOOLS: ToolDef[] = [
     }
   },
   {
+    name: 'edit_file',
+    description:
+      'Изменить текстовый файл точной заменой фрагмента: остальной файл не трогается. old_text: фрагмент из файла символ в символ, с отступами; new_text: чем заменить. ' +
+      'Фрагмент должен встречаться в файле один раз: иначе добавь в old_text соседние строки или поставь replace_all: true. Несколько правок за раз: edits, они применяются по порядку, все или ни одной. ' +
+      'Сначала прочитай нужное место read_file. Кодировка и переводы строк файла сохраняются. Новый файл создаёт write_file.',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Абсолютный путь к файлу' },
+        old_text: { type: 'string', description: 'Фрагмент из файла, точно как в файле' },
+        new_text: { type: 'string', description: 'Новый текст на место фрагмента (пустая строка удаляет фрагмент)' },
+        replace_all: { type: 'boolean', description: 'Заменить все вхождения фрагмента' },
+        edits: {
+          type: 'array',
+          maxItems: 50,
+          description: 'Несколько правок по порядку вместо old_text и new_text',
+          items: {
+            type: 'object',
+            properties: {
+              old_text: { type: 'string' },
+              new_text: { type: 'string' },
+              replace_all: { type: 'boolean' }
+            },
+            required: ['old_text', 'new_text'],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ['path'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const path = String(args.path ?? '')
+      if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
+      if (!(await isAllowed(path))) return `Доступ к файлу запрещён настройками: ${path}`
+      const edits = editsFrom(args)
+      if (typeof edits === 'string') return edits
+      const loaded = await loadText(path)
+      if (typeof loaded === 'string') return loaded
+      const { decoded } = loaded
+      const done = applyEdits(decoded.text, edits, decoded.eol)
+      if ('error' in done) return `Файл не изменён. ${done.error}`
+      const bytes = encodeText(decoded, done.text)
+      if (!Buffer.isBuffer(bytes)) return `Файл не изменён: ${bytes.error}.`
+      await fs.writeFile(path, bytes)
+      const replaced = done.counts.reduce((a, b) => a + b, 0)
+      const where = done.spans.map(([a, b]) => (a === b ? String(a) : `${a}-${b}`)).join(', ')
+      const format = `${encodingLabel(decoded.encoding)}${decoded.eol === 'crlf' ? ', переводы строк CRLF' : ''}`
+      const lines = done.spans.length === 1 && done.spans[0]?.[0] === done.spans[0]?.[1] ? 'строка' : 'строки'
+      return `Изменён ${path}: ${plural(replaced, 'замена', 'замены', 'замен')} (${lines} ${where}), ${format}. Строки после правки:\n${editSnippet(done.text, done.spans)}`
+    }
+  },
+  {
+    name: 'file_search',
+    description:
+      'Найти файлы в папке и во вложенных папках: по имени (name) и по тексту внутри (text). Надёжнее dir /s и findstr: понимает UTF-8, windows-1251 и UTF-16. ' +
+      'name: часть имени («отчёт») или шаблон («*.docx», «src/**/*.ts»). text: что искать в файлах, у каждой строки номер; regex: true, если text регулярное выражение. ' +
+      'Без text выдаёт файлы и папки, сначала новые. Пропускает .git, node_modules, двоичные файлы и файлы больше 4 МБ.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Абсолютный путь к папке, где искать' },
+        name: { type: 'string', description: 'Часть имени или шаблон: *, ?, ** (любые папки), {a,b}' },
+        text: { type: 'string', description: 'Что искать внутри файлов' },
+        regex: { type: 'boolean', description: 'text: регулярное выражение JavaScript' },
+        case_sensitive: { type: 'boolean', description: 'Различать большие и маленькие буквы (по умолчанию нет)' },
+        context: { type: 'number', description: 'Строк вокруг каждого совпадения, 0-5' },
+        offset: { type: 'number', description: 'Пропустить столько результатов: следующая страница' }
+      },
+      required: ['path'],
+      additionalProperties: false
+    },
+    run: async (args, signal) => {
+      const root = resolve(String(args.path ?? '').trim() || '.')
+      if (!isAbsolute(String(args.path ?? '').trim())) return 'Ошибка: нужен абсолютный путь к папке.'
+      if (!(await isReadable(root))) return `Доступ к папке запрещён настройками: ${root}`
+      try {
+        if (!(await fs.stat(root)).isDirectory()) return `Это файл, а не папка: ${root}. Файл читает read_file.`
+      } catch {
+        return `Папка не найдена: ${root}`
+      }
+      const name = typeof args.name === 'string' ? args.name.trim() : ''
+      const text = typeof args.text === 'string' ? args.text : ''
+      if (!name && !text) return 'Укажи name (часть имени или шаблон) или text (что искать внутри файлов).'
+      const opts: SearchOptions = {
+        root,
+        name,
+        text,
+        regex: args.regex === true,
+        caseSensitive: args.case_sensitive === true,
+        context: Number(args.context ?? 0) || 0,
+        offset: Number(args.offset ?? 0) || 0
+      }
+      const report = await searchInWorker(opts, signal)
+      return typeof report === 'string' ? report : truncate(formatSearch(report, opts))
+    }
+  },
+  {
     name: 'shell_run',
     description:
       'Выполнить команду Windows. По умолчанию cmd.exe; командлеты вида Get-ChildItem запускаются в PowerShell. Возвращает stdout и stderr. ' +
       'Просмотр и чтение (dir, type, git status, ipconfig) выполняются сразу; скачивание, установка, запуск программ и скриптов, удаление, перезапись файлов и изменение системы требуют подтверждения пользователя. ' +
-      'Программу с окном открывай через start: иначе команда ждёт, пока её закроют.',
+      'Программу с окном открывай через start: иначе команда ждёт, пока её закроют. ' +
+      'Сервер, долгую сборку, установку и тесты запускай с background: true: ответ придёт сразу с номером команды, дальше вывод читает shell_job.',
     dangerous: true,
     parameters: {
       type: 'object',
       properties: {
         command: { type: 'string', description: 'Команда' },
         shell: { type: 'string', enum: ['cmd', 'powershell'], description: 'Где выполнить (по умолчанию определяется по команде)' },
-        cwd: { type: 'string', description: 'Рабочая папка (абсолютный путь внутри разрешённых)' }
+        cwd: { type: 'string', description: 'Рабочая папка (абсолютный путь внутри разрешённых)' },
+        background: { type: 'boolean', description: 'Запустить в фоне и не ждать завершения' }
       },
       required: ['command'],
       additionalProperties: false
@@ -1589,8 +1731,43 @@ export const TOOLS: ToolDef[] = [
         cwd = process.env.USERPROFILE || process.cwd()
       }
       const kind = args.shell === 'powershell' || args.shell === 'cmd' ? args.shell : isPowerShellCommand(command) ? 'powershell' : 'cmd'
+      if (args.background === true) {
+        // «Остановить» этой задачи завершает и фоновую команду; первые секунды вывода сразу: ошибка запуска видна
+        const started = startJob(command, kind, cwd, signal)
+        if (started.id === undefined) return started.error ?? 'Не удалось запустить.'
+        return `Запущено в фоне. ${await jobOutput(started.id, { wait: 3, signal, maxChars: resultLimit() })}`
+      }
       const timeoutMs = Math.min(600, Math.max(5, Number(get<number>('agent.commandTimeoutSec') ?? 60))) * 1000
-      return runShell(command, cwd, timeoutMs, kind, signal)
+      return runProcess(command, kind, cwd, timeoutMs, signal)
+    }
+  },
+  {
+    name: 'shell_job',
+    description:
+      'Фоновые команды, запущенные shell_run с background: true. output: новый вывод с прошлого чтения; wait (секунд, до 120) ждёт завершения ' +
+      'или пока в выводе появится until («ready», «Local:», «error»). stop: остановить команду вместе со всем, что она запустила. list: все фоновые команды. ' +
+      'Сервер, который больше не нужен, останавливай.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['output', 'stop', 'list'] },
+        id: { type: 'number', description: 'Номер фоновой команды из ответа shell_run' },
+        wait: { type: 'number', description: `Сколько секунд ждать, до ${MAX_WAIT_SEC}` },
+        until: { type: 'string', description: 'Ждать, пока в выводе появится этот текст' }
+      },
+      required: ['action'],
+      additionalProperties: false
+    },
+    run: async (args, signal) => {
+      const action = String(args.action ?? '')
+      if (action === 'list') return listJobs()
+      const id = Number(args.id)
+      if (!Number.isInteger(id)) return 'Укажи id: номер фоновой команды из ответа shell_run. Все номера покажет list.'
+      if (action === 'stop') return stopJobText(id)
+      if (action === 'output') {
+        return jobOutput(id, { wait: Number(args.wait ?? 0), until: String(args.until ?? ''), signal, maxChars: resultLimit() })
+      }
+      return 'Действие: output, stop или list.'
     }
   },
   {

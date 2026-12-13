@@ -317,7 +317,12 @@ const EXTERNAL_TOOLS: Record<string, (args: Record<string, unknown>) => string> 
   },
   web_search: (a) => `поиск «${String(a.query ?? '').slice(0, 40)}»`,
   read_file: (a) => `файл ${basename(String(a.path ?? '')) || '?'}`,
+  // в ответе правки строки файла вокруг замены
+  edit_file: (a) => `файл ${basename(String(a.path ?? '')) || '?'}`,
+  // в ответе поиска строки найденных файлов
+  file_search: () => 'поиск по файлам',
   shell_run: () => 'вывод команды',
+  shell_job: () => 'вывод команды',
   // заголовки окон пишут сайты и программы: это тоже чужой текст
   window_list: () => 'заголовки окон',
   // надписи на экране пишут сайты и программы
@@ -361,7 +366,7 @@ export function externalSourcesOf(messages: StoredMessage[]): string[] {
     const head = m.content.startsWith(EXTERNAL_OPEN) ? /^\[ВНЕШНИЙ ТЕКСТ · ([^·\]]+)/.exec(m.content)?.[1]?.trim() : undefined
     if (head) out.add(head)
     else if (m.name === 'screen_capture') out.add('снимок экрана')
-    else if (m.name && m.name in EXTERNAL_TOOLS) out.add(m.name === 'shell_run' ? 'вывод команды' : m.name)
+    else if (m.name && m.name in EXTERNAL_TOOLS) out.add(m.name === 'shell_run' || m.name === 'shell_job' ? 'вывод команды' : m.name)
   }
   return [...out]
 }
@@ -1083,6 +1088,10 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
     language,
     'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы — web_fetch.',
+    'Файлы и код. Найти файл по имени или текст внутри файлов: file_search (не dir /s и не findstr). Большой файл читай частями: read_file с offset и limit, у строк будут номера. ' +
+      'Поменять часть файла: edit_file с точным фрагментом old_text из файла и new_text; весь файл write_file переписывает только для нового файла или полной замены. ' +
+      'Если edit_file не нашёл фрагмент, его ответ показывает строки файла: скопируй текст оттуда без номеров. После правки проверь результат: прочитай место, запусти тесты или сборку. ' +
+      'Сервер, сборку, установку и тесты дольше минуты запускай shell_run с background: true, вывод читай shell_job output с wait и until, ненужный сервер останавливай shell_job stop.',
     'Выбор инструмента для задачи на компьютере, от надёжного к хрупкому: shell_run и файловые инструменты; open для ссылок, файлов и программ; ' +
       'browser для сайтов (войти, заполнить форму, нажать кнопку, пройти по страницам: элементы по номерам, без мыши); window_elements и window_click_element для окон программ; ' +
       'screen_text, когда нужен текст на экране или точка надписи для ui_click (распознавание, дешевле снимка); мышь и screen_capture последними, когда без них нельзя.',

@@ -207,7 +207,10 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: 'читаю файл',
   send_file: 'файл пользователю',
   write_file: 'запись файла',
+  edit_file: 'правка файла',
+  file_search: 'поиск файлов',
   shell_run: 'команда',
+  shell_job: 'фоновая команда',
   web_search: 'поиск',
   web_fetch: 'страница',
   screen_capture: 'снимок экрана',
@@ -278,6 +281,15 @@ export function toolSummary(name: string, args: string, max = 56): string {
     const verbs: Record<string, string> = { remember: 'запомнить', forget: 'забыть', list: 'показать', clear: 'забыть всё' }
     const action = verbs[String(obj.action ?? '')] ?? String(obj.action ?? '')
     detail = obj.text ? `${action}: «${String(obj.text)}»` : action
+  } else if (obj && name === 'file_search') {
+    // «поиск файлов «read_file» в tools» : что ищем важнее пути
+    const what = typeof obj.text === 'string' && obj.text ? `«${obj.text}»` : String(obj.name ?? '')
+    const where = String(obj.path ?? '').split(/[\\/]/).filter(Boolean).pop() ?? ''
+    detail = where ? `${what} в ${where}` : what
+  } else if (obj && name === 'shell_job') {
+    const verbs: Record<string, string> = { output: 'вывод', stop: 'остановить', list: 'список' }
+    const action = verbs[String(obj.action ?? '')] ?? String(obj.action ?? '')
+    detail = typeof obj.id === 'number' ? `${action} №${obj.id}` : action
   } else if (obj) {
     if (typeof obj.command === 'string') detail = obj.command
     else if (typeof obj.path === 'string') detail = obj.path
@@ -302,6 +314,23 @@ export function toolSummary(name: string, args: string, max = 56): string {
 export function confirmDetails(name: string, args: string): Array<[string, string]> {
   const obj = parseArgs(args)
   if (!obj) return args.trim() ? [['аргументы', args]] : []
+  if (name === 'edit_file') {
+    // правка: путь и пары «было → станет», без JSON списка правок
+    const cut = (v: unknown): string => {
+      const t = String(v ?? '')
+      return t.length > 400 ? `${t.slice(0, 400)}… (${t.length} символов)` : t
+    }
+    const rows: Array<[string, string]> = [['путь', String(obj.path ?? '')]]
+    const list = Array.isArray(obj.edits) && obj.edits.length > 0 ? obj.edits : [obj]
+    list.slice(0, 5).forEach((raw, i) => {
+      const e = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+      const n = list.length > 1 ? ` ${i + 1}` : ''
+      rows.push([`было${n}`, cut(e.old_text)], [`станет${n}`, cut(e.new_text)])
+      if (e.replace_all === true) rows.push([`все вхождения${n}`, 'да'])
+    })
+    if (list.length > 5) rows.push(['ещё правок', String(list.length - 5)])
+    return rows
+  }
   if (name === 'app_control') {
     // вопрос уже сказан словами («Разрешить: закрыть Deepe?»); показываем только что меняется
     const field = typeof obj.key === 'string' ? fieldByKey(obj.key) : undefined
@@ -315,6 +344,7 @@ export function confirmDetails(name: string, args: string): Array<[string, strin
     path: 'путь',
     content: 'текст',
     append: 'дописать',
+    background: 'в фоне',
     url: 'адрес',
     query: 'запрос',
     text: 'текст',
