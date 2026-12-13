@@ -7,7 +7,8 @@
 // FAKE_RECT_SHIFT=1 — второй и последующие rect/focus отвечают сдвинутым окном (+20,+20): проверка «координаты устарели».
 // FAKE_UIA_COVERED=1: uia_click отвечает, что элемент закрыт другим окном (reason covered).
 // uia по заголовку: «Electron» отвечает деревом из безымянных Pane (UIA бесполезен), «Many» 150 кнопками.
-// FAKE_TAB_ON=2,5: пользователь нажимает TAB посреди 2-го и 5-го действия ввода (move/click/key/type/scroll).
+// FAKE_TAB_ON=2,5: пользователь нажимает TAB посреди 2-го и 5-го действия ввода (move/click/drag/key/type/scroll).
+// drag: отвечает, что кнопка отпущена в целевой точке; changed и changedFrom как у click (FAKE_CLICK_CHANGED).
 // FAKE_TAB_LATE=5: ответ на 5-е действие, прерванное TAB, приходит через 1,5 с после события TAB (настоящий helper
 // ещё проверяет реакцию экрана), и пользователь успевает ответить на карточку паузы раньше.
 const { appendFileSync } = require('node:fs')
@@ -39,7 +40,7 @@ const emit = (obj) => {
 const window = { cls: 'FakeWindow', rootCls: 'FakeWindow', title: 'Fake window', pid: 1, exe: 'fake', il: 'medium' }
 const winRect = () => (rectShift && rectCalls > 1 ? [30, 60, 400, 270] : [10, 40, 400, 270])
 
-emit({ event: 'ready', version: 6, keyboard: true, mouse: true, pid: process.pid, dpiMode: 'fake', il: 'medium' })
+emit({ event: 'ready', version: 7, keyboard: true, mouse: true, pid: process.pid, dpiMode: 'fake', il: 'medium' })
 
 const b64d = (s) => {
   try {
@@ -56,7 +57,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (parts[0] && parts[0].startsWith('@')) id = Number(parts.shift().slice(1))
   const [cmd, ...args] = parts
   const result = { event: 'result', id, cmd, ok: true, desktop: 'Default', selfIl: 'medium', fg: window }
-  if (['move', 'click', 'key', 'type', 'scroll'].includes(cmd) && tabOn.has(++inputCalls) && blocking) {
+  if (['move', 'click', 'drag', 'key', 'type', 'scroll'].includes(cmd) && tabOn.has(++inputCalls) && blocking) {
     // TAB посреди действия: как настоящий helper, блокировка снята, действие прервано
     blocking = false
     reclaimed = true
@@ -93,6 +94,35 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         emit({ ...result, sent: 2, expected: 2, method: 'sendinput', under: window, blocking, ...extra })
       }
       break
+    case 'drag': {
+      if (reclaimed) {
+        emit({ event: 'result', id, cmd, ok: false, reason: 'reclaimed' })
+        break
+      }
+      const [x1, y1, x2, y2] = args.slice(0, 4).map(Number)
+      emit({
+        ...result,
+        from: [x1, y1],
+        target: [x2, y2],
+        after: [x1, y1],
+        reached: true,
+        end: [x2, y2],
+        endMiss: 0,
+        button: args[4] === 'right' ? 'right' : 'left',
+        under: window,
+        drop: window,
+        steps: 12,
+        sent: 2,
+        expected: 2,
+        method: 'sendinput',
+        blocking,
+        hashBefore: 'aaaaaaaaaaaaaaaa',
+        hashAfter: clickChanged ? 'bbbbbbbbbbbbbbbb' : 'aaaaaaaaaaaaaaaa',
+        changed: clickChanged,
+        changedFrom: clickChanged
+      })
+      break
+    }
     case 'focus': {
       const query = b64d(args[0])
       const client = winRect()

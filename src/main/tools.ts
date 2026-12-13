@@ -208,7 +208,7 @@ export function resumeAfterPause(): void {
 }
 
 /** Ввод, который идёт в точку снимка или в окно в фокусе: после паузы сначала взгляд на экран. */
-const LOOK_FIRST = new Set(['ui_click', 'ui_move', 'ui_scroll', 'ui_type', 'ui_key'])
+const LOOK_FIRST = new Set(['ui_click', 'ui_drag', 'ui_move', 'ui_scroll', 'ui_type', 'ui_key'])
 
 function lookAfterPause(): string | null {
   if (lookNeededSince === 0 || lastLookAt >= lookNeededSince) return null
@@ -570,7 +570,8 @@ const INPUT_REASONS: Record<string, string> = {
   'focus-changed': 'активное окно сменилось во время ввода, часть ввода могла уйти не туда. Укажи окно параметром window, для текста используй paste: true.',
   'no-window': 'окно не найдено по заголовку или классу.',
   'no-focus': 'не удалось вывести окно на передний план.',
-  exception: 'ошибка внутри helper.'
+  exception: 'ошибка внутри helper.',
+  'unknown-command': 'helper старой версии не знает эту команду. Нужен helper v7: обнови Deepe или пересобери build/helper/deepe-input.exe.'
 }
 
 /** Вставка текста через буфер обмена: надёжнее посимвольного ввода (Shift-символы, длинный текст). */
@@ -640,6 +641,25 @@ export function describeInput(action: string, outcome: InputOutcome): string {
     )
   }
   return parts.join(' ')
+}
+
+/**
+ * Ответ перетаскивания для модели. Реакция есть, если изменилась любая из двух точек:
+ * предмет ушёл из начальной или появился в конечной. Промах курсора считается от точки нажатия.
+ */
+export function describeDrag(action: string, outcome: InputOutcome): string {
+  const r = outcome.result
+  if (!r || outcome.missing) return describeInput(action, outcome)
+  const changed = r.changed === true || r.changedFrom === true ? true : r.changed
+  const text = describeInput(action, { ...outcome, result: { ...r, changed, target: r.from ?? r.target } })
+  if (!r.end) return text
+  const extra: string[] = []
+  if (r.changedFrom !== undefined && r.changed !== undefined) {
+    extra.push(`Начальная точка ${r.changedFrom ? 'изменилась' : 'не изменилась'}, конечная ${r.changed ? 'изменилась' : 'не изменилась'}.`)
+  }
+  if (r.drop && r.under && (r.drop.title !== r.under.title || r.drop.cls !== r.under.cls)) extra.push(`Отпущено над окном ${windowLabel(r.drop)}.`)
+  if ((r.endMiss ?? 0) > 4 && r.target) extra.push(`Кнопка отпущена в (${r.end.join(', ')}) вместо (${r.target.join(', ')}) в физических пикселях.`)
+  return extra.length ? `${text} ${extra.join(' ')}` : text
 }
 
 /** Читаемый отчёт о том, может ли Deepe управлять этим компьютером (команда «проверь управление»). */
@@ -1639,9 +1659,11 @@ export const TOOLS: ToolDef[] = [
       'Работает без мыши и снимков экрана, пользователь в это время может работать. Для сайтов бери его, а не ui_* и screen_capture; web_fetch проще для чтения статьи по ссылке. ' +
       'Действия: open (url, new_tab) открыть адрес; read: начало текста и элементы с номерами (filter, offset); text: весь текст частями (offset) или поиск фразы (find); ' +
       'click (index) нажать элемент по номеру; type (index, text, enter, clear) ввести текст в поле, clear по умолчанию true; select (index, option) выбрать вариант в списке select; ' +
-      'key (key: enter, tab, esc, down, ctrl+a); hover (index); scroll (direction, index); back, forward, reload; tabs: вкладки; switch (tab); close (tab); ' +
+      'key (key: enter, tab, esc, down, ctrl+a); hover (index); scroll (direction, index); ' +
+      'drag: перетащить элемент index (или точку x, y снимка) на элемент to_index, на видимый текст to_text (колонка доски, зона загрузки) или в точку to_x, to_y снимка; ' +
+      'back, forward, reload; tabs: вкладки; switch (tab); close (tab); ' +
       'screenshot: снимок страницы, по нему click с x и y (картинки, капча, canvas, фреймы чужих сайтов); dialog (accept, text): ответить на окно alert, confirm, prompt. ' +
-      'Ответ click, type, select и key уже содержит свежий список: номера берутся только из последнего списка. ' +
+      'Ответ click, type, select, key и drag уже содержит свежий список: номера берутся только из последнего списка. ' +
       'Входы пользователя из его обычного браузера здесь не действуют: если сайт просит войти, попроси пользователя войти в окне твоего браузера, вход сохранится.',
     parameters: {
       type: 'object',
@@ -1649,7 +1671,7 @@ export const TOOLS: ToolDef[] = [
         action: { type: 'string', enum: [...BROWSER_ACTIONS] },
         url: { type: 'string', description: 'open: адрес сайта' },
         new_tab: { type: 'boolean', description: 'open: в новой вкладке' },
-        index: { type: 'integer', minimum: 1, description: 'Номер элемента из последнего списка' },
+        index: { type: 'integer', minimum: 1, description: 'Номер элемента из последнего списка (drag: что тащить)' },
         text: { type: 'string', description: 'type: что ввести; dialog: ответ для prompt' },
         enter: { type: 'boolean', description: 'type: нажать Enter после ввода' },
         clear: { type: 'boolean', description: 'type: сначала стереть поле (по умолчанию true)' },
@@ -1660,8 +1682,12 @@ export const TOOLS: ToolDef[] = [
         offset: { type: 'integer', minimum: 0, description: 'read: с какого элемента списка; text: с какого символа' },
         find: { type: 'string', description: 'text: найти фразу на странице' },
         tab: { type: 'integer', minimum: 1, description: 'switch, close: номер вкладки из tabs' },
-        x: { type: 'number', description: 'click: точка на снимке screenshot' },
-        y: { type: 'number', description: 'click: точка на снимке screenshot' },
+        x: { type: 'number', description: 'click, drag: точка на снимке screenshot' },
+        y: { type: 'number', description: 'click, drag: точка на снимке screenshot' },
+        to_index: { type: 'integer', minimum: 1, description: 'drag: номер элемента, на который отпустить' },
+        to_text: { type: 'string', description: 'drag: видимый текст, на который отпустить (заголовок колонки, надпись зоны)' },
+        to_x: { type: 'number', description: 'drag: куда отпустить, точка на снимке screenshot' },
+        to_y: { type: 'number', description: 'drag: куда отпустить, точка на снимке screenshot' },
         force: { type: 'boolean', description: 'click: нажать, даже если элемент закрыт другим' },
         accept: { type: 'boolean', description: 'dialog: true это ОК, false это Отмена' }
       },
@@ -1894,6 +1920,42 @@ export const TOOLS: ToolDef[] = [
       if (clickMemory.length > 24) clickMemory.splice(0, clickMemory.length - 24)
       const label = `${count === 2 ? 'Двойной клик' : button === 'right' ? 'Правый клик' : 'Клик'} (${Math.round(x)}, ${Math.round(y)})`
       return describeInput(label, outcome)
+    }
+  },
+  {
+    name: 'ui_drag',
+    description:
+      'Перетащить мышью: нажать в точке from, довести до точки to и отпустить. Файл в папку, ползунок, карточка в другой столбец, выделение текста. ' +
+      'Координаты: пиксели последнего снимка screen_capture всего экрана. Ответ скажет, изменилось ли что-то в начальной и конечной точке. ' +
+      'Окно программы перетаскивай за заголовок. Элементы окна по номерам перетаскивает window_drag, страницу браузера Дипи browser с action drag.',
+    dangerous: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        from_x: { type: 'number', description: 'X точки, где нажать, в пикселях последнего снимка' },
+        from_y: { type: 'number', description: 'Y точки, где нажать' },
+        to_x: { type: 'number', description: 'X точки, где отпустить' },
+        to_y: { type: 'number', description: 'Y точки, где отпустить' },
+        button: { type: 'string', enum: ['left', 'right'], description: 'left (обычно) или right (в Проводнике после отпускания появится меню «Копировать/Переместить»)' }
+      },
+      required: ['from_x', 'from_y', 'to_x', 'to_y'],
+      additionalProperties: false
+    },
+    run: async (args) => {
+      const [fx, fy, tx, ty] = [args.from_x, args.from_y, args.to_x, args.to_y].map(Number)
+      if (![fx, fy, tx, ty].every(Number.isFinite)) return 'Нужны четыре числа: from_x, from_y, to_x, to_y.'
+      if (Math.max(Math.abs(fx - tx), Math.abs(fy - ty)) < 3) return 'Точки from и to совпадают. Для клика есть ui_click.'
+      const a = toScreen(fx, fy)
+      if (a.error) return a.error
+      const b = toScreen(tx, ty)
+      if (b.error) return b.error
+      const button = args.button === 'right' ? 'right' : 'left'
+      let outcome = await input.drag(a.x, a.y, b.x, b.y, button)
+      if (outcome.result?.reason === 'owner') {
+        // начальная или конечная точка под окном Дипи: как у ui_click, перетаскиваем насквозь
+        outcome = await withShieldHidden(() => passThrough(() => input.drag(a.x, a.y, b.x, b.y, button, true)))
+      }
+      return describeDrag(`Перетаскивание (${Math.round(fx)}, ${Math.round(fy)}) в (${Math.round(tx)}, ${Math.round(ty)})`, outcome)
     }
   },
   {

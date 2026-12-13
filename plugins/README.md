@@ -36,7 +36,7 @@ pnpm test:plugins                            архивы совпадают с 
 
 | id | Что делает | Разрешения |
 | --- | --- | --- |
-| `pilot.plus` | окна Windows без снимков экрана: `window_focus`, `window_click`, `window_elements`, `window_click_element` | `tools`, `windows`, `input` |
+| `pilot.plus` | окна Windows без снимков экрана: `window_focus`, `window_click`, `window_elements`, `window_click_element`, `window_drag` | `tools`, `windows`, `input` |
 | `deepe.curiosity` | Дипи сама спрашивает, как дела, когда с ней давно не говорили; инструмент `curiosity` | `tools`, `chat.read`, `chat.send`, `llm`, `screen`, `windows`, `memory`, `app.settings` |
 | `deepe.immersion` | включает режим «Погружение»: аналитики, проверяющие, итоговый ответ Дипи | `immersion` |
 | `deepe.remote` | панель Deepe на телефоне через свой сервер в Cloudflare, сквозное шифрование, уведомления ([инструкция](../docs/guide/remote.md), [план](../docs/REMOTE_PLAN.md)) | `remote`, `network`, `prompt`, `app.settings` |

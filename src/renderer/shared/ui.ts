@@ -214,6 +214,7 @@ const TOOL_LABELS: Record<string, string> = {
   screen_text: 'текст экрана',
   ui_move: 'мышь',
   ui_click: 'клик',
+  ui_drag: 'перетаскивание',
   ui_type: 'ввод текста',
   ui_key: 'клавиша',
   ui_scroll: 'прокрутка',

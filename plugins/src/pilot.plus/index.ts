@@ -105,6 +105,14 @@ interface Client {
   client: [number, number, number, number]
 }
 
+interface ElementList {
+  at: number
+  query: string
+  name: string
+  client: [number, number, number, number]
+  items: WindowElement[]
+}
+
 function windowError(query: string, info: WindowInfo): string {
   if (info.error === 'helper') return NO_HELPER
   if (info.error === 'no-focus') return `Окно «${query}» найдено, но Windows не дала фокус. Кликни по его заголовку сам.`
@@ -135,7 +143,7 @@ export default definePlugin(async (host: DeepeHost) => {
   /** положение окна на момент window_elements: защита от устаревших координат */
   let snapshot: { at: number; rect: [number, number, number, number] } | null = null
   /** Последний показанный список (window_elements или кандидаты): номера в нём для window_click_element с index. */
-  let lastList: { at: number; query: string; name: string; client: [number, number, number, number]; items: WindowElement[] } | null = null
+  let lastList: ElementList | null = null
 
   const setting = {
     maxDepth: () => Math.max(1, Math.min(10, Math.round(Number(host.settings.get('maxDepth')) || 8))),
@@ -315,24 +323,43 @@ export default definePlugin(async (host: DeepeHost) => {
    * MOVE_TOLERANCE, клик не идёт. Единственное имя в окне: клик через helper по имени (UIA-паттерн, если есть),
    * иначе клик в центр нового прямоугольника.
    */
-  async function clickByIndex(index: number, args: Record<string, unknown>): Promise<string> {
+  /** Свежий список и окно для действий по номерам: строка, если номера не к чему привязать. */
+  async function listWindow(args: Record<string, unknown>, tool: string): Promise<{ list: ElementList; win: Client } | string> {
     const list = lastList
-    if (!list || Date.now() - list.at > SNAPSHOT_MS) return 'Номера не к чему привязать: сначала вызови window_elements, потом window_click_element с index из его списка.'
-    if (!Number.isInteger(index) || index < 1 || index > list.items.length) return `В последнем списке ${elementsWord(list.items.length)}, номера ${index} в нём нет.`
+    if (!list || Date.now() - list.at > SNAPSHOT_MS) return `Номера не к чему привязать: сначала вызови window_elements, потом ${tool} из его списка.`
     const win = await clientOf(args.window || list.query)
     if ('error' in win) return win.error
-    if (args.window && win.name !== list.name) return `Номер ${index} из списка окна «${list.name}», а указано окно «${win.name}». Вызови window_elements для нужного окна.`
+    if (args.window && win.name !== list.name) return `Номера из списка окна «${list.name}», а указано окно «${win.name}». Вызови window_elements для нужного окна.`
+    return { list, win }
+  }
+
+  /**
+   * Элемент №index последнего списка в свежем дереве окна: тот же тип и имя, ближайший к прежнему месту.
+   * Пропал или сместился больше MOVE_TOLERANCE: строка с причиной.
+   */
+  function refind(list: ElementList, index: number, win: Client, fresh: WindowElement[]): { target: WindowElement; found: WindowElement; label: string } | string {
+    if (!Number.isInteger(index) || index < 1 || index > list.items.length) return `В последнем списке ${elementsWord(list.items.length)}, номера ${index} в нём нет.`
     const target = list.items[index - 1]
     const label = labelOf(target, index)
-    const r = await host.windows.elements(win.query, { depth: setting.maxDepth(), wake: setting.wake() })
-    if (!r.ok) return r.error === 'helper' ? NO_HELPER : `Не удалось перечитать элементы окна «${win.name}» перед кликом.`
-    const same = r.elements.filter((e) => typeOf(e) === typeOf(target) && e.name.trim().toLowerCase() === target.name.trim().toLowerCase())
+    const same = fresh.filter((e) => typeOf(e) === typeOf(target) && e.name.trim().toLowerCase() === target.name.trim().toLowerCase())
     if (same.length === 0) return `Элемента ${label} больше нет в окне «${win.name}»: интерфейс изменился. Перечитай window_elements.`
-    const nearest = same.reduce((best, e) => (drift(e, win.client, target, list.client) < drift(best, win.client, target, list.client) ? e : best))
-    const moved = drift(nearest, win.client, target, list.client)
+    const found = same.reduce((best, e) => (drift(e, win.client, target, list.client) < drift(best, win.client, target, list.client) ? e : best))
+    const moved = drift(found, win.client, target, list.client)
     if (moved > MOVE_TOLERANCE) {
       return `Элемент ${label} сместился на ${moved} px с момента списка (прокрутка или перерисовка). Перечитай window_elements и выбери номер заново.`
     }
+    return { target, found, label }
+  }
+
+  async function clickByIndex(index: number, args: Record<string, unknown>): Promise<string> {
+    const lw = await listWindow(args, 'window_click_element с index')
+    if (typeof lw === 'string') return lw
+    const { list, win } = lw
+    const r = await host.windows.elements(win.query, { depth: setting.maxDepth(), wake: setting.wake() })
+    if (!r.ok) return r.error === 'helper' ? NO_HELPER : `Не удалось перечитать элементы окна «${win.name}» перед кликом.`
+    const hit = refind(list, index, win, r.elements)
+    if (typeof hit === 'string') return hit
+    const { target, found: nearest, label } = hit
     const button = args.button === 'right' ? 'right' : 'left'
     const force = args.force === true
     const twins = target.name.trim() ? matchesOf(r.elements, 'name', target.name) : []
@@ -415,6 +442,85 @@ export default definePlugin(async (host: DeepeHost) => {
         await host.input.remember(ex, ey, r.changed)
       }
       return elementClickText(win.query, kind, needle, r)
+    }
+  )
+
+  /** Конец перетаскивания: центр элемента по номеру (в свежем дереве) или точка от угла клиентской области. */
+  function dragEnd(side: 'from' | 'to', args: Record<string, unknown>, win: Client, byIndex: { list: ElementList; fresh: WindowElement[] } | null): { x: number; y: number; label: string } | string {
+    const index = args[`${side}_index`]
+    if (index !== undefined && byIndex) {
+      const hit = refind(byIndex.list, Number(index), win, byIndex.fresh)
+      if (typeof hit === 'string') return hit
+      const e = hit.found
+      if (e.p || e.w <= 0 || e.h <= 0) return `У элемента ${hit.label} нет прямоугольника на экране: перетащить его мышью нельзя.`
+      return { x: Math.round(e.x + e.w / 2) - win.client[0], y: Math.round(e.y + e.h / 2) - win.client[1], label: hit.label }
+    }
+    const x = Number(args[`${side}_x`])
+    const y = Number(args[`${side}_y`])
+    if (args[`${side}_x`] === undefined || args[`${side}_y`] === undefined || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return `Нужна точка ${side}: ${side}_index из списка window_elements или ${side}_x и ${side}_y от угла окна.`
+    }
+    return { x: Math.round(x), y: Math.round(y), label: `(${Math.round(x)}, ${Math.round(y)})` }
+  }
+
+  await host.tools.register(
+    {
+      name: 'window_drag',
+      controlsComputer: true,
+      dangerous: true,
+      description:
+        'Перетащить мышью в окне: файл в папку, строку списка на новое место, ползунок, карточку. ' +
+        'Откуда и куда: номер из последнего списка window_elements (from_index, to_index; надёжнее всего, элементы ищутся заново) ' +
+        'или точка от левого верхнего угла клиентской области (from_x и from_y, to_x и to_y). Можно смешивать: элемент тащить в точку. ' +
+        'Ответ скажет, изменилось ли что-то в начальной и конечной точке.',
+      parameters: {
+        type: 'object',
+        properties: {
+          window: { type: 'string', description: 'Заголовок окна; не указан: для номеров окно их списка, иначе окно из window_focus' },
+          from_index: { type: 'number', description: 'Номер элемента, который тащить, из списка window_elements' },
+          from_x: { type: 'number', description: 'X точки, где нажать, от левого края клиентской области' },
+          from_y: { type: 'number', description: 'Y точки, где нажать' },
+          to_index: { type: 'number', description: 'Номер элемента, на который отпустить' },
+          to_x: { type: 'number', description: 'X точки, где отпустить' },
+          to_y: { type: 'number', description: 'Y точки, где отпустить' },
+          button: { type: 'string', enum: ['left', 'right'], description: 'left (обычно) или right (в Проводнике после отпускания появится меню «Копировать/Переместить»)' },
+          force: { type: 'boolean', description: 'Тащить по координатам, даже если окно сдвинули после window_elements' }
+        },
+        additionalProperties: false
+      }
+    },
+    async (args) => {
+      if (typeof host.input.drag !== 'function') return 'Перетаскивание недоступно в этой версии Deepe: обнови приложение.'
+      const force = args.force === true
+      let win: Client
+      let byIndex: { list: ElementList; fresh: WindowElement[] } | null = null
+      if (args.from_index !== undefined || args.to_index !== undefined) {
+        const lw = await listWindow(args, 'window_drag с номерами')
+        if (typeof lw === 'string') return lw
+        win = lw.win
+        const r = await host.windows.elements(win.query, { depth: setting.maxDepth(), wake: setting.wake() })
+        if (!r.ok) return r.error === 'helper' ? NO_HELPER : `Не удалось перечитать элементы окна «${win.name}» перед перетаскиванием.`
+        byIndex = { list: lw.list, fresh: r.elements }
+      } else {
+        const found = await clientOf(args.window)
+        if ('error' in found) return found.error
+        win = found
+        if (snapshot && Date.now() - snapshot.at < SNAPSHOT_MS && !force) {
+          const moved = Math.abs(win.client[0] - snapshot.rect[0]) + Math.abs(win.client[1] - snapshot.rect[1]) > 8
+          if (moved) return 'Окно сдвинули или изменили после window_elements: координаты из списка устарели. Перечитай window_elements или повтори с force: true, если уверен в координатах.'
+        }
+      }
+      const from = dragEnd('from', args, win, byIndex)
+      if (typeof from === 'string') return from
+      const to = dragEnd('to', args, win, byIndex)
+      if (typeof to === 'string') return to
+      if (Math.max(Math.abs(from.x - to.x), Math.abs(from.y - to.y)) < 3) return `Начальная и конечная точки совпадают (${from.label}). Для клика есть window_click_element.`
+      const pilot = await pilotFirst()
+      if (pilot) return pilot
+      const r = await host.input.drag(win.query, from.x, from.y, to.x, to.y, { button: args.button === 'right' ? 'right' : 'left', force })
+      if (r.reason === 'helper') return NO_HELPER
+      if (r.reason === 'no-window') return `Окно «${win.query}» не найдено.`
+      return byIndex ? `${from.label} в ${to.label}: ${r.summary}` : r.summary
     }
   )
 

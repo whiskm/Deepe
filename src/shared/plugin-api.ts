@@ -55,7 +55,7 @@ export const PERMISSIONS: Record<PluginPermission, PermissionInfo> = {
   agent: { label: 'Инструменты ядра', detail: 'Запускает инструменты Дипи: команды, файлы, браузер, управление ПК.', risk: 'high' },
   screen: { label: 'Снимок экрана', detail: 'Делает снимки экрана.', risk: 'high' },
   windows: { label: 'Окна программ', detail: 'Видит заголовки окон, их положение и элементы интерфейса.', risk: 'medium' },
-  input: { label: 'Мышь и клавиатура', detail: 'Кликает в окнах и включает режим управления ПК.', risk: 'high' },
+  input: { label: 'Мышь и клавиатура', detail: 'Кликает и перетаскивает в окнах, включает режим управления ПК.', risk: 'high' },
   memory: { label: 'Память', detail: 'Читает факты из долговременной памяти Дипи.', risk: 'medium' },
   prompt: { label: 'Поведение Дипи', detail: 'Дописывает свой текст в системный промпт всех ответов.', risk: 'medium' },
   'app.settings': { label: 'Настройки приложения', detail: 'Читает и меняет настройки Deepe (кроме API-ключа и паролей).', risk: 'high' },
@@ -222,6 +222,13 @@ export interface ClickResult {
   summary: string
 }
 
+/** Итог перетаскивания: point, куда отпущено; from, где нажато (обе точки на экране). */
+export interface DragResult extends ClickResult {
+  /** changed: реакция у точки отпускания, changedFrom: у точки нажатия */
+  changedFrom?: boolean
+  from?: [number, number]
+}
+
 export interface ChatLine {
   role: string
   text: string
@@ -386,6 +393,8 @@ export interface DeepeHost {
     /** клик в координатах от левого верхнего угла клиентской области окна */
     click(query: string, x: number, y: number, options?: { button?: 'left' | 'right'; double?: boolean; force?: boolean }): Promise<ClickResult>
     clickElement(query: string, kind: 'name' | 'type', needle: string, options?: { button?: 'left' | 'right'; force?: boolean; wake?: boolean }): Promise<ClickResult>
+    /** нажать в (x1, y1), довести до (x2, y2) и отпустить; координаты от угла клиентской области окна, как у click; нужен helper v7 */
+    drag(query: string, x1: number, y1: number, x2: number, y2: number, options?: { button?: 'left' | 'right'; force?: boolean }): Promise<DragResult>
     pilotActive(): Promise<boolean>
     /** включить режим управления ПК (щит и блокировка ввода) */
     ensurePilot(): Promise<boolean>
@@ -497,7 +506,7 @@ export const HOST_METHODS = [
   'chat.canAsk', 'chat.send', 'chat.recent', 'chat.intercept', 'chat.releaseIntercept',
   'llm.complete', 'agent.runTool', 'screen.capture',
   'windows.foreground', 'windows.focus', 'windows.rect', 'windows.elements',
-  'input.click', 'input.clickElement', 'input.pilotActive', 'input.ensurePilot', 'input.guard', 'input.remember',
+  'input.click', 'input.clickElement', 'input.drag', 'input.pilotActive', 'input.ensurePilot', 'input.guard', 'input.remember',
   'memory.facts', 'prompt.set',
   'app.getSetting', 'app.setSetting', 'app.storedSetting', 'app.run', 'app.register', 'app.unregister',
   'system.idleSeconds', 'notify',

@@ -4,7 +4,8 @@
  *
  * globalThis.__deepe:
  * - list(filter, offset, limit): видимые элементы, с которыми можно что-то сделать, с номерами; номера запоминаются;
- * - point(i): прокрутить элемент №i к середине окна и вернуть точку клика, или чем он закрыт;
+ * - point(i, keep): прокрутить элемент №i к середине окна (keep: только если он за краем) и вернуть точку клика, или чем он закрыт;
+ * - reveal(i, scroll), textPoint(needle): цель перетаскивания, элемент №i или видимый текст, без проверки перекрытия;
  * - focus(i, clear), value(i), choose(i, option): поле ввода, его значение, вариант в списке select;
  * - text(), settle(quiet, max), scrollInfo(), fingerprint(), at(x, y), jsClick(i), center(i).
  *
@@ -39,6 +40,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
     if (el.isContentEditable) return !(el.parentElement && el.parentElement.isContentEditable)
     if (ROLES[role]) return true
     if (el.hasAttribute('onclick')) return true
+    if (el.getAttribute('draggable') === 'true' && tag !== 'body' && tag !== 'html') return true
     const ti = el.getAttribute('tabindex')
     // tabindex у больших контейнеров (диалог, main) не кнопка: только короткие подписи
     return ti !== null && ti !== '-1' && tag !== 'body' && tag !== 'html' && clean(el.innerText, 200).length <= 80
@@ -73,6 +75,7 @@ export const PAGE_SCRIPT = String.raw`(() => {
     if (ROLES[role]) return ROLES[role]
     if (tag === 'a') return 'ссылка'
     if (tag === 'summary') return 'раскрыть'
+    if (el.getAttribute('draggable') === 'true' && !el.hasAttribute('onclick')) return 'перетаскиваемый элемент'
     return 'кнопка'
   }
 
@@ -290,12 +293,20 @@ export const PAGE_SCRIPT = String.raw`(() => {
     return { text: (text ? 'блок «' + text + '»' : 'элемент <' + node.localName + '>'), inside }
   }
 
-  function point(i) {
+  /** Центр элемента вне окна: его надо прокрутить, чтобы навести мышь. */
+  function outside(el) {
+    const a = absRect(el)
+    const cx = a.x + a.w / 2
+    const cy = a.y + a.h / 2
+    return cx < 0 || cy < 0 || cx > innerWidth || cy > innerHeight
+  }
+
+  function point(i, keep) {
     const p = pick(i)
     if (p.error) return p
     const it = p.it
     const el = it.target
-    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+    if (!keep || outside(el)) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
     const rects = el.getClientRects()
     const r = rects.length > 0 ? rects[0] : el.getBoundingClientRect()
     if (r.width < 1 || r.height < 1) return { error: 'hidden', kind: it.kind, label: it.label }
@@ -316,6 +327,48 @@ export const PAGE_SCRIPT = String.raw`(() => {
     if (p.error) return p
     const a = absRect(p.it.target)
     return { x: a.x + a.w / 2, y: a.y + a.h / 2, kind: p.it.kind, label: p.it.label }
+  }
+
+  /** Цель перетаскивания №i: центр без проверки перекрытия (над целью будет сам перетаскиваемый элемент). */
+  function reveal(i, scroll) {
+    const p = pick(i)
+    if (p.error) return p
+    const el = p.it.target
+    const moved = scroll && outside(el)
+    if (moved) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+    const a = absRect(el)
+    if (a.w < 1 || a.h < 1) return { error: 'hidden', kind: p.it.kind, label: p.it.label }
+    return { x: a.x + a.w / 2, y: a.y + a.h / 2, kind: p.it.kind, label: p.it.label, scrolled: moved }
+  }
+
+  /**
+   * Точка видимого текста needle (колонка доски, зона загрузки: такие цели не попадают в список).
+   * Сначала узлы, где текст целиком равен needle, потом узлы, где он есть. Найдено несколько: ошибка many с примерами.
+   */
+  function textPoint(needle) {
+    const want = clean(needle, 200).toLowerCase()
+    if (!want || !document.body) return { error: 'notfound' }
+    const exact = []
+    const part = []
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    for (let n = walker.nextNode(); n && exact.length + part.length < 50; n = walker.nextNode()) {
+      const t = clean(n.nodeValue, 400).toLowerCase()
+      const el = n.parentElement
+      if (!t.includes(want) || !el || ['script', 'style', 'noscript', 'template'].includes(el.localName) || !shown(el)) continue
+      if (t === want) exact.push(n)
+      else part.push(n)
+    }
+    const found = exact.length > 0 ? exact : part
+    if (found.length === 0) return { error: 'notfound' }
+    if (found.length > 1) return { error: 'many', count: found.length, samples: found.slice(0, 5).map((n) => clean(n.parentElement.innerText, 60)) }
+    const el = found[0].parentElement
+    const moved = outside(el)
+    if (moved) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+    const range = document.createRange()
+    range.selectNodeContents(found[0])
+    const r = range.getBoundingClientRect()
+    if (r.width < 1 || r.height < 1) return { error: 'hidden' }
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: clean(found[0].nodeValue, 60), scrolled: moved }
   }
 
   function jsClick(i) {
@@ -431,6 +484,6 @@ export const PAGE_SCRIPT = String.raw`(() => {
     return describe(document.elementFromPoint(x, y))
   }
 
-  globalThis.__deepe = { list, point, center, jsClick, focus, value, choose, text, settle, scrollInfo, fingerprint, at }
+  globalThis.__deepe = { list, point, center, reveal, textPoint, jsClick, focus, value, choose, text, settle, scrollInfo, fingerprint, at }
   return 'ok'
 })()`

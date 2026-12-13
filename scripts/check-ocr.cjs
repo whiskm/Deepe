@@ -84,10 +84,14 @@ async function main() {
     assert.match(en.page.language, /^en/i)
     assertNear(en.page, 'Deepe', scaled(boxes.en))
     assert.ok(ocr.findText(en.page, '2026').length > 0, 'число 2026 не распознано')
-    // большой промежуток делит строку на две надписи, как пункты меню
-    const line = en.page.lines.find((l) => l.some((w) => /settings/i.test(w.text)))
-    assert.ok(line, 'строка Settings не распознана')
-    assert.match(ocr.formatLine(line), /Settings \| \(\d+, \d+\) Cancel/)
+    // большой промежуток: две отдельные надписи, как пункты меню. Движок Windows сам делит такую строку на две,
+    // при меньшем промежутке её делит formatLine (« | »); склеенной «Settings Cancel» быть не должно
+    const labels = en.page.lines.map((l) => ocr.formatLine(l)).join('\n')
+    assert.doesNotMatch(labels, /Settings Cancel/, labels)
+    const [settings] = ocr.findText(en.page, 'Settings')
+    const [cancel] = ocr.findText(en.page, 'Cancel')
+    assert.ok(settings && cancel, `Settings или Cancel не распознаны:\n${labels}`)
+    assert.ok(cancel.x - settings.x > 150 * k && Math.abs(cancel.y - settings.y) <= 12, `Settings в (${settings.x}, ${settings.y}), Cancel в (${cancel.x}, ${cancel.y})`)
   }
   if (langs.some((l) => l.toLowerCase().startsWith('ru'))) {
     const ru = await recognize(image, size, 'ru')

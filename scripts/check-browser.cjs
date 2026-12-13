@@ -5,6 +5,7 @@
 // ввод с настоящими событиями input, поле contenteditable, пароль без показа, Enter и переход, select,
 // окно confirm и ответ на него, перерисованный элемент ищется заново, двойники не нажимаются,
 // подгрузка при прокрутке, новая вкладка, tabs, switch, close, back, поиск по тексту, снимок и клик по точке,
+// перетаскивание (HTML5 на текст колонки, ползунок мышью, цель за краем окна, неоднозначный текст),
 // скачивание, «Видимой реакции нет», внешний текст, без карточек при «Только для опасных», закрытие браузера при выходе.
 const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
@@ -105,6 +106,45 @@ const PAGES = {
     <textarea aria-label="Отзыв"></textarea>
     <input type="password" aria-label="Пароль">`),
   '/popup': page('Всплывающая', '<p>Это новая вкладка</p>'),
+  // доска: карточки переносятся HTML5 (draggable, dataTransfer), ползунок двигается событиями мыши
+  '/board': page('Доска', `
+    <style>
+      .col { display: inline-block; vertical-align: top; width: 200px; min-height: 120px; border: 1px solid #999; margin: 4px }
+      .card { border: 1px solid #333; margin: 4px; padding: 4px; background: #ffd }
+      #track { position: relative; display: inline-block; width: 300px; height: 20px; background: #ddd; margin: 10px }
+      #knob { position: absolute; left: 0; top: 0; width: 20px; height: 20px; background: #36c }
+    </style>
+    <div class="col"><h2>Сделать</h2><div class="card" draggable="true" id="c1">Купить хлеб</div><div class="card" draggable="true" id="c2">Позвонить маме</div></div>
+    <div class="col"><h2>Готово</h2></div>
+    <div><div id="track"><div id="knob" role="slider" aria-label="Громкость" tabindex="0"></div></div><span>Максимум</span></div>
+    <p id="vol">Уровень: 0</p>
+    <p id="moved">Перенесено: ничего</p>
+    <div style="height: 2500px"></div>
+    <div class="col"><h2>Архив</h2></div>
+    <script>
+      document.querySelectorAll('.card').forEach((c) => c.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', c.id)))
+      document.querySelectorAll('.col').forEach((col) => {
+        col.addEventListener('dragover', (e) => e.preventDefault())
+        col.addEventListener('drop', (e) => {
+          e.preventDefault()
+          const card = document.getElementById(e.dataTransfer.getData('text/plain'))
+          if (!card) return
+          col.appendChild(card)
+          document.getElementById('moved').textContent = 'Перенесено: ' + card.textContent + ' в ' + col.querySelector('h2').textContent
+        })
+      })
+      const knob = document.getElementById('knob')
+      const track = document.getElementById('track')
+      let held = false
+      knob.addEventListener('mousedown', (e) => { held = true; e.preventDefault() })
+      addEventListener('mousemove', (e) => {
+        if (!held) return
+        const x = Math.max(0, Math.min(280, e.clientX - track.getBoundingClientRect().left - 10))
+        knob.style.left = x + 'px'
+        document.getElementById('vol').textContent = 'Уровень: ' + Math.round(x / 280 * 100)
+      })
+      addEventListener('mouseup', () => { held = false })
+    </script>`),
   '/long': page('Длинная', `
     <div style="height: 3000px">Верх длинной страницы</div><div id="more"></div>
     <script>
@@ -348,6 +388,31 @@ async function main() {
   assert.match(out, /Клик в точку \(30, 15\) снимка: №\d+ поле «Запрос»\./)
   out = await browser({ action: 'click', x: 5000, y: 15 })
   assert.match(out, /вне окна страницы/)
+
+  // 12a. перетаскивание: HTML5 на текст колонки, ползунок мышью, отказы без действия
+  out = await browser({ action: 'open', url: `${SITE}/board` })
+  const bread = indexOf(out, 'перетаскиваемый элемент «Купить хлеб»')
+  const knob = indexOf(out, 'ползунок «Громкость»')
+  out = await browser({ action: 'drag', index: bread, to_text: 'Готово' })
+  assert.match(out, /Перетащила №\d+ перетаскиваемый элемент «Купить хлеб» на текст «Готово»\. Сайт принял перенос как drag and drop \(HTML5\)\./)
+  assert.doesNotMatch(out, /Видимой реакции нет/)
+  out = await browser({ action: 'text', find: 'Перенесено: Купить хлеб в Готово' })
+  assert.match(out, /найдено: 1 совпадение/)
+  out = await browser({ action: 'drag', index: knob, to_text: 'Максимум' })
+  assert.match(out, /Перетащила №\d+ ползунок «Громкость» на текст «Максимум»\.\n/)
+  out = await browser({ action: 'text', find: 'Уровень: 100' })
+  assert.match(out, /найдено: 1 совпадение/)
+  out = await browser({ action: 'read' })
+  out = await browser({ action: 'drag', index: indexOf(out, 'перетаскиваемый элемент «Позвонить маме»'), to_text: 'Архив' })
+  assert.match(out, /не помещаются в окне вместе\. Перетаскивание НЕ выполнено/)
+  out = await browser({ action: 'drag', index: knob, to_text: 'о' })
+  assert.match(out, /Текст «о» есть на странице \d+ раза? \(.*Перетаскивание НЕ выполнено/)
+  out = await browser({ action: 'drag', index: knob, to_text: 'Корзина' })
+  assert.match(out, /Видимого текста «Корзина» на странице нет/)
+  out = await browser({ action: 'drag', index: knob })
+  assert.match(out, /Укажи, куда тащить/)
+  out = await browser({ action: 'text', find: 'Позвонить маме в' })
+  assert.match(out, /не найдено|найдено: 0/)
 
   // 13. пользователь закрыл окно браузера: следующее действие запускает его снова
   const firstPort = readFileSync(join(browserDir, 'DevToolsActivePort'), 'utf8')
