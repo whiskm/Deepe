@@ -56,7 +56,8 @@ pnpm typecheck    # проверка типов
 
 `DEEPE_FAKE_HELPER=scripts/fake-input-helper.js xvfb-run -a -s "-screen 0 1920x1080x24" pnpm exec electron --no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist scripts/check-tools-live.cjs`
 вызывает инструменты Дипи через заглушку модели в настоящем Electron, около 60 с: «Пилот+» без карточек при
-«Не спрашивать», флаг «UI Automation здесь бесполезен», `filter`, `offset` и скрытые контейнеры у `window_elements`, снимок с сеткой и
+«Не спрашивать», флаг «UI Automation здесь бесполезен», `filter`, `offset` и скрытые контейнеры у `window_elements`,
+клик по номеру `index` и отказ при двойниках (окна Dupes и Shifty поддельного helper), снимок с сеткой и
 увеличение, снимок окна по заголовку, проверку координат клика, клавиши по именам, ввод с Enter,
 прокрутку, буфер обмена, `wait`, `open`, защиту от циклов и подсказку о лимите шагов. `DEEPE_SHOTS=<папка>`
 сохраняет снимки, которые видела модель, и отчёт `report.md` с ответами инструментов.

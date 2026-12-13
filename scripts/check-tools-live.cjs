@@ -2,6 +2,7 @@
 // Инструменты Дипи в настоящем Electron: модель (scripts/mock-deepseek.js) вызывает инструменты, поддельный helper
 // ввода отвечает за Windows. Проверяется: «Не спрашивать» без карточек и для Пилот+, снимок с сеткой и увеличение,
 // проверка координат кликов, снимок окна по заголовку, флаг «UIA бесполезен», filter, offset и скрытые контейнеры у window_elements,
+// клик по номеру с повторным поиском элемента и отказ при двойниках,
 // клавиши по именам, ввод с Enter, прокрутка в точке, буфер обмена, wait, open,
 // защита от циклов и остаток шагов. DEEPE_SHOTS=<папка>: сохранить снимки, которые видела модель.
 const assert = require('node:assert/strict')
@@ -128,6 +129,30 @@ async function main() {
   assert.match(out, /\n1\. Button «ОК».*\n2\. CheckBox «Запомнить».*\n3\. Window «Mixed dialog».*\n4\. Text «Подпись».*\n5\. Edit \(/s)
   out = await tool('window_elements', { window: 'Mixed', filter: 'pane' })
   assert.match(out, /\(2, filter «pane»/)
+  // клик по номеру: элемент ищется заново, двойники по имени и типу не нажимаются наугад
+  out = await tool('window_click_element', { window: 'Dupes', name: 'Сохранить' })
+  assert.match(out, /под имя «Сохранить» подходят 2 элемента, helper нажал бы первый попавшийся\. Клик не выполнен/)
+  assert.match(out, /\n1\. Button «Сохранить» \(10, 20, 80×24\)\n2\. MenuItem «Сохранить» \(10, 160, 120×24\)/)
+  out = await tool('window_click_element', { index: 2 })
+  assert.match(out, /^№2 MenuItem «Сохранить»: Клик \(70, 172\) в окне/m)
+  out = await tool('window_click_element', { window: 'Dupes', type: 'Button' })
+  assert.match(out, /под тип «Button» подходят 2 элемента/)
+  out = await tool('window_elements', { window: 'Dupes' })
+  assert.match(out, /\n3\. Button «Отмена» \(100, 60, 80×24\)/)
+  out = await tool('window_click_element', { index: 3 })
+  assert.match(out, /№3 Button «Отмена»: Клик по элементу «Отмена»/)
+  assert.doesNotMatch(out, /Внимание/)
+  out = await tool('window_click_element', { index: 5 })
+  assert.match(out, /№5 Edit: Клик \(110, 122\) в окне/)
+  out = await tool('window_click_element', { index: 9 })
+  assert.match(out, /В последнем списке 5 элементов, номера 9 в нём нет/)
+  out = await tool('window_elements', { window: 'Shifty' })
+  assert.match(out, /\n2\. Button «Исчезающая»/)
+  out = await tool('window_click_element', { index: 2 })
+  assert.match(out, /Элемента №2 Button «Исчезающая» больше нет в окне/)
+  await tool('window_elements', { window: 'Shifty' })
+  out = await tool('window_click_element', { index: 1 })
+  assert.match(out, /Элемент №1 Button «Плывущая» сместился на 30 px с момента списка/)
   out = await tool('window_elements', { window: 'Many', filter: 'кнопка 14' })
   assert.match(out, /\(11, filter «кнопка 14»/)
   assert.match(out, /«Кнопка 149»/)
