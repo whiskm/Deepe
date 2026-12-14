@@ -603,7 +603,17 @@ export function describeInput(action: string, outcome: InputOutcome): string {
   } else if (r.under) {
     parts.push(`Под курсором: ${windowLabel(r.under)}.`)
   }
-  if (r.changed === true) {
+  if (r.noisy === true) {
+    // сцена сама шевелится: «есть» и «нет» одинаково соврут, поэтому так и говорим
+    const rates =
+      r.diffPm !== undefined && r.noisePm !== undefined
+        ? ` (шум ${(r.noisePm / 100).toFixed(1)}%, изменение ${(r.diffPm / 100).toFixed(1)}%)`
+        : ''
+    parts.push(
+      `Реакцию по этой точке не определить: там всё меняется само — анимация, мигающий курсор или видео${rates}. ` +
+        'Это не «сработало» и не «не сработало»: проверь результат новым screen_capture или screen_text.'
+    )
+  } else if (r.changed === true) {
     parts.push('Видимая реакция в точке есть.')
   } else if (r.changed === false) {
     // changedScreen не упоминаем: экран меняют часы, анимации и сама Дипи, а модель читала это как «сработало».
@@ -2386,10 +2396,10 @@ async function readScreenText(args: Record<string, unknown>, signal?: AbortSigna
   if (find) {
     const hits = findText(page, find)
     if (hits.length) {
-      const list = hits.slice(0, 20).map((h, i) => `${i + 1}. (${h.x}, ${h.y}) «${h.text}» в строке «${h.line}»`)
+      const list = hits.slice(0, 20).map((h, i) => `${i + 1}. (${h.x}, ${h.y}) ${h.width}×${h.height} «${h.text}» в строке «${h.line}»`)
       return (
         `«${find}» в тексте ${where}${langNote}: ${plural(hits.length, 'место', 'места', 'мест')}. ` +
-        `(x, y): центр надписи в пикселях снимка экрана, эту точку передавай в ui_click.${covered}${ownNote}\n${list.join('\n')}` +
+        `(x, y): центр надписи, Ш×В: её размер в пикселях снимка; ширину сравнивай с шириной поля ввода (обычно сотни пикселей). Точку передавай в ui_click.${covered}${ownNote}\n${list.join('\n')}` +
         (hits.length > 20 ? `\nПоказаны первые 20 из ${hits.length}.` : '')
       )
     }
@@ -2402,7 +2412,7 @@ async function readScreenText(args: Record<string, unknown>, signal?: AbortSigna
     ? `«${find}» в тексте ${where} не нашлось (распознавание иногда путает буквы: поищи часть слова). Весь распознанный текст, ${plural(page.lines.length, 'строка', 'строки', 'строк')}${langNote}.`
     : `Текст ${where}, распознано ${plural(page.lines.length, 'строка', 'строки', 'строк')}${langNote}.`
   return (
-    `${head} (x, y): центр надписи в пикселях снимка экрана, эту точку передавай в ui_click. Надписи одной строки разделены «|».${covered}${ownNote}\n` +
+    `${head} (x, y): центр надписи, Ш×В: размер в пикселях снимка. Поле ввода — широкая надпись (сотни пикселей), превью и подписи — узкие. Точку передавай в ui_click. Надписи одной строки разделены «|».${covered}${ownNote}\n` +
     rows.join('\n') +
     (page.lines.length > OCR_ROWS ? `\nПоказаны первые ${OCR_ROWS} строк: сузь чтение (title, find).` : '')
   )

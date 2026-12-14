@@ -284,12 +284,16 @@ export function lineSegments(line: OcrWord[]): OcrWord[][] {
   return out
 }
 
-/** Строка ответа: надписи строки с центрами, «(25, 18) Файл | (80, 18) Правка». */
+/**
+ * Строка ответа: надписи строки с центром и размером, «(25, 18) 40×22 Файл | (80, 18) 52×22 Правка».
+ * Размер нужен, чтобы отличить поле ввода (широкое, высотой в строку шрифта) от подписи или превью списка.
+ */
 export function formatLine(line: OcrWord[]): string {
   return lineSegments(line)
     .map((seg) => {
-      const c = center(union(seg))
-      return `(${c.x}, ${c.y}) ${seg.map((w) => w.text).join(' ')}`
+      const box = union(seg)
+      const c = center(box)
+      return `(${c.x}, ${c.y}) ${Math.round(box.width)}×${Math.round(box.height)} ${seg.map((w) => w.text).join(' ')}`
     })
     .join(' | ')
 }
@@ -303,6 +307,9 @@ export interface OcrMatch {
   /** центр найденных слов в пикселях снимка */
   x: number
   y: number
+  /** размер найденной надписи в пикселях снимка: поле ввода широкое, превью списка узкое */
+  width: number
+  height: number
   /** найденные слова как распознаны */
   text: string
   /** вся строка OCR, где нашлось */
@@ -328,8 +335,16 @@ export function findText(page: OcrPage, needle: string): OcrMatch[] {
       const end = at + want.length
       const hit = words.filter((_, i) => starts[i] < end && starts[i] + parts[i].length > at)
       if (!hit.length) continue
-      const c = center(union(hit))
-      out.push({ x: c.x, y: c.y, text: hit.map((w) => w.text).join(' '), line: words.map((w) => w.text).join(' ') })
+      const box = union(hit)
+      const c = center(box)
+      out.push({
+        x: c.x,
+        y: c.y,
+        width: Math.round(box.width),
+        height: Math.round(box.height),
+        text: hit.map((w) => w.text).join(' '),
+        line: words.map((w) => w.text).join(' ')
+      })
     }
   }
   return out

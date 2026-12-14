@@ -37,11 +37,17 @@ using System.Windows.Automation;
 // Асинхронные события: {"event":"ready"...}, {"event":"tab"}, {"event":"panic"}.
 class InputHelper
 {
-    const int VERSION = 7;
+    const int VERSION = 8;
 
     // v4: локальная проверка реакции (хэш области экрана до/после действия)
     const int REGION = 96;
     const int HASH_WAIT_MS = 300;
+    // v7: реакция честная — сравниваются сырые пиксели, а шум сцены меряется двумя слепками до действия
+    const int NOISE_GAP_MS = 120;
+    /// больше этой доли пикселей меняется само за NOISE_GAP_MS: анимация, курсор, видео — реакцию не видно
+    const double NOISE_LIMIT = 0.02;
+    /// меньше этой доли изменилось после действия: реакции нет, даже если шум близок к нулю
+    const double MIN_CHANGE = 0.02;
 
     const int WH_KEYBOARD_LL = 13;
     const int WH_MOUSE_LL = 14;
@@ -664,8 +670,9 @@ class InputHelper
         return h;
     }
 
-    /// Хэш области REGION×REGION вокруг точки (физические пиксели). Пустая строка — не удалось снять.
-    static string HashRegion(int cx, int cy)
+    /// Слепок области REGION×REGION вокруг точки (физические пиксели, BGRA). null — не удалось снять.
+    /// Сырые пиксели, а не хэш: по ним видно, сколько изменилось, а не только «изменилось ли хоть что-то».
+    static byte[] RegionShot(int cx, int cy)
     {
         int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
         int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
@@ -685,7 +692,7 @@ class InputHelper
                     int len = data.Stride * REGION;
                     byte[] buf = new byte[len];
                     Marshal.Copy(data.Scan0, buf, 0, len);
-                    return Fnv(buf).ToString("x16");
+                    return buf;
                 }
                 finally
                 {
@@ -695,11 +702,52 @@ class InputHelper
         }
         catch
         {
-            return "";
+            return null;
         }
     }
 
-    /// Добавить в ответ сравнение хэшей до/после: changed = оба сняты и различаются.
+    /// Доля пикселей, где цвет заметно другой (сумма разниц каналов больше 24). -1 — слепки несравнимы.
+    /// Один пиксель разницы — шум сжатия и мигающий курсор; реакции это ещё не значит.
+    static double DiffRatio(byte[] a, byte[] b)
+    {
+        if (a == null || b == null || a.Length != b.Length || a.Length < 4) return -1;
+        int changed = 0, total = 0;
+        for (int i = 0; i + 2 < a.Length; i += 4)
+        {
+            total++;
+            int d = Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
+            if (d > 24) changed++;
+        }
+        return total == 0 ? -1 : (double)changed / total;
+    }
+
+    /// Насколько область меняется сама: первый слепок уже снят, второй идёт с паузой, без действия.
+    static double NoiseRatio(byte[] first, int cx, int cy)
+    {
+        if (first == null) return -1;
+        Thread.Sleep(NOISE_GAP_MS);
+        double d = DiffRatio(first, RegionShot(cx, cy));
+        return d < 0 ? -1 : d;
+    }
+
+    /// Добавить в ответ, была ли видимая реакция. Три исхода, а не два:
+    /// changed:true — изменилось больше, чем шумит сцена; changed:false — не изменилось;
+    /// noisy:true (changed не пишется вовсе) — сцена сама меняется (анимация, мигающий курсор, видео),
+    /// реакции в такой области не видно, и «есть» говорить нельзя.
+    static void AddReaction(Json r, byte[] before, byte[] after, double noise)
+    {
+        double diff = DiffRatio(before, after);
+        if (diff < 0 || noise < 0) return;
+        r.Int("diffPm", (int)Math.Round(diff * 10000)).Int("noisePm", (int)Math.Round(noise * 10000));
+        if (noise >= NOISE_LIMIT)
+        {
+            r.Bool("noisy", true);
+            return;
+        }
+        r.Bool("changed", diff >= Math.Max(noise * 3, MIN_CHANGE));
+    }
+
+    /// Старое сравнение хэшей: оставлено для drag «начальная точка» и совместимости протокола.
     static void AddRegionChange(Json r, string before, string after)
     {
         bool changed = before.Length > 0 && after.Length > 0 && before != after;
@@ -735,9 +783,10 @@ class InputHelper
         catch { return ""; }
     }
 
-    // Общая часть «клик в точку»: движение, проверки, клик, хэш до/после. Заполняет r.
-    // Возвращает null — ввод доставлен; иначе причину отказа: desktop/owner/uipi.
-    static string ClickCore(Json r, int x, int y, string button, int count, bool force, string hashBefore, out int sent, out int expected)
+    // Общая часть «клик в точку»: движение, проверки, клик, слепок до/после с учётом шума сцены. Заполняет r.
+    // Возвращает null — ввод доставлен; иначе причину отказа: desktop/owner/uipi. noise — доля пикселей,
+    // которая меняется в точке сама (меряется до действия), -1 — не измерить.
+    static string ClickCore(Json r, int x, int y, string button, int count, bool force, byte[] shotBefore, double noise, out int sent, out int expected)
     {
         WindowInfo fg;
         bool deskOk = AddEnvironment(r, out fg);
@@ -814,7 +863,7 @@ class InputHelper
         WindowInfo fgAfter = Describe(GetForegroundWindow());
         // видимая реакция: хэш области после действия (суммарная пауза HASH_WAIT_MS)
         Thread.Sleep(HASH_WAIT_MS - 60);
-        AddRegionChange(r, hashBefore, HashRegion(x, y));
+        AddReaction(r, shotBefore, RegionShot(x, y), noise);
         // изменился ли экран в целом (например, сообщение ушло из поля ввода — точка могла не измениться)
         string screenAfter = HashScreenCoarse();
         if (screenBefore.Length > 0 && screenAfter.Length > 0) r.Bool("changedScreen", screenAfter != screenBefore);
@@ -829,9 +878,10 @@ class InputHelper
         POINT before;
         GetCursorPos(out before);
         r.Pt("target", new POINT { x = x, y = y }).Pt("before", before).Str("button", button).Int("count", count);
-        string hashBefore = HashRegion(x, y);
+        byte[] shotBefore = RegionShot(x, y);
+        double noise = NoiseRatio(shotBefore, x, y);
         int sent, expected;
-        string why = ClickCore(r, x, y, button, count, force, hashBefore, out sent, out expected);
+        string why = ClickCore(r, x, y, button, count, force, shotBefore, noise, out sent, out expected);
         if (why != null) { Emit(r.Bool("ok", false).Str("reason", why).ToString()); return; }
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
@@ -870,8 +920,9 @@ class InputHelper
         if (!deskOk) { Emit(r.Bool("ok", false).Str("reason", "desktop").ToString()); return; }
         _lastError = 0;
         if (!OnScreen(x1, y1) || !OnScreen(x2, y2)) { Emit(r.Bool("ok", false).Str("reason", "offscreen").ToString()); return; }
-        string fromBefore = HashRegion(x1, y1);
-        string toBefore = HashRegion(x2, y2);
+        byte[] fromBefore = RegionShot(x1, y1);
+        byte[] toBefore = RegionShot(x2, y2);
+        double toNoise = NoiseRatio(toBefore, x2, y2);
         string screenBefore = HashScreenCoarse();
         POINT after;
         bool reached;
@@ -949,9 +1000,14 @@ class InputHelper
         GetCursorPos(out end);
         int endMiss = Math.Max(Math.Abs(end.x - x2), Math.Abs(end.y - y2));
         r.Pt("end", end).Int("endMiss", endMiss);
-        AddRegionChange(r, toBefore, HashRegion(x2, y2));
-        string fromAfter = HashRegion(x1, y1);
-        r.Bool("changedFrom", fromBefore.Length > 0 && fromAfter.Length > 0 && fromBefore != fromAfter);
+        AddReaction(r, toBefore, RegionShot(x2, y2), toNoise);
+        byte[] fromAfter = RegionShot(x1, y1);
+        double fromDiff = DiffRatio(fromBefore, fromAfter);
+        double fromNoise = NoiseRatio(fromBefore, x1, y1);
+        if (fromDiff >= 0 && fromNoise >= 0) {
+            r.Int("fromDiffPm", (int)Math.Round(fromDiff * 10000)).Int("fromNoisePm", (int)Math.Round(fromNoise * 10000));
+            if (fromNoise < NOISE_LIMIT) r.Bool("changedFrom", fromDiff >= Math.Max(fromNoise * 3, MIN_CHANGE));
+        }
         string screenAfter = HashScreenCoarse();
         if (screenBefore.Length > 0 && screenAfter.Length > 0) r.Bool("changedScreen", screenAfter != screenBefore);
         // mouse_event не сообщает о доставке: считаем ожидаемое, реакцию покажут хэши
@@ -1007,7 +1063,8 @@ class InputHelper
         }
         POINT cursor;
         GetCursorPos(out cursor);
-        string hashBefore = HashRegion(cursor.x, cursor.y);
+        byte[] shotBefore = RegionShot(cursor.x, cursor.y);
+        double noise = NoiseRatio(shotBefore, cursor.x, cursor.y);
         _lastError = 0;
         int sent = 0;
         int expected = 2 + modifiers.Count * 2;
@@ -1039,7 +1096,7 @@ class InputHelper
             sent = expected;
         }
         Thread.Sleep(HASH_WAIT_MS);
-        AddRegionChange(r, hashBefore, HashRegion(cursor.x, cursor.y));
+        AddReaction(r, shotBefore, RegionShot(cursor.x, cursor.y), noise);
         r.Int("sent", sent).Int("expected", expected).Int("err", _lastError).Str("method", method);
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }
@@ -1091,7 +1148,8 @@ class InputHelper
         _lastError = 0;
         POINT cursor;
         GetCursorPos(out cursor);
-        string hashBefore = HashRegion(cursor.x, cursor.y);
+        byte[] shotBefore = RegionShot(cursor.x, cursor.y);
+        double typeNoise = NoiseRatio(shotBefore, cursor.x, cursor.y);
         // фокус «уехал» посреди ввода: текст уходил бы в чужое окно — прерываем и сообщаем честно
         IntPtr wantFg = ti != null ? ti.root : GetForegroundWindow();
         bool focusLost = false;
@@ -1119,7 +1177,7 @@ class InputHelper
             Thread.Sleep(15);
         }
         Thread.Sleep(HASH_WAIT_MS);
-        AddRegionChange(r, hashBefore, HashRegion(cursor.x, cursor.y));
+        AddReaction(r, shotBefore, RegionShot(cursor.x, cursor.y), typeNoise);
         r.Int("sent", sent).Int("expected", expected).Int("posted", posted).Int("err", _lastError)
             .Str("method", posted > 0 ? "sendinput+wm_char" : "sendinput");
         Emit(r.Bool("ok", !focusLost && sent == expected)
@@ -1244,7 +1302,7 @@ class InputHelper
             int x = rc.left + (rc.right - rc.left) / 2;
             int y = rc.top + Math.Min(cap, (rc.bottom - rc.top) / 2);
             int sent, expected;
-            string why = ClickCore(new Json(), x, y, "left", 1, true, "", out sent, out expected);
+            string why = ClickCore(new Json(), x, y, "left", 1, true, null, -1, out sent, out expected);
             return why == null;
         }
         catch { return false; }
@@ -1530,9 +1588,10 @@ class InputHelper
             return;
         }
         r.Raw("elementRect", RectJson((int)Math.Round(b.X) + dx, (int)Math.Round(b.Y) + dy, (int)Math.Round(b.Width), (int)Math.Round(b.Height)));
-        string hashBefore = HashRegion(cx, cy);
+        byte[] shotBefore = RegionShot(cx, cy);
+        double noise = NoiseRatio(shotBefore, cx, cy);
         int sent, expected;
-        string why = ClickCore(r, cx, cy, button, 1, force, hashBefore, out sent, out expected);
+        string why = ClickCore(r, cx, cy, button, 1, force, shotBefore, noise, out sent, out expected);
         if (why != null) { Emit(r.Bool("ok", false).Str("reason", why).ToString()); return; }
         Emit(r.Bool("ok", sent == expected).Str("reason", sent == expected ? "" : "sendinput").ToString());
     }

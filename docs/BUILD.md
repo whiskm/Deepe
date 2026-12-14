@@ -142,7 +142,8 @@ mcs -nostdlib -noconfig -r:$R/mscorlib.dll -r:$R/System.dll -r:$R/System.Core.dl
   -out:build/helper/deepe-input.exe -platform:x64 -target:exe -optimize+ build/helper/InputHelper.cs
 ```
 
-Так собраны helper v6 в 0.23.0 и v7 (команда `drag`). Он запускается на .NET Framework 4.x, который есть в Windows 10/11.
+Так собраны helper v6 в 0.23.0, v7 (команда `drag`) и v8 в 0.26.1: детектор реакции считает долю изменившихся
+пикселей и шум сцены до действия, а не сравнивает хэши; при шумной сцене отвечает `noisy` вместо ложного «есть». Он запускается на .NET Framework 4.x, который есть в Windows 10/11.
 
 Собирается в `build/helper/deepe-input.exe`, в установщик попадает как `extraResources` → `resources/helper`.
 

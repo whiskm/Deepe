@@ -279,20 +279,20 @@ test('OCR boxes map from the picture back to screenshot pixels', () => {
   const { page } = ocr.parseOcrOutput(JSON.stringify({ lang: 'en-US', lines: [[['OK', 400, 300, 40, 20]]] }))
   const shot = ocr.toShot(page, { x: 100, y: 50, width: 400, height: 300 }, { width: 800, height: 600 })
   assert.deepEqual(shot.lines[0][0], { text: 'OK', x: 300, y: 200, width: 20, height: 10 })
-  assert.equal(ocr.formatLine(shot.lines[0]), '(310, 205) OK')
+  assert.equal(ocr.formatLine(shot.lines[0]), '(310, 205) 20×10 OK')
 })
 
 test('a big gap splits a line into labels, a normal space does not', () => {
   const { page } = ocr.parseOcrOutput(OCR_OUT)
   // 80 px between «Файл» and «Правка» is more than the line height (30): two menu items
-  assert.equal(ocr.formatLine(page.lines[0]), '(80, 35) Файл | (255, 35) Правка')
+  assert.equal(ocr.formatLine(page.lines[0]), '(80, 35) 80×30 Файл | (255, 35) 110×30 Правка')
   // 20 px between the words of a sentence: one label
-  assert.equal(ocr.formatLine(page.lines[1]), '(1000, 515) Сохранить изменения?')
+  assert.equal(ocr.formatLine(page.lines[1]), '(1000, 515) 400×30 Сохранить изменения?')
 })
 
 test('search ignores case and ё, matches parts of words and across words', () => {
   const { page } = ocr.parseOcrOutput(OCR_OUT)
-  assert.deepEqual(ocr.findText(page, 'елка'), [{ x: 145, y: 915, text: 'Ёлка', line: 'Ёлка' }])
+  assert.deepEqual(ocr.findText(page, 'елка'), [{ x: 145, y: 915, width: 90, height: 30, text: 'Ёлка', line: 'Ёлка' }])
   const [hit] = ocr.findText(page, 'СОХРАНИТЬ  изм')
   assert.deepEqual([hit.x, hit.y, hit.text, hit.line], [1000, 515, 'Сохранить изменения?', 'Сохранить изменения?'])
   assert.deepEqual(ocr.findText(page, 'правк').map((h) => [h.x, h.y]), [[255, 35]])
