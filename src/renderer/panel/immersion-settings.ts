@@ -1254,7 +1254,19 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
       input.min = String(step)
       input.placeholder = placeholder
       input.value = value === null ? '' : String(value)
-      input.addEventListener('change', () => onSet(input.value.trim() === '' ? null : Number(input.value)))
+      let last = input.value
+      input.addEventListener('change', () => {
+        // пустое поле возвращает прошлое значение, меньше шага и дробные шаги поле показывает так, как их сохранит main
+        if (input.value.trim() === '') {
+          input.value = last
+          return
+        }
+        let next = Math.max(step, Number(input.value))
+        if (step >= 1) next = Math.round(next)
+        input.value = String(next)
+        last = input.value
+        onSet(next)
+      })
       return input
     }
 

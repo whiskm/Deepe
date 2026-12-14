@@ -67,8 +67,9 @@ export const PLUGINS_VIEW_CSS = `
 .pl-state { font-size:calc(11.5px * var(--font-scale, 1)); color:var(--pl-dim); }
 .pl-searchwrap { margin-bottom:10px; }
 .pl-searchwrap input.pl-search { width:100%; max-width:none; }
-.pl-overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; z-index:60;
-  backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
+/* диалоги плагинов висят в body, вне вкладки: размер букв берут у ползунка «Плагины» */
+.pl-overlay { --font-scale:var(--fs-plugins, 1); font-size:calc(12.5px * var(--font-scale, 1)); position:fixed; inset:0; display:flex; align-items:center; justify-content:center; z-index:60;
+  backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); overscroll-behavior:contain; }
 .pl-dialog { width:min(520px, calc(100vw - 40px)); max-height:min(560px, calc(100vh - 80px)); display:flex; flex-direction:column;
   background:var(--pl-panel); border:1px solid var(--pl-line); border-radius:16px; overflow:hidden;
   box-shadow:0 24px 64px rgba(var(--shade), .65); }
@@ -76,7 +77,7 @@ export const PLUGINS_VIEW_CSS = `
 .pl-error { color:var(--bad-text); }
 .pl-dialog-head { display:flex; align-items:center; gap:8px; padding:12px 16px; border-bottom:1px solid var(--pl-line); }
 .pl-dialog-head .pl-name { flex:1; }
-.pl-dialog-body { padding:12px 16px; overflow-y:auto; display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; }
+.pl-dialog-body { padding:12px 16px; overflow-y:auto; overscroll-behavior:contain; display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; }
 .pl-dialog-actions { display:flex; gap:8px; flex-wrap:wrap; padding:12px 16px; border-top:1px solid var(--pl-line); }
 .pl-dialog-actions .grow { flex:1; }
 .pl-field { display:grid; gap:4px; }
@@ -324,6 +325,7 @@ function confirmUninstall(info: InstalledPluginInfo): void {
   }
   const finish = (): void => {
     document.removeEventListener('keydown', onKey, true)
+    closers.delete(overlay)
     overlay.remove()
   }
   closeBtn.addEventListener('click', finish)
@@ -331,7 +333,8 @@ function confirmUninstall(info: InstalledPluginInfo): void {
     if (e.target === overlay) finish()
   })
   document.addEventListener('keydown', onKey, true)
-  root?.append(overlay)
+  closers.set(overlay, finish)
+  mountOverlay(overlay)
 }
 
 /** Файл выбран: плагин распакован и ждёт решения пользователя о разрешениях. */
@@ -414,8 +417,8 @@ function openConsent(staged: StagedPlugin): void {
     if (e.target === overlay) cancel()
   })
   document.addEventListener('keydown', onKey, true)
-  // в body: перерисовка вкладки (plugins:changed) не должна закрыть окно и оставить плагин неустановленным
-  document.body.append(overlay)
+  // перерисовка вкладки (plugins:changed) и уход с вкладки не закрывают окно: плагин не остаётся неустановленным
+  mountOverlay(overlay)
 }
 
 /** Вместо кнопки установки или обновления: версия плагина написана для более новой Deepe. */
@@ -632,6 +635,7 @@ function openConfirm(options: { title: string; text: string; confirmLabel: strin
   }
   const finish = (): void => {
     document.removeEventListener('keydown', onKey, true)
+    closers.delete(overlay)
     overlay.remove()
   }
   closeBtn.addEventListener('click', finish)
@@ -639,12 +643,47 @@ function openConfirm(options: { title: string; text: string; confirmLabel: strin
     if (e.target === overlay) finish()
   })
   document.addEventListener('keydown', onKey, true)
-  root?.append(overlay)
+  closers.set(overlay, finish)
+  mountOverlay(overlay)
 }
 
 /** Открытый диалог настроек (без окон подтверждения поверх него). */
 function dialogNode(): HTMLElement | null {
-  return root?.querySelector<HTMLElement>(':scope > .pl-overlay:not(.pl-confirm)') ?? null
+  return document.querySelector<HTMLElement>('body > .pl-overlay.pl-settings')
+}
+
+/**
+ * Окна поверх вкладки (настройки плагина, подтверждения, установка из файла) живут в body и закрывают всё окно.
+ * В карточке вкладки их держать нельзя: у неё в окне приложения backdrop-filter, position: fixed считался от
+ * карточки, и диалог уезжал вместе с прокруткой вкладки, а вкладки в шапке оставались доступны.
+ * Пока такое окно открыто, .panel под ним inert: вкладки, кнопки шапки и страница не нажимаются, не листаются
+ * и не получают фокус с клавиатуры. Список <select> и меню открываются в body и остаются доступны.
+ */
+function mountOverlay(overlay: HTMLElement): void {
+  document.body.append(overlay)
+}
+
+/** Закрыть подтверждение без выбора (как «Отмена»): обработчики клавиш снимаются вместе с окном. */
+const closers = new Map<HTMLElement, () => void>()
+
+function lockPanel(): void {
+  const panel = document.querySelector<HTMLElement>('body > .panel')
+  if (panel) panel.inert = document.querySelector('body > .pl-overlay') !== null
+}
+new MutationObserver(lockPanel).observe(document.body, { childList: true })
+
+/**
+ * Ушли с вкладки «Плагины» не через диалог (Дипи открыла чат, кнопка в трее, обучение): набранное в поле
+ * сохраняется, диалог настроек и подтверждения закрываются, плашка операции убирается до возврата на вкладку. Окно установки из файла остаётся: в нём решение
+ * о разрешениях, и без ответа плагин так и лежит распакованным.
+ */
+export function closePluginOverlays(): void {
+  if (dialogId) {
+    commitFocusedField()
+    closeDialog()
+  }
+  for (const finish of [...closers.values()]) finish()
+  document.querySelector('body > .pl-busy')?.remove()
 }
 
 /**
@@ -686,7 +725,7 @@ function syncDialog(): void {
 function dialogKeydown(e: KeyboardEvent): void {
   if (!dialogId) return
   // поверх диалога открыто подтверждение — клавиши для него, диалог не трогаем
-  if (root?.querySelector('.pl-confirm')) return
+  if (document.querySelector('body > .pl-confirm')) return
   if (e.key === 'Escape') {
     e.preventDefault()
     e.stopPropagation()
@@ -719,7 +758,7 @@ function openDialog(id: string): void {
   const isImmersion = info.customSettings === 'immersion'
   const isExtended = info.customSettings === 'extended'
   dialogWide = isImmersion || isExtended
-  const overlay = el('div', 'pl-overlay')
+  const overlay = el('div', 'pl-overlay pl-settings')
   const dialog = el('div', dialogWide ? 'pl-dialog pl-wide' : 'pl-dialog')
   const head = el('div', 'pl-dialog-head')
   head.append(el('span', 'pl-name', `Настройки «${info.name}»`))
@@ -811,7 +850,7 @@ function openDialog(id: string): void {
     closeDialog()
   })
   document.addEventListener('keydown', dialogKeydown, true)
-  root?.append(overlay)
+  mountOverlay(overlay)
 }
 
 let refreshDialogSections: (() => void) | null = null
@@ -846,12 +885,13 @@ function showError(result: { ok: boolean; error?: string } | PluginsView | void)
 function updateBusy(): void {
   if (!root || !view) return
   const busy = view.busy
-  let toast = root.querySelector<HTMLElement>('.pl-busy')
+  // в body, как диалоги: в карточке окна приложения position: fixed считается от карточки и плашка уезжает с прокруткой
+  let toast = document.querySelector<HTMLElement>('body > .pl-busy')
   if (busy) {
     const name = findInstalled(busy.id)?.name ?? view.catalog.find((c) => c.id === busy.id)?.name ?? busy.id
     if (!toast) {
       toast = el('div', 'pl-busy')
-      root.append(toast)
+      document.body.append(toast)
     }
     toast.textContent = `${OP_LABEL[busy.op]} «${name}»…`
   } else if (toast) {
@@ -887,7 +927,7 @@ function render(): void {
   const scroll = root.scrollTop
   // диалог того же устройства остаётся на месте: фокус, курсор, прокрутка и окна плагина живут дальше.
   // Устройство поменялось (обновление плагина): диалог открывается заново на том же месте прокрутки
-  const dialogScroll = root.querySelector('.pl-dialog-body')?.scrollTop ?? 0
+  const dialogScroll = dialogNode()?.querySelector('.pl-dialog-body')?.scrollTop ?? 0
   const open = dialogId ? findInstalled(dialogId) : null
   const keep = open && dialogShape === dialogShapeOf(open) ? dialogNode() : null
   let reopen: string | null = null
@@ -896,11 +936,10 @@ function render(): void {
     // плагин удалили, пока диалог был открыт: снимаем обработчик клавиш
     closeDialog()
   }
-  // подтверждения и оставленный диалог не удаляются: удаление сняло бы фокус и прервало нажатие мыши
-  for (const node of [...root.children]) {
-    if (node === keep || (node.classList.contains('pl-overlay') && node.classList.contains('pl-confirm'))) continue
-    node.remove()
-  }
+  // диалог и подтверждения живут в body (mountOverlay): перерисовка вкладки их не трогает, фокус и нажатие мыши
+  // в них не прерываются; устройство диалога поменялось: он открывается заново ниже
+  if (!keep && reopen) closeDialog()
+  root.replaceChildren()
   const page = document.createDocumentFragment()
 
   const toolbar = el('div', 'pl-toolbar')
@@ -987,7 +1026,7 @@ function render(): void {
   if (keep) syncDialog()
   if (reopen) {
     openDialog(reopen)
-    const body = root.querySelector('.pl-dialog-body')
+    const body = dialogNode()?.querySelector('.pl-dialog-body')
     if (body) body.scrollTop = dialogScroll
   }
   updateBusy()

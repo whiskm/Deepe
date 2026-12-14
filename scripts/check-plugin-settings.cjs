@@ -2,6 +2,8 @@
 // Диалоги настроек официальных плагинов в настоящем Electron: настоящие клавиши и мышь (sendInputEvent).
 // Сохранение поля не перестраивает диалог: фокус, Tab, клик сразу после правки, стрелки в числах и ползунках,
 // сохранение во время набора, закрытие кликом мимо и клавишами, лимит и профили «Погружения», серые поля «Расширенных», окно «Удалённого подключения».
+// Диалог закрывает всё окно (и в окне приложения): колесо не листает вкладку, вкладки под ним не нажимаются,
+// уход с вкладки снаружи сохраняет набранное.
 // В конце замер: время от клика по флажку до кадра с результатом и число узлов окна, созданных за клик.
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
@@ -259,6 +261,44 @@ async function main() {
     assert.equal(await page("Boolean(document.querySelector('.pl-overlay'))"), false)
   })
 
+  // диалог живёт в body и закрывает всё окно (mountOverlay в plugins-view.ts), окно под ним inert
+  const overlayState = (run) => run(`(() => {
+    const o = document.querySelector('.pl-overlay.pl-settings')
+    if (!o) return null
+    const r = o.getBoundingClientRect()
+    const tab = document.querySelector('.tab[data-view="chat"]').getBoundingClientRect()
+    const hit = document.elementFromPoint(tab.left + tab.width / 2, tab.top + tab.height / 2)
+    return { inBody: o.parentElement === document.body, full: r.left === 0 && r.top === 0 && r.width === innerWidth && r.height === innerHeight,
+      inert: document.querySelector('.panel').inert, tabCovered: !hit || !hit.closest('.tab') }
+  })()`)
+  const wheelOver = async (win, run) => {
+    const body = await run("window.__center(document.querySelector('.pl-dialog-body'))")
+    for (const at of [body, { x: 6, y: 300 }]) {
+      for (let i = 0; i < 25; i++) win.webContents.sendInputEvent({ type: 'mouseWheel', x: at.x, y: at.y, deltaX: 0, deltaY: -120, wheelTicksX: 0, wheelTicksY: -1, canScroll: true })
+    }
+    await wait(500)
+  }
+  const full = { inBody: true, full: true, inert: true, tabCovered: true }
+
+  await check('Диалог на всё окно: фон не листается, вкладки под ним закрыты', async () => {
+    await page("window.__open('Любопытство')")
+    assert.deepEqual(await overlayState(page), full)
+    const before = await page("[document.getElementById('content').scrollTop, document.querySelector('.pl-dialog').getBoundingClientRect().top]")
+    await wheelOver(panel, page)
+    assert.deepEqual(await page("[document.getElementById('content').scrollTop, document.querySelector('.pl-dialog').getBoundingClientRect().top]"), before, 'вкладка или диалог прокрутились')
+  })
+
+  await check('Уход с вкладки снаружи сохраняет набранное и закрывает диалог', async () => {
+    await type('Тихие часы', '21:00-09:00')
+    await opener.webContents.executeJavaScript("window.deepe.openPanel('chat')")
+    await waitFor(() => page("document.querySelector('.tab.active')?.dataset.view === 'chat'"), 'вкладка не сменилась')
+    assert.equal(await page("Boolean(document.querySelector('.pl-overlay'))"), false, 'диалог остался поверх чата')
+    assert.equal(await page("document.querySelector('.panel').inert"), false, 'окно осталось неактивным')
+    await waitFor(async () => (await values('deepe.curiosity')).quietHours === '21:00-09:00', 'набранное не сохранилось при уходе с вкладки')
+    await opener.webContents.executeJavaScript("window.deepe.openPanel('plugins')")
+    await waitFor(() => page("document.querySelectorAll('.pl-card').length === 5"), 'вкладка «Плагины» не вернулась')
+  })
+
   // замер: от клика по флажку до кадра, в котором изменение уже применено, и сколько узлов окна
   // создано заново за один клик (старая вкладка перестраивалась целиком)
   await page("window.__open('Любопытство')")
@@ -286,6 +326,29 @@ async function main() {
   const nodes = median(runs.map((r) => r[1]))
   console.log(`замер: клик → кадр с результатом, медиана ${median(runs.map((r) => r[0])).toFixed(1)} мс; узлов создано за клик: ${nodes} (20 кликов)`)
   await check('Сохранение настройки не пересоздаёт узлы окна', async () => assert.equal(nodes, 0))
+
+  // окно приложения «На весь экран»: у карточки вкладки backdrop-filter, диалог раньше уезжал с прокруткой
+  await check('Окно приложения: диалог на всё окно, вкладка под ним не листается', async () => {
+    await page("document.querySelector('.pl-overlay.pl-settings .pl-dialog-head .icon-btn')?.click()")
+    await page("window.deepe.switchPanelShell('app', 'plugins', null)")
+    const appWin = await waitFor(() => {
+      const w = windowOf('shell=app')
+      return w && w.isVisible() ? w : null
+    }, 'окно приложения не открылось')
+    const run = (code) => appWin.webContents.executeJavaScript(code)
+    await waitFor(() => run("document.querySelectorAll('.pl-card').length === 5"), 'карточки в окне приложения не появились')
+    await run(`(() => {
+      window.__center = (node) => { const r = node.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) } }
+      const card = [...document.querySelectorAll('.pl-card')].find((c) => c.querySelector('.pl-name')?.textContent === 'Любопытство')
+      ;[...card.querySelectorAll('.pl-actions button')].find((b) => b.textContent === 'Настройки').click()
+    })()`)
+    assert.deepEqual(await overlayState(run), full)
+    const at = () => run("[document.getElementById('content').scrollTop, Math.round(document.querySelector('.pl-dialog').getBoundingClientRect().top)]")
+    const before = await at()
+    appWin.focus()
+    await wheelOver(appWin, run)
+    assert.deepEqual(await at(), before, 'вкладка или диалог прокрутились в окне приложения')
+  })
   assert.deepEqual(failures, [], 'настройки плагинов залипают')
 }
 

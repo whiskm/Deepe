@@ -25,9 +25,14 @@ jobs:
       - run: pnpm exec electron scripts/check-orb.cjs
       - run: pnpm exec electron scripts/check-windows.cjs
       - run: pnpm exec electron scripts/check-mini.cjs
+      - run: pnpm exec electron scripts/check-select-menu.cjs
+      - run: pnpm exec electron scripts/check-screenshot-send.cjs
       - run: pnpm exec electron scripts/check-welcome.cjs
       - run: pnpm exec electron scripts/check-pilot.cjs
       - run: pnpm exec electron scripts/check-browser.cjs
       - run: pnpm exec electron scripts/check-ocr.cjs
       - run: .\build\helper\deepe-input.exe --diag
       - run: pnpm exec electron-builder --win --x64 --dir --publish never
+      - run: pnpm exec electron scripts/check-taskbar.cjs
+        env:
+          DEEPE_EXE: release\win-unpacked\Deepe.exe

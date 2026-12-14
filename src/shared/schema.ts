@@ -351,7 +351,6 @@ export const SCHEMA: SectionDef[] = [
         { value: 'dark', label: 'Тёмная' },
         { value: 'light', label: 'Светлая' }
       ], help: 'Цвета всех окон Deepe: чат, настройки, меню, «Знакомство»', agent: 'ask' },
-      { key: 'ui.fontScale', label: 'Размер текста', type: 'range', min: 80, max: 150, step: 5, unit: '%', default: 100, help: 'Буквы во всех окнах Deepe: чат, настройки, меню, «Знакомство». 100% обычный размер', agent: 'ask' },
       { key: 'ui.clickOpens', label: 'Клик по Дипи открывает', type: 'select', default: 'mini', options: [
         { value: 'mini', label: 'Строку быстрого вопроса' },
         { value: 'popup', label: 'Маленькое окно чата' },
@@ -373,6 +372,23 @@ export const SCHEMA: SectionDef[] = [
       ], help: 'Интерфейс пока только на русском', agent: 'ask' },
       { key: 'ui.toasts', label: 'Уведомления Windows', type: 'boolean', default: true, help: 'Когда задача закончилась, а окна Deepe закрыты', agent: 'ask' },
       { key: 'ui.sound', label: 'Звук уведомлений', type: 'boolean', default: false, help: 'Короткий сигнал по завершении задачи', agent: 'ask', showIf: [{ key: 'ui.toasts', values: [true] }] }
+    ]
+  },
+  {
+    id: 'text',
+    title: 'Размер текста',
+    description: 'Общий множитель умножает каждый ползунок ниже: при 1.1 и чате 120% буквы чата крупнее обычных в 1.32 раза. Итог не меньше 50% и не больше 200%: мельче буквы не читаются, крупнее не помещаются в окна.',
+    fields: [
+      { key: 'ui.fontScale', label: 'Общий множитель', type: 'range', min: 0.05, max: 2, step: 0.05, unit: '×', default: 1, help: 'Сразу для всех окон: 1 без изменений, 1.1 крупнее на 10%, 0.6 мельче на 40%', agent: 'ask' },
+      { key: 'ui.fontChat', label: 'Чат', type: 'range', min: 50, max: 200, step: 5, unit: '%', default: 100, help: 'Лента и поле ввода в большом окне и в окне «На весь экран»', agent: 'ask' },
+      { key: 'ui.fontPopup', label: 'Маленькое окно чата', type: 'range', min: 50, max: 200, step: 5, unit: '%', default: 100, help: 'Всё окно рядом с Дипи', agent: 'ask' },
+      { key: 'ui.fontMini', label: 'Строка быстрого вопроса', type: 'range', min: 50, max: 200, step: 5, unit: '%', default: 100, help: 'Строка над Дипи: вопрос и короткий ответ', agent: 'ask' },
+      { key: 'ui.fontSettings', label: 'Настройки', type: 'range', min: 50, max: 200, step: 5, unit: '%', default: 100, help: 'Вкладка «Настройки» с разделами', agent: 'ask' },
+      { key: 'ui.fontStats', label: 'Статистика', type: 'range', min: 50, max: 200, step: 5, unit: '%', default: 100, help: 'Вкладка «Статистика»: графики и таблицы', agent: 'ask' },
+      { key: 'ui.fontPlugins', label: 'Плагины', type: 'range', min: 50, max: 200, step: 5, unit: '%', default: 100, help: 'Вкладка «Плагины», окна и вкладки плагинов, их настройки', agent: 'ask' },
+      { key: 'ui.fontWindows', label: 'Меню и заголовки окон', type: 'range', min: 50, max: 200, step: 5, unit: '%', default: 100, help: 'Заголовки и вкладки окон, меню по правому клику, выпадающие списки, уведомления, рамка управления ПК', agent: 'ask' },
+      { key: 'ui.fontWelcome', label: 'Знакомство', type: 'range', min: 50, max: 200, step: 5, unit: '%', default: 100, help: 'Окно «Знакомство» с Дипи', agent: 'ask' },
+      { key: 'ui.fontPhone', label: 'Сайт на телефоне', type: 'range', min: 50, max: 200, step: 5, unit: '%', default: 100, help: 'Ещё один множитель поверх остальных, только на телефоне (плагин «Удалённый доступ»)', agent: 'ask' }
     ]
   },
   {

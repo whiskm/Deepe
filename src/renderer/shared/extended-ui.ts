@@ -58,7 +58,7 @@ const CSS = `
 .ext-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 2px 2px; font-size: calc(11px * var(--font-scale, 1)); color: var(--x-dim); min-width: 0; }
 .ext-bar[hidden] { display: none; }
 .ext-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; border: 1px solid var(--x-line); background: var(--x-card);
-  color: var(--x-text); border-radius: 999px; padding: 2px 8px; font: inherit; font-size: calc(11px * var(--font-scale, 1)); line-height: 15px; cursor: pointer; white-space: nowrap; }
+  color: var(--x-text); border-radius: 999px; padding: 2px 8px; font: inherit; font-size: calc(11px * var(--font-scale, 1)); line-height: 1.35; cursor: pointer; white-space: nowrap; }
 .ext-chip:hover { background: var(--x-hover); }
 .ext-chip:focus-visible { outline: 2px solid var(--x-accent); outline-offset: 1px; }
 .ext-chip .ext-chip-sub { color: var(--x-dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; }

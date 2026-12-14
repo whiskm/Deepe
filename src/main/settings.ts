@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { dirname, join } from 'node:path'
 import type { SettingsBundle } from '../shared/api'
 import { SCHEMA, defaultsFromSchema, fieldByKey } from '../shared/schema'
+import { TEXT_SCALE_KEY, migrateTextScale } from '../shared/text-size'
 import { hasApiKey, saveApiKey } from './secrets'
 
 export const API_KEY_MASK = '••••••••'
@@ -11,7 +12,7 @@ export const API_KEY_MASK = '••••••••'
 type Value = string | number | boolean
 type Values = Record<string, Value>
 
-const SETTINGS_VERSION = 5
+const SETTINGS_VERSION = 6
 
 /**
  * Миграции сохранённых значений.
@@ -24,9 +25,14 @@ const SETTINGS_VERSION = 5
  * получили диапазон, равный прежнему скрытому разбросу ±40%: 5 мин стали «от 3 до 7 мин».
  * v5: «Роль Дипи» и «Своя роль» убраны, характер задаёт только model.systemPrompt. Текст своей роли
  * остаётся в settings.v4.backup.json: его можно перенести в «Характер» вручную.
+ * v6: «Размер текста» в процентах (80…150) стал общим множителем (0.05…2): 125% теперь 1.25.
  */
 function migrate(stored: Values, fromVersion: number): Values {
   const out = { ...stored }
+  if (fromVersion < 6) {
+    const scale = migrateTextScale(out[TEXT_SCALE_KEY])
+    if (scale !== null) out[TEXT_SCALE_KEY] = scale
+  }
   if (fromVersion < 5) {
     delete out['character.role']
     delete out['character.roleText']

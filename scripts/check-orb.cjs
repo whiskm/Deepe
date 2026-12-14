@@ -143,9 +143,12 @@ async function checkOrbWindow(pet) {
     const i = (Math.round(y * scale) * size.width + Math.round(x * scale)) * 4
     return { b: bitmap[i], g: bitmap[i + 1], r: bitmap[i + 2], a: bitmap[i + 3] }
   }
-  const center = pixel(g.cx, g.cy)
+  // самая яркая точка в четверти радиуса от центра: глаза и блики сферы двигаются и иногда закрывают сам центр
+  const near = []
+  for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) near.push(pixel(g.cx + (dx * g.r) / 8, g.cy + (dy * g.r) / 8))
+  const center = near.reduce((best, p) => (p.a > 200 && p.r + p.g + p.b > best.r + best.g + best.b ? p : best), { b: 0, g: 0, r: 0, a: 0 })
   const corner = pixel(2, 2)
-  assert.ok(center.a > 200 && center.r + center.g + center.b > 450, 'центр сферы не светится: ' + JSON.stringify(center))
+  assert.ok(center.a > 200 && center.r + center.g + center.b > 450, 'центр сферы не светится: ' + JSON.stringify(near))
   assert.ok(corner.a < 10, 'угол окна не прозрачный: ' + JSON.stringify(corner))
   // кольцо на 0.79 радиуса справа видно
   const ring = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map((deg) => {

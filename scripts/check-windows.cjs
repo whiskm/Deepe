@@ -3,10 +3,11 @@
 // - «Маленькое окно чата» (ui.popupWidth, ui.popupHeight): при открытии и сразу у открытого окна, не больше экрана;
 // - «Большое окно чата» (ui.panelWidth, ui.panelHeight): так же, растянутое мышью окно пишет размер в настройки,
 //   поле в открытых настройках показывает новое число, новое окно после закрытия открывается этим размером;
-// - «Размер текста» (ui.fontScale): буквы мини-чата, панели и меню, меню меряется заново;
+// - «Размер текста»: общий множитель ui.fontScale и ползунки частей (чат, маленькое окно, меню и заголовки),
+//   буквы мини-чата, панели и меню, меню меряется заново, итог от 0.5 до 2;
 // - окно приложения «На весь экран»: та же вкладка, обои и затемнение, Esc его не закрывает, не меньше
 //   720 × 520, границы запоминаются, колонка истории от 1100 px, «Вернуть в окно» к окну у Дипи.
-// DEEPE_SHOTS=<папка>: снимки окон при 130%.
+// DEEPE_SHOTS=<папка>: снимки окон при множителе 1.3.
 const assert = require('node:assert/strict')
 const { mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
@@ -148,24 +149,60 @@ async function menuSize(pet) {
 }
 
 async function checkFont(pet, popup, panel) {
-  const before = { popup: await fontPx(popup, '#input'), panel: await fontPx(panel, '.tab') }
+  // большое окно на вкладке чата: поле ввода чата берёт ползунок «Чат», вкладки окна «Меню и заголовки окон»
+  const chatInput = '.content[data-view="chat"] textarea'
+  await waitFor(() => js(panel, `!!document.querySelector(${JSON.stringify(chatInput)})`), 'в большом окне нет поля ввода чата')
+  const before = { popup: await fontPx(popup, '#input'), panel: await fontPx(panel, '.tab'), chat: await fontPx(panel, chatInput) }
+  const grown = async () => ({
+    popup: (await fontPx(popup, '#input')) / before.popup,
+    tab: (await fontPx(panel, '.tab')) / before.panel,
+    chat: (await fontPx(panel, chatInput)) / before.chat
+  })
+  // во сколько раз выросли буквы: маленькое окно, вкладки большого окна, поле ввода его чата
+  const expect = async (popupK, tabK, chatK, what) => {
+    let g = await grown()
+    const ok = () => Math.abs(g.popup - popupK) < 0.02 && Math.abs(g.tab - tabK) < 0.02 && Math.abs(g.chat - chatK) < 0.02
+    await waitFor(async () => {
+      g = await grown()
+      return ok()
+    }, `${what}: ждали ${popupK} / ${tabK} / ${chatK}`).catch((err) => {
+      throw new Error(`${err.message}, вышло ${JSON.stringify(g)}`)
+    })
+  }
   const menu100 = (await menuSize(pet)).s
-  assert.equal(await set(panel, 'ui.fontScale', 130), 130)
-  await waitFor(async () => Math.abs((await fontPx(popup, '#input')) - before.popup * 1.3) < 0.2, 'буквы мини-чата не выросли')
-  await waitFor(async () => Math.abs((await fontPx(panel, '.tab')) - before.panel * 1.3) < 0.2, 'буквы большого окна не выросли')
+  // общий множитель: всё сразу
+  assert.equal(await set(panel, 'ui.fontScale', 1.3), 1.3)
+  await expect(1.3, 1.3, 1.3, 'общий множитель 1.3')
   const { menu, s: menu130 } = await menuSize(pet)
   assert.equal(await js(menu, `getComputedStyle(document.documentElement).getPropertyValue('--font-scale').trim()`), '1.3', 'меню без «Размера текста»')
-  // пункты по 30 px: при 130% растёт ширина, высота растёт, когда буквам тесно
+  // пункты по 30 px: при 1.3 растёт ширина, высота растёт, когда буквам тесно
   assert.ok(menu130[0] > menu100[0] && menu130[1] >= menu100[1], `меню не стало больше с буквами: ${menu100} → ${menu130}`)
   // рамки окон от букв не зависят
   assert.ok(near(size(popup), [520, 600]), 'мини-чат поменял размер от букв')
   await shot(popup, 'popup-130')
   await shot(panel, 'panel-130')
-  // за пределами настройки: 80 и 150
-  assert.equal(await set(panel, 'ui.fontScale', 300), 150)
-  assert.equal(await set(panel, 'ui.fontScale', 10), 80)
-  await set(panel, 'ui.fontScale', 100)
-  console.log(`ok: размер текста: мини-чат ${before.popup} → ${(before.popup * 1.3).toFixed(1)} px, меню ${menu100.join(' × ')} → ${menu130.join(' × ')}`)
+  // ползунки частей умножаются на общий и трогают только свою часть
+  assert.equal(await set(panel, 'ui.fontChat', 150), 150)
+  await expect(1.3, 1.3, 1.95, 'чат 150%')
+  assert.equal(await set(panel, 'ui.fontPopup', 50), 50)
+  await expect(0.65, 1.3, 1.95, 'маленькое окно 50%')
+  assert.equal(await set(panel, 'ui.fontWindows', 120), 120)
+  await expect(0.65, 1.56, 1.95, 'меню и заголовки 120%')
+  await shot(panel, 'panel-parts')
+  // итог не больше 2 и не меньше 0.5
+  assert.equal(await set(panel, 'ui.fontChat', 200), 200)
+  await expect(0.65, 1.56, 2, 'потолок 2')
+  assert.equal(await set(panel, 'ui.fontScale', 0.05), 0.05)
+  await expect(0.5, 0.5, 0.5, 'пол 0.5')
+  // за пределами настройки: 0.05…2 и 50…200%
+  assert.equal(await set(panel, 'ui.fontScale', 300), 2)
+  assert.equal(await set(panel, 'ui.fontScale', 0.001), 0.05)
+  assert.equal(await set(panel, 'ui.fontChat', 500), 200)
+  assert.equal(await set(panel, 'ui.fontChat', 1), 50)
+  for (const key of ['ui.fontChat', 'ui.fontPopup', 'ui.fontWindows']) await set(panel, key, 100)
+  await set(panel, 'ui.fontScale', 1)
+  await expect(1, 1, 1, 'возврат к обычному')
+  console.log(`ok: размер текста: мини-чат ${before.popup} → ${(before.popup * 1.3).toFixed(1)} px, чат 150% и окно 50% отдельно, меню ${menu100.join(' × ')} → ${menu130.join(' × ')}`)
 }
 
 const byApp = () => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().endsWith('/panel/index.html?shell=app'))

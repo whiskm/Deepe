@@ -1,6 +1,6 @@
 // Unit tests for the agent tools helpers: loop protection (src/main/loops.ts), the coordinate grid
 // (src/main/shotGrid.ts), key names (src/shared/keyNames.ts), confirmation rules (src/shared/risk.ts)
-// and the text recognition helpers of screen_text (src/main/ocr.ts).
+// the text recognition helpers of screen_text (src/main/ocr.ts) and parallel reads (src/main/toolBatch.ts).
 // Run: node --test scripts/check-tools.cjs
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
@@ -15,6 +15,9 @@ const grid = require('../src/main/shotGrid.ts')
 const keys = require('../src/shared/keyNames.ts')
 const risk = require('../src/shared/risk.ts')
 const ocr = require('../src/main/ocr.ts')
+const batch = require('../src/main/toolBatch.ts')
+const abilities = require('../src/shared/abilities.ts')
+const schema = require('../src/shared/schema.ts')
 if (tsLoader) require.extensions['.ts'] = tsLoader
 else delete require.extensions['.ts']
 
@@ -311,4 +314,55 @@ test('words inside Dipi windows are left out of the text', () => {
 test('OCR language codes from the model are checked before they reach PowerShell', () => {
   for (const ok of ['ru', 'en', 'en-US', 'zh-Hans-CN']) assert.ok(ocr.OCR_LANG.test(ok), ok)
   for (const bad of ['', 'english', 'ru;calc', "en'+(calc)", 'en-*', 'r']) assert.ok(!ocr.OCR_LANG.test(bad), bad)
+})
+
+const read = (name, args = {}) => ({ function: { name, arguments: JSON.stringify(args) } })
+const never = () => false
+
+test('reads in a row form one batch, any other tool ends it', () => {
+  const calls = [read('read_file', { path: 'C:/a.txt' }), read('web_fetch', { url: 'https://a.example' }), read('file_search', { path: 'C:/', text: 'x' }), read('ui_click', { x: 1, y: 2 }), read('list_dir', { path: 'C:/' })]
+  assert.equal(batch.readBatchSize(calls, 0, never), 3)
+  assert.equal(batch.readBatchSize(calls, 3, never), 0, 'a click is not a read')
+  assert.equal(batch.readBatchSize(calls, 4, never), 1, 'one read alone runs the usual way')
+  assert.equal(batch.readBatchSize([read('get_time'), read('read_file', { path: 'C:/a' })], 0, never), 0, 'get_time stays in order')
+  assert.equal(batch.readBatchSize([read('screen_text'), read('window_list')], 0, never), 0, 'screen reads wait for actions')
+})
+
+test('a read that asks permission or repeats the same call leaves the batch', () => {
+  const calls = [read('web_fetch', { url: 'https://a.example' }), read('read_file', { path: 'C:/secret.txt' }), read('web_fetch', { url: 'https://b.example' })]
+  assert.equal(batch.readBatchSize(calls, 0, (c) => c.function.name === 'read_file'), 1, 'a permission card goes one by one')
+  const twice = [read('web_fetch', { url: 'https://a.example' }), read('web_search', { query: 'x' }), read('web_fetch', { url: 'https://a.example' })]
+  assert.equal(batch.readBatchSize(twice, 0, never), 2, 'the repeat waits for the first answer')
+  // порядок ключей не делает вызов другим
+  const keys = [{ function: { name: 'read_file', arguments: '{"path":"C:/a","limit":5}' } }, { function: { name: 'read_file', arguments: '{"limit":5,"path":"C:/a"}' } }]
+  assert.equal(batch.readBatchSize(keys, 0, never), 1)
+})
+
+test('mapLimit keeps the order of items and runs at most the limit at once', async () => {
+  let active = 0
+  let peak = 0
+  const delays = [60, 10, 40, 5, 30, 20, 50]
+  const started = Date.now()
+  const out = await batch.mapLimit(delays, batch.PARALLEL_LIMIT, async (ms, i) => {
+    active += 1
+    peak = Math.max(peak, active)
+    await new Promise((done) => setTimeout(done, ms))
+    active -= 1
+    return `#${i}:${ms}`
+  })
+  assert.deepEqual(out, delays.map((ms, i) => `#${i}:${ms}`))
+  assert.equal(peak, batch.PARALLEL_LIMIT)
+  assert.ok(Date.now() - started < delays.reduce((a, b) => a + b, 0), 'items ran one by one')
+  assert.deepEqual(await batch.mapLimit([], 4, async () => 1), [])
+})
+
+/* ---------------- set_setting ---------------- */
+
+test('set_setting: общий множитель букв понимает «120%» как 1.2, ползунок части остаётся в процентах', () => {
+  const scale = schema.fieldByKey('ui.fontScale')
+  assert.equal(abilities.settingValue(scale, '120%', 1).value, 1.2)
+  assert.equal(abilities.settingValue(scale, '1.1', 1).value, 1.1)
+  assert.equal(abilities.settingValue(scale, '+10%', 1).value, 1.1)
+  assert.equal(abilities.settingValue(scale, '300', 1).value, 2)
+  assert.equal(abilities.settingValue(schema.fieldByKey('ui.fontChat'), '120%', 100).value, 120)
 })

@@ -37,8 +37,8 @@ async function start(): Promise<void> {
   const style = document.createElement('style')
   style.textContent = PLUGIN_VIEWS_CSS
   document.head.append(style)
-  applyTheme((await window.deepe.getSettings()).values)
-  window.deepe.onSettings((bundle) => applyTheme(bundle.values))
+  applyTheme((await window.deepe.getSettings()).values, 'plugins')
+  window.deepe.onSettings((bundle) => applyTheme(bundle.values, 'plugins'))
   window.deepe.onPluginsUiChanged(() => void render())
   await render()
 }

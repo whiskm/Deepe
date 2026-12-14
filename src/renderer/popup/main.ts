@@ -10,6 +10,7 @@ import { applyTheme, characterName, recallLast } from '../shared/ui'
 import { bindTourMark } from '../shared/tour-mark'
 import { mountIcons } from '../shared/icons'
 import { EffortChip, autosize } from '../shared/composer'
+import { installSelectMenus } from '../shared/select-menu'
 import { API_KEYS_URL } from '../../shared/keys'
 
 {
@@ -18,6 +19,9 @@ import { API_KEYS_URL } from '../../shared/keys'
   document.head.append(style)
 }
 mountIcons(document.body)
+
+// открытые списки <select> в стиле окна, а не системные
+installSelectMenus()
 
 const messagesEl = document.getElementById('messages') as HTMLDivElement
 const input = document.getElementById('input') as HTMLTextAreaElement
@@ -294,7 +298,7 @@ window.deepe.onChatEvent((event) => {
     tray.update(items)
     if (attached) {
       const onlyShot = items.length === 1 && items[0].name === 'Снимок экрана'
-      input.placeholder = onlyShot ? 'Что спросить про этот снимок?' : 'Что спросить про приложенное?'
+      input.placeholder = onlyShot ? 'Спроси про снимок или отправь его так' : 'Что спросить про приложенное?'
     } else {
       input.placeholder = hasKey ? 'Спроси что-нибудь…' : KEY_PLACEHOLDER
     }
@@ -318,7 +322,7 @@ window.deepe.onPilot((state) => {
 })
 
 function applySettings(bundle: SettingsBundle): void {
-  applyTheme(bundle.values)
+  applyTheme(bundle.values, 'popup')
   // в настройках ключ виден маской; пусто — ключа нет
   const keyNow = String(bundle.values['model.apiKey'] ?? '').length > 0
   if (keyNow !== hasKey) {

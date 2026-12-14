@@ -25,6 +25,7 @@ import { resetOutTurn, takeTurnFiles } from './outFiles'
 import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOptions } from './history'
 import { chatTitleFrom } from './chatMarkdown'
 import { LoopWatch } from './loops'
+import { mapLimit, PARALLEL_LIMIT, readBatchSize } from './toolBatch'
 import { browserHost } from './browser'
 import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest, TurnSpent } from '../shared/api'
 
@@ -129,6 +130,17 @@ function keepPilot(): void {
 /** Файлы, фото и снимок экрана, приложенные к следующему сообщению (src/main/attachments.ts). */
 let pendingAttachments: Attachment[] = []
 const SHOT_NAME = 'Снимок экрана'
+
+/**
+ * Снимки, отправленные без текста: в ленте они уже есть, а модель получает их вместе со следующим
+ * сообщением этого чата. Дипи не отвечает на голый снимок описанием экрана.
+ */
+let heldShots: { sessionId: string; shots: Screenshot[] } | null = null
+const HELD_SHOTS_MAX = 3
+/** Снимки из heldShots в текущем ходе: подпись для модели говорит, что они пришли раньше вопроса. */
+const earlierShots = new WeakSet<Screenshot>()
+/** Сообщение пользователя без текста со снимком: модели нужен непустой текст. */
+const QUIET_SHOT_TEXT = '(Снимок экрана без вопроса.)'
 
 /** Отправить событие в окна чата (панель и диалог). */
 export function emitChat(channel: string, payload: unknown): void {
@@ -743,7 +755,8 @@ export function appendMessage(id: string, message: StoredMessage): void {
   if (meta) {
     meta.count += 1
     meta.updatedAt = message.ts
-    if (meta.title === NEW_TITLE && message.role === 'user') {
+    // снимок без текста не даёт имени: чат назовёт следующий вопрос
+    if (meta.title === NEW_TITLE && message.role === 'user' && (message.content.trim() || !message.image)) {
       meta.title = chatTitleFrom(message.content) || 'Диалог'
     }
     writeIndex(index)
@@ -968,6 +981,7 @@ export function toApiMessage(message: StoredMessage, withReasoning: boolean, wit
   let content = withMood && message.role === 'assistant' && message.mood ? `[[mood:${message.mood}]] ${message.content}` : message.content
   // итоговый ответ «Погружения»: модель обычного чата знает, что он получен после консультации
   if (message.role === 'assistant' && message.immersion?.kind === 'final') content = `${IMMERSION_FINAL_NOTE} ${content}`
+  if (message.role === 'user' && message.image && !content.trim() && !message.files?.length) content = QUIET_SHOT_TEXT
   if (message.role === 'user' && message.origin === 'phone') content = `${PHONE_MARK} ${content}`
   // текст приложенных файлов: модель видит его и в следующих шагах, лента показывает только подписи
   if (message.role === 'user' && message.files?.length) {
@@ -1094,6 +1108,8 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
       'bar сравнивает, line показывает изменение по времени, parts это доли одного целого (одна серия). Только числа из разговора и инструментов, ничего не выдумывай; ' +
       'меньше трёх чисел графиком не показывай. Окно чата рисует график и таблицу с теми же числами.',
     'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы — web_fetch.',
+    'Несколько чтений, которые не зависят друг от друга (read_file, list_dir, file_search, web_search, web_fetch), проси одним ответом: Deepe выполняет их одновременно, до 4 сразу. ' +
+      'Например, три страницы из результатов поиска или файл и поиск по папке. Если следующий вызов зависит от ответа предыдущего, жди ответа. Действия, которые меняют файлы или экран, делай по одному.',
     'Файлы и код. Найти файл по имени или текст внутри файлов: file_search (не dir /s и не findstr). Большой файл читай частями: read_file с offset и limit, у строк будут номера. ' +
       'Поменять часть файла: edit_file с точным фрагментом old_text из файла и new_text; весь файл write_file переписывает только для нового файла или полной замены. ' +
       'Если edit_file не нашёл фрагмент, его ответ показывает строки файла: скопируй текст оттуда без номеров. После правки проверь результат: прочитай место, запусти тесты или сборку. ' +
@@ -1412,6 +1428,79 @@ function noteText(fn: (() => string) | undefined): string {
   }
 }
 
+/**
+ * Пачка чтений одного ответа (readBatchSize): свои инструменты режима и защита от циклов по порядку,
+ * сами чтения одновременно (не больше PARALLEL_LIMIT), подсказки защиты и ответы в историю снова по порядку вызовов.
+ * Разрешение такие вызовы не спрашивают, мышь и клавиатуру не трогают: пауза по TAB и снимки их не касаются.
+ * lastOfAnswer: пачка кончает ответ модели, к её последнему ответу идут остаток шагов и напоминание режима.
+ */
+async function runReadBatch(
+  turn: TurnState,
+  calls: ToolCall[],
+  lastOfAnswer: boolean,
+  signal: AbortSignal,
+  opts: ToolRunOptions
+): Promise<'done' | 'aborted'> {
+  const { sessionId } = turn
+  const loops = loopWatch(turn)
+  const modeNote = lastOfAnswer ? noteText(opts.stepNote) : ''
+  const budgetNote = lastOfAnswer ? stepBudgetNote(opts.stepsLeft) : ''
+  const isLast = (i: number): boolean => i === calls.length - 1
+  // готовый ответ вызова; null: вызов выполняется в пачке
+  const fixed: Array<string | null> = []
+  for (const [i, call] of calls.entries()) {
+    if (signal.aborted) {
+      fixed.push(INTERRUPTED_TOOL)
+      continue
+    }
+    const internal = opts.internal ? await opts.internal(call) : null
+    if (internal !== null) {
+      fixed.push(internal + (isLast(i) ? modeNote : ''))
+      continue
+    }
+    const verdict = loops.before(call.function.name, call.function.arguments)
+    if (verdict.block) {
+      fixed.push(verdict.block + (isLast(i) ? budgetNote + modeNote : ''))
+      emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: call.function.name, args: call.function.arguments, output: 'повтор без результата: не выполнено' })
+      continue
+    }
+    fixed.push(null)
+  }
+  if (signal.aborted) {
+    for (const [i, call] of calls.entries()) opts.store(toolMessage(call, fixed[i] ?? INTERRUPTED_TOOL))
+    return 'aborted'
+  }
+
+  const runs = calls.flatMap((call, i) => (fixed[i] === null ? [call] : []))
+  // поза действия маскота «Погружения» одна на всю пачку: иначе первое готовое чтение вернуло бы позу этапа
+  if (runs.length > 0) opts.onAction?.(runs[0].function.name)
+  const outputs = await mapLimit(runs, PARALLEL_LIMIT, async (call) => {
+    const name = call.function.name
+    const args = call.function.arguments
+    if (signal.aborted) return INTERRUPTED_TOOL
+    emit('chat:tool', { sessionId, id: call.id, status: 'start', name, args })
+    let output = await untilStopped(runTool(name, args, signal), signal)
+    // чужой текст помечаем, как у одиночного вызова
+    const external = Object.hasOwn(EXTERNAL_TOOLS, name) ? EXTERNAL_TOOLS[name] : undefined
+    if (external) output = wrapExternal(external(toolArgs(args)), output)
+    emit('chat:tool', { sessionId, id: call.id, status: 'done', name, args, output: output.slice(0, 600) })
+    return output
+  })
+  if (runs.length > 0) opts.onActionDone?.(runs[runs.length - 1].function.name)
+
+  const done = new Map(runs.map((call, k) => [call.id, outputs[k]]))
+  for (const [i, call] of calls.entries()) {
+    let output = fixed[i] ?? done.get(call.id) ?? INTERRUPTED_TOOL
+    if (fixed[i] === null) {
+      const hint = loops.after(call.function.name, call.function.arguments, output, false)
+      if (hint) output = `${output}\n\n${hint}`
+      if (isLast(i)) output += budgetNote + modeNote
+    }
+    opts.store(toolMessage(call, output))
+  }
+  return 'done'
+}
+
 export async function executeToolCalls(
   turn: TurnState,
   calls: ToolCall[],
@@ -1429,6 +1518,18 @@ export async function executeToolCalls(
       for (const rest of calls.slice(index)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
       return 'aborted'
     }
+    // чтения подряд (файлы, папки, поиск, страницы) идут одновременно, ответы ложатся в историю по порядку вызовов
+    const batch = readBatchSize(calls, index, (c) => needsConfirmation(c.function.name, c.function.arguments, false) !== null)
+    if (batch > 1) {
+      const outcome = await runReadBatch(turn, calls.slice(index, index + batch), index + batch === calls.length, signal, opts)
+      if (outcome === 'aborted') {
+        for (const rest of calls.slice(index + batch)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
+        return 'aborted'
+      }
+      index += batch - 1
+      continue
+    }
+
     const toolName = call.function.name
     const isUiTool = controlsComputer(toolName)
 
@@ -1720,7 +1821,8 @@ async function runSteps(
   const extra: ChatMessage[] = []
   for (const [i, shot] of images.entries()) {
     const what = images.length > 1 ? `Картинка ${i + 1} из ${images.length}, которую` : 'Картинка (снимок экрана или фото), которую'
-    extra.push(imageMessage(shot, `${what} пользователь приложил к сообщению (${shot.width}×${shot.height}).`))
+    const when = earlierShots.has(shot) ? 'прислал перед этим сообщением отдельно, без вопроса' : 'приложил к сообщению'
+    extra.push(imageMessage(shot, `${what} пользователь ${when} (${shot.width}×${shot.height}).`))
   }
   let lastUsage: Usage = {}
   const spent: TurnSpent = { tokensIn: 0, tokensOut: 0, cacheHit: 0, costUsd: 0, calls: 0 }
@@ -1979,7 +2081,7 @@ export function activeSession(): string | null {
 }
 
 /** Сообщение пользователя: из окон ПК или с телефона (`origin: 'phone'`). Дальше путь одинаковый. */
-export function sendMessage(text: string, options: { origin?: 'phone' } = {}): { sessionId: string } {
+export function sendMessage(text: string, options: { origin?: 'phone' } = {}): { sessionId: string; quiet?: boolean } {
   let trimmed = text.trim()
   if (!trimmed && pendingAttachments.length === 0) throw new Error('Пустое сообщение')
   if (busy) throw new Error('Deepe ещё не закончила')
@@ -1989,19 +2091,31 @@ export function sendMessage(text: string, options: { origin?: 'phone' } = {}): {
 
   const attached = pendingAttachments
   if (attached.length > 0) setAttachment(null)
-  const images = attached.flatMap((a) => (a.kind === 'image' ? [a.shot] : []))
-  const files: StoredFile[] = attached.map((a) => (a.kind === 'text' ? { ...infoOf(a), text: a.text, truncated: a.truncated } : infoOf(a)))
-  if (!trimmed) {
-    const onlyShot = attached.length === 1 && attached[0].name === SHOT_NAME
-    trimmed = onlyShot ? 'Посмотри на снимок экрана и коротко скажи, что видишь.' : 'Посмотри приложенное и коротко скажи, что там.'
-  }
-
   const session = ensureSession()
+  if (heldShots && heldShots.sessionId !== session.id) heldShots = null
+  const fresh = attached.flatMap((a) => (a.kind === 'image' ? [a.shot] : []))
+  if (!trimmed && attached.every((a) => a.name === SHOT_NAME)) {
+    // только снимок экрана: он ложится в ленту, модель увидит его со следующим сообщением
+    heldShots = { sessionId: session.id, shots: [...(heldShots?.shots ?? []), ...fresh].slice(-HELD_SHOTS_MAX) }
+    const quiet: StoredMessage = { role: 'user', content: '', image: true, ts: Date.now() }
+    if (options.origin) quiet.origin = options.origin
+    appendMessage(session.id, quiet)
+    emit('chat:user', { sessionId: session.id, message: quiet })
+    return { sessionId: session.id, quiet: true }
+  }
+  const earlier = heldShots?.shots ?? []
+  heldShots = null
+  for (const shot of earlier) earlierShots.add(shot)
+  // свежие вложения первыми: «Погружение» и плагин-перехватчик берут первую картинку
+  const images = [...fresh, ...earlier]
+  const files: StoredFile[] = attached.map((a) => (a.kind === 'text' ? { ...infoOf(a), text: a.text, truncated: a.truncated } : infoOf(a)))
+  if (!trimmed) trimmed = 'Посмотри приложенное и коротко скажи, что там.'
+
   // «Погружение» получает вопрос вместе с текстом файлов: участники видят то же, что и обычный чат
   const block = filesBlock(files)
   const delegated = delegate ? delegate.prepare(session.id, block ? `${trimmed}\n\n${block}` : trimmed, images[0] ?? null) : null
   const userMessage: StoredMessage = { role: 'user', content: trimmed, ts: Date.now() }
-  if (images.length > 0) userMessage.image = true
+  if (fresh.length > 0) userMessage.image = true
   // снимок по горячей клавише остаётся пометкой «снимок», остальные вложения видны подписями
   const shown = files.filter((f) => f.name !== SHOT_NAME || attached.length > 1)
   if (shown.length > 0) userMessage.files = shown

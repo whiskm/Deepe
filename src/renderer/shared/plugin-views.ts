@@ -33,8 +33,15 @@ interface FrameEntry {
 /** созданные фреймы; окно фрейма сверяется при каждом сообщении (WindowProxy не меняется при навигации) */
 const frames = new Set<FrameEntry>()
 
+/**
+ * Тема и размер букв окна Deepe для фрейма. view.js ставит vars на :root фрейма, view.css пишет размеры шрифта
+ * через calc(13px * var(--font-scale, 1)): буквы плагина следуют ползунку «Плагины» в «Размере текста»
+ * (--fs-plugins, applyTheme в shared/ui.ts).
+ */
 function theme(): PluginViewFromHost {
-  return { deepe: 'theme', mode: document.documentElement.dataset['theme'] === 'light' ? 'light' : 'dark', vars: {} }
+  const root = document.documentElement
+  const scale = root.style.getPropertyValue('--fs-plugins').trim() || root.style.getPropertyValue('--font-scale').trim() || '1'
+  return { deepe: 'theme', mode: root.dataset['theme'] === 'light' ? 'light' : 'dark', vars: { '--font-scale': scale } }
 }
 
 function post(entry: FrameEntry, message: PluginViewFromHost): void {
@@ -96,10 +103,15 @@ function install(): void {
   if (installed) return
   installed = true
   window.addEventListener('message', onMessage)
+  // тема (data-theme) и размер букв (--font-scale в style): фреймы получают их сразу, без перезагрузки
+  let sent = ''
   new MutationObserver(() => {
     const message = theme()
+    const key = JSON.stringify(message)
+    if (key === sent) return
+    sent = key
     for (const entry of live()) post(entry, message)
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] })
   window.deepe.onPluginsViewMessage(({ pluginId, view, message }) => {
     for (const entry of live()) {
       if (entry.view.pluginId === pluginId && (view === null || entry.view.id === view)) post(entry, { deepe: 'message', data: message })

@@ -17,8 +17,9 @@ export function iconPath(name: IconFile): string {
 }
 
 /**
- * Значок окна на панели задач по облику: лицо Дипи или сфера. На Windows .ico с размерами от 16 до 256 px:
- * из PNG 512 px Windows сам делает мелкие значки и на кнопке панели задач бывал пустой значок.
+ * Значок окна на панели задач по облику: лицо Дипи или сфера. На Windows .ico от 16 до 256 px, мелкие
+ * размеры в BMP (build/make_icons.py): из PNG 512 px и из .ico, где все размеры в PNG, на кнопке
+ * панели задач выходил пустой значок.
  */
 export function windowIconPath(): string {
   const orb = get('character.form') === 'orb'
@@ -26,12 +27,31 @@ export function windowIconPath(): string {
   return iconPath(orb ? 'icon-orb.png' : 'icon.png')
 }
 
+/**
+ * Свойства кнопки на панели задач (Windows). Значок кнопки и закреплённого ярлыка Windows берёт из
+ * RelaunchIconResource: у лица это сам Deepe.exe с тем же значком, что у ярлыков установщика, у сферы
+ * icon-orb.ico. Без команды перезапуска Windows эти свойства не читает, поэтому в исходниках (не
+ * собранное приложение) остаётся только AppUserModelID, а значок кнопки берётся из окна.
+ */
+function appDetails(icon: string): Electron.AppDetailsOptions {
+  if (!app.isPackaged) return { appId: APP_ID }
+  const exe = process.env['PORTABLE_EXECUTABLE_FILE'] || process.execPath
+  const orb = get('character.form') === 'orb'
+  return {
+    appId: APP_ID,
+    appIconPath: orb ? icon : exe,
+    appIconIndex: 0,
+    relaunchCommand: `"${exe}"`,
+    relaunchDisplayName: 'Deepe'
+  }
+}
+
 const appliedIcons = new WeakMap<BrowserWindow, string>()
 
 /**
- * Значок окна, у которого есть кнопка на панели задач (большой чат, мастер, окна плагинов).
- * На Windows ещё и свойства кнопки: значок берётся из них, даже если ярлык Deepe в «Пуске» устарел
- * или его нет (portable). Повторный вызов с тем же значком ничего не делает: зовётся при каждой смене настроек.
+ * Значок окна, у которого есть кнопка на панели задач (большой чат, окно приложения, мастер, окна
+ * плагинов), и на Windows свойства этой кнопки. Повторный вызов с тем же значком ничего не делает:
+ * зовётся при каждой смене настроек.
  */
 export function applyWindowIcon(win: BrowserWindow | null | undefined): void {
   if (!win || win.isDestroyed()) return
@@ -40,12 +60,7 @@ export function applyWindowIcon(win: BrowserWindow | null | undefined): void {
   appliedIcons.set(win, path)
   try {
     win.setIcon(path)
-    if (process.platform === 'win32') {
-      // закреплённая кнопка запускает Deepe, а не голый Electron: команда только у собранного приложения
-      const exe = process.env['PORTABLE_EXECUTABLE_FILE'] || process.execPath
-      const relaunch = app.isPackaged ? { relaunchCommand: `"${exe}"`, relaunchDisplayName: 'Deepe' } : {}
-      win.setAppDetails({ appId: APP_ID, appIconPath: path, appIconIndex: 0, ...relaunch })
-    }
+    if (process.platform === 'win32') win.setAppDetails(appDetails(path))
   } catch (err) {
     console.error('[windows] cannot set window icon', path, err)
   }

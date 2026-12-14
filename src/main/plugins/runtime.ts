@@ -121,18 +121,18 @@ export const VIEW_CSS = `:root {
   --border: rgba(109, 74, 255, 0.3); color-scheme: light;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: transparent; color: var(--text); font: 13px/1.45 'Segoe UI', system-ui, sans-serif; }
+html, body { margin: 0; padding: 0; background: transparent; color: var(--text); font: calc(13px * var(--font-scale, 1))/1.45 'Segoe UI', system-ui, sans-serif; }
 :root[data-slot='tab'] body { padding: 12px 14px; }
 :root[data-slot='settings'] body, :root[data-slot='composer'] body { padding: 2px; }
 h1, h2, h3 { margin: 0 0 8px; font-weight: 700; }
-h1 { font-size: 16px; } h2 { font-size: 14px; } h3 { font-size: 13px; }
+h1 { font-size: calc(16px * var(--font-scale, 1)); } h2 { font-size: calc(14px * var(--font-scale, 1)); } h3 { font-size: calc(13px * var(--font-scale, 1)); }
 p { margin: 0 0 8px; }
 .muted { color: var(--muted); }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
 button { font: inherit; color: var(--text); background: rgba(139, 92, 246, 0.14); border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px; cursor: pointer; }
 button.primary { background: linear-gradient(140deg, #5b8def, #6d4aff); color: #fff; border-color: transparent; }
 button:disabled { opacity: 0.55; cursor: default; }
-input, select, textarea { font: inherit; color: var(--text); background: rgba(12, 9, 26, 0.55); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; }
+input, select, textarea { font: inherit; color: var(--text); background: rgba(12, 9, 26, 0.55); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; min-width: 0; max-width: 100%; }
 :root[data-theme='light'] input, :root[data-theme='light'] select, :root[data-theme='light'] textarea { background: #fff; }
 a { color: var(--accent); }
 `

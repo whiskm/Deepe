@@ -290,7 +290,7 @@ export class ChatLog {
     if (files.length > 0) bubble.append(fileTags(files))
     else if (image) {
       const tag = document.createElement('span')
-      tag.className = 'image-tag'
+      tag.className = text.trim() ? 'image-tag' : 'image-tag only'
       tag.textContent = '📷 снимок экрана'
       bubble.append(tag)
     }
@@ -360,7 +360,10 @@ export class ChatLog {
 
   /** Строка расхода под итоговым ответом: токены, доля кэша, стоимость, запросы (скрыта при tokens.showUsage = false). */
   private attachSpent(row: HTMLDivElement | null, spent: TurnSpent | undefined): void {
-    if (!row || !spent || spent.calls < 1) return
+    // API не прислал расход (ответ оборван или прокси без usage): строка «0 → 0 ток. · $0.00000» ничего не говорит
+    if (!row || !spent || spent.calls < 1 || (spent.tokensIn === 0 && spent.tokensOut === 0 && spent.costUsd === 0)) return
+    // строка приходит после ответа: лента у низа докручивается и под неё (крупные буквы переносят её на две строки)
+    const stick = !this.bulk && this.nearBottom()
     row.querySelector('.msg-usage')?.remove()
     const line = document.createElement('div')
     line.className = 'msg-usage'
@@ -368,6 +371,7 @@ export class ChatLog {
     line.title = 'Токены запроса → токены ответа. Кэш: какая часть запроса взята из кэша DeepSeek и стоила в 50 раз дешевле.'
     row.classList.add('msg-with-usage')
     row.append(line)
+    if (stick) this.scrollToBottom()
   }
 
   /* ------------------------- файлы от Дипи (send_file) ------------------------- */
@@ -1115,7 +1119,8 @@ export class ChatLog {
     switch (type) {
       case 'user': {
         const message = payload.message as StoredChatMessage | undefined
-        if (!message?.content) break
+        // снимок без текста тоже сообщение: пузырь с пометкой «снимок экрана»
+        if (!message || (!message.content && !message.image && !message.files?.length)) break
         const echo = this.localEcho
         const echoed = echo && echo.text === message.content && Date.now() - echo.at < 8000
         if (echoed) {
@@ -1170,8 +1175,11 @@ export class ChatLog {
         if (this.streamingBubble) this.finalize(this.streamingText, false)
         const raw = String(payload.status ?? 'start')
         const status: ChipStatus = raw === 'done' ? 'done' : raw === 'denied' ? 'denied' : 'start'
-        this.chip(String(payload.id ?? ''), String(payload.name ?? ''), String(payload.args ?? ''), status, String(payload.output ?? ''))
-        if (status !== 'start' && this.busy) this.showThinking()
+        const id = String(payload.id ?? '')
+        this.chip(id, String(payload.name ?? ''), String(payload.args ?? ''), status, String(payload.output ?? ''))
+        // чтения одного ответа идут одновременно: точки «думает» только после последнего из них
+        const running = this.chips.get(id)?.closest('.steps')?.classList.contains('running') ?? false
+        if (status !== 'start' && this.busy && !running) this.showThinking()
         break
       }
       case 'confirm':

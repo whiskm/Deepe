@@ -76,8 +76,9 @@ function wire(): void {
  * Раздел «Лимиты». getValues — текущие значения панели, setValue — сохранить ключ (через commit панели),
  * onValues — main прислал новые значения (сброс, разблокировка).
  */
-export function buildLimitsSettings(getValues: () => Values, setValue: (key: string, value: Value) => void): HTMLElement {
-  const card = el('div', 'section limits-settings')
+export function buildLimitsSettings(getValues: () => Values, setValue: (key: string, value: Value) => void, withHead = true): HTMLElement {
+  // на странице раздела название уже в шапке страницы: своё название карточка показывает только в поиске
+  const card = el('div', withHead ? 'section limits-settings' : 'section page-card limits-settings')
   card.dataset.section = 'limits'
   let state: LimitState | null = null
   let resetting: LimitId | 'all' | null = null
@@ -106,7 +107,11 @@ export function buildLimitsSettings(getValues: () => Values, setValue: (key: str
     input.disabled = !editable()
     input.addEventListener('change', () => {
       const n = Number(input.value.replace(',', '.'))
-      if (!Number.isFinite(n)) return
+      // пустое поле не значит «минимум»: возвращаем сохранённое значение
+      if (input.value.trim() === '' || !Number.isFinite(n)) {
+        input.value = String(getValues()[key] ?? '')
+        return
+      }
       const v = Math.min(max, Math.max(min, n))
       input.value = String(v)
       setValue(key, v)
@@ -382,9 +387,9 @@ export function buildLimitsSettings(getValues: () => Values, setValue: (key: str
     const values = getValues()
     const on = values['limits.enabled'] === true
     const head = el('div', 'section-head')
-    head.append(el('div', 'section-title', 'Лимиты'))
+    if (withHead) head.append(el('div', 'section-title', 'Лимиты'))
     if (state?.hasPassword) head.append(el('div', 'badge', editable() ? 'открыты' : 'под паролем'))
-    card.append(head)
+    if (head.childElementCount > 0) card.append(head)
     card.append(
       el(
         'div',
@@ -518,7 +523,10 @@ export function buildImmersionLimitCard(getValues: () => Values): HTMLElement {
     input.disabled = !editable()
     input.addEventListener('change', () => {
       const n = Number(input.value.replace(',', '.'))
-      if (!Number.isFinite(n)) return
+      if (input.value.trim() === '' || !Number.isFinite(n)) {
+        input.value = String(getValues()[key] ?? '')
+        return
+      }
       input.value = String(Math.min(max, Math.max(min, n)))
       void window.deepe.setSetting(key, Number(input.value)).then(() => refresh())
     })
