@@ -69,7 +69,8 @@ main (Node)
 - Большое окно бывает двух оболочек (`PanelShell`, `state.panelShell`). `float` стоит у Дипи без рамки.
   `app` это окно приложения: рамка Windows с `titleBarOverlay`, минимум 720 × 520, свёрнутое и развёрнутое
   состояние. Первый раз оно развёрнуто на мониторе Дипи, дальше границы пишутся в `state.appBounds` и
-  `state.appMaximized` (`rememberAppPlacement`). `switchPanelShell` открывает новое окно на той же вкладке и
+  `state.appMaximized` (`rememberAppPlacement`). Сохранённое окно шире или выше монитора открывается по его
+  рабочей области (`appWindowPlacement`). `switchPanelShell` открывает новое окно на той же вкладке и
   странице настроек и закрывает старое, когда новое показалось. Обои: встроенные `wallpaper/sea.webp` или своя
   картинка в `userData/wallpaper/custom.*` по адресу `deepe://wallpaper/custom`, затемнение `ui.wallpaperDim`.
 - Плеер персонажа (`deepe-mascot.js`) ограничивает частоту кадров настройкой `character.fps` (30, 60 или
