@@ -126,12 +126,21 @@ async function look(win, label, iconFile, extra = {}) {
   ]
   if (exe && existsSync(exe)) files.push({ name: 'Deepe.exe', path: exe, index: 0 })
   mkdirSync(shots, { recursive: true })
+  const handle = hwnd(win)
   const result = await probe({
-    windows: [{ name: label, hwnd: hwnd(win) }],
+    pid: process.pid,
+    windows: [{ name: label, hwnd: handle }],
     files,
     match: { pattern: 'Deepe', path: join(root, 'build', iconFile), save: join(shots, `taskbar-${label}.png`) }
   })
-  checkWindow(result.windows[0], label, extra)
+  try {
+    checkWindow(result.windows[0], label, extra)
+  } catch (err) {
+    // для разбора: что видит Electron и какие окна у процесса Deepe глазами Windows
+    const { big, small, classIcon, ...seen } = result.windows[0]
+    const electronSide = { hwnd: handle, destroyed: win.isDestroyed(), visible: !win.isDestroyed() && win.isVisible() }
+    throw new Error(`${err.message}\nElectron: ${JSON.stringify(electronSide)}\nWindows: ${JSON.stringify(seen)}\nокна процесса: ${JSON.stringify(result.own)}`)
+  }
   for (const f of result.files) checkFile(f)
   // у Deepe.exe значок Дипи из build/icon.ico, а не значок Electron
   const exeIcon = result.files.find((f) => f.name === 'Deepe.exe')

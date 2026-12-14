@@ -1,8 +1,9 @@
 # Значки Deepe глазами Windows, для scripts/check-taskbar.cjs. Вход: JSON-файл
-# { windows: [{ name, hwnd }], files: [{ name, path, index }], match: { name, path, pattern, save } | null }.
+# { pid, windows: [{ name, hwnd }], files: [{ name, path, index }], match: { name, path, pattern, save } | null }.
 # Выход: одна строка JSON.
 # - windows: стиль окна (кнопка на панели задач есть, если окно видно, без WS_EX_TOOLWINDOW и без владельца),
 #   AppUserModelID и RelaunchIconResource из свойств окна, значки WM_GETICON, нарисованные в 32 и 16 px;
+# - own: окна верхнего уровня процесса pid (видимость, владелец, класс, заголовок) для разбора сбоев;
 # - files: значок файла так, как его берут оболочка (PrivateExtractIcons) и Electron (LoadImage) в 16, 24, 32 и 48 px;
 # - taskbar: кнопки панели задач (UI Automation) и для кнопки с именем по pattern лучшее совпадение снимка кнопки
 #   со значком match.path в размерах от 16 до 48 px (средняя разница каналов на непрозрачных точках, 0..765).
@@ -48,6 +49,12 @@ public static class Probe {
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
   [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
   [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] static extern IntPtr GetClassLongPtr(IntPtr h, int i);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadImage(IntPtr inst, string name, uint type, int cx, int cy, uint flags);
@@ -121,10 +128,36 @@ public static class Probe {
     return Marshal.PtrToStringUni(v.p);
   }
 
+  // чьё это окно: есть ли оно, класс, заголовок, процесс, стили (для разбора, если окно не то или не видно)
+  static string Who(IntPtr h) {
+    var cls = new StringBuilder(256);
+    GetClassName(h, cls, cls.Capacity);
+    var title = new StringBuilder(256);
+    GetWindowText(h, title, title.Capacity);
+    uint pid;
+    GetWindowThreadProcessId(h, out pid);
+    return ",\"exists\":" + (IsWindow(h) ? "true" : "false") + ",\"class\":" + Esc(cls.ToString()) +
+      ",\"title\":" + Esc(title.ToString()) + ",\"pid\":" + pid +
+      ",\"style\":" + GetWindowLong(h, -16) + ",\"exstyle\":" + GetWindowLong(h, -20);
+  }
+
+  // окна верхнего уровня процесса pid: хэндл, видимость, владелец и чьё окно
+  public static string Own(uint pid) {
+    var list = new List<string>();
+    EnumWindows((h, l) => {
+      uint p;
+      GetWindowThreadProcessId(h, out p);
+      if (p == pid) list.Add("{\"hwnd\":" + h.ToInt64() + ",\"visible\":" + (IsWindowVisible(h) ? "true" : "false") +
+        ",\"owner\":" + GetWindow(h, 4).ToInt64() + Who(h) + "}");
+      return true;
+    }, IntPtr.Zero);
+    return "[" + string.Join(",", list) + "]";
+  }
+
   public static string Window(string name, long handle) {
     IntPtr h = new IntPtr(handle);
     int ex = GetWindowLong(h, -20);
-    return "{\"name\":" + Esc(name) +
+    return "{\"name\":" + Esc(name) + ",\"hwnd\":" + handle + Who(h) +
       ",\"visible\":" + (IsWindowVisible(h) ? "true" : "false") +
       ",\"toolwindow\":" + ((ex & 0x80) != 0 ? "true" : "false") +
       ",\"appwindow\":" + ((ex & 0x40000) != 0 ? "true" : "false") +
@@ -199,6 +232,7 @@ public static class Probe {
 '@
 
 $windows = @($spec.windows | ForEach-Object { [Probe]::Window($_.name, [long]$_.hwnd) })
+$own = if ($spec.pid) { [Probe]::Own([uint32]$spec.pid) } else { '[]' }
 $files = @($spec.files | ForEach-Object { [Probe]::File($_.name, $_.path, [int]$_.index) })
 
 $taskbar = 'null'
@@ -230,4 +264,4 @@ try {
   $taskbar = '{"error":' + [Probe]::Esc($_.Exception.Message) + '}'
 }
 
-'{"windows":[' + ($windows -join ',') + '],"files":[' + ($files -join ',') + '],"taskbar":' + $taskbar + '}'
+'{"windows":[' + ($windows -join ',') + '],"files":[' + ($files -join ',') + '],"taskbar":' + $taskbar + ',"own":' + $own + '}'
