@@ -151,6 +151,9 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     chatCaptureScreen: () => t.send('chat:captureScreen'),
     closePopup: () => t.send('popup:close'),
     switchChatWindow: (to) => t.send('chat:window', to === 'popup' ? 'popup' : 'panel'),
+    switchPanelShell: (shell, view, section) => t.send('panel:shell', shell === 'app' ? 'app' : 'float', view, section ?? null),
+    wallpaperPick: () =>
+      t.invoke('ui:wallpaperPick') as Promise<{ ok: boolean; canceled?: boolean; error?: string; bundle?: SettingsBundle }>,
     chatConfirm: (id, approved, choice) => t.send('chat:confirm', id, approved, choice),
     settingsChanges: () => t.invoke('selfsettings:list') as Promise<SettingChangeInfo[]>,
     revertSettings: (target) => t.invoke('selfsettings:revert', target) as Promise<string>,

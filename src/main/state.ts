@@ -8,6 +8,11 @@ export interface RuntimeState {
   keyGreeted?: boolean
   /** «Знакомство» пройдено или пропущено: мастер при запуске больше не открывается */
   onboarded?: boolean
+  /** большое окно: float (окно у Дипи) или app (обычное окно приложения «На весь экран»); последний выбор */
+  panelShell?: 'float' | 'app'
+  /** окно приложения: обычные границы (без развёртывания) и развёрнуто ли оно */
+  appBounds?: { x: number; y: number; width: number; height: number }
+  appMaximized?: boolean
 }
 
 let state: RuntimeState = {}

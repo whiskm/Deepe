@@ -431,9 +431,24 @@ body {
   font-size: calc(12px * var(--font-scale, 1));
 }
 
-.history-item:only-child:not(:has(.history-text)) {
+/* группа по дню: «Сегодня», «Вчера», «На этой неделе», «Раньше» */
+.history-group {
+  margin: 8px 8px 3px;
+  font-size: calc(10px * var(--font-scale, 1));
+  font-weight: 650;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.history-group:first-child {
+  margin-top: 2px;
+}
+
+.history-empty {
   padding: 10px;
   color: var(--muted);
+  font-size: calc(12px * var(--font-scale, 1));
 }
 
 .history-item:hover {
@@ -447,7 +462,13 @@ body {
 .history-text {
   flex: 1 1 auto;
   min-width: 0;
+  display: block;
   padding: 6px 9px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
@@ -647,6 +668,13 @@ input.search {
   gap: 4px 12px;
   padding: 9px 13px;
   border-top: 1px solid var(--line-faint);
+}
+
+/* «Выбрать картинку…» под полем «Обои окна» */
+.field .wall-pick {
+  grid-column: 1 / -1;
+  justify-self: start;
+  margin-top: 2px;
 }
 
 .field.wide {
@@ -1279,6 +1307,284 @@ input.search {
 
 .plugin-tab-view .section-head {
   padding-left: 2px;
+}
+
+/* ---------- окно приложения «На весь экран» (адрес ?shell=app) ---------- */
+
+/*
+ * Обычное непрозрачное окно Windows: обои под всем окном, шапка 48 px с вкладками посередине,
+ * справа родные кнопки Windows (titleBarOverlay). env(titlebar-area-*) дают место под ними.
+ */
+:root[data-shell='app'] {
+  --wall-shade: 6, 10, 28;
+  --glass: rgba(12, 22, 50, 0.64);
+  --glass-strong: rgba(10, 18, 42, 0.5);
+  --glass-line: rgba(160, 190, 255, 0.24);
+  --app-col: 840px;
+}
+
+:root[data-shell='app'][data-theme='light'] {
+  --wall-shade: 232, 238, 250;
+  --glass: rgba(255, 255, 255, 0.74);
+  --glass-strong: rgba(255, 255, 255, 0.62);
+  --glass-line: rgba(255, 255, 255, 0.9);
+}
+
+:root[data-shell='app'] body {
+  --chat-fs: 14px;
+  background: var(--win-solid);
+}
+
+:root[data-shell='app'] .panel {
+  position: relative;
+  isolation: isolate;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* картинка и затемнение: сверху и снизу чуть темнее, чтобы шапка и карточка читались */
+:root[data-shell='app'][data-wall='image'] .panel::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(
+      180deg,
+      rgba(var(--wall-shade), calc(var(--wall-dim) + 0.22)) 0,
+      rgba(var(--wall-shade), var(--wall-dim)) 120px,
+      rgba(var(--wall-shade), var(--wall-dim)) 70%,
+      rgba(var(--wall-shade), calc(var(--wall-dim) + 0.12)) 100%
+    ),
+    var(--wall-image) center / cover no-repeat;
+}
+
+/* название и кнопки делят свободное место поровну: вкладки посередине, сжимаются последними */
+:root[data-shell='app'] .titlebar {
+  justify-content: flex-start;
+  gap: 14px;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px) 0 calc(env(titlebar-area-x, 0px) + 16px);
+}
+
+:root[data-shell='app'][data-theme='light'] .titlebar {
+  background: rgba(255, 255, 255, 0.5);
+  backdrop-filter: blur(16px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.7);
+}
+
+:root[data-shell='app'] .brand {
+  flex: 1 1 0;
+  min-width: 28px;
+  overflow: hidden;
+}
+
+:root[data-shell='app'] .logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+}
+
+:root[data-shell='app'] .brand-text {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+:root[data-shell='app'] .brand-text .name {
+  font-size: calc(15px * var(--font-scale, 1));
+}
+
+:root[data-shell='app']:not([data-theme='light']) .brand-text .name {
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-shell='app'] .actions {
+  flex: 1 0 0;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+:root[data-shell='app'] .actions .icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+:root[data-shell='app']:not([data-theme='light']) .actions .icon-btn {
+  color: rgba(233, 238, 255, 0.82);
+}
+
+:root[data-shell='app'] .tabs {
+  -webkit-app-region: no-drag;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 3px;
+  border-radius: 13px;
+  background: var(--glass-strong);
+  border: 1px solid var(--glass-line);
+  backdrop-filter: blur(14px);
+}
+
+:root[data-shell='app'] .tab {
+  flex: 0 1 auto;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: calc(13px * var(--font-scale, 1));
+}
+
+:root[data-shell='app']:not([data-theme='light']) .tab {
+  color: rgba(214, 222, 247, 0.9);
+}
+
+/* карточка с содержимым: стекло над обоями, по центру, не шире 1280 px */
+:root[data-shell='app'] .content {
+  width: min(1280px, calc(100% - 48px));
+  margin: 8px auto 24px;
+  /* 100% здесь ширина окна: колонка --app-col по центру карточки шириной min(1280px, 100% - 48px) */
+  padding: 22px max(22px, calc((min(1280px, 100% - 48px) - var(--app-col)) / 2)) 26px;
+  border-radius: 20px;
+  background: var(--glass);
+  border: 1px solid var(--glass-line);
+  box-shadow: 0 24px 60px rgba(3, 8, 24, 0.38);
+  backdrop-filter: blur(22px) saturate(1.15);
+}
+
+:root[data-shell='app'][data-theme='light'] .content {
+  box-shadow: 0 24px 60px rgba(30, 50, 110, 0.18);
+}
+
+/* страница раздела настроек: заголовок с «‹ Настройки» стоит сверху и уезжает с прокруткой */
+:root[data-shell='app'] .page-head {
+  position: static;
+  margin: 0 0 12px;
+  padding: 0 2px;
+  background: none;
+}
+
+:root[data-shell='app'] .content:has(> .chat-layout) {
+  overflow: hidden;
+  padding: 0;
+}
+
+/* чат: колонка истории (от 1100 px) и лента по центру шириной --app-col */
+.chat-layout {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+}
+
+.chat-layout > .chat-view {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.history-col {
+  display: none;
+}
+
+:root[data-shell='app'] .chat-view .chat-toolbar {
+  padding: 14px 16px 8px 20px;
+}
+
+:root[data-shell='app'] .history-btn {
+  height: 34px;
+  font-size: calc(14px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--text-hi);
+}
+
+:root[data-shell='app'] .chat-view .messages {
+  padding: 10px max(24px, calc((100% - var(--app-col)) / 2)) 16px;
+}
+
+:root[data-shell='app'] .chat-view .composer {
+  margin: 4px max(24px, calc((100% - var(--app-col)) / 2)) 20px;
+}
+
+:root[data-shell='app'] .chat-view .att-tray,
+:root[data-shell='app'] .ext-bar.panel-ext,
+:root[data-shell='app'] .imm-bar.panel-immersion,
+:root[data-shell='app'] .chat-view .plugin-widgets:has(> .plugin-widget, > .plugin-frames > *) {
+  padding-left: max(24px, calc((100% - var(--app-col)) / 2));
+  padding-right: max(24px, calc((100% - var(--app-col)) / 2));
+}
+
+@media (min-width: 1100px) {
+  :root[data-shell='app'] .history-col {
+    width: 272px;
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 16px 10px 12px;
+    border-right: 1px solid var(--line-faint);
+    background: rgba(var(--wall-shade), 0.16);
+  }
+
+  :root[data-shell='app'] .history-col .history-new {
+    width: 100%;
+    height: 36px;
+    justify-content: center;
+  }
+
+  :root[data-shell='app'] .history-col .history-search {
+    margin: 0;
+  }
+
+  :root[data-shell='app'] .history-col .history-list {
+    flex: 1 1 auto;
+    margin: 0 -4px;
+    padding: 0 4px;
+  }
+
+  /* история в колонке: название чата в строке над лентой просто заголовок */
+  :root[data-shell='app'] .chat-layout .history-btn {
+    pointer-events: none;
+    padding-left: 4px;
+  }
+
+  :root[data-shell='app'] .chat-layout .history-btn > svg.icon {
+    display: none;
+  }
+}
+
+/* узкое окно приложения: сначала прячется подпись состояния, потом значки вкладок */
+@media (max-width: 1000px) {
+  :root[data-shell='app'] .brand-text .sub {
+    display: none;
+  }
+}
+
+@media (max-width: 860px) {
+  :root[data-shell='app'] .tab:not([data-plugin]):not(.tab-more) svg.icon {
+    display: none;
+  }
+
+  :root[data-shell='app'] .tab {
+    padding: 0 11px;
+  }
+}
+
+/* ошибка выбора обоев и похожие короткие надписи */
+.shell-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  z-index: 90;
+  max-width: calc(100vw - 32px);
+  padding: 9px 16px;
+  border-radius: 12px;
+  transform: translateX(-50%);
+  background: var(--popover);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-lg);
+  animation: popIn 0.14s ease-out;
 }
 
 /* ---------- панель на телефоне (удалённое подключение, data-remote ставит мост web-bridge) ---------- */

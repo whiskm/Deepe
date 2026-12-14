@@ -356,6 +356,12 @@ export const SCHEMA: SectionDef[] = [
       { key: 'ui.popupHeight', label: 'Маленькое окно чата: высота, px', type: 'number', min: 360, max: 1200, step: 10, default: 440, agent: 'ask' },
       { key: 'ui.panelWidth', label: 'Большое окно чата: ширина, px', type: 'number', min: 380, max: 1600, step: 10, default: 430, help: 'Окно с чатом, настройками и плагинами. Его можно тянуть за край: новый размер запомнится здесь', agent: 'ask' },
       { key: 'ui.panelHeight', label: 'Большое окно чата: высота, px', type: 'number', min: 520, max: 1400, step: 10, default: 660, agent: 'ask' },
+      { key: 'ui.wallpaper', label: 'Обои окна «На весь экран»', type: 'select', default: 'sea', options: [
+        { value: 'sea', label: 'Вечернее море' },
+        { value: 'custom', label: 'Своя картинка' },
+        { value: 'none', label: 'Без обоев' }
+      ], help: 'Картинка под окном приложения. Свою выбирает кнопка «Выбрать картинку…» на ПК', agent: 'ask' },
+      { key: 'ui.wallpaperDim', label: 'Затемнение обоев', type: 'range', min: 0, max: 80, step: 5, unit: '%', default: 25, help: 'Чем больше, тем спокойнее картинка и легче читать текст', agent: 'ask', showIf: [{ key: 'ui.wallpaper', values: ['sea', 'custom'] }] },
       { key: 'ui.language', label: 'Язык ответов Deepe', type: 'select', default: 'ru', options: [
         { value: 'ru', label: 'Русский' },
         { value: 'en', label: 'English' }

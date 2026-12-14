@@ -1,4 +1,4 @@
-import type { ChatAttachmentInfo, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
+import type { ChatAttachmentInfo, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
 import { fieldVisible, type FieldDef, type SectionDef } from '../../shared/schema'
 import { ChatLog, costText } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
@@ -37,6 +37,9 @@ const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab'))
 const wakeBtn = document.getElementById('wakeBtn') as HTMLButtonElement
 const closeBtn = document.getElementById('closeBtn') as HTMLButtonElement
 const compactBtn = document.getElementById('compactBtn') as HTMLButtonElement
+const appBtn = document.getElementById('appBtn') as HTMLButtonElement
+/** Окно приложения «На весь экран» (адрес ?shell=app): обои, вкладки в шапке, колонка истории чатов. */
+const appShell = new URLSearchParams(window.location.search).get('shell') === 'app'
 
 let sections: SectionDef[] = []
 let values: Record<string, string | number | boolean> = {}
@@ -525,6 +528,14 @@ function makeField(field: FieldDef, compact = false): HTMLElement {
   row.append(el('div', 'field-label', field.label), makeControl(field, value))
   if (field.help && compact) row.title = field.help
   else if (field.help) row.append(el('div', 'help', field.help))
+  // обои: своя картинка выбирается окном Windows, на телефоне её не выбрать
+  if (field.key === 'ui.wallpaper' && !onPhone()) {
+    const pick = el('button', 'tool-btn wall-pick')
+    pick.type = 'button'
+    pick.append(icon('folder', 14), el('span', '', 'Выбрать картинку…'))
+    pick.addEventListener('click', () => void pickWallpaper())
+    row.append(pick)
+  }
   return row
 }
 
@@ -1045,6 +1056,7 @@ async function loadSession(id?: string): Promise<void> {
   }
   if (sessionTitle) sessionTitle.textContent = view.meta?.title ?? ''
   applyBusyUi()
+  void historyColumn?.refresh()
 }
 
 function renderChat(): void {
@@ -1199,7 +1211,17 @@ function renderChat(): void {
   pluginWidgetsSlot = el('div', 'plugin-widgets')
   view.append(pluginWidgetsSlot)
   void renderPluginWidgets()
-  content.append(view)
+  if (appShell) {
+    // окно приложения: колонка истории слева (видна от 1100 px, см. style.css), чат справа
+    historyColumn = buildHistoryColumn()
+    const layout = el('div', 'chat-layout')
+    layout.append(historyColumn.root, view)
+    content.append(layout)
+    void historyColumn.refresh()
+  } else {
+    historyColumn = null
+    content.append(view)
+  }
   applyBusyUi()
   void loadSession()
   // состояние плагинов могло ещё не прийти: добавим тумблер, когда придёт
@@ -1212,10 +1234,75 @@ function renderChat(): void {
   })
 }
 
+/** Группа чата в списке истории по дню последней реплики. */
+function historyGroup(at: number): string {
+  const day = new Date()
+  day.setHours(0, 0, 0, 0)
+  if (at >= day.getTime()) return 'Сегодня'
+  if (at >= day.getTime() - 86_400_000) return 'Вчера'
+  if (at >= day.getTime() - 6 * 86_400_000) return 'На этой неделе'
+  return 'Раньше'
+}
+
+/**
+ * Список чатов: поиск по названию, группы по дням, удаление. Общий для всплывающего списка у названия
+ * чата и колонки истории окна приложения. onPick вызывается перед переходом в выбранный чат.
+ */
+function fillHistory(listBox: HTMLElement, sessions: ChatSessionMeta[], q: string, onPick: () => void): void {
+  listBox.innerHTML = ''
+  const query = q.trim().toLowerCase()
+  const items = sessions.filter((s) => !query || s.title.toLowerCase().includes(query))
+  let group = ''
+  for (const session of items) {
+    const next = historyGroup(session.updatedAt)
+    if (next !== group) {
+      group = next
+      listBox.append(el('div', 'history-group', group))
+    }
+    const item = el('div', `history-item${session.id === log?.sessionId ? ' active' : ''}`)
+    const title = el('div', 'history-title', session.title || 'Новый чат')
+    const when = new Date(session.updatedAt).toLocaleString('ru-RU', group === 'Сегодня' || group === 'Вчера'
+      ? { hour: '2-digit', minute: '2-digit' }
+      : { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+    const date = el('div', 'history-date', session.count > 0 ? `${when} · ${plural(session.count, 'сообщение', 'сообщения', 'сообщений')}` : when)
+    const text = el('button', 'history-text')
+    text.type = 'button'
+    text.append(title, date)
+    text.addEventListener('click', () => {
+      if (busy && session.id !== log?.sessionId) return
+      onPick()
+      void loadSession(session.id)
+    })
+    const del = el('button', 'history-del')
+    del.type = 'button'
+    del.title = 'Удалить чат'
+    del.setAttribute('aria-label', `Удалить чат «${session.title || 'Новый чат'}»`)
+    del.append(icon('trash', 14))
+    del.addEventListener('click', (e) => {
+      e.stopPropagation()
+      if (busy && session.id === log?.sessionId) return
+      void window.deepe.chatDelete(session.id).then(() => {
+        sessions.splice(sessions.indexOf(session), 1)
+        fillHistory(listBox, sessions, q, onPick)
+        if (session.id === log?.sessionId) void loadSession()
+        else void historyColumn?.refresh()
+      })
+    })
+    item.append(text, del)
+    listBox.append(item)
+  }
+  if (items.length === 0) listBox.append(el('div', 'history-empty', sessions.length === 0 ? 'Пока пусто' : 'Ничего не найдено'))
+}
+
 /** Закрыть список истории: снять подписку на клик мимо и подсветку кнопки. */
 let closeHistory: (() => void) | null = null
 
 async function toggleHistory(anchor: HTMLElement): Promise<void> {
+  // окно приложения шире 1100 px: история и так в колонке слева, курсор в её поиск
+  if (historyColumn && window.matchMedia('(min-width: 1100px)').matches) {
+    historyColumn.root.querySelector<HTMLInputElement>('.history-search')?.focus()
+    return
+  }
   if (historyOverlay) {
     closeHistory?.()
     return
@@ -1224,6 +1311,7 @@ async function toggleHistory(anchor: HTMLElement): Promise<void> {
   const overlay = el('div', 'history-overlay')
   overlay.append(el('div', 'history-head', 'История диалогов'))
   const filter = el('input', 'history-search')
+  filter.type = 'text'
   filter.placeholder = 'Поиск по названию…'
   overlay.append(filter)
   const listBox = el('div', 'history-list')
@@ -1242,42 +1330,9 @@ async function toggleHistory(anchor: HTMLElement): Promise<void> {
     if (!overlay.contains(e.target as Node) && !anchor.contains(e.target as Node)) close()
   }
 
-  const fill = (q: string): void => {
-    listBox.innerHTML = ''
-    const query = q.trim().toLowerCase()
-    const items = sessions.filter((s) => !query || s.title.toLowerCase().includes(query))
-    for (const session of items) {
-      const item = el('div', `history-item${session.id === log?.sessionId ? ' active' : ''}`)
-      const title = el('div', 'history-title', session.title)
-      const date = el('div', 'history-date', new Date(session.updatedAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))
-      const text = el('div', 'history-text')
-      text.append(title, date)
-      text.addEventListener('click', () => {
-        if (busy && session.id !== log?.sessionId) return
-        close()
-        void loadSession(session.id)
-      })
-      const del = el('button', 'history-del')
-      del.type = 'button'
-      del.title = 'Удалить чат'
-      del.setAttribute('aria-label', 'Удалить чат')
-      del.append(icon('trash', 14))
-      del.addEventListener('click', (e) => {
-        e.stopPropagation()
-        if (busy && session.id === log?.sessionId) return
-        void window.deepe.chatDelete(session.id).then(() => {
-          sessions.splice(sessions.indexOf(session), 1)
-          fill(filter.value)
-          if (session.id === log?.sessionId) void loadSession()
-        })
-      })
-      item.append(text, del)
-      listBox.append(item)
-    }
-    if (items.length === 0) listBox.append(el('div', 'history-item', sessions.length === 0 ? 'Пока пусто' : 'Ничего не найдено'))
-  }
-  filter.addEventListener('input', () => fill(filter.value))
-  fill('')
+  const fill = (): void => fillHistory(listBox, sessions, filter.value, close)
+  filter.addEventListener('input', fill)
+  fill()
 
   const rect = anchor.getBoundingClientRect()
   overlay.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 340))}px`
@@ -1287,6 +1342,36 @@ async function toggleHistory(anchor: HTMLElement): Promise<void> {
   anchor.classList.add('open')
   window.setTimeout(() => document.addEventListener('mousedown', outside), 0)
   filter.focus()
+}
+
+/** Колонка истории слева от чата в окне приложения шире 1100 px (уже: кнопка с названием чата). */
+let historyColumn: { root: HTMLElement; refresh: () => Promise<void> } | null = null
+
+function buildHistoryColumn(): { root: HTMLElement; refresh: () => Promise<void> } {
+  const col = el('aside', 'history-col')
+  col.setAttribute('aria-label', 'История чатов')
+  const add = el('button', 'tool-btn history-new')
+  add.type = 'button'
+  add.append(icon('plus', 15), el('span', '', 'Новый чат'))
+  add.addEventListener('click', () => newChatBtn?.click())
+  const search = el('input', 'history-search')
+  search.type = 'text'
+  search.placeholder = 'Поиск по чатам'
+  search.setAttribute('aria-label', 'Поиск по чатам')
+  const list = el('div', 'history-list')
+  col.append(add, search, list)
+  let sessions: ChatSessionMeta[] = []
+  let revision = 0
+  const fill = (): void => fillHistory(list, sessions, search.value, () => undefined)
+  search.addEventListener('input', fill)
+  const refresh = async (): Promise<void> => {
+    const mine = ++revision
+    const next = await window.deepe.chatList()
+    if (mine !== revision) return
+    sessions = next
+    fill()
+  }
+  return { root: col, refresh }
 }
 
 const DRAFT_KEY = 'deepe.panel.draft'
@@ -1566,6 +1651,7 @@ function render(): void {
   renderToken += 1
   closeHistory?.()
   if (currentView !== 'chat') {
+    historyColumn = null
     log = null
     composerInput = null
     sendBtn = null
@@ -1614,13 +1700,112 @@ closeBtn.addEventListener('click', () => {
   window.deepe.closePanel()
 })
 
-// в маленькое окно с тем же чатом; большое закрывается
+// окно у Дипи: в маленькое окно с тем же чатом; окно приложения: «Вернуть в окно» у Дипи
 compactBtn.addEventListener('click', () => {
   flushCommits()
-  window.deepe.switchChatWindow('popup')
+  if (appShell) shellSwitch('float')
+  else window.deepe.switchChatWindow('popup')
 })
+appBtn.addEventListener('click', () => shellSwitch('app'))
 
-// Esc по шагам: закрыть список истории, выйти со страницы раздела, потом закрыть окно.
+/** Сменить оболочку большого окна на той же вкладке и той же странице настроек. */
+function shellSwitch(shell: 'float' | 'app'): void {
+  flushCommits()
+  window.deepe.switchPanelShell(shell, currentView, currentView === 'settings' ? settingsPage : null)
+}
+
+/* ---------------------- окно приложения и обои ---------------------- */
+
+/** Встроенные обои «Вечернее море» лежат рядом с окнами (src/renderer/public/wallpaper). */
+const SEA_WALLPAPER = new URL('../wallpaper/sea.webp', window.location.href).href
+/** Номер своей картинки: после «Выбрать картинку…» адрес новый, и окно не берёт старую из кэша. */
+let wallRevision = Date.now()
+let wallShown = ''
+
+/** Обои и затемнение из настроек «Обои окна» и «Затемнение обоев». */
+function applyWallpaper(): void {
+  if (!appShell) return
+  const root = document.documentElement
+  const mode = String(values['ui.wallpaper'] ?? 'sea')
+  const dim = Math.min(80, Math.max(0, Number(values['ui.wallpaperDim'] ?? 25)))
+  root.style.setProperty('--wall-dim', String(dim / 100))
+  root.dataset.wall = mode === 'none' ? 'none' : 'image'
+  if (mode === 'none') return
+  const url = mode === 'custom' ? `deepe://wallpaper/custom?v=${wallRevision}` : SEA_WALLPAPER
+  if (url === wallShown) return
+  wallShown = url
+  const show = (src: string): void => {
+    if (wallShown === url) root.style.setProperty('--wall-image', `url("${src}")`)
+  }
+  if (mode !== 'custom') return show(url)
+  // своей картинки нет (настройки перенесли с другого ПК, файл удалили): встроенные обои
+  const probe = new Image()
+  probe.onload = () => show(url)
+  probe.onerror = () => show(SEA_WALLPAPER)
+  probe.src = url
+}
+
+/** Короткая надпись внизу окна приложения: ошибка выбора картинки. */
+function shellToast(text: string): void {
+  document.querySelector('.shell-toast')?.remove()
+  const toast = el('div', 'shell-toast', text)
+  toast.setAttribute('role', 'status')
+  document.body.append(toast)
+  window.setTimeout(() => toast.remove(), 4000)
+}
+
+async function pickWallpaper(): Promise<void> {
+  const res = await window.deepe.wallpaperPick()
+  if (res.ok) {
+    wallRevision = Date.now()
+    wallShown = ''
+    if (res.bundle) applyBundle(res.bundle)
+  } else if (res.error) shellToast(res.error)
+}
+
+function openWallpaperMenu(anchor: HTMLElement): void {
+  const mode = String(values['ui.wallpaper'] ?? 'sea')
+  const choose = (value: string): void => void window.deepe.setSetting('ui.wallpaper', value)
+  openPopmenu(anchor, [
+    { label: 'Вечернее море', icon: 'image', active: mode === 'sea', onSelect: () => choose('sea') },
+    { label: 'Своя картинка…', icon: 'folder', active: mode === 'custom', hint: 'JPG, PNG, WebP', onSelect: () => void pickWallpaper() },
+    { label: 'Без обоев', icon: 'layout', active: mode === 'none', onSelect: () => choose('none') },
+    {
+      label: 'Затемнение и тема',
+      icon: 'settings',
+      onSelect: () => {
+        settingsPage = 'interface'
+        setView('settings')
+      }
+    }
+  ])
+}
+
+if (appShell) {
+  document.documentElement.dataset.shell = 'app'
+  // вкладки в шапке между названием и кнопками, как у обычного приложения
+  const titlebar = document.querySelector<HTMLElement>('.titlebar')
+  const nav = document.querySelector<HTMLElement>('.tabs')
+  const actions = titlebar?.querySelector<HTMLElement>('.actions')
+  if (titlebar && nav && actions) titlebar.insertBefore(nav, actions)
+  // свернуть, развернуть и закрыть: родные кнопки Windows справа от шапки
+  closeBtn.hidden = true
+  compactBtn.title = 'Вернуть в окно'
+  compactBtn.setAttribute('aria-label', 'Вернуть в окно')
+  setIcon(compactBtn, 'window', 16)
+  const wallBtn = el('button', 'icon-btn wall-btn')
+  wallBtn.type = 'button'
+  wallBtn.title = 'Обои'
+  wallBtn.setAttribute('aria-label', 'Обои')
+  wallBtn.setAttribute('aria-haspopup', 'menu')
+  wallBtn.append(icon('image', 17))
+  wallBtn.addEventListener('click', () => openWallpaperMenu(wallBtn))
+  actions?.prepend(wallBtn)
+} else {
+  appBtn.hidden = false
+}
+
+// Esc по шагам: закрыть список истории, выйти со страницы раздела, потом закрыть окно у Дипи.
 // Диалоги плагинов и полей сами ловят Esc и ставят defaultPrevented.
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.defaultPrevented) return
@@ -1633,7 +1818,8 @@ window.addEventListener('keydown', (e) => {
     return
   }
   flushCommits()
-  window.deepe.closePanel()
+  // окно приложения Esc не закрывает: оно обычное окно, закрывают его крестиком Windows
+  if (!appShell) window.deepe.closePanel()
 })
 window.addEventListener('blur', () => flushCommits())
 
@@ -1838,6 +2024,7 @@ window.deepe.onChatEvent((event) => {
       const current = list.find((s) => s.id === log?.sessionId)
       if (current && sessionTitle) sessionTitle.textContent = current.title
     })
+    void historyColumn?.refresh()
   }
 })
 
@@ -1845,6 +2032,7 @@ function applyBundle(bundle: SettingsBundle): void {
   values = bundle.values
   sections = bundle.sections
   applyTheme(values)
+  applyWallpaper()
   const name = characterName(values)
   brandName.textContent = name
   document.title = name

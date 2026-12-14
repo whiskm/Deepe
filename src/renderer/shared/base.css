@@ -258,7 +258,7 @@ input[type='checkbox']::after {
 }
 
 /* светлая тема: белый бегунок на светлой дорожке */
-:root[data-theme='light'] input[type='checkbox'] {
+:root[data-theme='light'] input[type='checkbox']:not(:checked) {
   background: rgba(var(--tint), 0.2);
   border-color: rgba(var(--tint), 0.18);
 }

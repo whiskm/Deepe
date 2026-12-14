@@ -115,6 +115,8 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'panel:open': 'deny',
   'panel:settings': 'deny',
   'panel:close': 'deny',
+  'panel:shell': 'deny',
+  'ui:wallpaperPick': 'deny',
   'popup:close': 'deny',
   'chibi:walk-speed': 'deny',
   'chibi:click': 'deny',
