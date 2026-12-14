@@ -410,7 +410,10 @@ export function chartHtml(spec: ChartSpec): string {
     kind = 'rows'
     body = (named ? legendHtml(spec, 'rect') : '') + rowsHtml(spec, values)
   } else body = (named ? legendHtml(spec, 'rect') : '') + columnsHtml(spec, values)
-  const title = spec.title ? `<figcaption class="viz-title">${esc(spec.title)}${spec.unit && spec.unit !== '%' ? `<span class="viz-unit">, ${esc(spec.unit)}</span>` : ''}</figcaption>` : ''
+  // единица после заголовка, если модель не вписала её в сам заголовок («Выручка, тыс. ₽»)
+  const unitInTitle = spec.title.toLowerCase().includes(spec.unit.toLowerCase())
+  const unit = spec.unit && spec.unit !== '%' && !unitInTitle ? `<span class="viz-unit">, ${esc(spec.unit)}</span>` : ''
+  const title = spec.title ? `<figcaption class="viz-title">${esc(spec.title)}${unit}</figcaption>` : ''
   const label = `График${spec.title ? `: ${spec.title}` : ''}. Числа в таблице под ним.`
   return `<figure class="viz viz-is-${kind}" aria-label="${esc(label)}">${title}${body}${tableHtml(spec)}</figure>`
 }

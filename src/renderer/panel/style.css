@@ -1641,7 +1641,7 @@ input.search {
   min-height: 44px;
 }
 
-:root[data-remote='phone'] .chat-toolbar,
+/* строка чата не переносится: название сжимается с «…», кнопки остаются справа */
 :root[data-remote='phone'] .update-actions,
 :root[data-remote='phone'] .pl-actions,
 :root[data-remote='phone'] .pl-dialog-actions {

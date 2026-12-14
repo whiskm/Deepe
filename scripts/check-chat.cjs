@@ -213,6 +213,12 @@ test('charts: labels and titles are escaped, tooltips carry text', () => {
   assert.ok(!parts.includes('<img'))
 })
 
+test('chat title: word boundary and ellipsis', () => {
+  assert.equal(md.chatTitleFrom('  Короткий   вопрос \n'), 'Короткий вопрос')
+  assert.equal(md.chatTitleFrom('Сколько стоит час работы ноутбука на 65 Вт при тарифе 6 ₽ за кВт·ч?'), 'Сколько стоит час работы ноутбука на 65 Вт при…')
+  assert.equal(md.chatTitleFrom('a'.repeat(60)), 'a'.repeat(48) + '…')
+})
+
 test('charts: forms follow the data', () => {
   const rows = chart.chartHtml(chart.parseChart(JSON.stringify({ type: 'bar', labels: ['очень длинная подпись', 'b'], values: [1, 2] })))
   assert.match(rows, /viz-is-rows/)
@@ -222,6 +228,10 @@ test('charts: forms follow the data', () => {
   // единица в заголовке: у столбца только число, в таблице с единицей
   assert.match(cols, /<em class="viz-val"[^>]*>340<\/em>/)
   assert.match(cols, /<td class="num">340 ₽<\/td>/)
+  // единица после заголовка один раз: дописана к «Расход», а в «Выручка, тыс. ₽» уже есть
+  assert.match(cols, /Расход<span class="viz-unit">, ₽<\/span>/)
+  const titled = chart.chartHtml(chart.parseChart(JSON.stringify({ type: 'bar', title: 'Выручка, тыс. ₽', unit: 'тыс. ₽', labels: ['I', 'II'], values: [120, 145] })))
+  assert.ok(!titled.includes('viz-unit'), 'единица повторена после заголовка')
   const line = chart.chartHtml(chart.parseChart(JSON.stringify({ type: 'line', labels: ['a', 'b', 'c'], series: [{ name: 'x', values: [1, null, 3] }] })))
   // пропуск в данных рвёт линию: две части пути
   assert.equal((line.match(/M\d/g) || []).length, 2)
