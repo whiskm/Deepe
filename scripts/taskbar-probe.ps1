@@ -12,7 +12,8 @@
 param([Parameter(Mandatory = $true)][string]$Spec)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$spec = Get-Content -Raw -Encoding UTF8 $Spec | ConvertFrom-Json
+# не $spec: имена переменных PowerShell без регистра, а $Spec строковый параметр, и JSON снова стал бы строкой
+$job = Get-Content -Raw -Encoding UTF8 $Spec | ConvertFrom-Json
 
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
@@ -231,9 +232,9 @@ public static class Probe {
 }
 '@
 
-$windows = @($spec.windows | ForEach-Object { [Probe]::Window($_.name, [long]$_.hwnd) })
-$own = if ($spec.pid) { [Probe]::Own([uint32]$spec.pid) } else { '[]' }
-$files = @($spec.files | ForEach-Object { [Probe]::File($_.name, $_.path, [int]$_.index) })
+$windows = @($job.windows | ForEach-Object { [Probe]::Window($_.name, [long]$_.hwnd) })
+$own = if ($job.pid) { [Probe]::Own([uint32]$job.pid) } else { '[]' }
+$files = @($job.files | ForEach-Object { [Probe]::File($_.name, $_.path, [int]$_.index) })
 
 $taskbar = 'null'
 try {
@@ -251,9 +252,9 @@ try {
       if ($r.IsEmpty -or $r.Width -lt 8 -or $r.Height -lt 8) { continue }
       $box = '{"x":' + [int]$r.X + ',"y":' + [int]$r.Y + ',"w":' + [int]$r.Width + ',"h":' + [int]$r.Height + '}'
       $buttons += '{"name":' + [Probe]::Esc($c.Name) + ',"box":' + $box + '}'
-      if ($spec.match -and $found -eq 'null' -and $c.Name -match $spec.match.pattern) {
+      if ($job.match -and $found -eq 'null' -and $c.Name -match $job.match.pattern) {
         $found = '{"name":' + [Probe]::Esc($c.Name) + ',"box":' + $box + ',"match":' +
-          [Probe]::Match($spec.match.path, [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height, $spec.match.save) + '}'
+          [Probe]::Match($job.match.path, [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height, $job.match.save) + '}'
       }
     }
     $taskbar = '{"buttons":[' + ($buttons -join ',') + '],"found":' + $found + '}'
