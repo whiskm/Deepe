@@ -578,8 +578,12 @@ function appWindowPlacement(): { bounds: Electron.Rectangle; maximized: boolean 
       saved.x < a.x + a.width - 80 && saved.x + saved.width > a.x + 80 && saved.y >= a.y - 8 && saved.y < a.y + a.height - 80
     )
     if (visible) {
+      // окно растянули шире или выше монитора: не больше рабочей области и целиком на ней
+      const area = screen.getDisplayMatching(saved).workArea
+      const width = Math.min(area.width, Math.max(APP_MIN_WIDTH, saved.width))
+      const height = Math.min(area.height, Math.max(APP_MIN_HEIGHT, saved.height))
       return {
-        bounds: { ...saved, width: Math.max(APP_MIN_WIDTH, saved.width), height: Math.max(APP_MIN_HEIGHT, saved.height) },
+        bounds: { x: width < saved.width ? area.x : saved.x, y: height < saved.height ? area.y : saved.y, width, height },
         maximized: getState().appMaximized === true
       }
     }

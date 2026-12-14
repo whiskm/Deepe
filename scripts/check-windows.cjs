@@ -266,7 +266,12 @@ async function checkApp(popup) {
     const w = byApp()
     return w && w.isVisible() ? w : null
   }, 'окно приложения не открылось заново')
-  assert.ok(near(size(again), [saved.width, saved.height]), `новое окно приложения не ${saved.width} × ${saved.height}: ${size(again)}`)
+  // на мониторе уже 1200 px (Windows в CI: 1024 × 768) окно открывается по рабочей области
+  const area = screen.getDisplayMatching(saved).workArea
+  const expected = [Math.min(saved.width, area.width), Math.min(saved.height, area.height)]
+  assert.ok(near(size(again), expected), `новое окно приложения не ${expected.join(' × ')}: ${size(again)}`)
+  const placed = again.getBounds()
+  assert.ok(placed.x >= area.x - 8 && placed.x + placed.width <= area.x + area.width + 8, `окно приложения вышло за монитор: ${JSON.stringify(placed)}`)
   assert.ok(!again.isMaximized(), 'окно приложения развернулось, хотя было обычным')
   // «Вернуть в окно»: окно у Дипи, окно приложения закрывается
   await waitFor(() => js(again, `!!document.getElementById('compactBtn')`), 'нет кнопки «Вернуть в окно»')
