@@ -52,7 +52,7 @@ const CSS = `
 .ext-scope { --x-text: var(--text); --x-dim: var(--text-2); --x-faint: var(--muted); --x-line: rgba(var(--tint), 0.26); --x-bg: var(--option-bg);
   --x-card: rgba(var(--tint), 0.08); --x-hover: rgba(var(--tint), 0.18); --x-accent: var(--accent-soft); --x-input: var(--field);
   --x-warn: var(--warn-text); --x-bad: var(--bad-text); --x-good: var(--ok-text); --x-active: var(--accent); }
-:root[data-theme='light'] .ext-scope { --x-line: rgba(var(--tint-strong), 0.2); --x-bg: #ffffff;
+:root[data-theme='light'] .ext-scope { --x-line: rgba(var(--tint-strong), 0.2);
   --x-card: rgba(var(--tint-strong), 0.05); --x-hover: rgba(var(--tint-strong), 0.11); --x-accent: var(--accent-text); }
 
 .ext-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 2px 2px; font-size: calc(11px * var(--font-scale, 1)); color: var(--x-dim); min-width: 0; }
@@ -93,7 +93,7 @@ const CSS = `
 .ext-meter { display: grid; gap: 3px; font-size: calc(10.5px * var(--font-scale, 1)); color: var(--x-dim); }
 .ext-meter-bar { height: 4px; border-radius: 3px; background: var(--x-card); border: 1px solid var(--x-line); overflow: hidden; }
 .ext-meter-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-strong)); border-radius: 3px; }
-.ext-meter.over .ext-meter-fill { background: #f59e0b; }
+.ext-meter.over .ext-meter-fill { background: rgb(var(--warn)); }
 .ext-meter.over { color: var(--x-warn); }
 .ext-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ext-row .grow { flex: 1; }
@@ -151,7 +151,7 @@ const CSS = `
 .ext-pin { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 7px; align-items: start; padding: 6px 4px 6px 7px; border-radius: 8px;
   background: var(--x-card); border: 1px solid transparent; }
 .ext-pin:hover { border-color: var(--x-line); }
-.ext-pin.cut { border-left: 2px solid #f59e0b; }
+.ext-pin.cut { border-left: 2px solid rgb(var(--warn)); }
 .ext-pin-icon { width: 34px; height: 34px; border-radius: 7px; display: grid; place-items: center; background: var(--x-hover); font-size: calc(15px * var(--font-scale, 1)); overflow: hidden; }
 .ext-pin-icon img { width: 100%; height: 100%; object-fit: cover; cursor: zoom-in; }
 .ext-pin-main { min-width: 0; display: grid; gap: 2px; }

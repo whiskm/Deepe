@@ -24,7 +24,7 @@ const CSS = `
 .imm-toggle:hover .imm-tip, .imm-toggle input:focus-visible ~ .imm-tip { opacity: 1; transform: none; }
 .imm-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; flex: 1 1 170px; }
 .imm-status[hidden] { display: none; }
-.imm-dot { width: 6px; height: 6px; border-radius: 50%; background: #7dd3fc; flex: 0 0 auto; animation: immPulse 1.4s ease-in-out infinite; }
+.imm-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; animation: immPulse 1.4s ease-in-out infinite; }
 .imm-status.idle .imm-dot { animation: none; background: var(--muted); }
 .imm-status.wait .imm-dot { background: rgb(var(--warn)); }
 .imm-status.error .imm-dot { animation: none; background: rgb(var(--bad)); }
@@ -43,7 +43,7 @@ const CSS = `
 :root[data-theme='light'] .imm-label, :root[data-theme='light'] .imm-line { color: var(--text); }
 :root[data-theme='light'] .imm-toggle input:checked ~ .imm-label { color: var(--text); }
 :root[data-theme='light'] .imm-meta { color: var(--faint); }
-:root[data-theme='light'] .imm-tip { background: #fff; color: var(--text); border-color: rgba(var(--tint-strong), 0.35); }
+:root[data-theme='light'] .imm-tip { background: var(--popover); color: var(--text); border-color: rgba(var(--tint-strong), 0.35); }
 :root[data-theme='light'] .imm-note { color: var(--warn-text); }
 :root[data-theme='light'] .imm-btn { color: var(--accent-text); }
 `

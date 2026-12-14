@@ -318,7 +318,7 @@ async function checkSimpleTour() {
   await shot(win, 'card-deepe')
 
   await press(win, 'Дальше')
-  win = await cardStep('Мини-чат')
+  win = await cardStep('Маленькое окно чата')
   const popup = byPage('popup')
   await waitFor(() => popup.isVisible(), 'мини-чат не открылся на шаге')
   await marked(popup, '#input', 'поле ввода')
@@ -454,7 +454,7 @@ async function checkFullTour(panel) {
   await press(win, 'Завершить')
   await waitFor(() => !byPage('welcome'), 'карточка полного обучения не закрылась')
   await waitFor(async () => (await ringHidden(pet)) && (await ringHidden(popup)), 'подсветка осталась после обучения')
-  console.log('ok: полное обучение: клик, вопрос, файл, «иди сюда», ⤢, вкладка и объяснение плагинов, меню')
+  console.log('ok: полное обучение: клик, вопрос, файл, «иди сюда», большое окно, вкладка и объяснение плагинов, меню')
 }
 
 async function checkReopen(panel, popup) {

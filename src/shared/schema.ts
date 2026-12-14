@@ -356,8 +356,8 @@ export const SCHEMA: SectionDef[] = [
         { value: 'mini', label: 'Строку быстрого вопроса' },
         { value: 'popup', label: 'Маленькое окно чата' },
         { value: 'panel', label: 'Большое окно' }
-      ], help: 'Строка встаёт над Дипи: вопрос, ответ в 4 строки и «Открыть в чате». Окна чата открываются и из меню по правому клику', agent: 'ask' },
-      { key: 'ui.popupWidth', label: 'Маленькое окно чата: ширина, px', type: 'number', min: 320, max: 900, step: 10, default: 380, help: 'Окно рядом с Дипи по клику на неё. Больше экрана не станет', agent: 'ask' },
+      ], help: 'Строка встаёт над Дипи: вопрос, ответ в 4 строки и «Продолжить в чате». Окна чата открываются и из меню по правому клику', agent: 'ask' },
+      { key: 'ui.popupWidth', label: 'Маленькое окно чата: ширина, px', type: 'number', min: 320, max: 900, step: 10, default: 380, help: 'Окно рядом с Дипи. Больше экрана не станет', agent: 'ask' },
       { key: 'ui.popupHeight', label: 'Маленькое окно чата: высота, px', type: 'number', min: 360, max: 1200, step: 10, default: 440, agent: 'ask' },
       { key: 'ui.panelWidth', label: 'Большое окно чата: ширина, px', type: 'number', min: 380, max: 1600, step: 10, default: 430, help: 'Окно с чатом, настройками и плагинами. Его можно тянуть за край: новый размер запомнится здесь', agent: 'ask' },
       { key: 'ui.panelHeight', label: 'Большое окно чата: высота, px', type: 'number', min: 520, max: 1400, step: 10, default: 660, agent: 'ask' },

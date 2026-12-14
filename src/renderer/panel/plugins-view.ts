@@ -5,6 +5,7 @@
  */
 import { PERMISSIONS } from '../../shared/plugin-api'
 import type { CatalogEntry, InstalledPluginInfo, PluginFieldDef, PluginOp, PluginOpResult, PluginValue, PluginsView, StagedPlugin } from '../../shared/plugins'
+import { icon } from '../shared/icons'
 import { renderPluginSection } from '../shared/plugin-ui'
 import { renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import { onPhone, remoteVia } from '../shared/remote'
@@ -903,8 +904,11 @@ function render(): void {
   const page = document.createDocumentFragment()
 
   const toolbar = el('div', 'pl-toolbar')
-  toolbar.append(toolBtn('⟳ Обновить каталог', () => void window.deepe.pluginsRefresh().then(showError)))
+  const refresh = toolBtn('Обновить каталог', () => void window.deepe.pluginsRefresh().then(showError))
+  refresh.prepend(icon('refresh', 14))
+  toolbar.append(refresh)
   const fromFile = toolBtn('Установить из файла…', () => void window.deepe.pluginsInstallFile().then(afterFilePicked))
+  fromFile.prepend(icon('upload', 14))
   // метки data-tour: элементы, которые подсвечивает обучение (src/shared/welcome.ts)
   fromFile.dataset['tour'] = 'plugins-file'
   toolbar.append(fromFile)
