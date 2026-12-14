@@ -493,6 +493,8 @@ export function wireChartTips(container: HTMLElement): void {
       hide()
       if (!fillTip(box, target.dataset['tip'] ?? '')) return
       current = target
+      // подсказка висит в body: размер букв берёт у графика (чат или «Статистика»)
+      box.style.setProperty('--font-scale', getComputedStyle(target).getPropertyValue('--font-scale').trim() || '1')
       target.classList.add('hover')
       if (target.classList.contains('viz-hit')) {
         plot = target.closest<HTMLElement>('.viz-plot')

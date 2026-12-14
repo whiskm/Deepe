@@ -379,7 +379,7 @@ window.deepe.onMiniOpen(() => {
 })
 
 function applySettings(bundle: SettingsBundle): void {
-  applyTheme(bundle.values)
+  applyTheme(bundle.values, 'mini')
   nameEl.textContent = characterName(bundle.values)
 }
 void window.deepe.getSettings().then(applySettings)

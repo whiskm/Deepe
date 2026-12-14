@@ -16,6 +16,8 @@ const keys = require('../src/shared/keyNames.ts')
 const risk = require('../src/shared/risk.ts')
 const ocr = require('../src/main/ocr.ts')
 const batch = require('../src/main/toolBatch.ts')
+const abilities = require('../src/shared/abilities.ts')
+const schema = require('../src/shared/schema.ts')
 if (tsLoader) require.extensions['.ts'] = tsLoader
 else delete require.extensions['.ts']
 
@@ -352,4 +354,15 @@ test('mapLimit keeps the order of items and runs at most the limit at once', asy
   assert.equal(peak, batch.PARALLEL_LIMIT)
   assert.ok(Date.now() - started < delays.reduce((a, b) => a + b, 0), 'items ran one by one')
   assert.deepEqual(await batch.mapLimit([], 4, async () => 1), [])
+})
+
+/* ---------------- set_setting ---------------- */
+
+test('set_setting: общий множитель букв понимает «120%» как 1.2, ползунок части остаётся в процентах', () => {
+  const scale = schema.fieldByKey('ui.fontScale')
+  assert.equal(abilities.settingValue(scale, '120%', 1).value, 1.2)
+  assert.equal(abilities.settingValue(scale, '1.1', 1).value, 1.1)
+  assert.equal(abilities.settingValue(scale, '+10%', 1).value, 1.1)
+  assert.equal(abilities.settingValue(scale, '300', 1).value, 2)
+  assert.equal(abilities.settingValue(schema.fieldByKey('ui.fontChat'), '120%', 100).value, 120)
 })

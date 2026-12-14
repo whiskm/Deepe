@@ -186,6 +186,8 @@ function formatValue(field: FieldDef, value: string | number | boolean): string 
   if (typeof value !== 'number') return String(value)
   const step = field.step ?? 1
   const decimals = step < 0.01 ? 3 : step < 1 ? 2 : 0
+  // множитель пишется перед числом: ×1.05
+  if (field.unit === '×') return `×${value.toFixed(decimals)}`
   return `${value.toFixed(decimals)}${field.unit ? ` ${field.unit}` : ''}`
 }
 
@@ -653,6 +655,7 @@ const SECTION_ICONS: Record<string, IconName> = {
   vision: 'eye',
   files: 'paperclip',
   interface: 'layout',
+  text: 'type',
   system: 'monitor',
   plugins: 'plugins'
 }
@@ -1681,6 +1684,9 @@ function render(): void {
     attachmentBar = null
   }
   if (currentView !== 'settings') updateRenderer = null
+  // по data-view вкладка берёт свой «Размер текста» (panel/style.css, --fs-<часть>)
+  const view = String(currentView)
+  content.dataset.view = view.startsWith('plugin') ? 'plugins' : view
   if (currentView === 'settings') renderSettings()
   else if (currentView === 'stats') void renderStats().catch((err) => console.error('[panel] stats failed', err))
   else if (currentView === 'plugins') void renderPlugins(content, () => currentView !== 'plugins').catch((err) => console.error('[panel] plugins failed', err))
@@ -1895,12 +1901,22 @@ function labelsCut(bar: HTMLElement): boolean {
 function fitTabs(): void {
   const bar = moreTab?.parentElement
   if (!bar || !moreTab) return
+  const more = moreTab
   const plugin = [...bar.querySelectorAll<HTMLElement>('.tab[data-plugin]')]
-  for (const tab of plugin) tab.hidden = false
-  moreTab.hidden = true
-  if (plugin.length > 0 && labelsCut(bar)) {
-    moreTab.hidden = false
-    for (let i = plugin.length - 1; i >= 0 && labelsCut(bar); i--) plugin[i].hidden = true
+  const place = (): void => {
+    for (const tab of plugin) tab.hidden = false
+    more.hidden = true
+    if (plugin.length > 0 && labelsCut(bar)) {
+      more.hidden = false
+      for (let i = plugin.length - 1; i >= 0 && labelsCut(bar); i--) plugin[i].hidden = true
+    }
+  }
+  bar.classList.remove('icons-only')
+  place()
+  // крупные буквы в узком окне: подписи своих вкладок не влезают и без вкладок плагинов, остаются значки
+  if (labelsCut(bar)) {
+    bar.classList.add('icons-only')
+    place()
   }
   syncMoreTab()
 }

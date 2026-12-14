@@ -693,6 +693,8 @@ export function settingValue(field: FieldDef, raw: unknown, current: unknown): {
       const relative = /^[+-]/.test(text) && typeof current === 'number'
       let n = Number(text.replace(',', '.').replace(/%$/, ''))
       if (!Number.isFinite(n)) return { error: 'нужно число' }
+      // множитель (×) в процентах: «120%» это 1.2, а не 120
+      if (field.unit === '×' && /%$/.test(text)) n /= 100
       if (relative) n = Number(current) + n
       const step = field.step ?? 0
       if (step > 0) n = Math.round(n / step) * step

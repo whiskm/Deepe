@@ -32,12 +32,12 @@ export const SLEEP_CHOICES: ReadonlyArray<{ value: string; label: string }> = [
   { value: '3600', label: '1 ч' }
 ]
 
-/** «Размер текста» в мастере: значения ui.fontScale в процентах. Ползунок рядом даёт любое от 80 до 150. */
+/** «Размер текста» в мастере: общий множитель ui.fontScale. Ползунок рядом даёт любой от 0.5 до 2. */
 export const TEXT_SIZES: ReadonlyArray<{ value: string; label: string }> = [
-  { value: '90', label: 'Мельче' },
-  { value: '100', label: 'Обычный' },
-  { value: '115', label: 'Крупнее' },
-  { value: '130', label: 'Крупный' }
+  { value: '0.9', label: 'Мельче' },
+  { value: '1', label: 'Обычный' },
+  { value: '1.15', label: 'Крупнее' },
+  { value: '1.3', label: 'Крупный' }
 ]
 
 /** Цвета сферы и ауры в мастере. Первый совпадает со значением по умолчанию character.accentColor. */

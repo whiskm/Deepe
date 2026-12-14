@@ -150,14 +150,14 @@ async function checkSetup(popup) {
   await heading(win, 'Размер текста')
   const scaleVar = (w) => js(w, `getComputedStyle(document.documentElement).getPropertyValue('--font-scale').trim()`)
   await press(win, 'Крупнее')
-  await waitFor(async () => (await settings(win))['ui.fontScale'] === 115, 'размер текста не сменился')
+  await waitFor(async () => (await settings(win))['ui.fontScale'] === 1.15, 'размер текста не сменился')
   await waitFor(async () => (await scaleVar(win)) === '1.15', 'буквы мастера не выросли')
   await waitFor(async () => (await js(popup, `getComputedStyle(document.getElementById('input')).fontSize`)) === '14.375px', 'буквы мини-чата не выросли')
-  await js(win, `(() => { const r = document.querySelector('input[type=range]'); r.value = '140'; r.dispatchEvent(new Event('input')); r.dispatchEvent(new Event('change')); return true })()`)
-  await waitFor(async () => (await settings(win))['ui.fontScale'] === 140, 'размер текста с ползунка не сохранился')
+  await js(win, `(() => { const r = document.querySelector('input[type=range]'); r.value = '1.4'; r.dispatchEvent(new Event('input')); r.dispatchEvent(new Event('change')); return true })()`)
+  await waitFor(async () => (await settings(win))['ui.fontScale'] === 1.4, 'размер текста с ползунка не сохранился')
   await shot(win, 'text')
   await press(win, 'Обычный')
-  await waitFor(async () => (await settings(win))['ui.fontScale'] === 100 && (await scaleVar(win)) === '1', 'обычный размер текста не вернулся')
+  await waitFor(async () => (await settings(win))['ui.fontScale'] === 1 && (await scaleVar(win)) === '1', 'обычный размер текста не вернулся')
   await press(win, 'Дальше')
 
   // имя в память, язык

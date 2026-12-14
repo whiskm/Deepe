@@ -12,8 +12,9 @@ import {
   type WelcomeView
 } from '../../shared/welcome'
 import { scaleKeyFor } from '../../shared/layout'
+import { TEXT_SCALE_KEY, TEXT_SCALE_MIN, textScale } from '../../shared/text-size'
 import { OrbMascot } from '../chibi/orb'
-import { applyTheme, fontScale } from '../shared/ui'
+import { applyTheme } from '../shared/ui'
 
 /**
  * Окно «Знакомства» (src/main/welcome.ts). Два вида:
@@ -284,29 +285,32 @@ function stepLook(body: HTMLElement): void {
   body.append(wrap)
 }
 
-const TEXT_KEY = 'ui.fontScale'
+const TEXT_KEY = TEXT_SCALE_KEY
 
 function stepText(body: HTMLElement): void {
   body.append(el('h1', '', 'Размер текста'))
   body.append(el('p', 'lead', 'Какими буквами писать в чате, настройках и меню. Это окно меняется сразу, чтобы было видно.'))
-  const current = Math.round(fontScale(values) * 100)
-  const pick = (percent: number): void => {
-    choose(TEXT_KEY, percent)
-    applyTheme(values)
+  const current = Number(values[TEXT_KEY] ?? 1)
+  const shown = (v: number): string => `Размер: ×${v.toFixed(2)}`
+  const pick = (scale: number): void => {
+    choose(TEXT_KEY, scale)
+    applyTheme(values, 'welcome')
   }
   body.append(pills(TEXT_SIZES, String(current), (v) => pick(Number(v))))
-  const sizeLabel = label(`Размер: ${current}%`)
+  const sizeLabel = label(shown(current))
   body.append(sizeLabel)
+  // ниже 0.5 буквы не мельчают (итог не меньше 50%), поэтому здесь ползунок с 0.5
   const range = el('input')
   range.type = 'range'
-  range.min = String(fields[TEXT_KEY]?.min ?? 80)
-  range.max = String(fields[TEXT_KEY]?.max ?? 150)
-  range.step = String(fields[TEXT_KEY]?.step ?? 5)
+  range.min = String(TEXT_SCALE_MIN)
+  range.max = String(fields[TEXT_KEY]?.max ?? 2)
+  range.step = String(fields[TEXT_KEY]?.step ?? 0.05)
   range.value = String(current)
   // пока ползунок тянут, меняются только буквы этого окна; в настройки уходит, когда отпустили
   range.addEventListener('input', () => {
-    sizeLabel.textContent = `Размер: ${range.value}%`
-    document.documentElement.style.setProperty('--font-scale', String(Number(range.value) / 100))
+    const v = Number(range.value)
+    sizeLabel.textContent = shown(v)
+    document.documentElement.style.setProperty('--font-scale', String(textScale({ ...values, [TEXT_KEY]: v }, 'welcome')))
   })
   range.addEventListener('change', () => pick(Number(range.value)))
   body.append(range)
@@ -316,7 +320,7 @@ function stepText(body: HTMLElement): void {
     el('div', 'bubble', 'Три папки и файл «отчёт.docx». Открыть его или разложить папки по местам?')
   )
   body.append(sample)
-  body.append(el('p', 'note', 'Поменять позже: Настройки → Интерфейс и уведомления → «Размер текста». Там же размеры маленького и большого окна чата.'))
+  body.append(el('p', 'note', 'Поменять позже: Настройки → Размер текста. Там общий множитель и свой размер у чата, настроек, статистики, плагинов и меню.'))
 }
 
 function stepName(body: HTMLElement): void {
@@ -464,7 +468,7 @@ function stepScreen(body: HTMLElement): void {
       ],
       str('ui.theme', 'dark'),
       (v) => void set('ui.theme', v).then(() => {
-        applyTheme(values)
+        applyTheme(values, 'welcome')
         render()
       })
     )
@@ -636,7 +640,7 @@ function applyBundle(bundle: SettingsBundle): void {
   values = { ...bundle.values }
   fields = {}
   for (const section of bundle.sections) for (const field of section.fields) fields[field.key] = field
-  applyTheme(values)
+  applyTheme(values, 'welcome')
 }
 
 window.deepe.onSettings((bundle) => {

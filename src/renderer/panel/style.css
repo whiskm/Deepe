@@ -82,10 +82,9 @@ body {
 }
 
 /* состояние: точка цвета состояния и подпись */
+/* строкой, а не flex: в узкой шапке длинное состояние обрезается многоточием */
 .brand-text .sub {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+  display: block;
   margin-top: 1px;
   font-size: calc(11px * var(--font-scale, 1));
   color: var(--muted);
@@ -96,6 +95,9 @@ body {
 
 .brand-text .sub::before {
   content: '';
+  display: inline-block;
+  margin-right: 5px;
+  vertical-align: 0.1em;
   width: 6px;
   height: 6px;
   flex: 0 0 auto;
@@ -227,6 +229,18 @@ body {
   }
 }
 
+/* крупные буквы, и подписи своих вкладок не влезают даже без вкладок плагинов (fitTabs):
+   остаются значки, название во всплывающей подсказке. :root сильнее правил узкого окна, прячущих значки */
+:root .tabs.icons-only .tab[data-view]:not([data-plugin]) .tab-label {
+  display: none;
+}
+
+:root .tabs.icons-only .tab[data-view]:not([data-plugin]) svg.icon {
+  display: inline-block;
+  width: calc(15px * var(--font-scale, 1));
+  height: calc(15px * var(--font-scale, 1));
+}
+
 /* ---------- содержимое ---------- */
 
 .content {
@@ -234,6 +248,29 @@ body {
   min-height: 0;
   overflow-y: auto;
   padding: 2px 12px 12px;
+}
+
+/* «Размер текста»: у каждой вкладки свой ползунок. Шапка, вкладки и меню берут --font-scale окна
+   (ползунок «Меню и заголовки окон»), содержимое вкладки свой --fs-<часть> (shared/ui.ts applyTheme).
+   Размер букв объявлен заново: тексты без своего размера наследуют его от вкладки, а не от body */
+.content[data-view] {
+  font-size: calc(12.5px * var(--font-scale, 1));
+}
+
+.content[data-view='chat'] {
+  --font-scale: var(--fs-chat, 1);
+}
+
+.content[data-view='settings'] {
+  --font-scale: var(--fs-settings, 1);
+}
+
+.content[data-view='stats'] {
+  --font-scale: var(--fs-stats, 1);
+}
+
+.content[data-view='plugins'] {
+  --font-scale: var(--fs-plugins, 1);
 }
 
 /* вкладки чата и окон плагинов сами прокручивают свою часть */
@@ -563,6 +600,9 @@ input.search {
 .preset-seg {
   display: flex;
   flex: 1 1 auto;
+  /* крупные буквы: кнопки переносятся на вторую строку, а не вылезают за окно */
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 2px;
   padding: 3px;
   border-radius: 11px;
@@ -1099,9 +1139,10 @@ input.search {
 
 /* ---------- статистика ---------- */
 
+/* две колонки; крупные буквы, и карточке тесно (уже 10.5 em): одна колонка на всю ширину */
 .stat-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(max(calc((100% - 10px) / 2), 10.5em), 1fr));
   gap: 10px;
   margin: 2px 0 12px;
 }

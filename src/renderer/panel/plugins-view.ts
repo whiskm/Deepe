@@ -67,7 +67,8 @@ export const PLUGINS_VIEW_CSS = `
 .pl-state { font-size:calc(11.5px * var(--font-scale, 1)); color:var(--pl-dim); }
 .pl-searchwrap { margin-bottom:10px; }
 .pl-searchwrap input.pl-search { width:100%; max-width:none; }
-.pl-overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; z-index:60;
+/* диалоги плагинов висят в body, вне вкладки: размер букв берут у ползунка «Плагины» */
+.pl-overlay { --font-scale:var(--fs-plugins, 1); font-size:calc(12.5px * var(--font-scale, 1)); position:fixed; inset:0; display:flex; align-items:center; justify-content:center; z-index:60;
   backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); overscroll-behavior:contain; }
 .pl-dialog { width:min(520px, calc(100vw - 40px)); max-height:min(560px, calc(100vh - 80px)); display:flex; flex-direction:column;
   background:var(--pl-panel); border:1px solid var(--pl-line); border-radius:16px; overflow:hidden;

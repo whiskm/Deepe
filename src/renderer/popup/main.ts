@@ -322,7 +322,7 @@ window.deepe.onPilot((state) => {
 })
 
 function applySettings(bundle: SettingsBundle): void {
-  applyTheme(bundle.values)
+  applyTheme(bundle.values, 'popup')
   // в настройках ключ виден маской; пусто — ключа нет
   const keyNow = String(bundle.values['model.apiKey'] ?? '').length > 0
   if (keyNow !== hasKey) {

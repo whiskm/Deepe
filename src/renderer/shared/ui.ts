@@ -4,8 +4,10 @@
  */
 import { abilityByName } from '../../shared/abilities'
 import { fieldByKey } from '../../shared/schema'
+import { TEXT_AREA_LIST, textScale, type TextArea } from '../../shared/text-size'
 import { chartHtml, chartPendingHtml, parseChart } from './chart'
 import { iconSvg } from './icons'
+import { onPhone } from './remote'
 
 export function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -374,24 +376,20 @@ export function confirmDetails(name: string, args: string): Array<[string, strin
   return rows
 }
 
-export function applyTheme(values: Record<string, string | number | boolean>): void {
-  const theme = String(values['ui.theme'] ?? 'dark') === 'light' ? 'light' : 'dark'
-  document.documentElement.dataset.theme = theme
-  // строка расхода под ответами Дипи (Расход токенов → Расход под ответом)
-  document.documentElement.dataset.usage = values['tokens.showUsage'] === false ? 'off' : 'on'
-  document.documentElement.style.setProperty('--font-scale', String(fontScale(values)))
-}
-
 /**
- * Множитель букв из настройки «Размер текста» (проценты): 1.25 при 125%. Стили окон пишут размер
- * шрифта как calc(12px * var(--font-scale, 1)), меняются только буквы, отступы остаются.
+ * Тема, строка расхода и «Размер текста» окна. area: часть, к которой относится окно целиком
+ * (маленькое окно, строка вопроса, «Знакомство»); у большого окна это меню и заголовки, а вкладки
+ * берут свои --fs-<часть> через CSS (panel/style.css).
  */
-export function fontScale(values: Record<string, string | number | boolean>): number {
-  const field = fieldByKey('ui.fontScale')
-  const percent = Number(values['ui.fontScale'] ?? field?.default ?? 100)
-  const min = field?.min ?? 80
-  const max = field?.max ?? 150
-  return (Number.isFinite(percent) ? Math.min(max, Math.max(min, percent)) : 100) / 100
+export function applyTheme(values: Record<string, string | number | boolean>, area: TextArea = 'windows'): void {
+  const root = document.documentElement
+  const theme = String(values['ui.theme'] ?? 'dark') === 'light' ? 'light' : 'dark'
+  root.dataset.theme = theme
+  // строка расхода под ответами Дипи (Расход токенов → Расход под ответом)
+  root.dataset.usage = values['tokens.showUsage'] === false ? 'off' : 'on'
+  const phone = onPhone()
+  for (const part of TEXT_AREA_LIST) root.style.setProperty(`--fs-${part}`, String(textScale(values, part, phone)))
+  root.style.setProperty('--font-scale', String(textScale(values, area, phone)))
 }
 
 export function characterName(values: Record<string, string | number | boolean>): string {

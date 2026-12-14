@@ -362,6 +362,8 @@ export class ChatLog {
   private attachSpent(row: HTMLDivElement | null, spent: TurnSpent | undefined): void {
     // API не прислал расход (ответ оборван или прокси без usage): строка «0 → 0 ток. · $0.00000» ничего не говорит
     if (!row || !spent || spent.calls < 1 || (spent.tokensIn === 0 && spent.tokensOut === 0 && spent.costUsd === 0)) return
+    // строка приходит после ответа: лента у низа докручивается и под неё (крупные буквы переносят её на две строки)
+    const stick = !this.bulk && this.nearBottom()
     row.querySelector('.msg-usage')?.remove()
     const line = document.createElement('div')
     line.className = 'msg-usage'
@@ -369,6 +371,7 @@ export class ChatLog {
     line.title = 'Токены запроса → токены ответа. Кэш: какая часть запроса взята из кэша DeepSeek и стоила в 50 раз дешевле.'
     row.classList.add('msg-with-usage')
     row.append(line)
+    if (stick) this.scrollToBottom()
   }
 
   /* ------------------------- файлы от Дипи (send_file) ------------------------- */
