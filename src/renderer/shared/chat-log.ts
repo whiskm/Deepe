@@ -2,6 +2,7 @@ import type { ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, 
 import { ensureAttachmentStyles, fileTags } from './attachments'
 import { icon, setIcon, type IconName } from './icons'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
+import { wireChartTips } from './chart'
 import { maskApiKeyInText } from '../../shared/keys'
 import { plural } from '../../shared/plural'
 
@@ -153,6 +154,8 @@ export class ChatLog {
   constructor(private readonly opts: ChatLogOptions) {
     ensureAttachmentStyles()
     bindLinks(opts.container)
+    // графики в ответах: подсказка со значениями и перекрестие у линий
+    wireChartTips(opts.container)
     opts.container.addEventListener('click', (e) => this.onCopyClick(e))
     opts.container.addEventListener('click', (e) => this.onPinClick(e))
     this.jump.type = 'button'

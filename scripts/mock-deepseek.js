@@ -578,6 +578,21 @@ const server = http.createServer((req, res) => {
       return
     }
 
+    // графики в ответе (src/renderer/shared/chart.ts): столбцы, две линии, доли, строки, сгруппированные столбцы
+    if (/график/i.test(userText)) {
+      const charts = [
+        { type: 'bar', title: 'Расход за неделю', unit: '₽', labels: ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'], series: [{ name: 'Расход', values: [120, 340, 90, 410, 280, 60, 150] }] },
+        { type: 'line', title: 'Температура', unit: '°C', labels: ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'], series: [{ name: 'Москва', values: [-7, -6, -1, 7, 14, 18, 20, 18, 12, 6, -1, -5] }, { name: 'Сочи', values: [6, 6, 9, 13, 17, 22, 25, 25, 21, 16, 11, 8] }] },
+        { type: 'pie', title: 'Куда ушли токены', labels: ['Ответы', 'Инструменты', 'Снимки экрана', 'Память'], values: [52, 27, 14, 7] },
+        { type: 'bar', title: 'Время сборки', unit: 'с', labels: ['electron-vite build', 'pnpm typecheck', 'test:remote', 'electron-builder --dir'], series: [{ name: 'Время', values: [4.2, 18.5, 9.1, 61] }] },
+        { type: 'bar', title: 'Запросы по месяцам', labels: ['Янв', 'Фев', 'Мар', 'Апр'], series: [{ name: '2025', values: [1200, 1800, 1500, 2100] }, { name: '2026', values: [1600, 2300, 2600, 3100] }] }
+      ]
+      const text = 'Вот графики:\n\n' + charts.map((c) => '```chart\n' + JSON.stringify(c) + '\n```').join('\n\nЕщё один:\n\n') + '\n\nЧисла есть в таблице под каждым.'
+      // кусками, как настоящий поток: окно успевает показать место под недописанный график
+      answer(res, text.match(/[\s\S]{1,80}/g))
+      return
+    }
+
     if (/код|markdown/i.test(userText)) {
       answer(res, [
         'Вот пример:\n\n```js\nconst x = 1\nconsole.log(x)\n```\n\n- пункт один\n- пункт два\n\n**жирный** и `код`.'

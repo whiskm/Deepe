@@ -1035,3 +1035,530 @@
   outline: 2px dashed rgba(var(--tint-soft), 0.8);
   outline-offset: -6px;
 }
+
+/* ---------- графики в ответах (src/renderer/shared/chart.ts) ---------- */
+
+/*
+ * Восемь цветов серий в постоянном порядке: соседние пары различимы при дальтонизме (проверено по OKLab
+ * на фоне пузыря обеих тем). Цвет только у меток; подписи и числа цветом текста.
+ * --viz-ring: цвет фона пузыря вокруг точек на линиях.
+ */
+:root {
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
+  --series-7: #9887ef;
+  --series-8: #eb6263;
+  --viz-ring: #1a2a4d;
+  --viz-on-4: #ffffff;
+}
+
+:root[data-theme='light'] {
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+  --series-7: #6a4ce2;
+  --series-8: #ec4647;
+  --viz-ring: #ffffff;
+  --viz-on-4: #0b0b0b;
+}
+
+.viz .s1,
+.viz-tip .s1 { --c: var(--series-1); }
+.viz .s2,
+.viz-tip .s2 { --c: var(--series-2); }
+.viz .s3,
+.viz-tip .s3 { --c: var(--series-3); }
+.viz .s4,
+.viz-tip .s4 { --c: var(--series-4); }
+.viz .s5,
+.viz-tip .s5 { --c: var(--series-5); }
+.viz .s6,
+.viz-tip .s6 { --c: var(--series-6); }
+.viz .s7,
+.viz-tip .s7 { --c: var(--series-7); }
+.viz .s8,
+.viz-tip .s8 { --c: var(--series-8); }
+
+/* пузырь с графиком во всю ширину ленты: по содержимому он сжимался до подписей */
+.bubble-assistant:has(.viz) {
+  width: 94%;
+}
+
+.bubble-assistant .viz {
+  container-type: inline-size;
+  margin: 8px 0;
+  padding: 10px 12px 8px;
+  border-radius: 12px;
+  border: 1px solid var(--line-faint);
+  font-size: calc((var(--chat-fs, 12.5px) - 1.5px) * var(--font-scale, 1));
+  line-height: 1.3;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.viz-title {
+  font-size: calc(var(--chat-fs, 12.5px) * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+
+.viz-unit {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.viz-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  color: var(--text-2);
+  margin-bottom: 2px;
+}
+
+.viz-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.key-rect,
+.key-line {
+  flex: 0 0 auto;
+  display: inline-block;
+  background: var(--c);
+}
+
+.key-rect {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.key-line {
+  width: 14px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+/* ось Y слева, поле графика справа; высота поля одна для столбцов и линий */
+.viz-body {
+  display: grid;
+  grid-template-columns: var(--yw, 3ch) minmax(0, 1fr);
+  column-gap: 8px;
+  height: 150px;
+  margin-top: 14px;
+}
+
+.viz-body.has-ends {
+  margin-right: calc(var(--ew, 0ch) + 10px);
+}
+
+.viz-y {
+  position: relative;
+}
+
+.viz-y span {
+  position: absolute;
+  right: 0;
+  transform: translateY(50%);
+  color: var(--muted);
+  white-space: nowrap;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-plot {
+  position: relative;
+}
+
+.viz-grid,
+.viz-zero {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1px solid var(--line-faint);
+}
+
+.viz-zero {
+  border-top-color: var(--line-strong);
+}
+
+/* столбцы: до 24 px, скругление только у конца значения, 2 px между соседними */
+.viz-bands {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.viz-band {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+  padding: 0 3px;
+}
+
+.viz-slot {
+  position: relative;
+  flex: 0 1 24px;
+  min-width: 3px;
+  height: 100%;
+}
+
+.viz-col {
+  position: absolute;
+  left: 0;
+  right: 0;
+  min-height: 1px;
+  background: var(--c);
+  border-radius: 4px 4px 0 0;
+  transition: filter 0.12s ease;
+}
+
+.viz-col.neg {
+  border-radius: 0 0 4px 4px;
+}
+
+.viz-band.hover .viz-col,
+.viz-row.hover .viz-hbar,
+.viz-part.hover {
+  filter: brightness(1.14) saturate(1.05);
+}
+
+.viz-val,
+.viz-hval,
+.viz-end {
+  position: absolute;
+  font-style: normal;
+  white-space: nowrap;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.viz-val {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+/* в широком окне поле выше: те же числа, меньше наклон линий */
+@container (min-width: 560px) {
+  .viz-body {
+    height: 190px;
+  }
+}
+
+/* в узком окне числа над частыми столбцами не помещаются: они в подсказке и таблице */
+@container (max-width: 330px) {
+  .viz-body.many .viz-val {
+    display: none;
+  }
+
+  .viz-x span.alt {
+    display: none;
+  }
+}
+
+.viz-xwrap {
+  padding-left: calc(var(--yw, 3ch) + 8px);
+  margin-top: 5px;
+}
+
+.viz-xwrap.has-ends {
+  padding-right: calc(var(--ew, 0ch) + 10px);
+}
+
+.viz-xbands {
+  display: flex;
+}
+
+.viz-xbands span {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 1px;
+  text-align: center;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-x {
+  position: relative;
+  height: 1.3em;
+}
+
+.viz-x span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.viz-x span.first {
+  transform: none;
+}
+
+.viz-x span.last {
+  transform: translateX(-100%);
+}
+
+/* линии: 2 px, точка на конце 8 px с кольцом цвета фона */
+.viz-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.viz-line {
+  fill: none;
+  stroke: var(--c);
+  stroke-width: 2px;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.viz-dot {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: 0 0 -4px -4px;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 0 2px var(--viz-ring);
+  pointer-events: none;
+}
+
+.viz-end {
+  left: calc(100% + 8px);
+  transform: translateY(50%);
+}
+
+.viz-hit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.viz-cross {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--cross, 0);
+  width: 0;
+  border-left: 1px solid var(--line-strong);
+  pointer-events: none;
+  display: none;
+}
+
+.viz-plot.crossing .viz-cross {
+  display: block;
+}
+
+/* строки: длинные подписи слева, полоса до 16 px, число у конца */
+.viz-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.viz-row {
+  display: grid;
+  grid-template-columns: minmax(56px, 36%) minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+}
+
+.viz-row-label {
+  color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-track {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.viz-track.single {
+  margin-right: calc(var(--vw, 0ch) + 8px);
+}
+
+.viz-hslot {
+  position: relative;
+  height: 9px;
+}
+
+.viz-track.single .viz-hslot {
+  height: 16px;
+}
+
+.viz-hbar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 1px;
+  background: var(--c);
+  border-radius: 0 4px 4px 0;
+  transition: filter 0.12s ease;
+}
+
+.viz-hbar.neg {
+  border-radius: 4px 0 0 4px;
+}
+
+.viz-hval {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.viz-hzero {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  border-left: 1px solid var(--line-strong);
+}
+
+/* доли целого: одна полоса 28 px, блоки с зазором 2 px, доля внутри блока, если помещается */
+.viz-parts {
+  display: flex;
+  gap: 2px;
+  height: 28px;
+  margin: 6px 0 8px;
+}
+
+.viz-part {
+  display: flex;
+  align-items: center;
+  min-width: 2px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--c);
+  overflow: hidden;
+  transition: filter 0.12s ease;
+}
+
+.viz-part span {
+  color: #ffffff;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-part.s4 span {
+  color: var(--viz-on-4);
+}
+
+.viz-table summary {
+  width: max-content;
+  margin-top: 6px;
+  color: var(--muted);
+  cursor: pointer;
+  list-style-position: inside;
+}
+
+.viz-table summary:hover {
+  color: var(--text-2);
+}
+
+.bubble-assistant .viz-table .md-table {
+  margin: 5px 0 2px;
+}
+
+.viz-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.viz-error {
+  color: var(--muted);
+  font-size: calc((var(--chat-fs, 12.5px) - 1.5px) * var(--font-scale, 1));
+}
+
+/* блок графика ещё печатается */
+.viz-pending {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 72px;
+  color: var(--muted);
+}
+
+.viz-pending-bar {
+  width: 34px;
+  height: 18px;
+  background:
+    linear-gradient(var(--series-1), var(--series-1)) 0 100% / 8px 55% no-repeat,
+    linear-gradient(var(--series-1), var(--series-1)) 13px 100% / 8px 100% no-repeat,
+    linear-gradient(var(--series-1), var(--series-1)) 26px 100% / 8px 75% no-repeat;
+  opacity: 0.7;
+  animation: viz-wait 1.1s ease-in-out infinite;
+}
+
+@keyframes viz-wait {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+/* подсказка у курсора: значение крупно, ряд мельче */
+.viz-tip {
+  position: fixed;
+  z-index: 1000;
+  max-width: 260px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--popover);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: calc(11.5px * var(--font-scale, 1));
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+.viz-tip-head {
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+
+.viz-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.viz-tip-row b {
+  color: var(--text-hi);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-tip-row span {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
