@@ -1,5 +1,10 @@
 name: Plugin and Windows checks
-on: pull_request
+# pull_request: проверка PR в main. push в ветки claude/**: проверки на Windows после каждого push
+# в рабочую ветку, без PR (в этой среде Windows нет, CI единственное место, где они идут).
+on:
+  pull_request:
+  push:
+    branches: ['claude/**']
 permissions:
   contents: read
 jobs:
