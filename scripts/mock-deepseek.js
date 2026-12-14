@@ -266,6 +266,7 @@ const server = http.createServer((req, res) => {
       model: payload.model,
       thinking: payload.thinking ? payload.thinking.type : null,
       reasoning_effort: payload.reasoning_effort ?? null,
+      response_format: payload.response_format ? payload.response_format.type : null,
       max_tokens: payload.max_tokens,
       tools: Array.isArray(payload.tools) ? payload.tools.map((x) => x.function && x.function.name) : [],
       // MOCK_TOOL_DEFS=1: полные описания инструментов (проверка схем, которые уходят в API)
@@ -284,10 +285,13 @@ const server = http.createServer((req, res) => {
       return
     }
     const thinking = Boolean(payload.thinking && payload.thinking.type === 'enabled')
-    // самопроверка «Расширенных возможностей»: черновик со словом ОШИБКА получает замечание
+    // самопроверка «Расширенных возможностей»: черновик со словом ОШИБКА получает замечание,
+    // со словом НЕВНЯТНО проверяющий отвечает не JSON (как бывает у модели), с ПУСТОЙ ok false без замечаний
     if (roleOf(payload) === 'review') {
       const draft = userText.split('Черновик ответа:').pop() || ''
-      answer(res, [/ОШИБКА/.test(draft) ? '{"ok": false, "problems": ["В ответе ошибка: 2+2 равно 4, а не 5"]}' : '{"ok": true}'])
+      if (/НЕВНЯТНО/.test(draft)) answer(res, ['Кажется, всё в порядке, но я не уверена.'])
+      else if (/ПУСТОЙ/.test(draft)) answer(res, ['{"ok": false, "problems": []}'])
+      else answer(res, [/ОШИБКА/.test(draft) ? '{"ok": false, "problems": ["В ответе ошибка: 2+2 равно 4, а не 5"]}' : '{"ok": true}'])
       return
     }
     if (immersion(payload, res)) return
@@ -312,6 +316,14 @@ const server = http.createServer((req, res) => {
     }
     if (/^просто ответь/i.test(userText.trim())) {
       reply(['Отвечаю', ' без', ' инструментов.'], 'none')
+      return
+    }
+    if (/^ответь невнятно/i.test(userText.trim())) {
+      reply(['Ответ', ' НЕВНЯТНО', ' проверен?'], 'none')
+      return
+    }
+    if (/^ответь пустой/i.test(userText.trim())) {
+      reply(['Ответ', ' ПУСТОЙ'], 'none')
       return
     }
 

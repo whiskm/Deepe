@@ -216,13 +216,24 @@ async function main() {
   log = journal()
   const reviews = log.filter((e) => e.role === 'review')
   assert.equal(reviews.length, 1, 'одна проверка за ход')
-  assert.notEqual(reviews[0].thinking, 'enabled')
+  // проверка с коротким размышлением и ответом строго в JSON
+  assert.deepEqual([reviews[0].thinking, reviews[0].reasoning_effort, reviews[0].response_format], ['enabled', 'low', 'json_object'])
+  assert.ok(reviews[0].max_tokens >= 4000, `лимит проверки ${reviews[0].max_tokens}`)
+  assert.match(reviews[0].system, /Проверь делом:/)
   assert.match(reviews[0].last, /Требования и закреплённое:\n- Отчёт по продажам за март\n- Формат: Отчёт только таблицей Markdown/)
   assert.match(reviews[0].last, /Черновик ответа:\n2\+2=5 ОШИБКА$/)
   const fixReq = log.filter((e) => e.role === 'chat').at(-1)
   assert.match(fixReq.last, /^\[Самопроверка Deepe перед отправкой ответа/)
   ;({ message } = await ask('просто ответь'))
   assert.equal(message.check, 'ok')
+  // непонятный вердикт не засчитывается: повтор, потом ответ без отметки «проверено»
+  for (const [prompt, word] of [['ответь невнятно', 'НЕВНЯТНО'], ['ответь пустой', 'ПУСТОЙ']]) {
+    journal()
+    ;({ answer, message } = await ask(prompt))
+    assert.match(answer, new RegExp(word))
+    assert.equal(message.check, undefined, `${word}: ответ отмечен как проверенный`)
+    assert.equal(journal().filter((e) => e.role === 'review').length, 2, `${word}: проверка не повторилась`)
+  }
   await invoke('extended:op', chatA, { op: 'reset', key: 'ext.selfCheck' })
 
   // 7. шаблон из чата, шаблон новых чатов, новый чат по шаблону и без

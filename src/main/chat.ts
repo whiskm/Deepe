@@ -877,7 +877,12 @@ export interface ReviewSpent {
   costUsd: number
 }
 
-export type ReviewResult = { verdict: 'skip' } | { verdict: 'ok'; spent: ReviewSpent } | { verdict: 'fix'; problems: string[]; spent: ReviewSpent }
+export type ReviewResult =
+  | { verdict: 'skip' }
+  | { verdict: 'ok'; spent: ReviewSpent }
+  | { verdict: 'fix'; problems: string[]; spent: ReviewSpent }
+  /** проверяющая модель дважды не дала понятного вердикта: ответ уходит без отметки «проверено» */
+  | { verdict: 'unclear'; spent: ReviewSpent }
 
 export interface ChatExtension {
   /** настройка этого чата поверх общей; undefined: общая */
@@ -1114,6 +1119,9 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
       'Поменять часть файла: edit_file с точным фрагментом old_text из файла и new_text; весь файл write_file переписывает только для нового файла или полной замены. ' +
       'Если edit_file не нашёл фрагмент, его ответ показывает строки файла: скопируй текст оттуда без номеров. После правки проверь результат: прочитай место, запусти тесты или сборку. ' +
       'Сервер, сборку, установку и тесты дольше минуты запускай shell_run с background: true, вывод читай shell_job output с wait и until, ненужный сервер останавливай shell_job stop.',
+    'Проверка делом. Прежде чем сказать «готово», «работает» или «исправлено», проверь это действием, если есть чем: код собери, запусти или прогони тесты; ' +
+      'вычисление пересчитай другим способом или подставь ответ в условие; созданный или изменённый файл прочитай; важный факт из поиска сверь со страницей источника через web_fetch. ' +
+      'Проверка не прошла: исправь и проверь снова. Проверить нечем: так и скажи, что результат не проверен и почему.',
     'Выбор инструмента для задачи на компьютере, от надёжного к хрупкому: shell_run и файловые инструменты; open для ссылок, файлов и программ; ' +
       'browser для сайтов (войти, заполнить форму, нажать кнопку, пройти по страницам: элементы по номерам, без мыши); window_elements и window_click_element для окон программ; ' +
       'screen_text, когда нужен текст на экране или точка надписи для ui_click (распознавание, дешевле снимка); мышь и screen_capture последними, когда без них нельзя.',
@@ -1768,7 +1776,12 @@ async function selfCheck(turn: TurnState, input: ReviewInput, spent: TurnSpent):
   spent.costUsd += verdict.spent.costUsd
   spent.calls += 1
   if (verdict.spent.costUsd > 0) onLimitsChange(computeState())
-  const output = verdict.verdict === 'ok' ? 'замечаний нет' : `замечаний: ${verdict.problems.length}, исправляю\n${verdict.problems.map((p, i) => `${i + 1}. ${p}`).join('\n')}`
+  const output =
+    verdict.verdict === 'ok'
+      ? 'замечаний нет'
+      : verdict.verdict === 'unclear'
+        ? 'проверка не дала ясного ответа, ответ без отметки «проверено»'
+        : `замечаний: ${verdict.problems.length}, исправляю\n${verdict.problems.map((p, i) => `${i + 1}. ${p}`).join('\n')}`
   emit('chat:tool', { sessionId, id, status: 'done', name: 'self_check', args: '', output })
   return verdict
 }
