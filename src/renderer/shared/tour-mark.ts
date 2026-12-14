@@ -16,16 +16,16 @@ const CSS = `
   pointer-events: none;
   box-sizing: border-box;
   border-radius: 12px;
-  border: 2px solid #c4b5fd;
-  box-shadow: 0 0 0 4px rgba(167, 139, 250, 0.28), 0 0 22px rgba(167, 139, 250, 0.55);
+  border: 2px solid var(--accent-soft);
+  box-shadow: 0 0 0 4px rgba(var(--tint-soft), 0.28), 0 0 22px rgba(var(--tint-soft), 0.55);
   animation: tourPulse 1.6s ease-in-out infinite;
 }
 .tour-ring.round { border-radius: 50%; }
 @keyframes tourPulse {
-  0%, 100% { box-shadow: 0 0 0 4px rgba(167, 139, 250, 0.22), 0 0 16px rgba(167, 139, 250, 0.45); }
-  50% { box-shadow: 0 0 0 8px rgba(167, 139, 250, 0.1), 0 0 28px rgba(167, 139, 250, 0.7); }
+  0%, 100% { box-shadow: 0 0 0 4px rgba(var(--tint-soft), 0.22), 0 0 16px rgba(var(--tint-soft), 0.45); }
+  50% { box-shadow: 0 0 0 8px rgba(var(--tint-soft), 0.1), 0 0 28px rgba(var(--tint-soft), 0.7); }
 }
-:root[data-theme='light'] .tour-ring { border-color: #7c5cff; }
+:root[data-theme='light'] .tour-ring { border-color: var(--accent-strong); }
 `
 
 /** Запас вокруг элемента, px. */

@@ -1,5 +1,6 @@
 import type { ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage, TurnSpent } from '../../shared/api'
 import { ensureAttachmentStyles, fileTags } from './attachments'
+import { icon, setIcon, type IconName } from './icons'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
 import { maskApiKeyInText } from '../../shared/keys'
 import { plural } from '../../shared/plural'
@@ -8,8 +9,30 @@ import { plural } from '../../shared/plural'
 const PAGE = 200
 
 type ChipStatus = 'start' | 'done' | 'denied'
+type ChipCall = { status: ChipStatus; args: string; output?: string }
 
-const OUT_ICONS: Record<OutFileInfo['kind'], string> = { image: '🖼', text: '📄', binary: '📦' }
+/** Знак вызова в подсказке плашки: идёт, готов, отклонён. */
+const STATUS_MARK: Record<ChipStatus, string> = { start: '…', done: '✓', denied: '✕' }
+
+/** Общее состояние вызовов: идёт хотя бы один, все отклонены или готово. */
+function groupStatus(calls: ChipCall[]): ChipStatus {
+  if (calls.some((c) => c.status === 'start')) return 'start'
+  return calls.every((c) => c.status === 'denied') ? 'denied' : 'done'
+}
+
+/** Значок состояния: крутится, пока вызов идёт. */
+function statusIcon(status: ChipStatus, size: number): SVGSVGElement {
+  const svg = icon(status === 'start' ? 'loader' : status === 'denied' ? 'x' : 'check', size)
+  if (status === 'start') svg.classList.add('spin')
+  return svg
+}
+
+/** Первая буква заглавной: «читаю файл» в начале строки. */
+function capital(text: string): string {
+  return text ? text[0].toUpperCase() + text.slice(1) : text
+}
+
+const OUT_ICONS: Record<OutFileInfo['kind'], IconName> = { image: 'image', text: 'file', binary: 'folder' }
 
 /** Размер файла словами: «512 Б», «12 КБ», «1,5 МБ». */
 function sizeText(size: number): string {
@@ -160,7 +183,12 @@ export class ChatLog {
     const away = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight > 160
     if (!away) this.unseen = 0
     this.jump.hidden = !away
-    this.jump.textContent = this.unseen > 0 ? `↓ ${this.unseen}` : '↓'
+    const count = this.unseen > 0 ? String(this.unseen) : ''
+    if (this.jump.dataset['count'] !== count || !this.jump.firstChild) {
+      this.jump.dataset['count'] = count
+      this.jump.replaceChildren(icon('arrow-down', 15))
+      if (count) this.jump.append(count)
+    }
     this.jump.classList.toggle('fresh', this.unseen > 0)
     this.jump.title = this.unseen > 0 ? `Новых сообщений ниже: ${this.unseen}` : 'К последнему сообщению'
   }
@@ -240,7 +268,8 @@ export class ChatLog {
     button.type = 'button'
     button.className = 'msg-pin'
     button.title = 'Закрепить: Дипи будет помнить это сообщение весь чат'
-    button.textContent = '📌'
+    button.setAttribute('aria-label', 'Закрепить сообщение')
+    button.append(icon('pin', 13))
     bubble.append(button)
   }
 
@@ -302,7 +331,8 @@ export class ChatLog {
     button.type = 'button'
     button.className = 'msg-copy'
     button.title = 'Копировать ответ'
-    button.textContent = '⧉'
+    button.setAttribute('aria-label', 'Копировать ответ')
+    button.append(icon('copy', 13))
     bubble.append(button)
   }
 
@@ -318,10 +348,10 @@ export class ChatLog {
     if (!text) return
     window.deepe.copyText(text)
     button.classList.add('copied')
-    button.textContent = '✓'
+    setIcon(button, 'check', 13)
     window.setTimeout(() => {
       button.classList.remove('copied')
-      button.textContent = '⧉'
+      setIcon(button, 'copy', 13)
     }, 1200)
   }
 
@@ -345,9 +375,9 @@ export class ChatLog {
     card.className = 'out-file'
     card.dataset.fileId = file.id
 
-    const icon = document.createElement('span')
-    icon.className = 'out-file-icon'
-    icon.textContent = OUT_ICONS[file.kind] ?? '📄'
+    const badge = document.createElement('span')
+    badge.className = 'out-file-icon'
+    badge.append(icon(OUT_ICONS[file.kind] ?? 'file', 17))
 
     const text = document.createElement('div')
     text.className = 'out-file-text'
@@ -374,7 +404,7 @@ export class ChatLog {
     show.addEventListener('click', () => void this.showFile(file))
     actions.append(save, show)
 
-    card.append(icon, text, actions)
+    card.append(badge, text, actions)
     return card
   }
 
@@ -468,21 +498,26 @@ export class ChatLog {
     this.thinkingEl = null
   }
 
-  /** Вызовы в плашке: подряд идущие вызовы одного инструмента собираются в одну («✓ время ×12»). */
-  private chipCalls = new WeakMap<HTMLElement, { name: string; calls: Map<string, { status: ChipStatus; args: string; output?: string }> }>()
+  /** Вызовы в плашке: подряд идущие вызовы одного инструмента собираются в одну («время ×12»). */
+  private chipCalls = new WeakMap<HTMLElement, { name: string; calls: Map<string, ChipCall> }>()
 
+  /**
+   * Шаги одного отрезка работы: все вызовы инструментов между текстами Дипи лежат в одной группе.
+   * Свёрнутая группа показывает строку-итог, раскрытая показывает плашки вызовов.
+   */
   private chip(id: string, name: string, args: string, status: ChipStatus, output?: string): void {
+    const stick = !this.bulk && this.nearBottom()
     let chip = id ? this.chips.get(id) : undefined
     if (!chip) {
-      // последняя в ленте плашка того же инструмента принимает и этот вызов
-      let last = this.el.lastElementChild as HTMLElement | null
-      if (last && last === this.thinkingEl) last = last.previousElementSibling as HTMLElement | null
+      const body = this.stepsBody()
+      // последняя плашка группы того же инструмента принимает и этот вызов
+      const last = body.lastElementChild as HTMLElement | null
       const group = last ? this.chipCalls.get(last) : undefined
       if (last && group?.name === name) chip = last
       else {
         chip = document.createElement('div')
         this.chipCalls.set(chip, { name, calls: new Map() })
-        this.append(chip)
+        body.append(chip)
       }
       if (id) this.chips.set(id, chip)
     }
@@ -490,29 +525,118 @@ export class ChatLog {
     if (!group) return
     group.calls.set(id || `#${group.calls.size}`, { status, args, output })
     this.paintChip(chip, group.name, [...group.calls.values()])
+    const steps = chip.closest<HTMLElement>('.steps')
+    if (steps) this.paintSteps(steps)
+    if (stick) this.scrollToBottom()
   }
 
-  private paintChip(chip: HTMLElement, name: string, calls: Array<{ status: ChipStatus; args: string; output?: string }>): void {
-    const icon = (st: ChipStatus): string => (st === 'start' ? '⚙' : st === 'denied' ? '✕' : '✓')
-    const status: ChipStatus = calls.some((c) => c.status === 'start') ? 'start' : calls.every((c) => c.status === 'denied') ? 'denied' : 'done'
+  /** Тело последней группы шагов в ленте; если последним идёт не группа, создаётся новая. */
+  private stepsBody(): HTMLElement {
+    let last = this.el.lastElementChild as HTMLElement | null
+    if (last && last === this.thinkingEl) last = last.previousElementSibling as HTMLElement | null
+    const current = last?.classList.contains('steps') ? last.querySelector<HTMLElement>(':scope > .steps-body') : null
+    if (current) return current
+    const steps = document.createElement('div')
+    steps.className = 'steps'
+    const head = document.createElement('button')
+    head.type = 'button'
+    head.className = 'steps-head'
+    head.setAttribute('aria-expanded', 'false')
+    head.title = 'Показать шаги'
+    const status = icon('check', 14)
+    status.classList.add('steps-status')
+    const title = document.createElement('span')
+    title.className = 'steps-title'
+    const count = document.createElement('span')
+    count.className = 'steps-count'
+    const chevron = icon('chevron-right', 13)
+    chevron.classList.add('steps-chevron')
+    head.append(status, title, count, chevron)
+    const body = document.createElement('div')
+    body.className = 'steps-body'
+    steps.append(head, body)
+    head.addEventListener('click', () => {
+      const stick = this.nearBottom()
+      const open = steps.classList.toggle('open')
+      head.setAttribute('aria-expanded', String(open))
+      head.title = open ? 'Скрыть шаги' : 'Показать шаги'
+      if (open && stick && steps === this.lastFeedNode()) this.scrollToBottom()
+    })
+    this.append(steps)
+    return body
+  }
+
+  /** Последний узел ленты без индикатора «думает». */
+  private lastFeedNode(): HTMLElement | null {
+    let last = this.el.lastElementChild as HTMLElement | null
+    if (last && last === this.thinkingEl) last = last.previousElementSibling as HTMLElement | null
+    return last
+  }
+
+  private paintChip(chip: HTMLElement, name: string, calls: ChipCall[]): void {
+    const status = groupStatus(calls)
     const last = calls[calls.length - 1]
     const max = this.opts.compact ? 46 : 60
-    const entering = chip.classList.contains('chat-enter')
-    chip.className = `tool-chip ${status}${entering ? ' chat-enter' : ''}`
+    chip.className = `tool-chip ${status}`
+    const text = document.createElement('span')
+    text.className = 'chip-text'
     if (calls.length === 1) {
-      chip.textContent = `${icon(status)} ${toolSummary(name, last.args, max)}`
+      text.textContent = toolSummary(name, last.args, max)
       chip.title = last.output ? `${toolLabel(name)}\n\n${last.output}` : toolSummary(name, last.args, 400)
+    } else {
+      // «читаю файл ×3 · notes.txt»: число вызовов и последний из них
+      const label = toolLabel(name)
+      const summary = toolSummary(name, last.args, 400)
+      const rest = summary.startsWith(label) ? summary.slice(label.length).replace(/^[:\s]+/, '') : summary
+      const line = `${label} ×${calls.length}${rest ? ` · ${rest}` : ''}`
+      text.textContent = line.length > max + 4 ? `${line.slice(0, max + 3)}…` : line
+      const lines = calls.slice(-30).map((c) => `${STATUS_MARK[c.status]} ${toolSummary(name, c.args, 120)}`)
+      if (calls.length > 30) lines.unshift(`… и ещё ${calls.length - 30} раньше`)
+      chip.title = `${label}: ${plural(calls.length, 'вызов', 'вызова', 'вызовов')} подряд\n\n${lines.join('\n')}${last.output ? `\n\nПоследний ответ:\n${last.output}` : ''}`
+    }
+    chip.replaceChildren(statusIcon(status, 13), text)
+  }
+
+  /** Строка-итог группы: идёт шаг, сколько шагов и какие инструменты. */
+  private paintSteps(steps: HTMLElement): void {
+    const groups: Array<{ name: string; calls: ChipCall[] }> = []
+    for (const chip of steps.querySelectorAll<HTMLElement>(':scope > .steps-body > .tool-chip')) {
+      const group = this.chipCalls.get(chip)
+      if (group) groups.push({ name: group.name, calls: [...group.calls.values()] })
+    }
+    const all = groups.flatMap((g) => g.calls)
+    if (all.length === 0) return
+    const status = groupStatus(all)
+    steps.classList.toggle('running', status === 'start')
+    steps.classList.toggle('denied', status === 'denied')
+    const head = steps.querySelector<HTMLElement>(':scope > .steps-head')
+    const title = head?.querySelector<HTMLElement>('.steps-title')
+    const count = head?.querySelector<HTMLElement>('.steps-count')
+    const mark = head?.querySelector<SVGElement>('svg.steps-status')
+    if (!head || !title || !count || !mark) return
+    const fresh = statusIcon(status, 14)
+    fresh.classList.add('steps-status')
+    mark.replaceWith(fresh)
+    const max = this.opts.compact ? 52 : 80
+    if (status === 'start') {
+      // идёт работа: строка показывает текущий вызов
+      let current: { name: string; call: ChipCall } | null = null
+      for (const g of groups) for (const c of g.calls) if (c.status === 'start') current = { name: g.name, call: c }
+      title.textContent = current ? `${capital(toolSummary(current.name, current.call.args, max))}…` : 'Работаю…'
+      count.textContent = all.length > 1 ? `· шаг ${all.length}` : ''
       return
     }
-    // «✓ читаю файл ×3 · notes.txt»: число вызовов и последний из них
-    const label = toolLabel(name)
-    const summary = toolSummary(name, last.args, 400)
-    const rest = summary.startsWith(label) ? summary.slice(label.length).replace(/^[:\s]+/, '') : summary
-    const text = `${icon(status)} ${label} ×${calls.length}${rest ? ` · ${rest}` : ''}`
-    chip.textContent = text.length > max + 6 ? `${text.slice(0, max + 5)}…` : text
-    const lines = calls.slice(-30).map((c) => `${icon(c.status)} ${toolSummary(name, c.args, 120)}`)
-    if (calls.length > 30) lines.unshift(`… и ещё ${calls.length - 30} раньше`)
-    chip.title = `${label}: ${plural(calls.length, 'вызов', 'вызова', 'вызовов')} подряд\n\n${lines.join('\n')}${last.output ? `\n\nПоследний ответ:\n${last.output}` : ''}`
+    if (all.length === 1) {
+      const only = groups[0]
+      title.textContent = capital(toolSummary(only.name, only.calls[0].args, max))
+      count.textContent = ''
+      return
+    }
+    const labels = [...new Set(groups.map((g) => toolLabel(g.name)))]
+    const shown = labels.slice(0, 3).join(', ') + (labels.length > 3 ? ` и ещё ${labels.length - 3}` : '')
+    title.textContent = capital(shown)
+    const denied = all.filter((c) => c.status === 'denied').length
+    count.textContent = `· ${plural(all.length, 'шаг', 'шага', 'шагов')}${denied > 0 && denied < all.length ? `, отклонено ${denied}` : ''}`
   }
 
   private ensureStreaming(): HTMLDivElement {

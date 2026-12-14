@@ -20,7 +20,7 @@ export const EXTENDED_SETTINGS_CSS = `
 .xs-off { opacity: 0.5; }
 .xs-layers { display: grid; gap: 3px; font-size: calc(11.5px * var(--font-scale, 1)); }
 .xs-layer { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 8px; align-items: center; padding: 5px 8px; border-radius: 8px;
-  background: rgba(139, 92, 246, 0.07); border-left: 3px solid var(--xs-c, #94a3b8); color: var(--pl-dim); line-height: 1.4; }
+  background: rgba(var(--tint), 0.07); border-left: 3px solid var(--xs-c, var(--muted)); color: var(--pl-dim); line-height: 1.4; }
 .xs-layer b { color: var(--pl-text); font-weight: 600; }
 .xs-layer.off { opacity: 0.45; }
 .xs-tpls { display: grid; gap: 6px; }
@@ -33,12 +33,12 @@ export const EXTENDED_SETTINGS_CSS = `
   border-radius: 7px; padding: 4px 7px; font: inherit; font-size: calc(12.5px * var(--font-scale, 1)); }
 .xs-tpl-acts { display: flex; gap: 4px; }
 .xs-star { border: none; background: transparent; font-size: calc(15px * var(--font-scale, 1)); cursor: pointer; color: var(--pl-dim); width: 24px; padding: 0; }
-.xs-star.on { color: #fbbf24; }
+.xs-star.on { color: rgb(var(--warn)); }
 .xs-small { font-size: calc(11px * var(--font-scale, 1)); padding: 3px 8px; }
-.xs-armed { color: #ff9d9d; border-color: rgba(239, 68, 68, 0.5); }
+.xs-armed { color: var(--bad-text); border-color: rgba(var(--bad), 0.5); }
 .xs-msg { font-size: calc(11.5px * var(--font-scale, 1)); color: var(--pl-dim); }
-.xs-msg.bad { color: #ff9d9d; }
-:root[data-theme='light'] .xs-msg.bad, :root[data-theme='light'] .xs-armed { color: #b91c1c; }
+.xs-msg.bad { color: var(--bad-text); }
+:root[data-theme='light'] .xs-msg.bad, :root[data-theme='light'] .xs-armed { color: var(--bad-text); }
 `
 
 /** Одна подписка на окно: обновляет список шаблонов открытого диалога. */
@@ -200,11 +200,11 @@ function fillLayers(box: HTMLElement, values: Record<string, PluginValue>): void
     r.append(el('b', undefined, title), el('span', undefined, text))
     box.append(r)
   }
-  row('#8b5cf6', 'Всегда', 'закреплённое, память чата, план и начало чата (первое сообщение)')
-  row('#94a3b8', 'Сводка', 'самое старое свёрнуто в краткую сводку (Настройки → Расход токенов → «Сводка старой части»)')
+  row('var(--accent-strong)', 'Всегда', 'закреплённое, память чата, план и начало чата (первое сообщение)')
+  row('var(--muted)', 'Сводка', 'самое старое свёрнуто в краткую сводку (Настройки → Расход токенов → «Сводка старой части»)')
   row('#38bdf8', 'Хроника', `по строке на ход: что спросили и что ответила Дипи, до ${Number(values['chronicleChars'] ?? 6000).toLocaleString('ru-RU')} символов`, !gradual || Number(values['chronicleChars']) === 0)
-  row('#5b8def', 'Сокращённо', `ещё ${Number(values['shortReplies'] ?? 20)} реплик без шагов инструментов, длинное обрезано`, !gradual || Number(values['shortReplies']) === 0)
-  row('#6d4aff', 'Дословно', 'последние реплики целиком (Настройки → Расход токенов → «Помнить реплик»)')
+  row('var(--accent)', 'Сокращённо', `ещё ${Number(values['shortReplies'] ?? 20)} реплик без шагов инструментов, длинное обрезано`, !gradual || Number(values['shortReplies']) === 0)
+  row('var(--accent-deep)', 'Дословно', 'последние реплики целиком (Настройки → Расход токенов → «Помнить реплик»)')
   const note = el('div', 'pl-help', 'Точные слова старых сообщений Дипи находит поиском по чату. В ленте черты «дословно» и «сокращённо» показывают, где проходят границы.')
   box.append(note)
 }

@@ -5,25 +5,25 @@
 import type { PluginUiView } from '../../shared/plugins'
 
 export const PLUGIN_UI_CSS = `
-.pui { display: flex; flex-direction: column; gap: 4px; padding: 4px 2px 0; font-size: calc(11px * var(--font-scale, 1)); color: #a9a2cc; }
+.pui { display: flex; flex-direction: column; gap: 4px; padding: 4px 2px 0; font-size: calc(11px * var(--font-scale, 1)); color: var(--text-2); }
 .pui-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 20px; }
-.pui-title { font-weight: 700; color: #c9c2ea; font-size: calc(11px * var(--font-scale, 1)); }
+.pui-title { font-weight: 700; color: var(--text-1); font-size: calc(11px * var(--font-scale, 1)); }
 .pui-toggle { position: relative; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; flex: 0 0 auto; }
 .pui-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
-.pui-track { width: 26px; height: 15px; border-radius: 8px; background: rgba(139, 92, 246, 0.22); border: 1px solid rgba(139, 92, 246, 0.35); position: relative; transition: background 0.15s; }
-.pui-thumb { position: absolute; top: 1px; left: 1px; width: 11px; height: 11px; border-radius: 50%; background: #b9b3d6; transition: transform 0.15s, background 0.15s; }
-.pui-toggle input:checked + .pui-track { background: linear-gradient(140deg, #5b8def, #6d4aff); border-color: rgba(167, 139, 250, 0.8); }
+.pui-track { width: 26px; height: 15px; border-radius: 8px; background: rgba(var(--tint), 0.22); border: 1px solid rgba(var(--tint), 0.35); position: relative; transition: background 0.15s; }
+.pui-thumb { position: absolute; top: 1px; left: 1px; width: 11px; height: 11px; border-radius: 50%; background: var(--text-2); transition: transform 0.15s, background 0.15s; }
+.pui-toggle input:checked + .pui-track { background: linear-gradient(140deg, var(--accent), var(--accent-deep)); border-color: rgba(var(--tint-soft), 0.8); }
 .pui-toggle input:checked + .pui-track .pui-thumb { transform: translateX(11px); background: #fff; }
-.pui-label { font-weight: 600; color: #c9c2ea; }
-.pui-hint { color: #8a84ab; }
-.pui-select { background: rgba(12, 9, 26, 0.65); border: 1px solid rgba(139, 92, 246, 0.35); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: calc(11px * var(--font-scale, 1)); padding: 2px 6px; max-width: 170px; }
-.pui-status { color: #ddd6fe; min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pui-btn { border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; border-radius: 7px; font: inherit; font-size: calc(10.5px * var(--font-scale, 1)); padding: 2px 8px; cursor: pointer; flex: 0 0 auto; white-space: nowrap; }
+.pui-label { font-weight: 600; color: var(--text-1); }
+.pui-hint { color: var(--muted); }
+.pui-select { background: rgba(var(--well), 0.65); border: 1px solid rgba(var(--tint), 0.35); color: var(--text-hi); border-radius: 7px; font: inherit; font-size: calc(11px * var(--font-scale, 1)); padding: 2px 6px; max-width: 170px; }
+.pui-status { color: var(--text-hi); min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pui-btn { border: 1px solid rgba(var(--tint), 0.35); background: rgba(var(--tint), 0.12); color: var(--text-hi); border-radius: 7px; font: inherit; font-size: calc(10.5px * var(--font-scale, 1)); padding: 2px 8px; cursor: pointer; flex: 0 0 auto; white-space: nowrap; }
 .pui-btn:disabled { opacity: 0.55; cursor: default; }
-:root[data-theme='light'] .pui { color: #5b5677; }
-:root[data-theme='light'] .pui-title, :root[data-theme='light'] .pui-label, :root[data-theme='light'] .pui-status { color: #2e2a45; }
-:root[data-theme='light'] .pui-select { background: #fff; color: #2e2a45; border-color: rgba(109, 74, 255, 0.35); }
-:root[data-theme='light'] .pui-btn { color: #3b2f86; }
+:root[data-theme='light'] .pui { color: var(--text-2); }
+:root[data-theme='light'] .pui-title, :root[data-theme='light'] .pui-label, :root[data-theme='light'] .pui-status { color: var(--text); }
+:root[data-theme='light'] .pui-select { background: #fff; color: var(--text); border-color: rgba(var(--tint-strong), 0.35); }
+:root[data-theme='light'] .pui-btn { color: var(--accent-text); }
 `
 
 type UiControl = PluginUiView['widgets'][number]['controls'][number]

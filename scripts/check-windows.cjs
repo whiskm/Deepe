@@ -88,7 +88,8 @@ async function checkPopup(pet) {
 }
 
 async function checkPanel(popup) {
-  await js(popup, `window.deepe.openPanel('settings')`)
+  // поля размеров окон на странице раздела «Интерфейс и уведомления»
+  await js(popup, `window.deepe.openSettings('interface')`)
   let panel = await waitFor(() => {
     const p = byPage('panel')
     return p && p.isVisible() ? p : null

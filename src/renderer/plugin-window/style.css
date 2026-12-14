@@ -1,5 +1,5 @@
 :root {
-  --bg: #17142a;
+  --bg: var(--win-solid);
   --text: #ece8ff;
   --muted: #a59fc8;
   color-scheme: dark;

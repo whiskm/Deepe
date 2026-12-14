@@ -1,0 +1,1037 @@
+/*
+ * Лента чата и поле ввода: общие для маленького окна, большого окна, окна приложения и мини-строки.
+ * Размер букв ленты задаёт окно переменной --chat-fs (маленькое окно 12.5px, большое 13px).
+ */
+
+/* ---------- лента ---------- */
+
+.messages-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.messages-wrap > .messages {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.messages {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 12px 10px;
+  scroll-padding-bottom: 12px;
+}
+
+/* элементы ленты не сжимаются: иначе в длинном диалоге строки с overflow:hidden сплющивались в полоску */
+.messages > * {
+  flex-shrink: 0;
+}
+
+.msg {
+  display: flex;
+  max-width: 100%;
+}
+
+.msg-user {
+  justify-content: flex-end;
+}
+
+.msg-assistant {
+  justify-content: flex-start;
+}
+
+.msg-system {
+  justify-content: center;
+}
+
+.bubble-user,
+.bubble-assistant {
+  position: relative;
+  font-size: calc(var(--chat-fs, 12.5px) * var(--font-scale, 1));
+  line-height: 1.55;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.bubble-user {
+  max-width: 86%;
+  padding: 8px 12px;
+  border-radius: 15px 15px 5px 15px;
+  background: var(--user-grad);
+  color: var(--on-user);
+  box-shadow: 0 6px 16px rgba(47, 98, 216, 0.26);
+  white-space: pre-wrap;
+}
+
+.bubble-assistant {
+  max-width: 94%;
+  padding: 9px 13px;
+  border-radius: 15px 15px 15px 5px;
+  background: rgba(var(--tint), 0.07);
+  border: 1px solid rgba(var(--tint), 0.14);
+  color: var(--text);
+}
+
+:root[data-theme='light'] .bubble-assistant {
+  background: #ffffff;
+  border-color: var(--line);
+  box-shadow: var(--shadow-sm);
+}
+
+/* markdown */
+.bubble-assistant p {
+  margin: 0 0 7px;
+}
+
+.bubble-assistant p:last-child,
+.bubble-assistant > :last-child {
+  margin-bottom: 0;
+}
+
+.bubble-assistant strong {
+  color: var(--text-hi);
+  font-weight: 650;
+}
+
+.bubble-assistant h3,
+.bubble-assistant h4,
+.bubble-assistant h5,
+.bubble-assistant h6 {
+  font-size: calc((var(--chat-fs, 12.5px) + 1px) * var(--font-scale, 1));
+  font-weight: 650;
+  margin: 10px 0 5px;
+  color: var(--text-hi);
+}
+
+.bubble-assistant h3:first-child,
+.bubble-assistant h4:first-child {
+  margin-top: 0;
+}
+
+.bubble-assistant ul,
+.bubble-assistant ol {
+  margin: 4px 0 7px;
+  padding-left: 20px;
+}
+
+.bubble-assistant li {
+  margin: 2px 0;
+}
+
+.bubble-assistant li::marker {
+  color: var(--accent);
+}
+
+.bubble-assistant blockquote {
+  margin: 6px 0;
+  padding: 2px 10px;
+  border-left: 3px solid rgba(var(--tint-strong), 0.55);
+  color: var(--text-1);
+}
+
+.bubble-assistant hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 9px 0;
+}
+
+.bubble-assistant a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--tint-strong), 0.45);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.bubble-assistant a:hover {
+  text-decoration-color: currentColor;
+}
+
+.bubble-assistant code {
+  font-family: var(--mono);
+  font-size: calc((var(--chat-fs, 12.5px) - 1px) * var(--font-scale, 1));
+  background: var(--code);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.bubble-assistant pre {
+  position: relative;
+  margin: 7px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--code);
+  border: 1px solid var(--line-faint);
+  overflow-x: auto;
+}
+
+.bubble-assistant pre code {
+  padding: 0;
+  background: none;
+  border-radius: 0;
+  line-height: 1.5;
+}
+
+.bubble-assistant .md-table {
+  overflow-x: auto;
+  margin: 7px 0;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+}
+
+.bubble-assistant table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: calc((var(--chat-fs, 12.5px) - 1px) * var(--font-scale, 1));
+}
+
+.bubble-assistant th,
+.bubble-assistant td {
+  border-bottom: 1px solid var(--line-faint);
+  padding: 5px 9px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.bubble-assistant th {
+  background: rgba(var(--tint), 0.08);
+  color: var(--text-hi);
+  font-weight: 600;
+}
+
+.bubble-assistant tr:last-child td {
+  border-bottom: none;
+}
+
+.streaming::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: cursorBlink 1s steps(2) infinite;
+}
+
+@keyframes cursorBlink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.image-tag {
+  display: block;
+  margin-top: 4px;
+  font-size: calc(10.5px * var(--font-scale, 1));
+  opacity: 0.85;
+}
+
+/* системные строки */
+.bubble-error,
+.bubble-notice {
+  max-width: 94%;
+  padding: 7px 12px;
+  border-radius: 11px;
+  font-size: calc((var(--chat-fs, 12.5px) - 1.5px) * var(--font-scale, 1));
+  line-height: 1.45;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.bubble-error {
+  color: var(--bad-text);
+  background: rgba(var(--bad), 0.1);
+  border: 1px solid rgba(var(--bad), 0.28);
+}
+
+.bubble-notice {
+  color: var(--text-2);
+  background: rgba(var(--tint), 0.06);
+  border: 1px dashed rgba(var(--tint), 0.28);
+}
+
+/* «думает»: три точки */
+.bubble-thinking {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 15px 15px 15px 5px;
+  background: rgba(var(--tint), 0.07);
+  border: 1px solid rgba(var(--tint), 0.14);
+}
+
+.bubble-thinking span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: thinkPulse 1.2s ease-in-out infinite;
+}
+
+.bubble-thinking span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.bubble-thinking span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes thinkPulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.chat-empty {
+  margin: auto;
+  max-width: 300px;
+  padding: 20px;
+  text-align: center;
+  color: var(--muted);
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.55;
+}
+
+.chat-empty a {
+  color: var(--accent-text);
+}
+
+/* ---------- шаги инструментов ---------- */
+
+/* одна плашка: вызов инструмента или несколько вызовов подряд */
+.tool-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 9px 2px 7px;
+  border-radius: 8px;
+  font-size: calc(11px * var(--font-scale, 1));
+  font-family: var(--mono);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tool-chip > svg.icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+
+.tool-chip .chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tool-chip.start > svg.icon {
+  color: var(--accent);
+}
+
+.tool-chip.done > svg.icon {
+  color: rgb(var(--ok));
+}
+
+.tool-chip.denied {
+  color: var(--bad-text);
+}
+
+.tool-chip.denied > svg.icon {
+  color: var(--bad-text);
+}
+
+/* группа шагов подряд: строка-итог и список под ней */
+.steps {
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: rgba(var(--tint), 0.04);
+}
+
+:root[data-theme='light'] .steps {
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.steps-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 9px 3px 8px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-1);
+  font-size: calc(11.5px * var(--font-scale, 1));
+  text-align: left;
+  cursor: pointer;
+}
+
+.steps-head:hover {
+  background: var(--surface-hover);
+}
+
+.steps-head > svg.icon {
+  width: 14px;
+  height: 14px;
+}
+
+.steps-head .steps-status {
+  color: rgb(var(--ok));
+}
+
+.steps.running .steps-status {
+  color: var(--accent);
+}
+
+.steps.denied .steps-status {
+  color: var(--bad-text);
+}
+
+.steps-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.steps-count {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.steps-head .steps-chevron {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.steps.open .steps-chevron {
+  transform: rotate(90deg);
+}
+
+.steps-body {
+  display: none;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 4px 5px 10px;
+  margin-left: 6px;
+  border-left: 1px solid var(--line);
+}
+
+.steps.open .steps-body {
+  display: flex;
+}
+
+/* ---------- карточки подтверждения ---------- */
+
+.confirm-card {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--confirm-bg);
+  border: 1px solid rgba(var(--warn), 0.34);
+  box-shadow: var(--shadow-sm);
+}
+
+.confirm-title {
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.45;
+  color: var(--warn-text);
+  font-weight: 500;
+}
+
+.confirm-title b {
+  font-weight: 650;
+}
+
+.confirm-title code {
+  color: var(--warn-text);
+  font-family: var(--mono);
+}
+
+.confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 140px;
+  overflow-y: auto;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(var(--well), 0.45);
+  border: 1px solid rgba(var(--warn), 0.14);
+}
+
+:root[data-theme='light'] .confirm-body {
+  background: rgba(var(--warn), 0.07);
+}
+
+.confirm-row {
+  display: flex;
+  gap: 10px;
+  font-size: calc(11px * var(--font-scale, 1));
+  line-height: 1.45;
+}
+
+.confirm-key {
+  flex: 0 0 68px;
+  color: rgba(var(--warn), 0.85);
+}
+
+.confirm-value {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.confirm-warn {
+  font-size: calc(11px * var(--font-scale, 1));
+  line-height: 1.45;
+  padding: 6px 9px;
+  border-radius: 9px;
+  color: var(--bad-text);
+  background: rgba(var(--bad), 0.1);
+  border: 1px solid rgba(var(--bad), 0.26);
+}
+
+.confirm-note {
+  font-size: calc(11px * var(--font-scale, 1));
+  line-height: 1.45;
+  color: var(--text-1);
+  opacity: 0.85;
+}
+
+.confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.confirm-actions button {
+  min-height: 30px;
+  padding: 0 13px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  font-size: calc(11.5px * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.12s ease, background 0.12s ease;
+}
+
+.confirm-yes {
+  color: var(--on-accent);
+  background: var(--accent-grad);
+}
+
+.confirm-yes:hover {
+  filter: brightness(1.07);
+}
+
+.confirm-temp {
+  color: var(--text);
+  background: var(--surface-2);
+  border-color: var(--line-strong) !important;
+}
+
+.confirm-temp:hover {
+  background: var(--surface-hover);
+}
+
+.confirm-no {
+  color: var(--bad-text);
+  background: transparent;
+  border-color: rgba(var(--bad), 0.38) !important;
+}
+
+.confirm-no:hover {
+  background: rgba(var(--bad), 0.12);
+}
+
+.confirm-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.confirm-select {
+  min-height: 30px;
+  padding: 0 26px 0 9px;
+  font-size: calc(11.5px * var(--font-scale, 1));
+}
+
+.confirm-card.budget,
+.confirm-card.guarded {
+  background: var(--danger-card-bg);
+  border-color: rgba(var(--bad), 0.45);
+}
+
+.confirm-card.budget .confirm-title,
+.confirm-card.guarded .confirm-title {
+  color: var(--bad-text);
+  font-weight: 600;
+}
+
+.confirm-card.pause {
+  background: rgba(var(--tint), 0.08);
+  border-color: rgba(var(--tint-strong), 0.4);
+}
+
+.confirm-card.pause .confirm-title {
+  color: var(--text-hi);
+}
+
+.confirm-card.resolved {
+  gap: 0;
+  padding: 6px 11px;
+  border-radius: 10px;
+  background: rgba(var(--tint), 0.05);
+  border-color: var(--line);
+  box-shadow: none;
+}
+
+.confirm-card.resolved.approved {
+  border-color: rgba(var(--ok), 0.3);
+}
+
+.confirm-card.resolved.declined {
+  border-color: rgba(var(--bad), 0.3);
+}
+
+.confirm-resolved-title {
+  font-size: calc(11px * var(--font-scale, 1));
+  font-family: var(--mono);
+  color: var(--text-2);
+}
+
+/* ---------- под ответом: расход, проверка, «с телефона», кнопки ---------- */
+
+.msg.msg-with-usage,
+.msg.msg-with-files {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.msg-usage {
+  margin: 3px 0 0 8px;
+  font-size: calc(10.5px * var(--font-scale, 1));
+  line-height: 1.3;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+.msg-usage:hover {
+  color: var(--muted);
+}
+
+:root[data-usage='off'] .msg-usage,
+:root[data-usage='off'] .session-spent {
+  display: none;
+}
+
+.msg-origin {
+  display: block;
+  margin-top: 3px;
+  font-size: calc(10px * var(--font-scale, 1));
+  line-height: 1.2;
+  opacity: 0.78;
+  text-align: right;
+  user-select: none;
+}
+
+/* «Копировать» у ответа и у блока кода: видна при наведении */
+.msg-copy,
+.code-copy {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+  border: 1px solid var(--line-strong);
+  background: var(--popover);
+  color: var(--text-2);
+}
+
+.msg-copy svg.icon,
+.code-copy svg.icon {
+  width: 13px;
+  height: 13px;
+}
+
+.msg-assistant:hover .msg-copy,
+.bubble-assistant pre:hover .code-copy,
+.msg-copy:focus-visible,
+.code-copy:focus-visible {
+  opacity: 1;
+}
+
+.bubble-assistant pre:hover ~ .msg-copy {
+  opacity: 0;
+}
+
+.msg-copy:hover,
+.code-copy:hover {
+  color: var(--text-hi);
+  background: var(--surface-active);
+}
+
+.msg-copy.copied,
+.code-copy.copied {
+  opacity: 1;
+  color: var(--ok-text);
+  border-color: rgba(var(--ok), 0.5);
+}
+
+.bubble-assistant.streaming .msg-copy {
+  display: none;
+}
+
+/* «Закрепить» у сообщения: только с плагином «Расширенные возможности» (класс ext-pins у <html>) */
+.msg-pin {
+  position: absolute;
+  top: 5px;
+  width: 24px;
+  height: 24px;
+  display: none;
+  place-items: center;
+  padding: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+  border: 1px solid var(--line-strong);
+  background: var(--popover);
+  color: var(--text-2);
+}
+
+.msg-pin svg.icon {
+  width: 13px;
+  height: 13px;
+}
+
+:root.ext-pins .msg-pin {
+  display: grid;
+}
+
+.msg-assistant .msg-pin {
+  right: 33px;
+}
+
+.bubble-user {
+  position: relative;
+}
+
+.msg-user .msg-pin {
+  left: -30px;
+  top: 50%;
+  margin-top: -12px;
+}
+
+.msg:hover .msg-pin,
+.msg-pin:focus-visible {
+  opacity: 1;
+}
+
+.msg-pin:hover {
+  color: var(--text-hi);
+  background: var(--surface-active);
+}
+
+.msg.ext-pinned .msg-pin {
+  opacity: 1;
+  color: var(--accent);
+  border-color: rgba(var(--tint-soft), 0.6);
+}
+
+.bubble-assistant.streaming .msg-pin {
+  display: none;
+}
+
+@keyframes chatEnter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.chat-enter {
+  animation: chatEnter 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.chat-earlier {
+  align-self: center;
+  margin: 2px auto 10px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: calc(11.5px * var(--font-scale, 1));
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text-1);
+  transition: background 0.15s, color 0.15s;
+}
+
+.chat-earlier:hover {
+  background: var(--surface-hover);
+  color: var(--text-hi);
+}
+
+/* «К последнему сообщению»: стоит над лентой и не прокручивается вместе с ней */
+.chat-jump {
+  position: absolute;
+  right: 14px;
+  bottom: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 16px;
+  cursor: pointer;
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 600;
+  color: var(--text);
+  background: var(--popover);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow);
+  animation: chatEnter 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.chat-jump:hover {
+  background: var(--surface-active);
+}
+
+.chat-jump.fresh {
+  color: var(--on-accent);
+  background: var(--accent-grad);
+  border-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-enter,
+  .chat-jump {
+    animation: none;
+  }
+  .msg-copy,
+  .code-copy {
+    transition: none;
+  }
+}
+
+/* ---------- поле ввода ---------- */
+
+.composer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.composer:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px rgba(var(--tint-strong), 0.12);
+}
+
+.composer textarea {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  max-width: none;
+  max-height: 132px;
+  padding: 10px 13px 4px;
+  border: none;
+  border-radius: 16px 16px 0 0;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(var(--chat-fs, 12.5px) * var(--font-scale, 1));
+  line-height: 1.5;
+  resize: none;
+  overflow-y: auto;
+  outline: none;
+  box-shadow: none;
+}
+
+.composer textarea:focus {
+  box-shadow: none;
+}
+
+.composer textarea::placeholder {
+  color: var(--faint);
+}
+
+.composer textarea:disabled {
+  opacity: 0.7;
+}
+
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px 6px;
+}
+
+.composer-bar .icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  color: var(--text-2);
+}
+
+.composer-spacer {
+  flex: 1 1 auto;
+}
+
+/* отправить и остановить: круглые */
+.send-btn,
+.stop-btn {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: filter 0.12s ease, opacity 0.12s ease, transform 0.12s ease;
+}
+
+.send-btn {
+  color: var(--on-accent);
+  background: var(--accent-grad);
+  box-shadow: 0 4px 12px rgba(74, 141, 255, 0.3);
+}
+
+.send-btn:hover {
+  filter: brightness(1.08);
+}
+
+.send-btn:active {
+  transform: scale(0.95);
+}
+
+.send-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+  box-shadow: none;
+}
+
+.stop-btn {
+  color: var(--bad-text);
+  background: rgba(var(--bad), 0.16);
+  border: 1px solid rgba(var(--bad), 0.35);
+}
+
+.stop-btn:hover {
+  background: rgba(var(--bad), 0.26);
+}
+
+/* выбор усилия размышления у поля ввода */
+.chip-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  margin-left: 2px;
+  padding: 0 4px 0 8px;
+  border-radius: 9px;
+  color: var(--text-2);
+  font-size: calc(11.5px * var(--font-scale, 1));
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.chip-select:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.chip-select svg.icon {
+  width: 14px;
+  height: 14px;
+}
+
+.chip-select select {
+  field-sizing: content;
+  height: 26px;
+  padding: 0 20px 0 0;
+  border: none;
+  background-color: transparent;
+  background-position: right 3px center;
+  color: inherit;
+  font-size: inherit;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.chip-select select:focus {
+  box-shadow: none;
+}
+
+.chip-select.off {
+  color: var(--faint);
+}
+
+.chip-select:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* перетаскивание файла в окно */
+.drop-hint {
+  outline: 2px dashed rgba(var(--tint-soft), 0.8);
+  outline-offset: -6px;
+}

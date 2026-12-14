@@ -4,6 +4,7 @@
  */
 import { abilityByName } from '../../shared/abilities'
 import { fieldByKey } from '../../shared/schema'
+import { iconSvg } from './icons'
 
 export function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -80,7 +81,7 @@ function splitRow(line: string): string[] {
 export function mdToHtml(text: string): string {
   const blocks: string[] = []
   const source = text.replace(/\r\n?/g, '\n').replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, (_m, code: string) => {
-    blocks.push(`<pre><button class="code-copy" type="button" title="Копировать код">⧉</button><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`)
+    blocks.push(`<pre><button class="code-copy" type="button" title="Копировать код" aria-label="Копировать код">${iconSvg('copy', 13)}</button><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`)
     return `\n\u0000${blocks.length - 1}\u0000\n`
   })
 
