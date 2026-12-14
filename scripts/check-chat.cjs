@@ -1,4 +1,5 @@
-// Unit tests for the chat history window (src/main/history.ts), chat markdown links (src/renderer/shared/ui.ts)
+// Unit tests for the chat history window (src/main/history.ts), chat markdown links (src/renderer/shared/ui.ts),
+// charts in replies (src/renderer/shared/chart.ts), the quick bar answer text (src/renderer/mini/plain.ts)
 // and the saved chat file (src/main/chatMarkdown.ts).
 // Run: node --test scripts/check-chat.cjs
 const { test } = require('node:test')
@@ -12,6 +13,8 @@ require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(readF
 const history = require('../src/main/history.ts')
 const ui = require('../src/renderer/shared/ui.ts')
 const md = require('../src/main/chatMarkdown.ts')
+const chart = require('../src/renderer/shared/chart.ts')
+const plain = require('../src/renderer/mini/plain.ts')
 if (tsLoader) require.extensions['.ts'] = tsLoader
 else delete require.extensions['.ts']
 
@@ -160,4 +163,91 @@ test('saved chat: file name without Windows-forbidden characters', () => {
   assert.equal(md.exportFileName('Отчёт: план/итоги?', day), 'Отчёт план итоги 2026-12-07.md')
   assert.equal(md.exportFileName('  ...  ', day), 'Чат 2026-12-07.md')
   assert.equal(md.exportFileName('x'.repeat(200), day).length, 80 + ' 2026-12-07.md'.length)
+})
+
+const fence = (obj) => '```chart\n' + (typeof obj === 'string' ? obj : JSON.stringify(obj)) + '\n```'
+
+test('charts: strict and loose formats are read', () => {
+  const strict = chart.parseChart(JSON.stringify({ type: 'bar', title: 'Расход', unit: '₽', labels: ['Пн', 'Вт'], series: [{ name: 'A', values: [1, 2] }] }))
+  assert.deepEqual(strict, { type: 'bar', title: 'Расход', unit: '₽', labels: ['Пн', 'Вт'], series: [{ name: 'A', values: [1, 2] }] })
+  const obj = chart.parseChart(JSON.stringify({ type: 'column', data: { Янв: '1 200,5', Фев: 300 } }))
+  assert.deepEqual([obj.type, obj.labels, obj.series[0].values], ['bar', ['Янв', 'Фев'], [1200.5, 300]])
+  const bare = chart.parseChart(JSON.stringify({ type: 'area', values: [3, 'x', 5] }))
+  assert.deepEqual([bare.type, bare.labels, bare.series[0].values], ['line', ['1', '2', '3'], [3, null, 5]])
+  assert.equal(chart.parseChart(JSON.stringify({ type: 'pie', labels: ['a', 'b'], values: [1, 1] })).type, 'parts')
+  assert.equal(chart.parseChart('{не json'), null)
+  assert.equal(chart.parseChart(JSON.stringify({ type: 'bar', values: ['x', null] })), null)
+  assert.equal(chart.parseChart('[1,2,3]'), null)
+})
+
+test('charts: caps on series and parts, negative shares dropped', () => {
+  const many = chart.parseChart(JSON.stringify({ type: 'line', labels: ['a', 'b'], series: Array.from({ length: 11 }, (_v, i) => ({ name: `s${i}`, values: [i, i + 1] })) }))
+  assert.equal(many.series.length, 8)
+  const parts = chart.parseChart(JSON.stringify({ type: 'donut', labels: 'abcdefghij'.split(''), values: [10, 9, 8, 7, 6, 5, 4, 3, 2, -1] }))
+  assert.equal(parts.labels.length, 8)
+  assert.equal(parts.labels[7], 'Другое')
+  assert.equal(parts.series[0].values[7], 3 + 2)
+  assert.ok(!parts.labels.includes('j'), 'отрицательная доля не рисуется')
+})
+
+test('charts: markdown renders a figure, a placeholder while streaming, code for broken data', () => {
+  const html = ui.mdToHtml('До\n\n' + fence({ type: 'bar', title: 'T', labels: ['a', 'b', 'c'], values: [1, 2, 3] }) + '\n\nПосле')
+  assert.match(html, /<p>До<\/p><figure class="viz viz-is-bar"/)
+  assert.match(html, /<\/figure><p>После<\/p>$/)
+  assert.match(html, /<details class="viz-table">/)
+  assert.match(ui.mdToHtml('Сейчас:\n```chart\n{"type":"bar","val'), /viz-pending/)
+  const broken = ui.mdToHtml(fence('{"type":"bar"'))
+  assert.match(broken, /<pre>/)
+  assert.match(broken, /viz-error/)
+  // обычный код рядом с графиком остаётся кодом
+  assert.match(ui.mdToHtml('```js\nconst a = 1\n```'), /<pre>.*const a = 1/)
+})
+
+test('charts: labels and titles are escaped, tooltips carry text', () => {
+  const evil = '"><img src=x onerror=alert(1)>'
+  const html = ui.mdToHtml(fence({ type: 'bar', title: evil, unit: evil, labels: [evil, 'b', 'c'], series: [{ name: evil, values: [1, 2, 3] }, { name: 'b', values: [3, 2, 1] }] }))
+  assert.ok(!html.includes('<img'), 'подпись попала в HTML как разметка')
+  const line = ui.mdToHtml(fence({ type: 'line', title: evil, labels: [evil, 'b'], series: [{ name: evil, values: [1, 2] }] }))
+  assert.ok(!line.includes('<img'))
+  const parts = ui.mdToHtml(fence({ type: 'parts', labels: [evil, 'b'], values: [1, 2] }))
+  assert.ok(!parts.includes('<img'))
+})
+
+test('chat title: word boundary and ellipsis', () => {
+  assert.equal(md.chatTitleFrom('  Короткий   вопрос \n'), 'Короткий вопрос')
+  assert.equal(md.chatTitleFrom('Сколько стоит час работы ноутбука на 65 Вт при тарифе 6 ₽ за кВт·ч?'), 'Сколько стоит час работы ноутбука на 65 Вт при…')
+  assert.equal(md.chatTitleFrom('a'.repeat(60)), 'a'.repeat(48) + '…')
+})
+
+test('charts: forms follow the data', () => {
+  const rows = chart.chartHtml(chart.parseChart(JSON.stringify({ type: 'bar', labels: ['очень длинная подпись', 'b'], values: [1, 2] })))
+  assert.match(rows, /viz-is-rows/)
+  const cols = chart.chartHtml(chart.parseChart(JSON.stringify({ type: 'bar', title: 'Расход', unit: '₽', labels: ['Пн', 'Вт', 'Ср'], values: [120, 340, -90] })))
+  assert.match(cols, /viz-is-bar/)
+  assert.match(cols, /class="viz-col s1 neg"/)
+  // единица в заголовке: у столбца только число, в таблице с единицей
+  assert.match(cols, /<em class="viz-val"[^>]*>340<\/em>/)
+  assert.match(cols, /<td class="num">340 ₽<\/td>/)
+  // единица после заголовка один раз: дописана к «Расход», а в «Выручка, тыс. ₽» уже есть
+  assert.match(cols, /Расход<span class="viz-unit">, ₽<\/span>/)
+  const titled = chart.chartHtml(chart.parseChart(JSON.stringify({ type: 'bar', title: 'Выручка, тыс. ₽', unit: 'тыс. ₽', labels: ['I', 'II'], values: [120, 145] })))
+  assert.ok(!titled.includes('viz-unit'), 'единица повторена после заголовка')
+  const line = chart.chartHtml(chart.parseChart(JSON.stringify({ type: 'line', labels: ['a', 'b', 'c'], series: [{ name: 'x', values: [1, null, 3] }] })))
+  // пропуск в данных рвёт линию: две части пути
+  assert.equal((line.match(/M\d/g) || []).length, 2)
+  // одна серия: без легенды; две: легенда линиями
+  assert.ok(!line.includes('viz-legend'))
+  const two = chart.chartHtml(chart.parseChart(JSON.stringify({ type: 'line', labels: ['a', 'b'], series: [{ name: 'x', values: [1, 2] }, { name: 'y', values: [2, 1] }] })))
+  assert.match(two, /key-line s2/)
+  assert.equal(chart.formatValue(12345.5, '₽'), '12\u00a0345,5 ₽')
+  assert.equal(chart.formatValue(52, '%'), '52%')
+  assert.equal(chart.formatValue(0.000153, '$'), '0,000153 $')
+  assert.match(chart.chartHtml(chart.parseChart(JSON.stringify({ type: 'parts', labels: ['a', 'b', 'c'], values: [1, 1, 1] }))), /<span>33,3%<\/span>/)
+})
+
+test('quick bar: answer without markup, chart as a note', () => {
+  const text = plain.plainAnswer('## Итог\n\n**Жирный** и `код`, [ссылка](https://e.com).\n\n- один\n- два\n\n' + fence({ type: 'bar', values: [1, 2, 3] }) + '\n\nКонец')
+  assert.equal(text, 'Итог\nЖирный и код, ссылка.\n• один\n• два\n[график в чате]\nКонец')
+  assert.equal(plain.plainAnswer('```js\nconst a = 1\n```'), 'const a = 1')
+  assert.equal(plain.plainAnswer('| a | b |\n|---|---|\n| 1 | 2 |'), '| a | b |\n| 1 | 2 |')
 })

@@ -1,0 +1,372 @@
+/*
+ * Строка быстрого вопроса над Дипи. Кнопки и поля: ../shared/base.css, цвета обеих тем: ../shared/tokens.css.
+ * Окно прозрачное: поле 10 px вокруг строки отдано тени. Над Дипи карточка ответа выше строки,
+ * под Дипи (data-side='below') строка сверху, карточка под ней.
+ */
+@import '../shared/base.css';
+
+html,
+body {
+  font-size: calc(13px * var(--font-scale, 1));
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  /* окно ещё не подросло под карточку: строка остаётся видна, обрезается дальний от Дипи край */
+  justify-content: flex-end;
+  padding: 10px;
+}
+
+body:has(.mini[data-side='below']) {
+  justify-content: flex-start;
+}
+
+.mini {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg, var(--win-top), var(--win-bottom));
+  border: 1px solid var(--win-line);
+  box-shadow: 0 6px 16px rgba(var(--shade), 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+:root[data-theme='light'] .mini {
+  box-shadow: 0 6px 16px rgba(var(--shade), 0.16), inset 0 1px 0 #fff;
+}
+
+.mini[data-side='below'] {
+  flex-direction: column-reverse;
+}
+
+/* ---------- карточка ответа ---------- */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 13px 11px;
+  border-bottom: 1px solid var(--line-faint);
+}
+
+.mini[data-side='below'] .card {
+  border-bottom: none;
+  border-top: 1px solid var(--line-faint);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 20px;
+  font-size: calc(12.5px * var(--font-scale, 1));
+}
+
+.spark {
+  color: #ffd66b;
+  display: grid;
+}
+
+:root[data-theme='light'] .spark {
+  color: #e0a21a;
+}
+
+.who {
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.step #stepText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.step-icon {
+  display: grid;
+  animation: spin 0.9s linear infinite;
+}
+
+.spacer {
+  flex: 1 1 auto;
+}
+
+.link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  border: none;
+  background: none;
+  padding: 2px 2px 2px 6px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: calc(12px * var(--font-scale, 1));
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.link:hover,
+.link.more {
+  color: var(--accent-text);
+}
+
+.link:hover {
+  background: var(--surface-hover);
+}
+
+.answer {
+  font-size: calc(13.5px * var(--font-scale, 1));
+  line-height: 1.45;
+  color: var(--text);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.answer.quiet {
+  color: var(--muted);
+}
+
+.answer.error {
+  color: var(--bad-text);
+}
+
+.out-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: calc(12px * var(--font-scale, 1));
+}
+
+/* ---------- вопрос о разрешении ---------- */
+
+.ask {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 10px 11px;
+  border-radius: var(--radius);
+  background: rgba(var(--warn), 0.08);
+  border: 1px solid rgba(var(--warn), 0.3);
+}
+
+.ask-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.ask-title svg {
+  color: var(--warn-text);
+  margin-top: 1px;
+}
+
+.ask-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ask-note {
+  color: var(--text-2);
+  font-size: calc(12px * var(--font-scale, 1));
+  line-height: 1.4;
+}
+
+.ask-row {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  font-size: calc(12px * var(--font-scale, 1));
+}
+
+.ask-key {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.ask-row code {
+  font-family: var(--mono);
+  font-size: calc(11.5px * var(--font-scale, 1));
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ask-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: calc(12.5px * var(--font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ask-btn:hover {
+  background: var(--surface-hover);
+}
+
+.ask-btn.primary {
+  border-color: transparent;
+  background: var(--accent-deep);
+  color: #fff;
+}
+
+.ask-btn.primary:hover {
+  filter: brightness(1.08);
+}
+
+/* ---------- строка ---------- */
+
+.bar-wrap.drop-hint .bar {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+  border-radius: var(--radius-lg);
+}
+
+.att-tray {
+  padding: 8px 10px 0;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 46px;
+  padding: 7px 7px 7px 12px;
+}
+
+.logo {
+  display: grid;
+  color: var(--accent);
+  margin-right: 4px;
+}
+
+#input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 2px;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(13.5px * var(--font-scale, 1));
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* полем служит вся строка: рамка фокуса у неё, а не у поля внутри */
+#input:focus,
+#input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.mini:has(#input:focus-visible) {
+  border-color: rgba(var(--tint-soft), 0.45);
+}
+
+#input::placeholder {
+  color: var(--muted);
+}
+
+#input:disabled {
+  color: var(--muted);
+}
+
+.ib {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  padding: 0;
+}
+
+.ib:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.ib:disabled {
+  opacity: 0.4;
+  cursor: default;
+  background: transparent;
+}
+
+.send-btn,
+.stop-btn {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+  margin-left: 2px;
+}
+
+.send-btn {
+  color: var(--on-accent);
+  background: var(--accent-grad);
+}
+
+.send-btn:hover {
+  filter: brightness(1.08);
+}
+
+.stop-btn {
+  color: var(--bad-text);
+  background: rgba(var(--bad), 0.14);
+  border: 1px solid rgba(var(--bad), 0.4);
+}
+
+.stop-btn:hover {
+  background: rgba(var(--bad), 0.24);
+}

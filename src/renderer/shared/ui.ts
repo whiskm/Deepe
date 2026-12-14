@@ -4,6 +4,8 @@
  */
 import { abilityByName } from '../../shared/abilities'
 import { fieldByKey } from '../../shared/schema'
+import { chartHtml, chartPendingHtml, parseChart } from './chart'
+import { iconSvg } from './icons'
 
 export function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -79,8 +81,16 @@ function splitRow(line: string): string[] {
 /** Markdown-lite: код, списки, заголовки, цитаты, таблицы, ссылки. Весь текст экранируется. */
 export function mdToHtml(text: string): string {
   const blocks: string[] = []
-  const source = text.replace(/\r\n?/g, '\n').replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, (_m, code: string) => {
-    blocks.push(`<pre><button class="code-copy" type="button" title="Копировать код">⧉</button><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`)
+  const codeBlock = (code: string): string =>
+    `<pre><button class="code-copy" type="button" title="Копировать код" aria-label="Копировать код">${iconSvg('copy', 13)}</button><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`
+  const source = text.replace(/\r\n?/g, '\n').replace(/```([^\n`]*)\n?([\s\S]*?)(```|$)/g, (_m, lang: string, code: string, end: string) => {
+    if (lang.trim().toLowerCase() === 'chart') {
+      // график: пока блок печатается, место под него; неверные данные остаются кодом с пояснением
+      const spec = end ? parseChart(code) : null
+      if (!end) blocks.push(chartPendingHtml())
+      else if (spec) blocks.push(chartHtml(spec))
+      else blocks.push(`${codeBlock(code)}<p class="viz-error">График не построился: данные не в формате графика.</p>`)
+    } else blocks.push(codeBlock(code))
     return `\n\u0000${blocks.length - 1}\u0000\n`
   })
 

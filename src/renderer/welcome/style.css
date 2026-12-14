@@ -1,35 +1,19 @@
+@import '../shared/tokens.css';
+
 /* Окно «Знакомства»: мастер первого запуска и карточка обучения. Цвета как у панели. */
 
 :root {
-  --bg: linear-gradient(170deg, rgba(30, 23, 54, 0.985), rgba(18, 14, 34, 0.985));
-  --border: rgba(139, 92, 246, 0.32);
-  --line: rgba(139, 92, 246, 0.16);
-  --text: #ede9fe;
-  --muted: #b9b0dd;
-  --soft: rgba(139, 92, 246, 0.08);
-  --soft-strong: rgba(139, 92, 246, 0.2);
-  --accent: #a78bfa;
-  --accent-text: #c4b5fd;
-  --field: rgba(10, 7, 22, 0.55);
-  --ok: #86efac;
-  --bad: #fda4af;
-  --shadow: 0 10px 24px rgba(8, 3, 24, 0.35);
+  --bg: linear-gradient(170deg, var(--win-top), var(--win-bottom));
+  --border: rgba(var(--tint), 0.32);
+  --soft: rgba(var(--tint), 0.08);
+  --soft-strong: rgba(var(--tint), 0.2);
 }
 
 :root[data-theme='light'] {
-  --bg: linear-gradient(170deg, rgba(250, 248, 255, 0.99), rgba(240, 236, 252, 0.99));
-  --border: rgba(109, 74, 255, 0.28);
-  --line: rgba(109, 74, 255, 0.14);
-  --text: #2a2348;
-  --muted: #625a85;
-  --soft: rgba(124, 58, 237, 0.06);
-  --soft-strong: rgba(124, 58, 237, 0.14);
-  --accent: #7c3aed;
-  --accent-text: #6d28d9;
-  --field: rgba(255, 255, 255, 0.9);
-  --ok: #15803d;
-  --bad: #be123c;
-  --shadow: 0 10px 24px rgba(60, 40, 120, 0.2);
+  --bg: linear-gradient(170deg, var(--win-top), var(--win-bottom));
+  --border: rgba(var(--tint-strong), 0.28);
+  --soft: rgba(var(--tint-strong), 0.06);
+  --soft-strong: rgba(var(--tint-strong), 0.14);
 }
 
 * {
@@ -104,8 +88,8 @@ select {
   font-weight: 800;
   font-size: calc(14px * var(--font-scale, 1));
   color: #fff;
-  background: linear-gradient(140deg, #a78bfa, #6d4aff);
-  box-shadow: 0 6px 16px rgba(109, 74, 255, 0.35);
+  background: linear-gradient(140deg, var(--accent), var(--accent-deep));
+  box-shadow: 0 6px 16px rgba(var(--tint-strong), 0.35);
 }
 
 .titlebar .name {
@@ -116,7 +100,7 @@ select {
 .titlebar .counter {
   margin-left: auto;
   font-size: calc(11.5px * var(--font-scale, 1));
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .icon-btn {
@@ -126,7 +110,7 @@ select {
   border-radius: 8px;
   border: none;
   background: transparent;
-  color: var(--muted);
+  color: var(--text-2);
   font-size: calc(15px * var(--font-scale, 1));
   line-height: 1;
 }
@@ -144,7 +128,7 @@ select {
 
 .progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, #a78bfa, #6d4aff);
+  background: linear-gradient(90deg, var(--accent), var(--accent-deep));
   transition: width 0.25s ease;
 }
 
@@ -161,7 +145,7 @@ select {
 }
 
 .body .lead {
-  color: var(--muted);
+  color: var(--text-2);
   line-height: 1.5;
   margin-bottom: 16px;
 }
@@ -194,8 +178,8 @@ select {
 .btn.primary {
   border-color: transparent;
   color: #fff;
-  background: linear-gradient(140deg, #a78bfa, #6d4aff);
-  box-shadow: 0 4px 12px rgba(109, 74, 255, 0.3);
+  background: linear-gradient(140deg, var(--accent), var(--accent-deep));
+  box-shadow: 0 4px 12px rgba(var(--tint-strong), 0.3);
 }
 
 .btn.primary:hover:not(:disabled) {
@@ -205,7 +189,7 @@ select {
 .btn.link {
   border-color: transparent;
   background: transparent;
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .btn.link:hover:not(:disabled) {
@@ -216,7 +200,7 @@ select {
 .field-label {
   display: block;
   font-size: calc(12px * var(--font-scale, 1));
-  color: var(--muted);
+  color: var(--text-2);
   margin: 14px 0 6px;
 }
 
@@ -258,15 +242,15 @@ textarea.input.character {
   margin-top: 10px;
   font-size: calc(12px * var(--font-scale, 1));
   line-height: 1.5;
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .note.ok {
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 .note.bad {
-  color: var(--bad);
+  color: var(--bad-text);
 }
 
 .note a {
@@ -318,7 +302,7 @@ textarea.input.character {
 .choice .hint {
   font-size: calc(11.5px * var(--font-scale, 1));
   line-height: 1.45;
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .choice .emoji {
@@ -384,7 +368,7 @@ input[type='range'] {
 .toggle-row .hint {
   display: block;
   font-size: calc(11.5px * var(--font-scale, 1));
-  color: var(--muted);
+  color: var(--text-2);
   margin-top: 2px;
 }
 
@@ -395,7 +379,7 @@ input[type='checkbox'] {
   height: 19px;
   flex: 0 0 auto;
   border-radius: 999px;
-  background: rgba(139, 92, 246, 0.22);
+  background: rgba(var(--tint), 0.22);
   cursor: pointer;
   transition: background 0.16s ease;
 }
@@ -408,12 +392,12 @@ input[type='checkbox']::after {
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background: #cfc6ea;
+  background: var(--text-1);
   transition: transform 0.16s ease, background 0.16s ease;
 }
 
 input[type='checkbox']:checked {
-  background: linear-gradient(140deg, #a78bfa, #6d4aff);
+  background: linear-gradient(140deg, var(--accent), var(--accent-deep));
 }
 
 input[type='checkbox']:checked::after {
@@ -478,7 +462,7 @@ input[type='checkbox']:checked::after {
 .intro ul {
   margin: 12px 0 0 18px;
   line-height: 1.7;
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 /* ------------------------------ карточка обучения ------------------------------ */
@@ -505,14 +489,14 @@ body.card-mode {
   align-items: center;
   gap: 8px;
   font-size: calc(11px * var(--font-scale, 1));
-  color: var(--muted);
+  color: var(--text-2);
 }
 
 .card-head .dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: linear-gradient(140deg, #a78bfa, #6d4aff);
+  background: linear-gradient(140deg, var(--accent), var(--accent-deep));
 }
 
 .card-head .icon-btn {
@@ -551,12 +535,12 @@ body.card-mode {
 }
 
 .card .wait.done {
-  color: var(--ok);
+  color: var(--ok-text);
 }
 
 .card .wait.done .pulse {
   animation: none;
-  background: var(--ok);
+  background: var(--ok-text);
 }
 
 @keyframes wait {
@@ -629,6 +613,6 @@ body.card-mode {
 .text-sample .bubble.mine {
   align-self: flex-end;
   border-radius: 13px 13px 4px 13px;
-  background: linear-gradient(140deg, rgba(143, 184, 255, 0.95), rgba(79, 124, 240, 0.95));
+  background: linear-gradient(140deg, rgba(var(--tint-soft), 0.95), rgba(var(--tint-strong), 0.95));
   color: #fff;
 }

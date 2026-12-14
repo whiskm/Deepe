@@ -1,5 +1,5 @@
 import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, powerMonitor, protocol, screen, session, shell } from 'electron'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { basename, extname, join, normalize } from 'node:path'
 
@@ -168,10 +168,11 @@ import { boxOf, orbCircle, scaleKeyFor } from '../shared/layout'
 let chibi: BrowserWindow | null = null
 let panel: BrowserWindow | null = null
 let popup: BrowserWindow | null = null
+/** Строка быстрого вопроса над Дипи (src/renderer/mini). */
+let mini: BrowserWindow | null = null
 const chatPlacement = new WeakMap<BrowserWindow, 'beside' | 'manual'>()
 /** Размер, который окну чата поставило само приложение: его изменение событием resize не пишется в настройки. */
 const chatSizedByApp = new WeakMap<BrowserWindow, { width: number; height: number }>()
-let panelSizeTimer: NodeJS.Timeout | null = null
 let shield: BrowserWindow | null = null
 let tray: Tray | null = null
 let topmostTimer: NodeJS.Timeout | null = null
@@ -212,7 +213,6 @@ const chatWebPrefs = { ...webPrefs, backgroundThrottling: true }
 
 /** Спрятанная большая панель через столько минут закрывается совсем: окно Chromium держит около 100 МБ. */
 const PANEL_RELEASE_MS = 10 * 60 * 1000
-let panelRelease: NodeJS.Timeout | null = null
 let pendingPanelSection: string | null = null
 
 function devUrl(): string | undefined {
@@ -288,7 +288,11 @@ function chibiMode(mode: string): void {
 }
 
 function anyChatWindowVisible(): boolean {
-  return Boolean((panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused()) || (popup && !popup.isDestroyed() && popup.isVisible()))
+  return Boolean(
+    (panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused()) ||
+      (popup && !popup.isDestroyed() && popup.isVisible()) ||
+      (mini && !mini.isDestroyed() && mini.isVisible())
+  )
 }
 
 function notifyDone(): void {
@@ -330,7 +334,7 @@ function sendChatEvent(channel: string, payload: unknown): void {
   if (type === 'start' && data.origin === 'phone') wake()
   if (type === 'start') setChibiBadge(data.origin === 'phone' ? '📱 Задача с телефона' : '')
   if (type === 'done' || type === 'error') setChibiBadge('')
-  for (const win of [panel, popup]) {
+  for (const win of [panel, popup, mini]) {
     if (win && !win.isDestroyed()) win.webContents.send('chat:event', event)
   }
   emitRemoteEvent('chat:event', [event])
@@ -415,7 +419,12 @@ function createChibi(): BrowserWindow {
   chibi.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   // клик по Дипи под большим окном поднимает её окно: возвращаем под большое
   chibi.on('focus', () => restack())
+  // строка быстрого вопроса идёт за Дипи: перетаскивание, прогулка, смена размера
+  chibi.on('move', () => {
+    if (mini && !mini.isDestroyed() && mini.isVisible()) placeMini()
+  })
   chibi.on('hide', () => {
+    hideMini()
     stopDrag(true)
     chibi?.setIgnoreMouseEvents(false)
     ignoringChibi = false
@@ -443,6 +452,14 @@ function registerMascotProtocol(): void {
   protocol.handle('deepe', async (request) => {
     try {
       const url = new URL(request.url)
+      // свои обои окна приложения: deepe://wallpaper/custom?v=… (параметр v только сбрасывает кэш)
+      if (url.host === 'wallpaper') {
+        const file = url.pathname === '/custom' ? customWallpaper() : null
+        if (!file) return new Response('not found', { status: 404 })
+        return new Response((await readFile(file)) as unknown as BodyInit, {
+          headers: { 'content-type': WALLPAPER_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-cache' }
+        })
+      }
       const relative = decodeURIComponent(url.pathname).replace(/^\/+/, '')
       const root = normalize(mascotRoot())
       const file = normalize(join(root, relative))
@@ -509,71 +526,246 @@ function createShield(): BrowserWindow {
   return shield
 }
 
-function createPanel(): BrowserWindow {
+/** Большое окно: float (окно у Дипи, рамку рисует CSS) или app (обычное окно приложения «На весь экран»). */
+type PanelShell = 'float' | 'app'
+
+/** Какое большое окно откроется: последний выбор кнопками «На весь экран» и «Вернуть в окно» (state.json). */
+function panelShell(): PanelShell {
+  return getState().panelShell === 'app' ? 'app' : 'float'
+}
+
+const panelShells = new WeakMap<BrowserWindow, PanelShell>()
+
+/** Окно приложения «На весь экран»: обычное окно Windows, Дипи его не обходит и не прячется под ним. */
+function isAppWindow(win: BrowserWindow | null): boolean {
+  return Boolean(win && !win.isDestroyed() && panelShells.get(win) === 'app')
+}
+
+/** Окно приложения: не меньше 720 × 520, шапка 48 px с родными кнопками Windows справа. */
+const APP_MIN_WIDTH = 720
+const APP_MIN_HEIGHT = 520
+const APP_TITLEBAR_HEIGHT = 48
+
+/**
+ * Родные кнопки окна приложения (свернуть, развернуть, закрыть) поверх шапки. Фон прозрачный: под ним
+ * обои и шапка окна, значки светлые в тёмной теме и тёмные в светлой.
+ */
+function appTitleBarOverlay(): Electron.TitleBarOverlay {
+  const light = get('ui.theme') === 'light'
+  return { color: '#00000000', symbolColor: light ? '#1b2a4a' : '#e9eeff', height: APP_TITLEBAR_HEIGHT }
+}
+
+/** Цвет окна приложения до первой отрисовки: без белой вспышки. */
+function appBackground(): string {
+  return get('ui.theme') === 'light' ? '#e9eefa' : '#0a1330'
+}
+
+/**
+ * Границы окна приложения: сохранённые, если окно хоть краем на подключённом мониторе. Первый раз
+ * окно 80% рабочей области монитора Дипи по центру и развёрнуто.
+ */
+function appWindowPlacement(): { bounds: Electron.Rectangle; maximized: boolean } {
+  const saved = getState().appBounds
+  if (saved) {
+    const visible = screen.getAllDisplays().some(({ workArea: a }) =>
+      saved.x < a.x + a.width - 80 && saved.x + saved.width > a.x + 80 && saved.y >= a.y - 8 && saved.y < a.y + a.height - 80
+    )
+    if (visible) {
+      return {
+        bounds: { ...saved, width: Math.max(APP_MIN_WIDTH, saved.width), height: Math.max(APP_MIN_HEIGHT, saved.height) },
+        maximized: getState().appMaximized === true
+      }
+    }
+  }
+  const area = displayFor(chibiBounds()).workArea
+  const width = Math.min(area.width, Math.max(APP_MIN_WIDTH, Math.round(area.width * 0.8)))
+  const height = Math.min(area.height, Math.max(APP_MIN_HEIGHT, Math.round(area.height * 0.82)))
+  return {
+    bounds: { x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round((area.height - height) / 2), width, height },
+    maximized: true
+  }
+}
+
+/** Окно приложения передвинули, растянули, развернули: границы и развёрнутость пишутся в state.json. */
+function rememberAppPlacement(win: BrowserWindow): void {
+  if (win.isDestroyed() || win.isFullScreen() || win.isMinimized()) return
+  const maximized = win.isMaximized()
+  // у развёрнутого окна getNormalBounds: размер, к которому оно вернётся
+  const b = maximized ? win.getNormalBounds() : win.getBounds()
+  saveState({ appBounds: { x: b.x, y: b.y, width: b.width, height: b.height }, appMaximized: maximized })
+}
+
+/** Тема сменилась: значки родных кнопок и фон окна приложения под новую тему. */
+function applyAppChrome(win: BrowserWindow): void {
+  try {
+    if (process.platform !== 'darwin') win.setTitleBarOverlay(appTitleBarOverlay())
+    win.setBackgroundColor(appBackground())
+  } catch (err) {
+    console.error('[panel] cannot update app title bar', err)
+  }
+}
+
+/** Свои обои окна приложения: копия выбранной картинки в папке данных Deepe (оригинал можно удалить). */
+const WALLPAPER_TYPES: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif'
+}
+const WALLPAPER_MAX_MB = 30
+
+function wallpaperDir(): string {
+  return join(app.getPath('userData'), 'wallpaper')
+}
+
+/** Файл своих обоев (custom.<расширение>) или null, если его нет. */
+function customWallpaper(): string | null {
+  try {
+    const name = readdirSync(wallpaperDir()).find((f) => f.startsWith('custom.') && WALLPAPER_TYPES[extname(f).toLowerCase()])
+    return name ? join(wallpaperDir(), name) : null
+  } catch {
+    return null
+  }
+}
+
+/** «Выбрать картинку…»: окно выбора файла, копия в папку данных, настройка «Обои» становится «Своя картинка». */
+async function pickWallpaper(): Promise<{ ok: boolean; canceled?: boolean; error?: string; bundle?: SettingsBundle }> {
+  try {
+    const parent = panel && !panel.isDestroyed() ? panel : undefined
+    const options: Electron.OpenDialogOptions = {
+      title: 'Обои окна Deepe',
+      filters: [{ name: 'Картинки', extensions: Object.keys(WALLPAPER_TYPES).map((e) => e.slice(1)) }],
+      properties: ['openFile']
+    }
+    const picked = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true }
+    const source = picked.filePaths[0]
+    const ext = extname(source).toLowerCase()
+    if (!WALLPAPER_TYPES[ext]) return { ok: false, error: 'Нужна картинка: JPG, PNG, WebP, GIF, BMP или AVIF' }
+    const size = statSync(source).size
+    if (size > WALLPAPER_MAX_MB * 1024 * 1024) return { ok: false, error: `Картинка больше ${WALLPAPER_MAX_MB} МБ` }
+    mkdirSync(wallpaperDir(), { recursive: true })
+    const old = customWallpaper()
+    const target = join(wallpaperDir(), `custom${ext}`)
+    copyFileSync(source, target)
+    if (old && old !== target) rmSync(old, { force: true })
+    setValue('ui.wallpaper', 'custom')
+    applySettings()
+    emitSettingChange('ui.wallpaper', 'custom')
+    return { ok: true, bundle: bundle() }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+function createPanel(shell: PanelShell = panelShell()): BrowserWindow {
+  const isApp = shell === 'app'
+  const place = isApp ? appWindowPlacement() : null
   const size = chatWindowSize('panel', displayFor(chibiBounds()))
-  panel = new BrowserWindow({
-    icon: windowIconPath(),
-    width: size.width,
-    height: size.height,
-    frame: false,
-    transparent: true,
-    // скругление делает только CSS (18px): Windows 11 иначе скругляет окно само (~8px)
-    // и обрезает угол; прямоугольная тень окна вокруг уголков даёт тёмные «квадраты»
-    roundedCorners: false,
-    hasShadow: false,
-    resizable: true,
-    minWidth: 380,
-    minHeight: 520,
-    show: false,
-    skipTaskbar: false,
-    backgroundColor: '#00000000',
-    alwaysOnTop: Boolean(get('system.alwaysOnTopPanel')),
-    webPreferences: chatWebPrefs
-  })
+  const win = isApp
+    ? new BrowserWindow({
+        icon: windowIconPath(),
+        ...place!.bounds,
+        minWidth: APP_MIN_WIDTH,
+        minHeight: APP_MIN_HEIGHT,
+        title: 'Deepe',
+        show: false,
+        // своя шапка на всю ширину, справа родные кнопки Windows: снап-раскладки, Win+стрелки, двойной клик
+        titleBarStyle: 'hidden',
+        ...(process.platform === 'darwin' ? {} : { titleBarOverlay: appTitleBarOverlay() }),
+        backgroundColor: appBackground(),
+        webPreferences: chatWebPrefs
+      })
+    : new BrowserWindow({
+        icon: windowIconPath(),
+        width: size.width,
+        height: size.height,
+        frame: false,
+        transparent: true,
+        // скругление делает только CSS (18px): Windows 11 иначе скругляет окно само (~8px)
+        // и обрезает угол; прямоугольная тень окна вокруг уголков даёт тёмные «квадраты»
+        roundedCorners: false,
+        hasShadow: false,
+        resizable: true,
+        minWidth: 380,
+        minHeight: 520,
+        show: false,
+        skipTaskbar: false,
+        backgroundColor: '#00000000',
+        alwaysOnTop: Boolean(get('system.alwaysOnTopPanel')),
+        webPreferences: chatWebPrefs
+      })
+  panel = win
+  panelShells.set(win, shell)
   // кнопка большого чата на панели задач: значок Дипи или сферы
-  applyWindowIcon(panel)
-  chatSizedByApp.set(panel, size)
-  loadPage(panel, 'panel')
-  const own = panel
-  // окно растянули за край: размер запоминается в настройках, когда мышь отпустили
-  own.on('resize', () => {
-    if (panelSizeTimer) clearTimeout(panelSizeTimer)
-    panelSizeTimer = setTimeout(() => {
-      panelSizeTimer = null
-      rememberPanelSize(own)
+  applyWindowIcon(win)
+  if (isApp) {
+    if (place!.maximized) appStartsMaximized.add(win)
+    loadPage(win, 'panel', { shell: 'app' })
+  } else {
+    chatSizedByApp.set(win, size)
+    loadPage(win, 'panel')
+  }
+  const own = win
+  let sizeTimer: NodeJS.Timeout | null = null
+  const remember = (): void => {
+    if (sizeTimer) clearTimeout(sizeTimer)
+    sizeTimer = setTimeout(() => {
+      sizeTimer = null
+      // окно у Дипи: размер в настройках «Большое окно чата»; окно приложения: границы в state.json
+      if (isApp) rememberAppPlacement(own)
+      else rememberPanelSize(own)
     }, 400)
-  })
+  }
+  // окно растянули за край: размер запоминается, когда мышь отпустили
+  own.on('resize', remember)
+  if (isApp) {
+    own.on('move', remember)
+    own.on('maximize', remember)
+    own.on('unmaximize', remember)
+  }
+  let release: NodeJS.Timeout | null = null
   own.on('hide', () => {
-    if (panelRelease) clearTimeout(panelRelease)
-    panelRelease = setTimeout(() => {
-      panelRelease = null
+    if (release) clearTimeout(release)
+    release = setTimeout(() => {
+      release = null
       // пока идёт задача, панель остаётся: в ней могут ждать карточки подтверждения
       if (!own.isDestroyed() && !own.isVisible() && !working) own.destroy()
     }, PANEL_RELEASE_MS)
   })
   own.on('show', () => {
-    if (panelRelease) clearTimeout(panelRelease)
-    panelRelease = null
+    if (release) clearTimeout(release)
+    release = null
   })
   // окно подняли кликом: Дипи, если она под ним, снова прямо под ним, а не под другими окнами
-  panel.on('focus', () => restack())
-  panel.on('show', () => restack())
-  panel.webContents.on('did-finish-load', () => {
-    panel?.webContents.send('panel:view', pendingPanelView)
-    if (pendingPanelSection) panel?.webContents.send('panel:section', pendingPanelSection)
+  own.on('focus', () => restack())
+  own.on('show', () => restack())
+  own.webContents.on('did-finish-load', () => {
+    if (own.isDestroyed()) return
+    own.webContents.send('panel:view', pendingPanelView)
+    if (pendingPanelSection) own.webContents.send('panel:section', pendingPanelSection)
     pendingPanelSection = null
   })
   // крестик и Alt+F4 прячут панель, а не уничтожают её
-  panel.on('close', (e) => {
+  own.on('close', (e) => {
     if (quitting) return
     e.preventDefault()
-    panel?.hide()
+    own.hide()
   })
-  panel.on('closed', () => {
-    panel = null
+  own.on('closed', () => {
+    if (release) clearTimeout(release)
+    if (sizeTimer) clearTimeout(sizeTimer)
+    // при смене оболочки панель уже новое окно: старое его не обнуляет
+    if (panel === own) panel = null
   })
-  return panel
+  return win
 }
+
+/** Окна приложения, которые при первом показе разворачиваются (сохранено развёрнутым или первый запуск). */
+const appStartsMaximized = new WeakSet<BrowserWindow>()
 
 function createPopup(): BrowserWindow {
   const size = chatWindowSize('popup', displayFor(chibiBounds()))
@@ -641,7 +833,7 @@ function positionChatForOpen(win: BrowserWindow, gap: number): void {
  * остаётся на месте и отходит от края монитора, если выросло. Развёрнутое на весь экран не трогается.
  */
 function fitChatWindow(win: BrowserWindow | null, kind: ChatWindowKind): void {
-  if (!win || win.isDestroyed() || win.isMaximized() || win.isFullScreen()) return
+  if (!win || win.isDestroyed() || win.isMaximized() || win.isFullScreen() || isAppWindow(win)) return
   const b = win.getBounds()
   const display = displayFor(b)
   const size = chatWindowSize(kind, display)
@@ -676,7 +868,7 @@ let pilotHidden: BrowserWindow[] = []
 /** Управление ПК началось: окна чата не закрывают экран и не попадают на снимки Дипи. */
 function hideChatForPilot(): void {
   if (get('agent.hideChatInPilot') === false) return
-  for (const win of [popup, panel]) {
+  for (const win of [popup, panel, mini]) {
     if (!win || win.isDestroyed() || !win.isVisible() || pilotHidden.includes(win)) continue
     pilotHidden.push(win)
     win.hide()
@@ -690,8 +882,11 @@ function hideChatForPilot(): void {
 function restoreChatAfterPilot(reason: string | undefined): void {
   const back = pilotHidden.filter((win) => !win.isDestroyed())
   pilotHidden = []
-  for (const win of back) win.showInactive()
-  const visible = [popup, panel].some((win) => win && !win.isDestroyed() && win.isVisible())
+  for (const win of back) {
+    if (win === mini) placeMini()
+    win.showInactive()
+  }
+  const visible = [popup, panel, mini].some((win) => win && !win.isDestroyed() && win.isVisible())
   if ((reason === 'pause' || reason === 'confirm') && !visible) showPopupQuiet()
 }
 
@@ -727,6 +922,7 @@ function openPopup(): void {
 /**
  * Одна кнопка между окнами диалога: из маленького в большое и обратно. Окно, из которого перешли,
  * закрывается, поэтому два открытых окна этой кнопкой сводятся в одно. Чат тот же: оба показывают текущий.
+ * Большое окно открывается в последней оболочке: у Дипи или окном приложения «На весь экран».
  */
 function switchChatWindow(to: 'popup' | 'panel'): void {
   if (to === 'panel') {
@@ -736,6 +932,30 @@ function switchChatWindow(to: 'popup' | 'panel'): void {
   }
   if (panel && !panel.isDestroyed()) panel.hide()
   openPopup()
+}
+
+/**
+ * Кнопки «На весь экран» и «Вернуть в окно»: большое окно меняет оболочку на той же вкладке и том же
+ * разделе настроек. Новое окно встаёт на место старого, старое закрывается, когда новое показалось.
+ */
+function switchPanelShell(shell: PanelShell, view: PanelView, section: string | null): void {
+  saveState({ panelShell: shell })
+  const old = panel && !panel.isDestroyed() ? panel : null
+  if (old && panelShells.get(old) === shell) {
+    openPanel(view)
+    return
+  }
+  hidePopup()
+  panel = null
+  pendingPanelSection = section
+  const next = openPanel(view)
+  if (!old) return
+  const drop = (): void => {
+    if (!old.isDestroyed()) old.destroy()
+  }
+  next.once('show', drop)
+  // окно не показалось (ошибка загрузки): старое всё равно уходит, чтобы не висело два
+  setTimeout(drop, 5000)
 }
 
 function hidePopup(): void {
@@ -750,12 +970,137 @@ function togglePopup(): void {
   openPopup()
 }
 
+/* ---------------------- строка быстрого вопроса ---------------------- */
+
+/** Ширина строки и зазор до силуэта Дипи. Высоту строка сообщает сама (mini:size): строка, карточка ответа. */
+const MINI_WIDTH = 400
+const MINI_GAP = 2
+let miniHeight = 64
+let miniSide: 'above' | 'below' | 'beside' = 'above'
+let miniOpenedAt = 0
+
+function createMini(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: MINI_WIDTH,
+    height: miniHeight,
+    frame: false,
+    transparent: true,
+    roundedCorners: false,
+    hasShadow: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    show: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: chatWebPrefs
+  })
+  mini = win
+  win.setAlwaysOnTop(true, 'screen-saver')
+  loadPage(win, 'mini')
+  win.on('blur', () => {
+    // задача идёт или ждёт ответа: строка остаётся, в ней «Остановить» и карточка вопроса
+    if (working || pendingConfirm || capturing || pickingFiles) return
+    if (Date.now() - miniOpenedAt < 600) return
+    setTimeout(() => {
+      if (!win.isDestroyed() && !win.isFocused() && !working && !pendingConfirm && !capturing && !dragOffset) win.hide()
+    }, 200)
+  })
+  win.on('close', (e) => {
+    if (quitting) return
+    e.preventDefault()
+    win.hide()
+  })
+  win.on('closed', () => {
+    if (mini === win) mini = null
+  })
+  return win
+}
+
+/**
+ * Строка над Дипи по центру её силуэта. Сверху нет места (Дипи у верхнего края): под ней.
+ * И снизу тесно: сбоку, слева или справа. Сторону узнаёт строка (mini:side): под Дипи карточка ниже строки.
+ */
+function placeMini(): void {
+  if (!mini || mini.isDestroyed()) return
+  const cb = chibiBounds()
+  const area = displayFor(cb).workArea
+  const width = Math.min(MINI_WIDTH, area.width - 16)
+  const height = Math.min(miniHeight, area.height - 16)
+  const b = cb ? boxOf(cb) : { x: area.x + area.width - 220, y: area.y + area.height - 220, width: 180, height: 200 }
+  const clampX = (x: number): number => Math.min(Math.max(x, area.x + 8), area.x + area.width - width - 8)
+  const clampY = (y: number): number => Math.min(Math.max(y, area.y + 8), area.y + area.height - height - 8)
+  let side: 'above' | 'below' | 'beside'
+  let x = clampX(b.x + b.width / 2 - width / 2)
+  let y: number
+  if (b.y - MINI_GAP - height >= area.y + 8) {
+    side = 'above'
+    y = b.y - MINI_GAP - height
+  } else if (b.y + b.height + MINI_GAP + height <= area.y + area.height - 8) {
+    side = 'below'
+    y = b.y + b.height + MINI_GAP
+  } else {
+    side = 'beside'
+    x = clampX(b.x - MINI_GAP - width >= area.x + 8 ? b.x - MINI_GAP - width : b.x + b.width + MINI_GAP)
+    y = clampY(b.y + b.height / 2 - height / 2)
+  }
+  mini.setBounds({ x: Math.round(x), y: Math.round(y), width, height })
+  if (side !== miniSide) {
+    miniSide = side
+    mini.webContents.send('mini:side', side)
+  }
+}
+
+function openMini(): void {
+  if (capturing) return
+  touchActivity()
+  const fresh = !mini || mini.isDestroyed()
+  const win = fresh ? createMini() : mini!
+  miniOpenedAt = Date.now()
+  placeMini()
+  const show = (): void => {
+    if (win.isDestroyed()) return
+    win.webContents.send('mini:side', miniSide)
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win.show()
+    win.moveTop()
+    win.focus()
+    win.webContents.send('mini:open')
+    if (pendingConfirm) win.webContents.send('chat:event', pendingConfirm)
+  }
+  if (fresh) win.once('ready-to-show', show)
+  else show()
+}
+
+function hideMini(): void {
+  if (mini && !mini.isDestroyed()) mini.hide()
+}
+
+function toggleMini(): void {
+  if (mini && !mini.isDestroyed() && mini.isVisible()) hideMini()
+  else openMini()
+}
+
+/**
+ * Клик по Дипи: настройка «Клик по Дипи открывает» (ui.clickOpens). Пока идёт «Знакомство» и пока нет
+ * ключа API, всегда маленькое окно: обучение показывает его, а ключ вставляется в его поле.
+ */
+function openOnClick(): void {
+  const mode = welcomeActive() || !hasApiKey() ? 'popup' : String(get('ui.clickOpens'))
+  if (mode === 'panel') openPanel('chat')
+  else if (mode === 'mini') toggleMini()
+  else togglePopup()
+}
+
 function startTopmostGuard(): void {
   if (topmostTimer) clearInterval(topmostTimer)
   topmostTimer = setInterval(() => {
     // Дипи «поверх всех» или под большим окном, если зашла под него (src/main/cover.ts)
     restack()
     if (popup && !popup.isDestroyed() && popup.isVisible()) popup.setAlwaysOnTop(true, 'screen-saver')
+    if (mini && !mini.isDestroyed() && mini.isVisible()) mini.setAlwaysOnTop(true, 'screen-saver')
     if (isPilotActive() && shield && !shield.isDestroyed() && shield.isVisible()) shield.setAlwaysOnTop(true, 'screen-saver')
   }, 5000)
 }
@@ -813,6 +1158,7 @@ function goSleep(): void {
   stopDrag(true)
   presence = 'asleep'
   hidePopup()
+  hideMini()
   fallAsleep()
   chibiMode('sleep')
   broadcastPresence()
@@ -847,27 +1193,31 @@ function setChatProfile(sessionId: string, profileId: string): { ok: boolean; pr
   return { ok: true, profileId: resolved }
 }
 
-function openPanel(view: PanelView = 'chat'): void {
+function openPanel(view: PanelView = 'chat'): BrowserWindow {
   pendingPanelView = view
   // панель создаётся при первом открытии и показывается после первой отрисовки: без пустой рамки.
   // Вкладку новое окно берёт из pendingPanelView при загрузке. Повтор вкладки в ready-to-show под
   // нагрузкой приходил после переключения на другую вкладку и возвращал окно на прежнюю.
   const fresh = !panel || panel.isDestroyed()
   const win = fresh ? createPanel() : panel!
-  positionChatForOpen(win, 14)
+  // окно у Дипи встаёт рядом с ней; окно приложения открывается там, где его оставили
+  if (!isAppWindow(win)) positionChatForOpen(win, 14)
   if (fresh) {
     win.once('ready-to-show', () => {
       if (win.isDestroyed()) return
+      if (appStartsMaximized.has(win)) win.maximize()
       win.show()
       win.focus()
       welcomeEvent('panel')
     })
-    return
+    return win
   }
+  if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
   if (!win.webContents.isLoading()) win.webContents.send('panel:view', view)
   welcomeEvent('panel')
+  return win
 }
 
 /** Аварийный возврат: остановить задачу и снять блокировку ввода. */
@@ -917,11 +1267,15 @@ async function withCaptureWindows<T>(kind: CaptureKind, take: () => Promise<T>):
   const showDeepe = kind === 'agent' ? seeSelf : get('vision.hotkeyShowsDeepe') !== false
   const dialog = !seeSelf && popup?.isVisible() ? popup : null
   const focused = dialog?.isFocused()
-  const hidden = (seeSelf ? [shield] : showDeepe ? [panel, popup, shield] : [chibi, panel, popup, shield]).filter(
+  // строка быстрого вопроса тоже уходит со снимка: она над Дипи и закрывает экран
+  const quick = !seeSelf && mini?.isVisible() ? mini : null
+  const quickFocused = quick?.isFocused()
+  const hidden = (seeSelf ? [shield] : showDeepe ? [panel, popup, mini, shield] : [chibi, panel, popup, mini, shield]).filter(
     (win): win is BrowserWindow => Boolean(win && !win.isDestroyed())
   )
   try {
     dialog?.hide()
+    quick?.hide()
     if (process.platform === 'win32') {
       for (const win of hidden) win.setContentProtection(true)
     }
@@ -935,6 +1289,10 @@ async function withCaptureWindows<T>(kind: CaptureKind, take: () => Promise<T>):
     if (dialog && !dialog.isDestroyed() && !quitting) {
       if (focused) dialog.show()
       else dialog.showInactive()
+    }
+    if (quick && !quick.isDestroyed() && !quitting) {
+      if (quickFocused) quick.show()
+      else quick.showInactive()
     }
   }
 }
@@ -1770,6 +2128,8 @@ function stopDrag(save: boolean): void {
     const size = chibiSize(displayFor(b))
     if (size.width !== b.width || size.height !== b.height) chibi.setSize(size.width, size.height)
   }
+  // Дипи унесли со строкой над ней: фокус обратно строке, клик мимо снова её закрывает
+  if (movedDuringDrag && mini && !mini.isDestroyed() && mini.isVisible()) mini.focus()
   touchActivity()
 }
 
@@ -1821,6 +2181,17 @@ let menuOpenedAt = 0
 function chibiMenuActions(): Array<MenuAction | null> {
   const asleep = presence === 'asleep'
   const items: Array<MenuAction | null> = [
+    {
+      id: 'mini',
+      label: 'Быстрый вопрос',
+      icon: 'quick',
+      run: () => {
+        if (presence !== 'awake') wake()
+        // без ключа вопрос некуда отправить: ключ вставляется в маленьком окне
+        if (!hasApiKey() || welcomeActive()) openPopup()
+        else openMini()
+      }
+    },
     // второе окно остаётся открытым: оба окна можно держать сразу
     {
       id: 'popup',
@@ -2399,7 +2770,11 @@ function applySettings(): void {
       if (size.width !== b.width || size.height !== b.height) saveState({ chibiPos: chibiSavePos(chibi.getBounds()) })
     }
   }
-  if (panel && !panel.isDestroyed()) panel.setAlwaysOnTop(Boolean(get('system.alwaysOnTopPanel')))
+  if (panel && !panel.isDestroyed()) {
+    // «Панель поверх окон» только у окна рядом с Дипи; окно приложения обычное, как у других программ
+    if (isAppWindow(panel)) applyAppChrome(panel)
+    else panel.setAlwaysOnTop(Boolean(get('system.alwaysOnTopPanel')))
+  }
   // размеры окон чата из настроек: открытые окна меняются сразу
   fitChatWindow(popup, 'popup')
   fitChatWindow(panel, 'panel')
@@ -2441,7 +2816,8 @@ function overChibi(p: Electron.Point, win: Electron.Rectangle): boolean {
 function startCover(): void {
   initCover({
     chibi: () => chibi,
-    windows: () => [panel, popup],
+    // окно приложения «На весь экран» обычное: Дипи над ним, как над окнами других программ
+    windows: () => [isAppWindow(panel) ? null : panel, popup, mini],
     overlays: () => [menuWin],
     dragging: () => dragOffset !== null,
     canLeave: () =>
@@ -3154,6 +3530,12 @@ function registerIpc(): void {
   routeSend('panel:open', (_ctx, view: PanelView) => openPanel(view))
   routeSend('panel:settings', (_ctx, section: string) => openSettingsSection(String(section)))
   routeSend('panel:close', () => panel?.hide())
+  routeSend('panel:shell', (_ctx, shell: unknown, view: unknown, section: unknown) => {
+    const views: PanelView[] = ['chat', 'plugins', 'settings', 'stats']
+    const target = views.includes(view as PanelView) ? (view as PanelView) : 'chat'
+    switchPanelShell(shell === 'app' ? 'app' : 'float', target, typeof section === 'string' && section ? section : null)
+  })
+  routeInvoke('ui:wallpaperPick', () => pickWallpaper())
   routeSend('chibi:walk-speed', (ctx, velocity: unknown, supported: unknown, stopped: unknown) => {
     if (!chibi || chibi.isDestroyed() || ctx.sender !== chibi.webContents) return
     if (process.env['DEEPE_DEBUG_WALK']) console.log('[walk] speed', velocity, supported, stopped === true ? 'stopped' : '', chibi.getBounds().width)
@@ -3180,13 +3562,25 @@ function registerIpc(): void {
     touchActivity()
     emitPluginEvent('contact', { text: '' })
     if (presence !== 'awake') wake()
-    togglePopup()
+    openOnClick()
   })
   routeSend('chibi:menu', () => showChibiMenu())
   routeSend('menu:ready', (_ctx, width: number, height: number) => placeChibiMenu(Number(width), Number(height)))
   routeSend('menu:pick', (_ctx, id: string) => pickChibiMenu(String(id)))
   routeSend('menu:close', () => hideChibiMenu())
   routeSend('popup:close', () => hidePopup())
+  routeSend('mini:close', () => hideMini())
+  // «Открыть в чате»: тот же чат в маленьком окне, строка уходит
+  routeSend('mini:expand', () => {
+    hideMini()
+    openPopup()
+  })
+  routeSend('mini:size', (_ctx, height: unknown) => {
+    const h = Math.round(Number(height))
+    if (!Number.isFinite(h)) return
+    miniHeight = Math.min(Math.max(h, 48), 560)
+    if (mini && !mini.isDestroyed() && mini.isVisible()) placeMini()
+  })
   routeSend('chat:window', (_ctx, to: unknown) => switchChatWindow(to === 'popup' ? 'popup' : 'panel'))
   routeSend('window:dragStart', (_ctx, offsetX: number, offsetY: number) => {
     touchActivity()

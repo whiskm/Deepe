@@ -99,3 +99,15 @@ export function chatToMarkdown(title: string, messages: StoredMessage[], name: s
   const heading = clean(title).replace(/\s+/g, ' ') || 'Чат'
   return [`# ${heading}`, '', about.join(' '), '', '---', '', ...lines].join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n'
 }
+
+const TITLE_MAX = 48
+
+/** Название чата из первого вопроса: до 48 знаков, обрезка по границе слова и «…» в конце. */
+export function chatTitleFrom(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  if (flat.length <= TITLE_MAX) return flat
+  const cut = flat.slice(0, TITLE_MAX)
+  const space = cut.lastIndexOf(' ')
+  const base = space > TITLE_MAX / 2 ? cut.slice(0, space) : cut
+  return base.replace(/[\s,.;:!?-]+$/, '') + '…'
+}

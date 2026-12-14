@@ -1,4 +1,4 @@
-import type { ChatAttachmentInfo, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
+import type { ChatAttachmentInfo, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
 import { fieldVisible, type FieldDef, type SectionDef } from '../../shared/schema'
 import { ChatLog, costText } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
@@ -24,15 +24,22 @@ import { plural } from '../../shared/plural'
 import { applyTheme, characterName, recallLast } from '../shared/ui'
 import { bindTourMark } from '../shared/tour-mark'
 import { onPhone } from '../shared/remote'
+import { icon, mountIcons, setIcon, type IconName } from '../shared/icons'
+import { EffortChip, autosize } from '../shared/composer'
+import { openPopmenu } from '../shared/popmenu'
+
+mountIcons(document.body)
 
 const content = document.getElementById('content') as HTMLDivElement
 const statusLine = document.getElementById('statusLine') as HTMLDivElement
 const brandName = document.getElementById('brandName') as HTMLDivElement
-const brandLogo = document.getElementById('brandLogo') as HTMLDivElement
 const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab'))
 const wakeBtn = document.getElementById('wakeBtn') as HTMLButtonElement
 const closeBtn = document.getElementById('closeBtn') as HTMLButtonElement
 const compactBtn = document.getElementById('compactBtn') as HTMLButtonElement
+const appBtn = document.getElementById('appBtn') as HTMLButtonElement
+/** Окно приложения «На весь экран» (адрес ?shell=app): обои, вкладки в шапке, колонка истории чатов. */
+const appShell = new URLSearchParams(window.location.search).get('shell') === 'app'
 
 let sections: SectionDef[] = []
 let values: Record<string, string | number | boolean> = {}
@@ -142,14 +149,26 @@ function statusText(p: Presence): string {
   return 'Дремлю'
 }
 
+/** Цвет точки у состояния: зелёная на экране, синяя за работой, жёлтая на паузе. */
+function statusState(): string {
+  if (pilotPaused) return 'wait'
+  if (pilotActive || busy) return 'busy'
+  return presence === 'awake' ? 'awake' : 'idle'
+}
+
 function refreshStatus(): void {
   statusLine.textContent = statusText(presence)
+  statusLine.dataset['state'] = statusState()
 }
 
 function setPresence(p: Presence): void {
   presence = p
   refreshStatus()
-  wakeBtn.title = p === 'awake' ? 'Усыпить' : 'Разбудить'
+  // кнопка показывает, что будет по нажатию: луна усыпит, солнце разбудит
+  const label = p === 'awake' ? 'Усыпить' : 'Разбудить'
+  wakeBtn.title = label
+  wakeBtn.setAttribute('aria-label', label)
+  setIcon(wakeBtn, p === 'awake' ? 'moon' : 'sun', 17)
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -251,47 +270,43 @@ function updateStatusText(state: UpdateState): string {
   }
 }
 
-function buildUpdateBlock(): HTMLElement {
-  const card = el('div', 'section update-card')
-  const head = el('div', 'section-head')
-  const badge = el('div', 'badge update-version', 'v…')
-  head.append(el('div', 'section-title', 'Обновления'), badge)
-
-  const body = el('div', 'update-body')
-  const status = el('div', 'update-status')
-
+/** Строка «Обновления» в «Служебном»: версия, состояние и одна кнопка под состояние. */
+function buildUpdateRow(): HTMLElement {
+  const row = navRow({ icon: 'refresh', title: 'Обновления', sub: 'Текущая версия…' })
+  const badge = el('span', 'badge update-version', 'v…')
+  row.title.append(badge)
   const progress = el('div', 'bar update-progress')
   const fill = el('div', 'bar-fill update-progress-fill')
   progress.append(fill)
-  progress.style.display = 'none'
+  progress.hidden = true
+  row.text.append(progress)
 
-  const actions = el('div', 'update-actions')
   const checkBtn = el('button', 'tool-btn', 'Проверить')
   const downloadBtn = el('button', 'tool-btn', 'Скачать')
   const installBtn = el('button', 'tool-btn update-install', 'Перезапустить и обновить')
   checkBtn.addEventListener('click', () => {
-    status.textContent = 'Проверяю обновления…'
+    row.sub.textContent = 'Проверяю обновления…'
     void window.deepe.updateCheck()
   })
   downloadBtn.addEventListener('click', () => void window.deepe.updateDownload())
   installBtn.addEventListener('click', () => window.deepe.updateInstall())
-  actions.append(checkBtn, downloadBtn, installBtn)
-  body.append(status, progress, actions)
-  card.append(head, body)
+  row.side.append(checkBtn, downloadBtn, installBtn)
 
   const render = (state: UpdateState): void => {
     badge.textContent = `v${state.currentVersion}`
-    status.textContent = updateStatusText(state)
-    downloadBtn.style.display = state.status === 'available' ? '' : 'none'
-    installBtn.style.display = state.status === 'downloaded' ? '' : 'none'
-    checkBtn.disabled = state.status === 'checking' || state.status === 'downloading'
-    const showProgress = state.status === 'downloading'
-    progress.style.display = showProgress ? '' : 'none'
-    if (showProgress) fill.style.width = `${Math.max(2, state.percent ?? 0)}%`
+    row.sub.textContent = updateStatusText(state)
+    row.sub.title = row.sub.textContent
+    row.root.classList.toggle('bad', state.status === 'error')
+    downloadBtn.hidden = state.status !== 'available'
+    installBtn.hidden = state.status !== 'downloaded'
+    checkBtn.hidden = state.status === 'available' || state.status === 'downloaded'
+    checkBtn.disabled = state.status === 'checking' || state.status === 'downloading' || state.status === 'disabled'
+    progress.hidden = state.status !== 'downloading'
+    if (!progress.hidden) fill.style.width = `${Math.max(2, state.percent ?? 0)}%`
   }
   updateRenderer = render
   void window.deepe.updateState().then(render)
-  return card
+  return row.root
 }
 
 /* ------------------------------ поля ------------------------------ */
@@ -503,14 +518,24 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
   return wrap
 }
 
-function makeField(field: FieldDef): HTMLElement {
+/** Строка поля. compact: подсказка во всплывающем тексте, а не строкой под полем (карточка «Быстрые»). */
+function makeField(field: FieldDef, compact = false): HTMLElement {
   // длинный текст (характер, память, папки) — поле во всю ширину под подписью
   const row = el('div', field.type === 'textarea' ? 'field wide' : 'field')
   row.dataset.field = field.key
   if (field.showIf) row.hidden = !settingsSearching && !fieldVisible(field, values)
   const value = values[field.key] ?? field.default
   row.append(el('div', 'field-label', field.label), makeControl(field, value))
-  if (field.help) row.append(el('div', 'help', field.help))
+  if (field.help && compact) row.title = field.help
+  else if (field.help) row.append(el('div', 'help', field.help))
+  // обои: своя картинка выбирается окном Windows, на телефоне её не выбрать
+  if (field.key === 'ui.wallpaper' && !onPhone()) {
+    const pick = el('button', 'tool-btn wall-pick')
+    pick.type = 'button'
+    pick.append(icon('folder', 14), el('span', '', 'Выбрать картинку…'))
+    pick.addEventListener('click', () => void pickWallpaper())
+    row.append(pick)
+  }
   return row
 }
 
@@ -584,6 +609,85 @@ window.deepe.onSettingsChanges((list) => {
   }
 })
 
+/* ---------------------- страницы настроек ---------------------- */
+
+/**
+ * Открытая страница настроек: null означает главную (поиск, пресеты, «Быстрые», «Все разделы», «Служебное»),
+ * иначе id раздела схемы или служебной страницы (WELCOME_PAGE).
+ */
+let settingsPage: string | null = null
+const WELCOME_PAGE = 'service:welcome'
+
+/** Значки разделов в списке «Все разделы». */
+const SECTION_ICONS: Record<string, IconName> = {
+  character: 'user',
+  presence: 'moon',
+  walk: 'walk',
+  hotkeys: 'keyboard',
+  model: 'cpu',
+  tokens: 'coins',
+  memory: 'bookmark',
+  agent: 'shield',
+  limits: 'gauge',
+  vision: 'eye',
+  files: 'paperclip',
+  interface: 'layout',
+  system: 'monitor',
+  plugins: 'plugins'
+}
+
+/** Карточка «Быстрые»: то, что меняют чаще всего, без захода в раздел. */
+const QUICK_KEYS = ['ui.theme', 'ui.clickOpens', 'walk.enabled', 'walk.wander', 'ui.toasts', 'system.autostart']
+
+interface NavRow {
+  root: HTMLElement
+  title: HTMLElement
+  sub: HTMLElement
+  text: HTMLElement
+  side: HTMLElement
+}
+
+/**
+ * Строка списка: значок, название, строка под ним, справа кнопки или ›. С onOpen строка работает как кнопка перехода,
+ * без него это строка с действиями справа.
+ */
+function navRow(opts: { icon: IconName; title: string; sub?: string; onOpen?: () => void }): NavRow {
+  const root = el(opts.onOpen ? 'button' : 'div', opts.onOpen ? 'nav-row' : 'nav-row static')
+  if (root instanceof HTMLButtonElement) root.type = 'button'
+  const badge = el('span', 'nav-icon')
+  badge.append(icon(opts.icon, 16))
+  const text = el('div', 'nav-text')
+  const title = el('div', 'nav-title')
+  title.append(el('span', undefined, opts.title))
+  const sub = el('div', 'nav-sub', opts.sub ?? '')
+  text.append(title, sub)
+  const side = el('div', 'nav-side')
+  root.append(badge, text, side)
+  if (opts.onOpen) {
+    const open = opts.onOpen
+    const chevron = icon('chevron-right', 16)
+    chevron.classList.add('nav-chevron')
+    root.append(chevron)
+    root.addEventListener('click', open)
+  }
+  return { root, title, sub, text, side }
+}
+
+/** Что внутри раздела: первые поля через точку («Имя · Облик · Скин»). */
+function sectionSummary(section: SectionDef): string {
+  if (section.id === 'limits') return 'Обычный чат · Неделя · Пароль'
+  const labels = section.fields.filter((f) => fieldVisible(f, values)).map((f) => f.label.replace(/,.*$/, ''))
+  const unique = [...new Set(labels)]
+  return unique.slice(0, 3).join(' · ') + (unique.length > 3 ? ' …' : '')
+}
+
+function openSettingsPage(page: string | null): void {
+  flushCommits()
+  settingsPage = page
+  renderSettings()
+  content.scrollTop = 0
+}
+
 /** Кнопки быстрых наборов раздела («Экономно», «Обычно», «Подробно»): совпадающий с текущими значениями подсвечен. */
 function sectionPresets(section: SectionDef): HTMLElement {
   const row = el('div', 'preset-row section-presets')
@@ -612,32 +716,107 @@ function sectionPresets(section: SectionDef): HTMLElement {
   return row
 }
 
-/** Настройки → Система: мастер первого запуска и обучение заново (src/main/welcome.ts). */
-function welcomeRow(): HTMLDivElement {
-  const row = el('div', 'section-presets welcome-row')
-  const items: Array<[string, string, 'setup' | 'simple' | 'full']> = [
-    ['Быстрая настройка', 'Окно первого запуска: ключ, облик, характер, лимит', 'setup'],
-    ['Простое обучение', 'Подсказки по кнопкам, около минуты', 'simple'],
-    ['Полное обучение', 'Обучение с заданиями, около 5 минут', 'full']
-  ]
-  for (const [label, title, mode] of items) {
-    const b = el('button', 'tool-btn', label)
-    b.title = title
-    b.addEventListener('click', () => window.deepe.welcomeOpen(mode))
-    row.append(b)
-  }
-  return row
+/** Сообщение вверху настроек на 3 секунды: применён пресет, импортированы настройки. */
+function settingsNotice(text: string, ms = 3200): void {
+  const notice = el('div', 'preset-notice', text)
+  const search = content.querySelector('.search')
+  if (search) search.after(notice)
+  else content.prepend(notice)
+  window.setTimeout(() => notice.remove(), ms)
 }
 
+/** Карточка раздела схемы. withHead: своё название сверху (результаты поиска); на странице раздела название в шапке страницы. */
+function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean, query: string): HTMLElement {
+  if (section.id === 'limits') {
+    // три лимита, замок паролем и сброс: своя карточка вместо полей схемы
+    return buildLimitsSettings(
+      () => values,
+      (key, value) => {
+        values = { ...values, [key]: value }
+        commit(key, value, 0)
+      }
+    )
+  }
+  const card = el('div', withHead ? 'section' : 'section page-card')
+  card.dataset.section = section.id
+  if (withHead) {
+    const head = el('div', 'section-head')
+    head.append(el('div', 'section-title', section.title))
+    if (section.badge) head.append(el('div', 'badge', section.badge))
+    card.append(head)
+  }
+  if (section.description) card.append(el('div', 'section-desc', section.description))
+  if (section.presets && !query) card.append(sectionPresets(section))
+  if (section.id === 'hotkeys') {
+    const errors = el('div', 'hotkey-errors')
+    errors.id = 'hotkeyErrors'
+    errors.hidden = true
+    card.append(errors)
+  }
+  for (const field of fields) card.append(makeField(field))
+  return card
+}
+
+/** Шапка страницы: «‹ Настройки» и название. */
+function pageHead(title: string, badge?: string): HTMLElement {
+  const head = el('div', 'page-head')
+  const back = el('button', 'page-back')
+  back.type = 'button'
+  back.title = 'Назад к списку разделов (Esc)'
+  back.append(icon('chevron-left', 16), el('span', undefined, 'Настройки'))
+  back.addEventListener('click', () => openSettingsPage(null))
+  head.append(back, el('div', 'page-title', title))
+  if (badge) head.append(el('div', 'badge', badge))
+  return head
+}
+
+/** Страница одного раздела или «Знакомства». */
+function renderSettingsPage(page: string): void {
+  if (page === WELCOME_PAGE) {
+    content.append(pageHead('Знакомство'))
+    const list = el('div', 'nav-list')
+    const items: Array<[IconName, string, string, 'setup' | 'simple' | 'full']> = [
+      ['sparkles', 'Быстрая настройка', 'Окно первого запуска: ключ, облик, характер, лимит', 'setup'],
+      ['info', 'Простое обучение', 'Подсказки по кнопкам, около минуты', 'simple'],
+      ['check-circle', 'Полное обучение', 'Обучение с заданиями, около 5 минут', 'full']
+    ]
+    for (const [name, title, sub, mode] of items) list.append(navRow({ icon: name, title, sub, onOpen: () => window.deepe.welcomeOpen(mode) }).root)
+    content.append(list)
+    return
+  }
+  const section = sections.find((s) => s.id === page)
+  if (!section) {
+    settingsPage = null
+    renderSettings()
+    return
+  }
+  content.append(pageHead(section.title, section.badge), settingsCard(section, section.fields, false, ''))
+  void showHotkeyErrors()
+}
+
+/** Главная страница настроек. */
 function renderSettings(): void {
+  settingsSearching = false
   content.innerHTML = ''
+  if (settingsPage) {
+    renderSettingsPage(settingsPage)
+    return
+  }
 
   const search = el('input', 'search')
+  search.type = 'text'
   search.placeholder = 'Поиск по настройкам…'
+  search.setAttribute('aria-label', 'Поиск по настройкам')
   content.append(search)
 
+  const home = el('div', 'settings-home')
+  const results = el('div', 'settings-results')
+  results.hidden = true
+
+  // общие пресеты: одна полоса из трёх частей
   const presetRow = el('div', 'preset-row')
-  presetRow.append(el('span', 'preset-label', 'Пресеты:'))
+  presetRow.append(el('span', 'preset-label', 'Пресет'))
+  const seg = el('div', 'preset-seg')
   const presets: Array<[string, string, string]> = [
     ['safe', 'Безопасно', 'Подтверждать всё, командная строка выключена, лимит $0.10 в день'],
     ['balanced', 'Баланс', 'Подтверждать опасное, только чтение в командной строке, лимит $1 в неделю'],
@@ -651,132 +830,140 @@ function renderSettings(): void {
         values = bundle.values
         sections = bundle.sections
         renderSettings()
-        const notice = el('div', 'preset-notice', `Применён пресет «${label}»: ${hint.toLowerCase()}`)
-        content.prepend(notice)
-        window.setTimeout(() => notice.remove(), 3200)
+        settingsNotice(`Применён пресет «${label}»: ${hint.toLowerCase()}`)
       })
     })
-    presetRow.append(button)
+    seg.append(button)
   }
-  content.append(presetRow)
+  presetRow.append(seg)
+  home.append(presetRow)
+
   // что Дипи поменяла сама: видно сверху, вернуть можно по одному или всё сразу
   const changesCard = el('div', 'section changes-card')
   changesCard.hidden = true
-  content.append(changesCard)
+  changesCard.style.marginTop = '12px'
+  home.append(changesCard)
   void window.deepe.settingsChanges().then((list) => fillChanges(changesCard, list))
-  const updateCard = buildUpdateBlock()
-  content.append(updateCard)
 
-  const list = el('div')
-  const rebuild = (query: string): void => {
-    list.innerHTML = ''
-    const q = query.trim().toLowerCase()
-    settingsSearching = q.length > 0
-    updateCard.style.display = q.length > 0 ? 'none' : ''
-    let shown = 0
-    for (const section of sections) {
-      const sectionMatches =
-        !q || section.title.toLowerCase().includes(q) || (section.description ?? '').toLowerCase().includes(q)
-      const fields = sectionMatches
-        ? section.fields
-        : section.fields.filter(
-            (f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q) || (f.help ?? '').toLowerCase().includes(q)
-          )
-      if (fields.length === 0) continue
-      shown += fields.length
-
-      if (section.id === 'limits') {
-        // три лимита, замок паролем и сброс: своя карточка вместо полей схемы
-        list.append(
-          buildLimitsSettings(
-            () => values,
-            (key, value) => {
-              values = { ...values, [key]: value }
-              commit(key, value, 0)
-            }
-          )
-        )
-        continue
-      }
-
-      const card = el('div', 'section')
-      card.dataset.section = section.id
-      const head = el('div', 'section-head')
-      head.append(el('div', 'section-title', section.title))
-      if (section.badge) head.append(el('div', 'badge', section.badge))
-      card.append(head)
-      if (section.description) card.append(el('div', 'section-desc', section.description))
-      if (section.presets && !q) card.append(sectionPresets(section))
-      if (section.id === 'hotkeys') {
-        const errors = el('div', 'hotkey-errors')
-        errors.id = 'hotkeyErrors'
-        errors.hidden = true
-        card.append(errors)
-      }
-      // обучение идёт в окнах на ПК: на телефоне кнопок нет
-      if (section.id === 'system' && !q && !onPhone()) card.append(welcomeRow())
-      for (const field of fields) card.append(makeField(field))
-      list.append(card)
-    }
-
-    if (shown === 0) list.append(el('div', 'empty-note', 'Ничего не найдено.'))
-
-    const resetRow = el('div', 'reset-row')
-    const exportBtn = el('button', 'tool-btn', 'Экспорт')
-    exportBtn.title = 'Сохранить настройки в файл (без ключа API и токена)'
-    exportBtn.addEventListener('click', () => {
-      void window.deepe.settingsExport().then((res) => {
-        if (res.ok && res.path) window.deepe.showItem(res.path)
-        else ioStatus.textContent = res.error ?? 'Не удалось экспортировать'
-      })
-    })
-    const importBtn = el('button', 'tool-btn', 'Импорт')
-    importBtn.title = 'Загрузить настройки из файла экспорта'
-    importBtn.addEventListener('click', () => {
-      void window.deepe.settingsImport().then((res) => {
-        if (res.canceled) return
-        if (!res.ok || !res.bundle) {
-          ioStatus.textContent = res.error ?? 'Не удалось импортировать'
-          return
-        }
-        values = res.bundle.values
-        sections = res.bundle.sections
-        renderSettings()
-        const notice = el('div', 'preset-notice', `Импортировано настроек: ${res.count ?? 0}`)
-        content.prepend(notice)
-        window.setTimeout(() => notice.remove(), 3200)
-      })
-    })
-    const reset = el('button', 'btn-secondary', 'Сбросить все настройки')
-    let armed = false
-    const disarm = (): void => {
-      armed = false
-      reset.textContent = 'Сбросить все настройки'
-    }
-    reset.addEventListener('click', () => {
-      if (!armed) {
-        armed = true
-        reset.textContent = 'Нажми ещё раз, чтобы сбросить'
-        window.setTimeout(disarm, 3500)
-        return
-      }
-      disarm()
-      void window.deepe.resetSettings().then((bundle) => {
-        values = bundle.values
-        sections = bundle.sections
-        renderSettings()
-      })
-    })
-    const ioStatus = el('div', 'pw-msg')
-    resetRow.append(exportBtn, importBtn, reset)
-    list.append(resetRow, ioStatus)
-    void showHotkeyErrors()
+  // «Быстрые»
+  const byKey = new Map(sections.flatMap((s) => s.fields).map((f) => [f.key, f]))
+  const quickFields = QUICK_KEYS.map((key) => byKey.get(key)).filter((f): f is FieldDef => Boolean(f))
+  if (quickFields.length > 0) {
+    home.append(el('div', 'group-label', 'Быстрые'))
+    const quick = el('div', 'section quick-card')
+    for (const field of quickFields) quick.append(makeField(field, true))
+    home.append(quick)
   }
 
+  // «Все разделы»: строка на раздел, по клику страница раздела
+  home.append(el('div', 'group-label', 'Все разделы'))
+  const list = el('div', 'nav-list')
+  for (const section of sections) {
+    const row = navRow({
+      icon: SECTION_ICONS[section.id] ?? 'settings',
+      title: section.title,
+      sub: sectionSummary(section),
+      onOpen: () => openSettingsPage(section.id)
+    })
+    // обучение подсвечивает строки разделов (src/shared/welcome.ts: limits, hotkeys)
+    row.root.dataset.section = section.id
+    if (section.badge) row.title.append(el('span', 'badge', section.badge))
+    list.append(row.root)
+  }
+  home.append(list)
+
+  // «Служебное»
+  home.append(el('div', 'group-label', 'Служебное'))
+  const service = el('div', 'nav-list')
+  service.append(buildUpdateRow())
+  // обучение идёт в окнах на ПК: на телефоне строки нет
+  if (!onPhone()) {
+    service.append(navRow({ icon: 'sparkles', title: 'Знакомство', sub: 'Быстрая настройка и обучение заново', onOpen: () => openSettingsPage(WELCOME_PAGE) }).root)
+  }
+  const transfer = navRow({ icon: 'download', title: 'Перенос настроек', sub: 'Файл без API-ключа и токена' })
+  const transferNote = (text: string): void => {
+    transfer.sub.textContent = text
+    transfer.root.classList.add('bad')
+    window.setTimeout(() => {
+      transfer.sub.textContent = 'Файл без API-ключа и токена'
+      transfer.root.classList.remove('bad')
+    }, 5000)
+  }
+  const exportBtn = el('button', 'tool-btn', 'Экспорт')
+  exportBtn.title = 'Сохранить настройки в файл (без ключа API и токена)'
+  exportBtn.addEventListener('click', () => {
+    void window.deepe.settingsExport().then((res) => {
+      if (res.ok && res.path) window.deepe.showItem(res.path)
+      else if (!res.ok) transferNote(res.error ?? 'Не удалось экспортировать')
+    })
+  })
+  const importBtn = el('button', 'tool-btn', 'Импорт')
+  importBtn.title = 'Загрузить настройки из файла экспорта'
+  importBtn.addEventListener('click', () => {
+    void window.deepe.settingsImport().then((res) => {
+      if (res.canceled) return
+      if (!res.ok || !res.bundle) {
+        transferNote(res.error ?? 'Не удалось импортировать')
+        return
+      }
+      values = res.bundle.values
+      sections = res.bundle.sections
+      renderSettings()
+      settingsNotice(`Импортировано настроек: ${res.count ?? 0}`, 3000)
+    })
+  })
+  transfer.side.append(exportBtn, importBtn)
+  service.append(transfer.root)
+
+  const resetRow = navRow({ icon: 'undo', title: 'Сброс', sub: 'Все настройки вернутся к значениям по умолчанию' })
+  const reset = el('button', 'btn-secondary', 'Сбросить')
+  let armed = false
+  const disarm = (): void => {
+    armed = false
+    reset.textContent = 'Сбросить'
+  }
+  reset.addEventListener('click', () => {
+    if (!armed) {
+      armed = true
+      reset.textContent = 'Точно сбросить?'
+      window.setTimeout(disarm, 3500)
+      return
+    }
+    disarm()
+    void window.deepe.resetSettings().then((bundle) => {
+      values = bundle.values
+      sections = bundle.sections
+      renderSettings()
+      settingsNotice('Настройки сброшены к значениям по умолчанию')
+    })
+  })
+  resetRow.side.append(reset)
+  service.append(resetRow.root)
+  home.append(service)
+
+  // поиск: карточки разделов с подходящими полями вместо главной страницы
+  const rebuild = (query: string): void => {
+    const q = query.trim().toLowerCase()
+    settingsSearching = q.length > 0
+    home.hidden = settingsSearching
+    results.hidden = !settingsSearching
+    results.innerHTML = ''
+    if (!settingsSearching) return
+    let shown = 0
+    for (const section of sections) {
+      const sectionMatches = section.title.toLowerCase().includes(q) || (section.description ?? '').toLowerCase().includes(q)
+      const fields = sectionMatches
+        ? section.fields
+        : section.fields.filter((f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q) || (f.help ?? '').toLowerCase().includes(q))
+      if (fields.length === 0) continue
+      shown += fields.length
+      results.append(settingsCard(section, fields, true, q))
+    }
+    if (shown === 0) results.append(el('div', 'empty-note', 'Ничего не найдено. Попробуйте другое слово.'))
+    void showHotkeyErrors()
+  }
   search.addEventListener('input', () => rebuild(search.value))
-  rebuild('')
-  content.append(list)
-  void showHotkeyErrors()
+  content.append(home, results)
 }
 
 /* ------------------------------- чат ------------------------------- */
@@ -795,6 +982,8 @@ let attachmentBar: HTMLDivElement | null = null
 let historyOverlay: HTMLDivElement | null = null
 let sessionTitle: HTMLSpanElement | null = null
 let sessionSpent: HTMLSpanElement | null = null
+/** Усилие размышления у поля ввода: одна на окно, каждый новый экран чата ставит её в свою строку кнопок. */
+const effortChip = new EffortChip()
 
 /** Расход открытого чата у его названия: сумма строк расхода под ответами. Скрыт вместе с ними. */
 function showSessionSpent(total: TurnSpent): void {
@@ -827,7 +1016,10 @@ function chatEmptyState(): HTMLElement {
   const empty = el('div', 'chat-empty')
   const hasKey = String(values['model.apiKey'] ?? '').length > 0
   const name = characterName(values)
+  const mark = el('div', 'hello-mark')
+  mark.append(icon('logo', 24))
   empty.append(
+    mark,
     el('div', 'hello', hasKey ? `Привет, я ${name}.` : 'Ключ ещё не вставлен.'),
     el(
       'div',
@@ -837,7 +1029,7 @@ function chatEmptyState(): HTMLElement {
         : 'Чтобы я заговорила, вставь API-ключ DeepSeek прямо сюда, в поле ниже (или в Настройки → Модель).'
     )
   )
-  const go = el('button', 'tool-btn', hasKey ? 'Начать диалог' : 'Открыть настройки')
+  const go = el('button', 'tool-btn primary', hasKey ? 'Начать диалог' : 'Открыть настройки')
   go.addEventListener('click', () => (hasKey ? composerInput?.focus() : setView('settings')))
   empty.append(go)
   return empty
@@ -864,6 +1056,7 @@ async function loadSession(id?: string): Promise<void> {
   }
   if (sessionTitle) sessionTitle.textContent = view.meta?.title ?? ''
   applyBusyUi()
+  void historyColumn?.refresh()
 }
 
 function renderChat(): void {
@@ -874,7 +1067,44 @@ function renderChat(): void {
   const view = el('div', 'chat-view')
 
   const toolbar = el('div', 'chat-toolbar')
-  const newBtn = el('button', 'tool-btn', '＋ Новый')
+  // название чата открывает историю
+  const historyBtn = el('button', 'history-btn')
+  historyBtn.type = 'button'
+  historyBtn.title = 'История чатов'
+  historyBtn.setAttribute('aria-haspopup', 'dialog')
+  sessionTitle = el('span', 'session-title')
+  historyBtn.append(icon('history', 15), sessionTitle, icon('chevron-down', 13))
+  historyBtn.addEventListener('click', () => void toggleHistory(historyBtn))
+  sessionSpent = el('span', 'session-spent')
+  sessionSpent.hidden = true
+  const saveTitle = 'Сохранить чат в файл Markdown: реплики, действия Дипи, имена файлов'
+  const saveBtn = el('button', 'icon-btn')
+  saveBtn.type = 'button'
+  saveBtn.title = saveTitle
+  saveBtn.setAttribute('aria-label', 'Сохранить чат в файл')
+  saveBtn.append(icon('download', 16))
+  saveBtn.addEventListener('click', () => {
+    if (!currentSessionId || saveBtn.disabled) return
+    saveBtn.disabled = true
+    void window.deepe.chatExport(currentSessionId).then((res) => {
+      saveBtn.disabled = false
+      if (!res.ok) log?.addNotice(res.error ?? 'Не удалось сохранить чат')
+      else if (!res.canceled) {
+        saveBtn.classList.add('done')
+        setIcon(saveBtn, 'check', 16)
+        saveBtn.title = `Сохранено: ${res.path ?? ''}`
+        window.setTimeout(() => {
+          saveBtn.classList.remove('done')
+          setIcon(saveBtn, 'download', 16)
+          saveBtn.title = saveTitle
+        }, 2500)
+      }
+    })
+  })
+  const newBtn = el('button', 'icon-btn')
+  newBtn.type = 'button'
+  newBtn.setAttribute('aria-label', 'Новый чат')
+  newBtn.append(icon('plus', 17))
   newChatBtn = newBtn
   newBtn.addEventListener('click', () => {
     if (busy) return
@@ -883,34 +1113,13 @@ function renderChat(): void {
       .then((meta) => loadSession(meta.id))
       .then(() => composerInput?.focus())
   })
-  const tplBtn = el('button', 'tool-btn tpl-btn', '▾')
+  const tplBtn = el('button', 'icon-btn tpl-btn')
+  tplBtn.type = 'button'
   tplBtn.hidden = true
   tplBtn.setAttribute('aria-label', 'Новый чат по шаблону')
+  tplBtn.append(icon('chevron-down', 14))
   newTemplateBtn = tplBtn
-  const historyBtn = el('button', 'tool-btn', 'История')
-  historyBtn.addEventListener('click', () => void toggleHistory(historyBtn))
-  const saveBtn = el('button', 'tool-btn', 'Сохранить')
-  saveBtn.title = 'Сохранить чат в файл Markdown: реплики, действия Дипи, имена файлов'
-  saveBtn.addEventListener('click', () => {
-    if (!currentSessionId || saveBtn.disabled) return
-    saveBtn.disabled = true
-    void window.deepe.chatExport(currentSessionId).then((res) => {
-      saveBtn.disabled = false
-      if (!res.ok) log?.addNotice(res.error ?? 'Не удалось сохранить чат')
-      else if (!res.canceled) {
-        saveBtn.textContent = '✓ Сохранено'
-        saveBtn.title = res.path ?? ''
-        window.setTimeout(() => {
-          saveBtn.textContent = 'Сохранить'
-          saveBtn.title = 'Сохранить чат в файл Markdown: реплики, действия Дипи, имена файлов'
-        }, 2500)
-      }
-    })
-  })
-  sessionTitle = el('span', 'session-title')
-  sessionSpent = el('span', 'session-spent')
-  sessionSpent.hidden = true
-  toolbar.append(newBtn, tplBtn, historyBtn, saveBtn, sessionTitle, sessionSpent)
+  toolbar.append(historyBtn, el('span', 'spacer'), sessionSpent, saveBtn, newBtn, tplBtn)
 
   const msgs = el('div', 'messages')
   const msgsWrap = el('div', 'messages-wrap')
@@ -938,18 +1147,12 @@ function renderChat(): void {
   renderAttachment()
 
   const composer = el('div', 'composer active')
-  const eye = el('button', 'eye-btn', '👁')
-  eye.title = 'Снять экран и приложить к сообщению'
-  eye.addEventListener('click', () => window.deepe.chatCaptureScreen())
   const input = el('textarea')
   input.rows = 1
   const keySet = String(values['model.apiKey'] ?? '').length > 0
   input.placeholder = keySet ? `Сообщение для ${characterName(values)}…` : 'Вставь сюда API-ключ DeepSeek (sk-…)'
   log.hasKey = keySet
-  const fit = (): void => {
-    input.style.height = 'auto'
-    input.style.height = `${Math.min(110, input.scrollHeight)}px`
-  }
+  const fit = (): void => autosize(input, 180)
   input.addEventListener('input', () => {
     fit()
     saveDraft(input.value)
@@ -965,17 +1168,31 @@ function renderChat(): void {
   })
   input.addEventListener('blur', () => window.deepe.typing(false))
   composerInput = input
-  const send = el('button', 'send-btn', '↑')
-  send.title = 'Отправить'
+
+  const bar = el('div', 'composer-bar')
+  const eye = el('button', 'icon-btn')
+  eye.type = 'button'
+  eye.title = 'Снять экран и приложить к сообщению'
+  eye.setAttribute('aria-label', 'Снять экран')
+  eye.append(icon('eye', 17))
+  eye.addEventListener('click', () => window.deepe.chatCaptureScreen())
+  const send = el('button', 'send-btn')
+  send.type = 'button'
+  send.title = 'Отправить (Enter)'
+  send.setAttribute('aria-label', 'Отправить')
+  send.append(icon('arrow-up', 17))
   send.addEventListener('click', () => void doSend())
   sendBtn = send
-  const stop = el('button', 'stop-btn', '■')
+  const stop = el('button', 'stop-btn')
+  stop.type = 'button'
   stop.title = 'Остановить'
+  stop.setAttribute('aria-label', 'Остановить')
+  stop.append(icon('stop', 13))
   stop.hidden = true
   stop.addEventListener('click', () => window.deepe.chatStop())
   stopBtn = stop
-
-  composer.append(attachButton('eye-btn'), eye, input, stop, send)
+  bar.append(attachButton('icon-btn'), eye, effortChip.root, el('span', 'composer-spacer'), stop, send)
+  composer.append(input, bar)
   wireFileInput(view, input)
   // «Расширенные возможности»: строка над полем ввода, только когда плагин включён
   if (extendedPluginOn(pluginsViewData)) extendedBar = makeExtendedBar(msgs, msgsWrap)
@@ -994,7 +1211,17 @@ function renderChat(): void {
   pluginWidgetsSlot = el('div', 'plugin-widgets')
   view.append(pluginWidgetsSlot)
   void renderPluginWidgets()
-  content.append(view)
+  if (appShell) {
+    // окно приложения: колонка истории слева (видна от 1100 px, см. style.css), чат справа
+    historyColumn = buildHistoryColumn()
+    const layout = el('div', 'chat-layout')
+    layout.append(historyColumn.root, view)
+    content.append(layout)
+    void historyColumn.refresh()
+  } else {
+    historyColumn = null
+    content.append(view)
+  }
   applyBusyUi()
   void loadSession()
   // состояние плагинов могло ещё не прийти: добавим тумблер, когда придёт
@@ -1007,16 +1234,84 @@ function renderChat(): void {
   })
 }
 
+/** Группа чата в списке истории по дню последней реплики. */
+function historyGroup(at: number): string {
+  const day = new Date()
+  day.setHours(0, 0, 0, 0)
+  if (at >= day.getTime()) return 'Сегодня'
+  if (at >= day.getTime() - 86_400_000) return 'Вчера'
+  if (at >= day.getTime() - 6 * 86_400_000) return 'На этой неделе'
+  return 'Раньше'
+}
+
+/**
+ * Список чатов: поиск по названию, группы по дням, удаление. Общий для всплывающего списка у названия
+ * чата и колонки истории окна приложения. onPick вызывается перед переходом в выбранный чат.
+ */
+function fillHistory(listBox: HTMLElement, sessions: ChatSessionMeta[], q: string, onPick: () => void): void {
+  listBox.innerHTML = ''
+  const query = q.trim().toLowerCase()
+  const items = sessions.filter((s) => !query || s.title.toLowerCase().includes(query))
+  let group = ''
+  for (const session of items) {
+    const next = historyGroup(session.updatedAt)
+    if (next !== group) {
+      group = next
+      listBox.append(el('div', 'history-group', group))
+    }
+    const item = el('div', `history-item${session.id === log?.sessionId ? ' active' : ''}`)
+    const title = el('div', 'history-title', session.title || 'Новый чат')
+    const when = new Date(session.updatedAt).toLocaleString('ru-RU', group === 'Сегодня' || group === 'Вчера'
+      ? { hour: '2-digit', minute: '2-digit' }
+      : { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+    const date = el('div', 'history-date', session.count > 0 ? `${when} · ${plural(session.count, 'сообщение', 'сообщения', 'сообщений')}` : when)
+    const text = el('button', 'history-text')
+    text.type = 'button'
+    text.append(title, date)
+    text.addEventListener('click', () => {
+      if (busy && session.id !== log?.sessionId) return
+      onPick()
+      void loadSession(session.id)
+    })
+    const del = el('button', 'history-del')
+    del.type = 'button'
+    del.title = 'Удалить чат'
+    del.setAttribute('aria-label', `Удалить чат «${session.title || 'Новый чат'}»`)
+    del.append(icon('trash', 14))
+    del.addEventListener('click', (e) => {
+      e.stopPropagation()
+      if (busy && session.id === log?.sessionId) return
+      void window.deepe.chatDelete(session.id).then(() => {
+        sessions.splice(sessions.indexOf(session), 1)
+        fillHistory(listBox, sessions, q, onPick)
+        if (session.id === log?.sessionId) void loadSession()
+        else void historyColumn?.refresh()
+      })
+    })
+    item.append(text, del)
+    listBox.append(item)
+  }
+  if (items.length === 0) listBox.append(el('div', 'history-empty', sessions.length === 0 ? 'Пока пусто' : 'Ничего не найдено'))
+}
+
+/** Закрыть список истории: снять подписку на клик мимо и подсветку кнопки. */
+let closeHistory: (() => void) | null = null
+
 async function toggleHistory(anchor: HTMLElement): Promise<void> {
+  // окно приложения шире 1100 px: история и так в колонке слева, курсор в её поиск
+  if (historyColumn && window.matchMedia('(min-width: 1100px)').matches) {
+    historyColumn.root.querySelector<HTMLInputElement>('.history-search')?.focus()
+    return
+  }
   if (historyOverlay) {
-    historyOverlay.remove()
-    historyOverlay = null
+    closeHistory?.()
     return
   }
   const sessions = await window.deepe.chatList()
   const overlay = el('div', 'history-overlay')
   overlay.append(el('div', 'history-head', 'История диалогов'))
   const filter = el('input', 'history-search')
+  filter.type = 'text'
   filter.placeholder = 'Поиск по названию…'
   overlay.append(filter)
   const listBox = el('div', 'history-list')
@@ -1025,53 +1320,58 @@ async function toggleHistory(anchor: HTMLElement): Promise<void> {
   const close = (): void => {
     overlay.remove()
     historyOverlay = null
+    closeHistory = null
+    anchor.classList.remove('open')
     document.removeEventListener('mousedown', outside)
   }
+  closeHistory = close
   const outside = (e: MouseEvent): void => {
-    if (!overlay.contains(e.target as Node)) close()
+    // клик по самой кнопке истории закрывает список её обработчиком
+    if (!overlay.contains(e.target as Node) && !anchor.contains(e.target as Node)) close()
   }
 
-  const fill = (q: string): void => {
-    listBox.innerHTML = ''
-    const query = q.trim().toLowerCase()
-    const items = sessions.filter((s) => !query || s.title.toLowerCase().includes(query))
-    for (const session of items) {
-      const item = el('div', `history-item${session.id === log?.sessionId ? ' active' : ''}`)
-      const title = el('div', 'history-title', session.title)
-      const date = el('div', 'history-date', new Date(session.updatedAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))
-      const text = el('div', 'history-text')
-      text.append(title, date)
-      text.addEventListener('click', () => {
-        if (busy && session.id !== log?.sessionId) return
-        close()
-        void loadSession(session.id)
-      })
-      const del = el('button', 'history-del', '×')
-      del.title = 'Удалить'
-      del.addEventListener('click', (e) => {
-        e.stopPropagation()
-        if (busy && session.id === log?.sessionId) return
-        void window.deepe.chatDelete(session.id).then(() => {
-          sessions.splice(sessions.indexOf(session), 1)
-          fill(filter.value)
-          if (session.id === log?.sessionId) void loadSession()
-        })
-      })
-      item.append(text, del)
-      listBox.append(item)
-    }
-    if (items.length === 0) listBox.append(el('div', 'history-item', sessions.length === 0 ? 'Пока пусто' : 'Ничего не найдено'))
-  }
-  filter.addEventListener('input', () => fill(filter.value))
-  fill('')
+  const fill = (): void => fillHistory(listBox, sessions, filter.value, close)
+  filter.addEventListener('input', fill)
+  fill()
 
   const rect = anchor.getBoundingClientRect()
-  overlay.style.left = `${Math.max(8, rect.left)}px`
+  overlay.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 340))}px`
   overlay.style.top = `${rect.bottom + 6}px`
   document.body.append(overlay)
   historyOverlay = overlay
+  anchor.classList.add('open')
   window.setTimeout(() => document.addEventListener('mousedown', outside), 0)
   filter.focus()
+}
+
+/** Колонка истории слева от чата в окне приложения шире 1100 px (уже: кнопка с названием чата). */
+let historyColumn: { root: HTMLElement; refresh: () => Promise<void> } | null = null
+
+function buildHistoryColumn(): { root: HTMLElement; refresh: () => Promise<void> } {
+  const col = el('aside', 'history-col')
+  col.setAttribute('aria-label', 'История чатов')
+  const add = el('button', 'tool-btn history-new')
+  add.type = 'button'
+  add.append(icon('plus', 15), el('span', '', 'Новый чат'))
+  add.addEventListener('click', () => newChatBtn?.click())
+  const search = el('input', 'history-search')
+  search.type = 'text'
+  search.placeholder = 'Поиск по чатам'
+  search.setAttribute('aria-label', 'Поиск по чатам')
+  const list = el('div', 'history-list')
+  col.append(add, search, list)
+  let sessions: ChatSessionMeta[] = []
+  let revision = 0
+  const fill = (): void => fillHistory(list, sessions, search.value, () => undefined)
+  search.addEventListener('input', fill)
+  const refresh = async (): Promise<void> => {
+    const mine = ++revision
+    const next = await window.deepe.chatList()
+    if (mine !== revision) return
+    sessions = next
+    fill()
+  }
+  return { root: col, refresh }
 }
 
 const DRAFT_KEY = 'deepe.panel.draft'
@@ -1141,7 +1441,7 @@ function limitRow(label: string, percent: number, spent: number, limit: number):
   const bar = el('div', 'bar')
   const fill = el('div', 'bar-fill')
   fill.style.width = `${Math.max(0, Math.min(100, percent))}%`
-  fill.style.background = percent < 10 ? '#f87171' : percent < 30 ? '#fbbf24' : '#a78bfa'
+  fill.style.background = percent < 10 ? 'rgb(var(--bad))' : percent < 30 ? 'rgb(var(--warn))' : 'var(--accent)'
   bar.append(fill)
   row.append(top, bar)
   return row
@@ -1349,9 +1649,9 @@ async function renderStats(): Promise<void> {
 
 function render(): void {
   renderToken += 1
-  historyOverlay?.remove()
-  historyOverlay = null
+  closeHistory?.()
   if (currentView !== 'chat') {
+    historyColumn = null
     log = null
     composerInput = null
     sendBtn = null
@@ -1372,6 +1672,7 @@ function setView(view: PanelView): void {
   const same = view === currentView && content.childElementCount > 0
   currentView = view
   for (const tab of document.querySelectorAll<HTMLElement>('.tab[data-view]')) tab.classList.toggle('active', tab.dataset.view === view)
+  syncMoreTab()
   // полное обучение ждёт перехода на вкладку «Плагины» (src/shared/welcome.ts)
   if (view === 'plugins') window.deepe.welcomeEvent('view:plugins')
   // повторный переход на ту же вкладку чата не сбрасывает набранный текст
@@ -1382,7 +1683,10 @@ function setView(view: PanelView): void {
 for (const tab of tabs) {
   tab.addEventListener('click', () => {
     const view = tab.dataset.view as PanelView | undefined
-    if (view) setView(view)
+    if (!view) return
+    // повторный клик по «Настройкам» возвращает со страницы раздела на главную
+    if (view === 'settings' && currentView === 'settings') settingsPage = null
+    setView(view)
   })
 }
 
@@ -1396,21 +1700,134 @@ closeBtn.addEventListener('click', () => {
   window.deepe.closePanel()
 })
 
-// в маленькое окно с тем же чатом; большое закрывается
+// окно у Дипи: в маленькое окно с тем же чатом; окно приложения: «Вернуть в окно» у Дипи
 compactBtn.addEventListener('click', () => {
   flushCommits()
-  window.deepe.switchChatWindow('popup')
+  if (appShell) shellSwitch('float')
+  else window.deepe.switchChatWindow('popup')
 })
+appBtn.addEventListener('click', () => shellSwitch('app'))
 
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !historyOverlay) {
-    flushCommits()
-    window.deepe.closePanel()
+/** Сменить оболочку большого окна на той же вкладке и той же странице настроек. */
+function shellSwitch(shell: 'float' | 'app'): void {
+  flushCommits()
+  window.deepe.switchPanelShell(shell, currentView, currentView === 'settings' ? settingsPage : null)
+}
+
+/* ---------------------- окно приложения и обои ---------------------- */
+
+/** Встроенные обои «Вечернее море» лежат рядом с окнами (src/renderer/public/wallpaper). */
+const SEA_WALLPAPER = new URL('../wallpaper/sea.webp', window.location.href).href
+/** Номер своей картинки: после «Выбрать картинку…» адрес новый, и окно не берёт старую из кэша. */
+let wallRevision = Date.now()
+let wallShown = ''
+
+/** Обои и затемнение из настроек «Обои окна» и «Затемнение обоев». */
+function applyWallpaper(): void {
+  if (!appShell) return
+  const root = document.documentElement
+  const mode = String(values['ui.wallpaper'] ?? 'sea')
+  const dim = Math.min(80, Math.max(0, Number(values['ui.wallpaperDim'] ?? 25)))
+  root.style.setProperty('--wall-dim', String(dim / 100))
+  root.dataset.wall = mode === 'none' ? 'none' : 'image'
+  if (mode === 'none') return
+  const url = mode === 'custom' ? `deepe://wallpaper/custom?v=${wallRevision}` : SEA_WALLPAPER
+  if (url === wallShown) return
+  wallShown = url
+  const show = (src: string): void => {
+    if (wallShown === url) root.style.setProperty('--wall-image', `url("${src}")`)
   }
+  if (mode !== 'custom') return show(url)
+  // своей картинки нет (настройки перенесли с другого ПК, файл удалили): встроенные обои
+  const probe = new Image()
+  probe.onload = () => show(url)
+  probe.onerror = () => show(SEA_WALLPAPER)
+  probe.src = url
+}
+
+/** Короткая надпись внизу окна приложения: ошибка выбора картинки. */
+function shellToast(text: string): void {
+  document.querySelector('.shell-toast')?.remove()
+  const toast = el('div', 'shell-toast', text)
+  toast.setAttribute('role', 'status')
+  document.body.append(toast)
+  window.setTimeout(() => toast.remove(), 4000)
+}
+
+async function pickWallpaper(): Promise<void> {
+  const res = await window.deepe.wallpaperPick()
+  if (res.ok) {
+    wallRevision = Date.now()
+    wallShown = ''
+    if (res.bundle) applyBundle(res.bundle)
+  } else if (res.error) shellToast(res.error)
+}
+
+function openWallpaperMenu(anchor: HTMLElement): void {
+  const mode = String(values['ui.wallpaper'] ?? 'sea')
+  const choose = (value: string): void => void window.deepe.setSetting('ui.wallpaper', value)
+  openPopmenu(anchor, [
+    { label: 'Вечернее море', icon: 'image', active: mode === 'sea', onSelect: () => choose('sea') },
+    { label: 'Своя картинка…', icon: 'folder', active: mode === 'custom', hint: 'JPG, PNG, WebP', onSelect: () => void pickWallpaper() },
+    { label: 'Без обоев', icon: 'layout', active: mode === 'none', onSelect: () => choose('none') },
+    {
+      label: 'Затемнение и тема',
+      icon: 'settings',
+      onSelect: () => {
+        settingsPage = 'interface'
+        setView('settings')
+      }
+    }
+  ])
+}
+
+if (appShell) {
+  document.documentElement.dataset.shell = 'app'
+  // вкладки в шапке между названием и кнопками, как у обычного приложения
+  const titlebar = document.querySelector<HTMLElement>('.titlebar')
+  const nav = document.querySelector<HTMLElement>('.tabs')
+  const actions = titlebar?.querySelector<HTMLElement>('.actions')
+  if (titlebar && nav && actions) titlebar.insertBefore(nav, actions)
+  // свернуть, развернуть и закрыть: родные кнопки Windows справа от шапки
+  closeBtn.hidden = true
+  compactBtn.title = 'Вернуть в окно'
+  compactBtn.setAttribute('aria-label', 'Вернуть в окно')
+  setIcon(compactBtn, 'window', 16)
+  const wallBtn = el('button', 'icon-btn wall-btn')
+  wallBtn.type = 'button'
+  wallBtn.title = 'Обои'
+  wallBtn.setAttribute('aria-label', 'Обои')
+  wallBtn.setAttribute('aria-haspopup', 'menu')
+  wallBtn.append(icon('image', 17))
+  wallBtn.addEventListener('click', () => openWallpaperMenu(wallBtn))
+  actions?.prepend(wallBtn)
+} else {
+  appBtn.hidden = false
+}
+
+// Esc по шагам: закрыть список истории, выйти со страницы раздела, потом закрыть окно у Дипи.
+// Диалоги плагинов и полей сами ловят Esc и ставят defaultPrevented.
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.defaultPrevented) return
+  if (historyOverlay) {
+    closeHistory?.()
+    return
+  }
+  if (currentView === 'settings' && settingsPage) {
+    openSettingsPage(null)
+    return
+  }
+  flushCommits()
+  // окно приложения Esc не закрывает: оно обычное окно, закрывают его крестиком Windows
+  if (!appShell) window.deepe.closePanel()
 })
 window.addEventListener('blur', () => flushCommits())
 
-window.deepe.onPanelView((view) => setView(view))
+window.deepe.onPanelView((view) => {
+  // вкладку открыли извне (меню, обучение): настройки с главной страницы, там строки всех разделов
+  if (view === 'settings') settingsPage = null
+  setView(view)
+})
 
 /** Изменения в плагинах (установка, настройки, каталог): вкладка «Плагины» перерисовывается сразу. */
 window.deepe.onPluginsChanged((next) => {
@@ -1435,6 +1852,63 @@ window.deepe.onPluginsUiChanged(() => {
 let tabListRevision = 0
 syncPluginTabs()
 
+/**
+ * Вкладки плагинов, которым не хватает места, уходят в «Ещё»: основные вкладки сжимаются до обрезанной
+ * подписи, тогда вкладки плагинов прячутся с конца, пока подписи не влезут.
+ */
+const moreTab = document.querySelector<HTMLButtonElement>('.tab-more')
+let fitFrame = 0
+
+function labelsCut(bar: HTMLElement): boolean {
+  for (const label of bar.querySelectorAll<HTMLElement>('.tab:not([hidden]) .tab-label')) {
+    if (label.scrollWidth > label.clientWidth + 1) return true
+  }
+  return false
+}
+
+function fitTabs(): void {
+  const bar = moreTab?.parentElement
+  if (!bar || !moreTab) return
+  const plugin = [...bar.querySelectorAll<HTMLElement>('.tab[data-plugin]')]
+  for (const tab of plugin) tab.hidden = false
+  moreTab.hidden = true
+  if (plugin.length > 0 && labelsCut(bar)) {
+    moreTab.hidden = false
+    for (let i = plugin.length - 1; i >= 0 && labelsCut(bar); i--) plugin[i].hidden = true
+  }
+  syncMoreTab()
+}
+
+/** «Ещё» подсвечена, если открыта спрятанная в неё вкладка. */
+function syncMoreTab(): void {
+  if (!moreTab) return
+  const hiddenActive = [...document.querySelectorAll<HTMLElement>('.tab[data-plugin][hidden]')].some((t) => t.dataset.view === currentView)
+  moreTab.classList.toggle('active', hiddenActive)
+}
+
+moreTab?.addEventListener('click', () => {
+  const items = [...document.querySelectorAll<HTMLElement>('.tab[data-plugin][hidden]')].map((tab) => ({
+    label: tab.title,
+    icon: 'plugins' as const,
+    active: tab.dataset.view === currentView,
+    onSelect: () => setView(tab.dataset.view as PanelView)
+  }))
+  if (items.length > 0) openPopmenu(moreTab, items)
+})
+
+{
+  const bar = moreTab?.parentElement
+  if (bar) {
+    new ResizeObserver(() => {
+      if (fitFrame) return
+      fitFrame = requestAnimationFrame(() => {
+        fitFrame = 0
+        fitTabs()
+      })
+    }).observe(bar)
+  }
+}
+
 /** Вкладки панели от плагинов (host.ui.panelTab): рядом с Чат/Плагины/Настройки/Статистика. */
 function syncPluginTabs(): void {
   const revision = ++tabListRevision
@@ -1443,19 +1917,23 @@ function syncPluginTabs(): void {
   void window.deepe.pluginsUi().then((ui) => {
     if (revision !== tabListRevision) return
     for (const old of bar.querySelectorAll('.tab[data-plugin]')) old.remove()
+    const more = bar.querySelector<HTMLElement>('.tab-more')
     const entries = [
       ...ui.tabs.map((t) => ({ view: `plugin:${t.pluginId}:${t.id}`, pluginId: t.pluginId, title: t.title })),
       ...ui.views.filter((v) => v.slot === 'tab').map((v) => ({ view: `pluginview:${v.pluginId}:${v.id}`, pluginId: v.pluginId, title: v.title }))
     ]
     for (const tab of entries) {
       const btn = el('button', 'tab')
+      btn.type = 'button'
       btn.dataset.view = tab.view
       btn.dataset.plugin = tab.pluginId
-      btn.textContent = tab.title
+      btn.title = tab.title
+      btn.append(icon('plugins', 15), el('span', 'tab-label', tab.title))
       btn.classList.toggle('active', currentView === btn.dataset.view)
       btn.addEventListener('click', () => setView(tab.view as PanelView))
-      bar.append(btn)
+      bar.insertBefore(btn, more)
     }
+    fitTabs()
     // открытая вкладка исчезла вместе с плагином — возвращаемся в чат
     const open = String(currentView)
     if ((open.startsWith('plugin:') || open.startsWith('pluginview:')) && !entries.some((t) => t.view === open)) setView('chat')
@@ -1497,8 +1975,15 @@ async function renderPluginViewTab(view: string): Promise<void> {
   content.append(box)
 }
 
-/** «Открой настройки памяти»: прокрутить к разделу и подсветить его. Настройки рисуются асинхронно, поэтому ждём карточку. */
+/**
+ * «Открой настройки памяти»: страница раздела, подсвеченная на миг. Для карточек вне схемы (профили
+ * «Погружения») прокрутка к ней и подсветка. Настройки рисуются асинхронно, поэтому ждём карточку.
+ */
 window.deepe.onPanelSection((id) => {
+  if (sections.some((s) => s.id === id)) {
+    settingsPage = id
+    if (currentView === 'settings') renderSettings()
+  }
   const started = Date.now()
   const find = (): void => {
     const card = content.querySelector<HTMLElement>(`[data-section="${CSS.escape(id)}"]`)
@@ -1539,6 +2024,7 @@ window.deepe.onChatEvent((event) => {
       const current = list.find((s) => s.id === log?.sessionId)
       if (current && sessionTitle) sessionTitle.textContent = current.title
     })
+    void historyColumn?.refresh()
   }
 })
 
@@ -1546,10 +2032,13 @@ function applyBundle(bundle: SettingsBundle): void {
   values = bundle.values
   sections = bundle.sections
   applyTheme(values)
+  applyWallpaper()
   const name = characterName(values)
   brandName.textContent = name
-  brandLogo.textContent = name.slice(0, 1).toUpperCase()
   document.title = name
+  effortChip.apply(values)
+  // размер букв мог поменяться: вкладки плагинов заново решают, влезают ли они
+  requestAnimationFrame(() => fitTabs())
   // ключ вставили прямо в чат: поле ввода и маскирование сразу знают об этом
   const keySet = String(values['model.apiKey'] ?? '').length > 0
   if (log) log.hasKey = keySet

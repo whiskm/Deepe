@@ -146,13 +146,13 @@ async function checkSetup(popup) {
   await shot(win, 'look')
   await press(win, 'Дальше')
 
-  // размер текста: готовый вариант и ползунок; буквы мастера и мини-чата меняются сразу
+  // размер текста: готовый вариант и ползунок; буквы мастера и мини-чата (поле ввода 12.5 px) меняются сразу
   await heading(win, 'Размер текста')
   const scaleVar = (w) => js(w, `getComputedStyle(document.documentElement).getPropertyValue('--font-scale').trim()`)
   await press(win, 'Крупнее')
   await waitFor(async () => (await settings(win))['ui.fontScale'] === 115, 'размер текста не сменился')
   await waitFor(async () => (await scaleVar(win)) === '1.15', 'буквы мастера не выросли')
-  await waitFor(async () => (await js(popup, `getComputedStyle(document.getElementById('input')).fontSize`)) === '13.8px', 'буквы мини-чата не выросли')
+  await waitFor(async () => (await js(popup, `getComputedStyle(document.getElementById('input')).fontSize`)) === '14.375px', 'буквы мини-чата не выросли')
   await js(win, `(() => { const r = document.querySelector('input[type=range]'); r.value = '140'; r.dispatchEvent(new Event('input')); r.dispatchEvent(new Event('change')); return true })()`)
   await waitFor(async () => (await settings(win))['ui.fontScale'] === 140, 'размер текста с ползунка не сохранился')
   await shot(win, 'text')
@@ -318,7 +318,7 @@ async function checkSimpleTour() {
   await shot(win, 'card-deepe')
 
   await press(win, 'Дальше')
-  win = await cardStep('Мини-чат')
+  win = await cardStep('Маленькое окно чата')
   const popup = byPage('popup')
   await waitFor(() => popup.isVisible(), 'мини-чат не открылся на шаге')
   await marked(popup, '#input', 'поле ввода')
@@ -454,7 +454,7 @@ async function checkFullTour(panel) {
   await press(win, 'Завершить')
   await waitFor(() => !byPage('welcome'), 'карточка полного обучения не закрылась')
   await waitFor(async () => (await ringHidden(pet)) && (await ringHidden(popup)), 'подсветка осталась после обучения')
-  console.log('ok: полное обучение: клик, вопрос, файл, «иди сюда», ⤢, вкладка и объяснение плагинов, меню')
+  console.log('ok: полное обучение: клик, вопрос, файл, «иди сюда», большое окно, вкладка и объяснение плагинов, меню')
 }
 
 async function checkReopen(panel, popup) {
@@ -487,9 +487,15 @@ async function main() {
   await checkSimpleTour()
   await checkPrompt(popup)
   const panel = await waitFor(() => byPage('panel'), 'нет панели')
-  // кнопки в Настройки → Система
+  // Настройки → Служебное → Знакомство: страница с мастером и двумя обучениями
   await js(panel, `window.deepe.openPanel && window.deepe.openPanel('settings')`)
-  await waitFor(() => js(panel, `!!document.querySelector('.welcome-row')`), 'нет кнопок обучения в Настройки → Система')
+  const welcomeRow = `[...document.querySelectorAll('.nav-row')].find((r) => r.querySelector('.nav-title')?.textContent === 'Знакомство')`
+  await waitFor(() => js(panel, `!!${welcomeRow}`), 'нет строки «Знакомство» в Настройки → Служебное')
+  await js(panel, `${welcomeRow}.click()`)
+  await waitFor(
+    () => js(panel, `['Быстрая настройка', 'Простое обучение', 'Полное обучение'].every((t) => [...document.querySelectorAll('.nav-title')].some((n) => n.textContent === t))`),
+    'нет строк мастера и обучения на странице «Знакомство»'
+  )
   await checkFullTour(panel)
   await checkReopen(panel, popup)
 }

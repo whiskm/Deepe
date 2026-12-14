@@ -16,8 +16,8 @@ export const PLUGIN_VIEWS_CSS = `
 .plugin-frames { display: flex; flex-direction: column; gap: 6px; }
 .plugin-frames:empty { display: none; }
 .plugin-tab-frame { min-height: 100%; }
-.plugin-frame-title { font-size: calc(11px * var(--font-scale, 1)); font-weight: 700; color: #c9c2ea; }
-:root[data-theme='light'] .plugin-frame-title { color: #2e2a45; }
+.plugin-frame-title { font-size: calc(11px * var(--font-scale, 1)); font-weight: 700; color: var(--text-1); }
+:root[data-theme='light'] .plugin-frame-title { color: var(--text); }
 `
 
 /** Наибольшая высота фрейма по слоту: под полем ввода окно не должно вытеснять чат. Слот window занимает всё окно. */

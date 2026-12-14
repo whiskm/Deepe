@@ -3,10 +3,12 @@
 // - «Маленькое окно чата» (ui.popupWidth, ui.popupHeight): при открытии и сразу у открытого окна, не больше экрана;
 // - «Большое окно чата» (ui.panelWidth, ui.panelHeight): так же, растянутое мышью окно пишет размер в настройки,
 //   поле в открытых настройках показывает новое число, новое окно после закрытия открывается этим размером;
-// - «Размер текста» (ui.fontScale): буквы мини-чата, панели и меню, меню меряется заново.
+// - «Размер текста» (ui.fontScale): буквы мини-чата, панели и меню, меню меряется заново;
+// - окно приложения «На весь экран»: та же вкладка, обои и затемнение, Esc его не закрывает, не меньше
+//   720 × 520, границы запоминаются, колонка истории от 1100 px, «Вернуть в окно» к окну у Дипи.
 // DEEPE_SHOTS=<папка>: снимки окон при 130%.
 const assert = require('node:assert/strict')
-const { mkdirSync, mkdtempSync, writeFileSync } = require('node:fs')
+const { mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 const electron = require('electron')
 const { app, BrowserWindow, screen } = electron
@@ -21,7 +23,9 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
   values: {
     'plugins.catalogUrl': '', 'presence.startAsleep': false, 'system.autostart': false, 'system.autoUpdate': false,
     'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': '',
-    'walk.wander': false
+    'walk.wander': false,
+    // клик по Дипи открывает маленькое окно (по умолчанию строку быстрого вопроса, её проверяет check-mini)
+    'ui.clickOpens': 'popup'
   }
 }))
 writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true, onboarded: true }))
@@ -88,7 +92,8 @@ async function checkPopup(pet) {
 }
 
 async function checkPanel(popup) {
-  await js(popup, `window.deepe.openPanel('settings')`)
+  // поля размеров окон на странице раздела «Интерфейс и уведомления»
+  await js(popup, `window.deepe.openSettings('interface')`)
   let panel = await waitFor(() => {
     const p = byPage('panel')
     return p && p.isVisible() ? p : null
@@ -163,6 +168,82 @@ async function checkFont(pet, popup, panel) {
   console.log(`ok: размер текста: мини-чат ${before.popup} → ${(before.popup * 1.3).toFixed(1)} px, меню ${menu100.join(' × ')} → ${menu130.join(' × ')}`)
 }
 
+const byApp = () => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().endsWith('/panel/index.html?shell=app'))
+const state = () => JSON.parse(readFileSync(join(profile, 'state.json'), 'utf8'))
+const shown = (win) => js(win, `(() => { const c = document.querySelector('.history-col'); return Boolean(c && getComputedStyle(c).display !== 'none') })()`)
+
+async function checkApp(popup) {
+  // «На весь экран» из настроек окна у Дипи: окно приложения на той же вкладке, окно у Дипи закрывается
+  const float = byPage('panel')
+  await js(float, `document.querySelector('.tab[data-view="settings"]').click()`)
+  await js(float, `document.getElementById('appBtn').click()`)
+  const win = await waitFor(() => {
+    const w = byApp()
+    return w && w.isVisible() ? w : null
+  }, 'окно приложения не открылось')
+  await waitFor(() => float.isDestroyed(), 'окно у Дипи осталось рядом с окном приложения')
+  assert.equal(state().panelShell, 'app', 'выбор оболочки не запомнен')
+  assert.deepEqual(win.getMinimumSize(), [720, 520], 'окно приложения меньше 720 × 520')
+  assert.ok(win.isResizable(), 'окно приложения нельзя тянуть за край')
+  if (process.platform === 'win32') {
+    assert.ok(win.isMaximized(), 'окно приложения в первый раз не развёрнуто')
+    // родные кнопки Windows справа: шапка оставляет под них место
+    const pad = await js(win, `parseFloat(getComputedStyle(document.querySelector('.titlebar')).paddingRight)`)
+    assert.ok(pad > 80, `шапка не оставила место кнопкам Windows: ${pad} px`)
+  }
+  await waitFor(() => js(win, `document.documentElement.dataset.shell === 'app' && document.querySelector('.tab.active')?.dataset.view === 'settings'`), 'окно приложения не на вкладке «Настройки»')
+  // обои: встроенные, затемнение из настроек, «Без обоев», своя картинка без файла показывает встроенные
+  const wall = `getComputedStyle(document.documentElement).getPropertyValue('--wall-image')`
+  await waitFor(() => js(win, `${wall}.includes('wallpaper/sea.webp')`), 'нет встроенных обоев')
+  assert.equal(await set(win, 'ui.wallpaperDim', 40), 40)
+  await waitFor(() => js(win, `document.documentElement.style.getPropertyValue('--wall-dim') === '0.4'`), 'затемнение обоев не применилось')
+  await set(win, 'ui.wallpaper', 'none')
+  await waitFor(() => js(win, `document.documentElement.dataset.wall === 'none'`), '«Без обоев» не применилось')
+  await set(win, 'ui.wallpaper', 'custom')
+  await waitFor(() => js(win, `document.documentElement.dataset.wall === 'image' && ${wall}.includes('wallpaper/sea.webp')`), 'без своей картинки нет встроенных обоев')
+  await set(win, 'ui.wallpaper', 'sea')
+  // Esc закрывает только меню: окно приложения остаётся
+  await js(win, `window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`)
+  await wait(500)
+  assert.ok(win.isVisible(), 'Esc закрыл окно приложения')
+  // окно меньше 1100 px: история кнопкой, шире: колонкой слева
+  await js(win, `document.querySelector('.tab[data-view="chat"]').click()`)
+  await waitFor(() => js(win, `!!document.querySelector('.chat-layout .history-col')`), 'нет колонки истории в окне приложения')
+  if (win.isMaximized()) win.unmaximize()
+  await wait(300)
+  win.setBounds({ x: 60, y: 50, width: 900, height: 600 })
+  await waitFor(async () => !(await shown(win)), 'колонка истории видна у окна 900 px')
+  win.setBounds({ x: 60, y: 50, width: 1200, height: 700 })
+  await waitFor(() => shown(win), 'нет колонки истории у окна 1200 px')
+  await waitFor(() => state().appBounds?.width === 1200 && state().appMaximized === false, `границы окна приложения не запомнились: ${JSON.stringify(state())}`)
+  const saved = state().appBounds
+  win.setSize(500, 400)
+  await wait(300)
+  assert.ok(size(win)[0] >= 720 && size(win)[1] >= 520, `окно приложения стало меньше 720 × 520: ${size(win)}`)
+  win.setBounds(saved)
+  await waitFor(() => state().appBounds?.width === 1200, 'границы не вернулись')
+  // закрыли совсем: снова окно приложения с теми же границами
+  win.destroy()
+  await js(popup, `window.deepe.openPanel('chat')`)
+  const again = await waitFor(() => {
+    const w = byApp()
+    return w && w.isVisible() ? w : null
+  }, 'окно приложения не открылось заново')
+  assert.ok(near(size(again), [saved.width, saved.height]), `новое окно приложения не ${saved.width} × ${saved.height}: ${size(again)}`)
+  assert.ok(!again.isMaximized(), 'окно приложения развернулось, хотя было обычным')
+  // «Вернуть в окно»: окно у Дипи, окно приложения закрывается
+  await waitFor(() => js(again, `!!document.getElementById('compactBtn')`), 'нет кнопки «Вернуть в окно»')
+  await js(again, `document.getElementById('compactBtn').click()`)
+  const back = await waitFor(() => {
+    const p = byPage('panel')
+    return p && p.isVisible() ? p : null
+  }, 'окно у Дипи не вернулось')
+  await waitFor(() => again.isDestroyed(), 'окно приложения не закрылось')
+  assert.equal(state().panelShell, 'float', 'возврат в окно не запомнен')
+  await waitFor(() => js(back, `!document.getElementById('appBtn').hidden && !document.documentElement.dataset.shell`), 'у окна у Дипи нет кнопки «На весь экран»')
+  console.log(`ok: окно приложения: та же вкладка, обои, Esc не закрывает, ${saved.width} × ${saved.height} запомнено, колонка истории от 1100 px, назад в окно`)
+}
+
 async function main() {
   await app.whenReady()
   const pet = await waitFor(() => byPage('chibi'), 'нет окна Дипи')
@@ -171,7 +252,8 @@ async function main() {
   const popup = await checkPopup(pet)
   const panel = await checkPanel(popup)
   await checkFont(pet, popup, panel)
-  console.log('PASS: размеры окон чата и текста')
+  await checkApp(popup)
+  console.log('PASS: размеры окон чата и текста, окно приложения')
   app.exit(0)
 }
 

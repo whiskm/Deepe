@@ -24,6 +24,7 @@ jobs:
       - run: pnpm exec electron scripts/check-plugin-settings.cjs
       - run: pnpm exec electron scripts/check-orb.cjs
       - run: pnpm exec electron scripts/check-windows.cjs
+      - run: pnpm exec electron scripts/check-mini.cjs
       - run: pnpm exec electron scripts/check-welcome.cjs
       - run: pnpm exec electron scripts/check-pilot.cjs
       - run: pnpm exec electron scripts/check-browser.cjs

@@ -72,7 +72,7 @@ export interface WalkState {
 export type Presence = 'awake' | 'asleep' | 'hidden'
 
 /** Пункт меню правого клика по модельке (окно menu в стиле диалогов). */
-export type ChibiMenuIcon = 'chat' | 'window' | 'settings' | 'stats' | 'plugins' | 'sleep' | 'wake' | 'hide' | 'stop'
+export type ChibiMenuIcon = 'quick' | 'chat' | 'window' | 'settings' | 'stats' | 'plugins' | 'sleep' | 'wake' | 'hide' | 'stop'
 export type ChibiMenuEntry = { id: string; label: string; icon: ChibiMenuIcon; danger?: boolean } | { separator: true }
 
 export interface SettingsBundle {
@@ -370,8 +370,22 @@ export interface DeepeApi {
   typing(active: boolean): void
   chatCaptureScreen(): void
   closePopup(): void
+  /** строка быстрого вопроса: закрыть, перейти в маленькое окно, сообщить свою высоту */
+  closeMini(): void
+  expandMini(): void
+  miniResize(height: number): void
+  /** строку открыли (курсор в поле); сторона относительно Дипи: над ней, под ней или сбоку */
+  onMiniOpen(cb: () => void): void
+  onMiniSide(cb: (side: 'above' | 'below' | 'beside') => void): void
   /** перейти в другое окно диалога: маленькое (popup) или большое (panel); текущее закрывается, чат тот же */
   switchChatWindow(to: 'popup' | 'panel'): void
+  /**
+   * Большое окно в другой оболочке: app (обычное окно приложения «На весь экран») или float (окно у Дипи).
+   * Новое окно открывается на той же вкладке и том же разделе настроек, старое закрывается.
+   */
+  switchPanelShell(shell: 'float' | 'app', view: PanelView, section?: string | null): void
+  /** «Выбрать картинку…» для обоев окна приложения: копия в папке данных, «Обои» становятся «Своя картинка» */
+  wallpaperPick(): Promise<{ ok: boolean; canceled?: boolean; error?: string; bundle?: SettingsBundle }>
   getBalance(force?: boolean): Promise<BalanceInfo>
   limitsState(): Promise<LimitState>
   limitsSetPassword(password: string, current?: string): Promise<{ ok: boolean; error?: string }>

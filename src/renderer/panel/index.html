@@ -9,24 +9,26 @@
     <div class="panel">
       <header class="titlebar">
         <div class="brand">
-          <div class="logo" id="brandLogo">D</div>
+          <div class="logo" id="brandLogo" aria-hidden="true" data-icon="logo" data-icon-size="18"></div>
           <div class="brand-text">
             <div class="name" id="brandName">Deepe</div>
-            <div class="sub" id="statusLine">Дремлю</div>
+            <div class="sub" id="statusLine" data-state="idle">Дремлю</div>
           </div>
         </div>
         <div class="actions">
-          <button id="wakeBtn" class="icon-btn" title="Разбудить">◐</button>
-          <button id="compactBtn" class="icon-btn pc-only" title="В маленькое окно" aria-label="В маленькое окно">⤡</button>
-          <button id="closeBtn" class="icon-btn pc-only" title="Закрыть">✕</button>
+          <button id="wakeBtn" class="icon-btn" type="button" title="Разбудить" aria-label="Разбудить" data-icon="sun" data-icon-size="17"></button>
+          <button id="appBtn" class="icon-btn pc-only" type="button" title="Открыть на весь экран" aria-label="Открыть на весь экран" data-icon="fullscreen" data-icon-size="16" hidden></button>
+          <button id="compactBtn" class="icon-btn pc-only" type="button" title="В маленькое окно" aria-label="В маленькое окно" data-icon="shrink" data-icon-size="16"></button>
+          <button id="closeBtn" class="icon-btn pc-only close" type="button" title="Закрыть" aria-label="Закрыть" data-icon="x" data-icon-size="17"></button>
         </div>
       </header>
 
-      <nav class="tabs">
-        <button class="tab" data-view="chat">Чат</button>
-        <button class="tab" data-view="plugins">Плагины</button>
-        <button class="tab" data-view="settings">Настройки</button>
-        <button class="tab" data-view="stats">Статистика</button>
+      <nav class="tabs" aria-label="Разделы">
+        <button class="tab" type="button" data-view="chat" data-icon="chat" data-icon-size="15"><span class="tab-label">Чат</span></button>
+        <button class="tab" type="button" data-view="plugins" data-icon="plugins" data-icon-size="15"><span class="tab-label">Плагины</span></button>
+        <button class="tab" type="button" data-view="settings" data-icon="settings" data-icon-size="15"><span class="tab-label">Настройки</span></button>
+        <button class="tab" type="button" data-view="stats" data-icon="chart" data-icon-size="15"><span class="tab-label">Статистика</span></button>
+        <button class="tab tab-more" type="button" title="Вкладки плагинов" aria-haspopup="menu" data-icon="more" data-icon-size="15" hidden><span class="tab-label">Ещё</span></button>
       </nav>
 
       <div class="content" id="content"></div>

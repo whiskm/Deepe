@@ -5,6 +5,7 @@
  */
 import { PERMISSIONS } from '../../shared/plugin-api'
 import type { CatalogEntry, InstalledPluginInfo, PluginFieldDef, PluginOp, PluginOpResult, PluginValue, PluginsView, StagedPlugin } from '../../shared/plugins'
+import { icon } from '../shared/icons'
 import { renderPluginSection } from '../shared/plugin-ui'
 import { renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import { onPhone, remoteVia } from '../shared/remote'
@@ -14,21 +15,18 @@ import { EXTENDED_SETTINGS_CSS, buildExtendedSettings } from './extended-setting
 
 export const PLUGINS_VIEW_CSS = `
 :root {
-  --pl-text: #e7e4f2;
-  --pl-dim: #9d95b7;
-  --pl-card: rgba(255,255,255,.03);
-  --pl-line: rgba(255,255,255,.09);
-  --pl-panel: #19122f;
-  --pl-accent: #c4b5fd;
-  --pl-input: rgba(255,255,255,.05);
+  --pl-text: var(--text);
+  --pl-dim: var(--muted);
+  --pl-card: var(--surface);
+  --pl-line: var(--line);
+  --pl-panel: var(--win-solid);
+  --pl-accent: var(--accent-soft);
+  --pl-input: var(--field);
 }
 :root[data-theme='light'] {
-  --pl-text: #2a2348;
-  --pl-dim: #6b648a;
   --pl-card: #ffffff;
-  --pl-line: rgba(109,74,255,.15);
   --pl-panel: #ffffff;
-  --pl-accent: #6d4aff;
+  --pl-accent: var(--accent-deep);
   --pl-input: #ffffff;
 }
 .pl-toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
@@ -37,29 +35,29 @@ export const PLUGINS_VIEW_CSS = `
 .pl-note { font-size:calc(12px * var(--font-scale, 1)); color:var(--pl-dim); margin:0 0 12px; line-height:1.45; }
 .pl-note b { color:var(--pl-text); }
 .pl-alert { display:none; margin:0 0 12px; padding:9px 12px; border-radius:10px; font-size:calc(12.5px * var(--font-scale, 1));
-  background:rgba(239,68,68,.14); color:#ff9d9d; border:1px solid rgba(239,68,68,.35); }
+  background:rgba(var(--bad), .14); color:var(--bad-text); border:1px solid rgba(var(--bad), .35); }
 .pl-alert.show { display:block; }
 /* плашка операции — поверх контента, чтобы не сдвигать вёрстку */
 .pl-busy { position:fixed; right:14px; bottom:14px; z-index:55; margin:0; padding:9px 12px; border-radius:10px; font-size:calc(12.5px * var(--font-scale, 1));
-  background:rgba(40,30,72,.96); color:var(--pl-text); border:1px solid rgba(196,181,253,.35);
-  box-shadow:0 12px 32px rgba(4,2,12,.5); pointer-events:none; }
-:root[data-theme='light'] .pl-busy { background:#fff; box-shadow:0 12px 32px rgba(60,40,120,.25); }
+  background:var(--popover); color:var(--pl-text); border:1px solid rgba(var(--tint-soft), .35);
+  box-shadow:0 12px 32px rgba(var(--shade), .5); pointer-events:none; }
+:root[data-theme='light'] .pl-busy { background:#fff; box-shadow:0 12px 32px rgba(var(--shade), .25); }
 .pl-busy::before { content:'◌ '; animation:plspin 1s linear infinite; display:inline-block; }
 @keyframes plspin { to { transform:rotate(360deg); } }
 .pl-grid { display:grid; gap:10px; }
 .pl-card { border:1px solid var(--pl-line); border-radius:14px; padding:12px 14px; background:var(--pl-card); }
 .pl-head { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .pl-name { font-weight:600; font-size:calc(14px * var(--font-scale, 1)); color:var(--pl-text); }
-.pl-ver { font-size:calc(11px * var(--font-scale, 1)); padding:2px 8px; border-radius:999px; background:rgba(196,181,253,.14); color:var(--pl-accent); }
-.pl-upd { background:rgba(74,222,128,.14); color:#7ee2a8; }
+.pl-ver { font-size:calc(11px * var(--font-scale, 1)); padding:2px 8px; border-radius:999px; background:rgba(var(--tint-soft), .14); color:var(--pl-accent); }
+.pl-upd { background:rgba(var(--ok), .14); color:#7ee2a8; }
 .pl-builtin { background:rgba(148,163,184,.14); color:#aab6c9; }
-.pl-err { background:rgba(239,68,68,.14); color:#ff9d9d; }
+.pl-err { background:rgba(var(--bad), .14); color:var(--bad-text); }
 .pl-desc { margin:6px 0 4px; font-size:calc(12.5px * var(--font-scale, 1)); color:var(--pl-dim); line-height:1.45; }
 .pl-meta { font-size:calc(11.5px * var(--font-scale, 1)); color:var(--pl-dim); opacity:.85; }
 .pl-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
 .pl-profiles { font-size:calc(11px * var(--font-scale, 1)); color:var(--pl-dim); align-self:center; }
-.pl-actions .danger-btn { color:#ff9d9d; border-color:rgba(239,68,68,.45); }
-.pl-actions .danger-btn:hover { background:rgba(239,68,68,.12); }
+.pl-actions .danger-btn { color:var(--bad-text); border-color:rgba(var(--bad), .45); }
+.pl-actions .danger-btn:hover { background:rgba(var(--bad), .12); }
 .pl-switch { display:flex; gap:7px; align-items:center; margin-left:auto; font-size:calc(12px * var(--font-scale, 1)); color:var(--pl-dim); cursor:pointer; user-select:none; }
 .pl-switch input { margin:0; }
 .pl-cat-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; border:1px solid var(--pl-line);
@@ -73,9 +71,9 @@ export const PLUGINS_VIEW_CSS = `
   backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
 .pl-dialog { width:min(520px, calc(100vw - 40px)); max-height:min(560px, calc(100vh - 80px)); display:flex; flex-direction:column;
   background:var(--pl-panel); border:1px solid var(--pl-line); border-radius:16px; overflow:hidden;
-  box-shadow:0 24px 64px rgba(4,2,12,.65); }
+  box-shadow:0 24px 64px rgba(var(--shade), .65); }
 .pl-dialog.pl-wide { width:min(680px, calc(100vw - 40px)); max-height:calc(100vh - 60px); }
-.pl-error { color:#fca5a5; }
+.pl-error { color:var(--bad-text); }
 .pl-dialog-head { display:flex; align-items:center; gap:8px; padding:12px 16px; border-bottom:1px solid var(--pl-line); }
 .pl-dialog-head .pl-name { flex:1; }
 .pl-dialog-body { padding:12px 16px; overflow-y:auto; display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; }
@@ -92,15 +90,15 @@ export const PLUGINS_VIEW_CSS = `
 .pl-field input[type=range] { accent-color:var(--pl-accent); }
 .pl-flag { display:flex; gap:8px; align-items:center; font-size:calc(12.5px * var(--font-scale, 1)); color:var(--pl-text); }
 .pl-help { font-size:calc(11px * var(--font-scale, 1)); color:var(--pl-dim); opacity:.8; }
-:root[data-theme='light'] .pl-alert { color:#b91c1c; }
-:root[data-theme='light'] .pl-actions .danger-btn { color:#b91c1c; border-color:rgba(185,28,28,.35); }
+:root[data-theme='light'] .pl-alert { color:var(--bad-text); }
+:root[data-theme='light'] .pl-actions .danger-btn { color:var(--bad-text); border-color:rgba(185,28,28,.35); }
 :root[data-theme='light'] .pl-upd { color:#177245; }
-:root[data-theme='light'] .pl-builtin { color:#5b5480; }
-:root[data-theme='light'] .pl-dialog { box-shadow:0 24px 64px rgba(60,40,120,.25); }
-.pl-official { background:rgba(96,165,250,.14); color:#93c5fd; }
-.pl-local { background:rgba(251,191,36,.14); color:#fcd34d; }
+:root[data-theme='light'] .pl-builtin { color:var(--text-2); }
+:root[data-theme='light'] .pl-dialog { box-shadow:0 24px 64px rgba(var(--shade), .25); }
+.pl-official { background:rgba(var(--tint-soft), .14); color:#93c5fd; }
+.pl-local { background:rgba(var(--warn), .14); color:var(--warn-text); }
 :root[data-theme='light'] .pl-official { color:#1d4ed8; }
-:root[data-theme='light'] .pl-local { color:#92400e; }
+:root[data-theme='light'] .pl-local { color:var(--warn-text); }
 .pl-perms { display:grid; gap:4px; margin-top:8px; }
 .pl-perms-title { font-size:calc(11.5px * var(--font-scale, 1)); color:var(--pl-dim); }
 .pl-perm { display:flex; gap:8px; align-items:flex-start; font-size:calc(12px * var(--font-scale, 1)); color:var(--pl-text); line-height:1.35; }
@@ -110,12 +108,12 @@ export const PLUGINS_VIEW_CSS = `
 .pl-perm.off { opacity:.6; }
 .pl-risk { display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; vertical-align:1px; }
 .pl-risk-low { background:#4ade80; }
-.pl-risk-medium { background:#fbbf24; }
-.pl-risk-high { background:#f87171; }
+.pl-risk-medium { background:rgb(var(--warn)); }
+.pl-risk-high { background:rgb(var(--bad)); }
 .pl-chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
 .pl-chip { font-size:calc(10.5px * var(--font-scale, 1)); padding:1px 7px; border-radius:999px; border:1px solid var(--pl-line); color:var(--pl-dim); }
-.pl-hint { font-size:calc(11.5px * var(--font-scale, 1)); color:#fcd34d; margin-top:6px; }
-:root[data-theme='light'] .pl-hint { color:#92400e; }
+.pl-hint { font-size:calc(11.5px * var(--font-scale, 1)); color:var(--warn-text); margin-top:6px; }
+:root[data-theme='light'] .pl-hint { color:var(--warn-text); }
 `
 
 const OP_LABEL: Record<PluginOp, string> = {
@@ -541,7 +539,7 @@ function fieldControl(field: PluginFieldDef, value: PluginValue, id: string): HT
     case 'color': {
       const input = el('input')
       input.type = 'color'
-      const color = (v: PluginValue | undefined): string => (/^#[0-9a-fA-F]{6}$/.test(String(v)) ? String(v) : String(field.default ?? '#c4b5fd'))
+      const color = (v: PluginValue | undefined): string => (/^#[0-9a-fA-F]{6}$/.test(String(v)) ? String(v) : String(field.default ?? 'var(--accent-soft)'))
       input.value = color(value)
       input.addEventListener('change', () => commit(input.value))
       box.append(input)
@@ -906,8 +904,11 @@ function render(): void {
   const page = document.createDocumentFragment()
 
   const toolbar = el('div', 'pl-toolbar')
-  toolbar.append(toolBtn('⟳ Обновить каталог', () => void window.deepe.pluginsRefresh().then(showError)))
+  const refresh = toolBtn('Обновить каталог', () => void window.deepe.pluginsRefresh().then(showError))
+  refresh.prepend(icon('refresh', 14))
+  toolbar.append(refresh)
   const fromFile = toolBtn('Установить из файла…', () => void window.deepe.pluginsInstallFile().then(afterFilePicked))
+  fromFile.prepend(icon('upload', 14))
   // метки data-tour: элементы, которые подсвечивает обучение (src/shared/welcome.ts)
   fromFile.dataset['tour'] = 'plugins-file'
   toolbar.append(fromFile)

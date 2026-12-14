@@ -20,32 +20,32 @@ export interface PickerHandlers {
 const CSS = `
 .imm-pp { display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 0; opacity: 0; overflow: hidden; padding: 2px; margin: -2px -2px -2px -10px; transform: translateX(-6px); transition: max-width 0.22s ease, opacity 0.16s ease, transform 0.22s ease, margin 0.22s ease; }
 .imm-pp.shown { max-width: 172px; opacity: 1; transform: none; margin: -2px; }
-.imm-pp-btn { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 168px; height: 20px; padding: 0 6px 0 7px; border-radius: 7px; border: 1px solid rgba(139, 92, 246, 0.35); background: rgba(139, 92, 246, 0.12); color: #ddd6fe; font: inherit; font-size: calc(10.5px * var(--font-scale, 1)); cursor: pointer; transition: background 0.12s, border-color 0.12s; }
-.imm-pp-btn:hover, .imm-pp-btn[aria-expanded='true'] { background: rgba(139, 92, 246, 0.22); border-color: rgba(167, 139, 250, 0.6); }
-.imm-pp-btn:focus-visible { outline: 2px solid rgba(167, 139, 250, 0.8); outline-offset: 1px; }
+.imm-pp-btn { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 168px; height: 20px; padding: 0 6px 0 7px; border-radius: 7px; border: 1px solid rgba(var(--tint), 0.35); background: rgba(var(--tint), 0.12); color: var(--text-hi); font: inherit; font-size: calc(10.5px * var(--font-scale, 1)); cursor: pointer; transition: background 0.12s, border-color 0.12s; }
+.imm-pp-btn:hover, .imm-pp-btn[aria-expanded='true'] { background: rgba(var(--tint), 0.22); border-color: rgba(var(--tint-soft), 0.6); }
+.imm-pp-btn:focus-visible { outline: 2px solid rgba(var(--tint-soft), 0.8); outline-offset: 1px; }
 .imm-pp-btn:disabled { opacity: 0.55; cursor: default; }
-.imm-pp-icon { flex: 0 0 auto; width: 11px; height: 11px; color: #a78bfa; }
+.imm-pp-icon { flex: 0 0 auto; width: 11px; height: 11px; color: var(--accent); }
 .imm-pp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.imm-pp-chev { flex: 0 0 auto; width: 8px; height: 8px; color: #a59fc9; transition: transform 0.16s ease; }
+.imm-pp-chev { flex: 0 0 auto; width: 8px; height: 8px; color: var(--text-2); transition: transform 0.16s ease; }
 .imm-pp-btn[aria-expanded='true'] .imm-pp-chev { transform: rotate(180deg); }
-.imm-pp-menu { position: fixed; z-index: 1000; display: flex; flex-direction: column; padding: 4px; border-radius: 10px; background: #160f2c; border: 1px solid rgba(139, 92, 246, 0.45); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); overflow-y: auto; scrollbar-width: thin; font-size: calc(11.5px * var(--font-scale, 1)); color: #e4defc; opacity: 0; transform: translateY(-4px) scale(0.98); transform-origin: top left; transition: opacity 0.14s ease, transform 0.14s ease; }
+.imm-pp-menu { position: fixed; z-index: 1000; display: flex; flex-direction: column; padding: 4px; border-radius: 10px; background: var(--popover); border: 1px solid rgba(var(--tint), 0.45); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); overflow-y: auto; scrollbar-width: thin; font-size: calc(11.5px * var(--font-scale, 1)); color: var(--text); opacity: 0; transform: translateY(-4px) scale(0.98); transform-origin: top left; transition: opacity 0.14s ease, transform 0.14s ease; }
 .imm-pp-menu.up { transform: translateY(4px) scale(0.98); transform-origin: bottom left; }
 .imm-pp-menu.open { opacity: 1; transform: none; }
-.imm-pp-head { padding: 4px 8px 5px; font-size: calc(9.5px * var(--font-scale, 1)); font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; color: #8f89ad; }
+.imm-pp-head { padding: 4px 8px 5px; font-size: calc(9.5px * var(--font-scale, 1)); font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; color: var(--muted); }
 .imm-pp-item { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 7px; cursor: pointer; outline: none; white-space: nowrap; }
-.imm-pp-item:hover, .imm-pp-item:focus { background: rgba(139, 92, 246, 0.2); }
+.imm-pp-item:hover, .imm-pp-item:focus { background: rgba(var(--tint), 0.2); }
 .imm-pp-item[aria-checked='true'] { color: #fff; font-weight: 600; }
-.imm-pp-mark { flex: 0 0 12px; width: 12px; text-align: center; color: #a78bfa; }
+.imm-pp-mark { flex: 0 0 12px; width: 12px; text-align: center; color: var(--accent); }
 .imm-pp-item .imm-pp-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.imm-pp-sep { height: 1px; margin: 4px 6px; background: rgba(139, 92, 246, 0.25); flex: 0 0 auto; }
-.imm-pp-item.manage { color: #c4b5fd; }
+.imm-pp-sep { height: 1px; margin: 4px 6px; background: rgba(var(--tint), 0.25); flex: 0 0 auto; }
+.imm-pp-item.manage { color: var(--accent-soft); }
 @media (prefers-reduced-motion: reduce) { .imm-pp, .imm-pp-menu, .imm-pp-chev { transition: none; } }
-:root[data-theme='light'] .imm-pp-btn { color: #3b2f86; background: rgba(109, 74, 255, 0.07); border-color: rgba(109, 74, 255, 0.3); }
-:root[data-theme='light'] .imm-pp-icon, :root[data-theme='light'] .imm-pp-mark { color: #6d4aff; }
-:root[data-theme='light'] .imm-pp-menu { background: #fff; color: #2e2a45; border-color: rgba(109, 74, 255, 0.3); box-shadow: 0 10px 28px rgba(46, 42, 69, 0.18); }
-:root[data-theme='light'] .imm-pp-item[aria-checked='true'] { color: #2e2a45; }
-:root[data-theme='light'] .imm-pp-item:hover, :root[data-theme='light'] .imm-pp-item:focus { background: rgba(109, 74, 255, 0.1); }
-:root[data-theme='light'] .imm-pp-item.manage { color: #5b3fd6; }
+:root[data-theme='light'] .imm-pp-btn { color: var(--accent-text); background: rgba(var(--tint-strong), 0.07); border-color: rgba(var(--tint-strong), 0.3); }
+:root[data-theme='light'] .imm-pp-icon, :root[data-theme='light'] .imm-pp-mark { color: var(--accent-deep); }
+:root[data-theme='light'] .imm-pp-menu { background: #fff; color: var(--text); border-color: rgba(var(--tint-strong), 0.3); box-shadow: 0 10px 28px rgba(var(--shade), 0.18); }
+:root[data-theme='light'] .imm-pp-item[aria-checked='true'] { color: var(--text); }
+:root[data-theme='light'] .imm-pp-item:hover, :root[data-theme='light'] .imm-pp-item:focus { background: rgba(var(--tint-strong), 0.1); }
+:root[data-theme='light'] .imm-pp-item.manage { color: var(--accent-deep); }
 `
 
 const ICON =

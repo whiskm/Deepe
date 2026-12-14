@@ -259,10 +259,10 @@ async function download(page, frame) {
   return { name: file.suggestedFilename(), text }
 }
 
-/** 📎: два файла, один 2,5 МБ (10 частей с подтверждениями), к сообщению; модель видит содержимое. */
+/** Скрепка: два файла, один 2,5 МБ (10 частей с подтверждениями), к сообщению; модель видит содержимое. */
 async function attach(page, frame) {
   const big = Buffer.alloc(2.5 * 1024 * 1024 + 777, 'line of the log 0123456789\n')
-  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), frame.locator('.composer button', { hasText: '📎' }).click()])
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), frame.locator('.composer [data-tour="attach"]').click()])
   assert.ok(chooser.isMultiple(), 'several files at once')
   await chooser.setFiles([
     { name: 'заметка.txt', mimeType: 'text/plain', buffer: Buffer.from('Секретное слово: черника-42') },
@@ -546,6 +546,12 @@ async function main() {
   await pixel.page.setViewportSize({ width: 320, height: 640 })
   await wait(300)
   await noHorizontalScroll(pixel.page, '320 px')
+  // строка чата в одну линию: название сжимается, «+» не уходит на вторую строку
+  const rows = await pixelFrame.evaluate(() => {
+    const tops = [...document.querySelectorAll('.chat-toolbar > :not([hidden]):not(.spacer)')].map((n) => Math.round(n.getBoundingClientRect().top + n.getBoundingClientRect().height / 2))
+    return new Set(tops).size
+  })
+  assert.equal(rows, 1, '320 px: the chat toolbar wraps onto a second line')
   await shot(pixel.page, 'pixel-320')
   await pixel.page.setViewportSize(devices['Pixel 8'].viewport)
   await notifications(pixel, keys, frame)

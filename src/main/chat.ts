@@ -23,6 +23,7 @@ import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } f
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
 import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOptions } from './history'
+import { chatTitleFrom } from './chatMarkdown'
 import { LoopWatch } from './loops'
 import { browserHost } from './browser'
 import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest, TurnSpent } from '../shared/api'
@@ -730,6 +731,7 @@ export function readSession(id: string): StoredMessage[] {
   }
 }
 
+
 export function appendMessage(id: string, message: StoredMessage): void {
   try {
     writeFileSync(sessionPath(id), `${JSON.stringify(message)}\n`, { encoding: 'utf8', flag: 'a' })
@@ -742,7 +744,7 @@ export function appendMessage(id: string, message: StoredMessage): void {
     meta.count += 1
     meta.updatedAt = message.ts
     if (meta.title === NEW_TITLE && message.role === 'user') {
-      meta.title = message.content.replace(/\s+/g, ' ').trim().slice(0, 48) || 'Диалог'
+      meta.title = chatTitleFrom(message.content) || 'Диалог'
     }
     writeIndex(index)
   }
@@ -1087,6 +1089,10 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     selfFilesPrompt(),
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
     language,
+    'Графики. Когда числа нагляднее картинкой (сравнение, динамика, доли целого), добавь в ответ блок ```chart с JSON: ' +
+      '{"type":"bar|line|parts","title":"…","unit":"…","labels":[…],"series":[{"name":"…","values":[числа]}]}. ' +
+      'bar сравнивает, line показывает изменение по времени, parts это доли одного целого (одна серия). Только числа из разговора и инструментов, ничего не выдумывай; ' +
+      'меньше трёх чисел графиком не показывай. Окно чата рисует график и таблицу с теми же числами.',
     'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы — web_fetch.',
     'Файлы и код. Найти файл по имени или текст внутри файлов: file_search (не dir /s и не findstr). Большой файл читай частями: read_file с offset и limit, у строк будут номера. ' +
       'Поменять часть файла: edit_file с точным фрагментом old_text из файла и new_text; весь файл write_file переписывает только для нового файла или полной замены. ' +

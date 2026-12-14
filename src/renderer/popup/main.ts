@@ -8,6 +8,8 @@ import { PLUGIN_UI_CSS, renderPluginWidget } from '../shared/plugin-ui'
 import { PLUGIN_VIEWS_CSS, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import { applyTheme, characterName, recallLast } from '../shared/ui'
 import { bindTourMark } from '../shared/tour-mark'
+import { mountIcons } from '../shared/icons'
+import { EffortChip, autosize } from '../shared/composer'
 import { API_KEYS_URL } from '../../shared/keys'
 
 {
@@ -15,6 +17,7 @@ import { API_KEYS_URL } from '../../shared/keys'
   style.textContent = PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
+mountIcons(document.body)
 
 const messagesEl = document.getElementById('messages') as HTMLDivElement
 const input = document.getElementById('input') as HTMLTextAreaElement
@@ -28,7 +31,6 @@ const panelBtn = document.getElementById('panelBtn') as HTMLButtonElement
 const eyeBtn = document.getElementById('eyeBtn') as HTMLButtonElement
 const statusEl = document.getElementById('status') as HTMLDivElement
 const nameEl = document.getElementById('name') as HTMLDivElement
-const avatarEl = document.getElementById('avatar') as HTMLDivElement
 const attachmentEl = document.getElementById('attachment') as HTMLDivElement
 const attachmentDrop = document.getElementById('attachmentDrop') as HTMLButtonElement
 
@@ -142,8 +144,16 @@ function statusText(): string {
   return 'Сплю'
 }
 
+/** Цвет точки у состояния: зелёная на экране, синяя за работой, жёлтая ждёт пользователя. */
+function statusState(): string {
+  if (!hasKey || pilotPaused || waitingConfirm) return 'wait'
+  if (pilot || log.busy) return 'busy'
+  return presence === 'awake' ? 'awake' : 'idle'
+}
+
 function refreshStatus(): void {
   statusEl.textContent = statusText()
+  statusEl.dataset['state'] = statusState()
 }
 
 function emptyState(): HTMLElement {
@@ -234,8 +244,7 @@ async function send(): Promise<void> {
 }
 
 input.addEventListener('input', () => {
-  input.style.height = 'auto'
-  input.style.height = `${Math.min(88, input.scrollHeight)}px`
+  autosize(input, 132)
   setTyping(input.value.trim().length > 0)
 })
 
@@ -264,7 +273,10 @@ attachmentDrop.addEventListener('click', () => window.deepe.chatClearAttachment(
 // вложения: лоток с миниатюрами вместо строки «Снимок экрана приложен», 📎, перетаскивание и Ctrl+V
 const tray = new AttachmentTray()
 attachmentEl.replaceWith(tray.root)
-eyeBtn.before(attachButton('eye'))
+eyeBtn.before(attachButton('icon-btn'))
+// усилие размышления под рукой: те же настройки, что в разделе «Модель»
+const effort = new EffortChip()
+eyeBtn.after(effort.root)
 wireFileInput(document.body, input)
 
 window.addEventListener('keydown', (e) => {
@@ -317,7 +329,7 @@ function applySettings(bundle: SettingsBundle): void {
   }
   const name = characterName(bundle.values)
   nameEl.textContent = name
-  avatarEl.textContent = name.slice(0, 1).toUpperCase()
+  effort.apply(bundle.values)
   document.title = name
 }
 
