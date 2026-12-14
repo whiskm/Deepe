@@ -1651,7 +1651,14 @@ async function renderStats(): Promise<void> {
     for (const entry of data.recent) {
       const line = el('div', 'model-row')
       const when = new Date(entry.ts).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
-      const kind = entry.label === 'compact' ? 'сжатие' : entry.kind === 'vision' ? 'зрение' : 'чат'
+      const kind =
+        entry.label === 'compact'
+          ? 'сжатие'
+          : entry.kind === 'vision'
+            ? 'зрение'
+            : entry.kind === 'tool'
+              ? entry.label === 'web-fetch' ? 'страница' : entry.label === 'deep-research' ? 'глубокий поиск' : 'поиск'
+              : 'чат'
       line.append(
         el('span', undefined, `${when} · ${kind}`),
         el('span', undefined, `${formatUsd(entry.costUsd)} · ${entry.tokensIn}→${entry.tokensOut} ток.`)

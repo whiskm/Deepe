@@ -236,6 +236,25 @@ async function main() {
   }
   await invoke('extended:op', chatA, { op: 'reset', key: 'ext.selfCheck' })
 
+  // 6б. уровень «Авто» у этого чата: привет на низком, два сбоя инструментов поднимают ход до максимума
+  await invoke('extended:op', chatA, { op: 'set', key: 'model.thinking', value: true })
+  r = await invoke('extended:op', chatA, { op: 'set', key: 'model.reasoningEffort', value: 'auto' })
+  assert.equal(r.state.data.overrides['model.reasoningEffort'], 'auto', JSON.stringify(r))
+  journal()
+  await ask('Привет!')
+  assert.deepEqual(chatRequests().map((e) => e.reasoning_effort), ['low'], '«Авто» на приветствии')
+  const missing = [1, 2, 3].map((n) => ({ path: join(root, `нет-такого-${n}.txt`) }))
+  ;({ answer } = await ask(`цепочка read_file ${JSON.stringify(missing)}`))
+  assert.match(answer, /Файл не найден/)
+  // шаг 1 до сбоев, шаг 2 после одного, шаги 3 и 4 после двух
+  assert.deepEqual(chatRequests().map((e) => e.reasoning_effort), ['high', 'high', 'max', 'max'], '«Авто» после сбоев инструментов')
+  await ask('Исправь баг в функции сортировки')
+  // заглушка может сначала вызвать инструмент: весь ход идёт на максимуме
+  const fixEfforts = chatRequests().map((e) => e.reasoning_effort)
+  assert.ok(fixEfforts.length > 0 && fixEfforts.every((e) => e === 'max'), `«Авто» на задаче с кодом: ${fixEfforts}`)
+  await invoke('extended:op', chatA, { op: 'reset', key: 'model.reasoningEffort' })
+  await invoke('extended:op', chatA, { op: 'reset', key: 'model.thinking' })
+
   // 7. шаблон из чата, шаблон новых чатов, новый чат по шаблону и без
   r = await invoke('extended:template', chatA, { op: 'save', name: 'Отчёты', pins: true })
   assert.equal(r.ok, true, JSON.stringify(r))

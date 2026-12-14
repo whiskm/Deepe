@@ -2,6 +2,7 @@
 // Роли участников «Погружения» в настоящем Electron с заглушкой DeepSeek (scripts/mock-deepseek.js):
 // роль и фокус в инструкциях участников, соседи по этапу, разведение по фокусу, заметка свободной роли,
 // пометка почти дословных повторов, помощник от Дипи (summon_helper, consult к В1, черновик роли),
+// инструменты чтения у участников (файл в разрешённой папке, предел запросов с инструментами),
 // действия с библиотекой ролей через IPC и прежние инструкции у профиля без ролей.
 // DEEPE_SHOTS=<папка>: снимки раздела «Погружение» в тёмной и светлой темах.
 const assert = require('node:assert/strict')
@@ -23,9 +24,13 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
     'plugins.catalogUrl': '', 'presence.startAsleep': false, 'system.autostart': false, 'system.autoUpdate': false,
     'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': '',
     'model.baseUrl': `http://127.0.0.1:${MOCK_PORT}`, 'model.chatModel': 'deepseek-flash',
-    'agent.confirmations': 'never', 'character.reactToMessages': false
+    'agent.confirmations': 'never', 'character.reactToMessages': false, 'agent.allowedDirs': join(profile, 'work')
   }
 }))
+// файл в разрешённой папке: его читают участники (инструменты участников)
+mkdirSync(join(profile, 'work'), { recursive: true })
+const noteFile = join(profile, 'work', 'заметка.txt')
+writeFileSync(noteFile, 'СЕКРЕТ-42 первая строка\nвторая строка\n')
 writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true }))
 writeFileSync(join(profile, 'secrets.json'), JSON.stringify({ apiKey: 'plain:' + Buffer.from('sk-test').toString('base64') }))
 
@@ -238,6 +243,45 @@ async function main() {
   assert.doesNotMatch(plainLead.system, /summon_helper|почти повторяет|Заметки участников/)
   assert.ok(!plainLead.tools.includes('summon_helper'))
   assert.match(plainLead.system, /\n- А1 · аналитик · deepseek-flash · /)
+
+  // 3б. инструменты участников: аналитики и проверяющий читают файл, только инструменты чтения, чужой текст в метках
+  ;({ answer } = await ask(`Что в заметке? ПРОЧИТАЙ:${noteFile}`))
+  log = journal()
+  const readers = log.filter((e) => e.role === 'analyst' || e.role === 'reviewer')
+  assert.ok(readers.every((e) => e.error === null), JSON.stringify(readers.map((e) => e.error)))
+  const opened = readers.filter((e) => !e.messages.some((m) => m.role === 'tool'))
+  assert.ok(opened.length >= 3, `участники без инструментов: ${opened.length}`)
+  for (const e of opened) {
+    assert.deepEqual([...e.tools].sort(), ['file_search', 'list_dir', 'read_file', 'web_fetch', 'web_search'])
+    assert.match(e.system, /Инструменты только для чтения: файлы в разрешённых папках/)
+    assert.match(e.system, /Не больше 4 запросов с инструментами/)
+  }
+  const afterRead = readers.filter((e) => e.messages.some((m) => m.role === 'tool'))
+  assert.equal(afterRead.length, opened.length, 'каждый участник получил ответ инструмента')
+  for (const e of afterRead) {
+    const toolMsg = e.messages.find((m) => m.role === 'tool')
+    assert.match(toolMsg.tail, /\[ВНЕШНИЙ ТЕКСТ · файл заметка\.txt[^\]]*\]\n[\s\S]*СЕКРЕТ-42 первая строка/)
+    // размышление шага с вызовом возвращается в API: иначе HTTP 400 у настоящего DeepSeek
+    assert.ok(e.messages.filter((m) => m.role === 'assistant').every((m) => m.reasoning), 'reasoning_content не вернулся')
+  }
+  let tasks2 = JSON.parse(readFileSync(join(profile, 'immersion', `tasks-${sessionId}.json`), 'utf8'))
+  const readAdvice = tasks2.at(-1).advice.filter((a) => a.consult === 0 && a.role === 'analyst')
+  assert.ok(readAdvice.length === 2 && readAdvice.every((a) => a.ok && /прочитано 1 раз, начало файла «[^»]*СЕКРЕТ-42/.test(a.text)), JSON.stringify(readAdvice.map((a) => a.text)))
+  const toolLog = readFileSync(join(profile, 'logs', 'immersion.log'), 'utf8').split('\n').filter((l) => l.includes('"tools":["read_file"]'))
+  assert.ok(toolLog.length >= 2, 'инструменты участника записаны в журнал приёмки')
+
+  // 3в. предел: участник зовёт инструменты снова и снова, Deepe выполняет 4 запроса, дальше отказ и ответ текстом
+  ;({ answer } = await ask(`Читай без конца ПРОЧИТАЙ-ВСЁ:${noteFile}`))
+  log = journal()
+  const greedy = log.filter((e) => e.role === 'analyst')
+  const lastCall = greedy.reduce((a, b) => (b.messages.length > a.messages.length ? b : a))
+  const results = lastCall.messages.filter((m) => m.role === 'tool')
+  assert.equal(results.filter((m) => /СЕКРЕТ-42/.test(m.tail)).length, 4, 'выполнено не 4 чтения')
+  assert.match(results[3].tail, /Это был последний запрос с инструментами/)
+  assert.match(results.at(-1).tail, /Инструменты на этот ответ закончились/)
+  tasks2 = JSON.parse(readFileSync(join(profile, 'immersion', `tasks-${sessionId}.json`), 'utf8'))
+  const greedyAdvice = tasks2.at(-1).advice.filter((a) => a.consult === 0 && a.role === 'analyst')
+  assert.ok(greedyAdvice.every((a) => a.ok && /прочитано 5 раз/.test(a.text)), JSON.stringify(greedyAdvice.map((a) => a.text)))
 
   // 4. библиотека ролей через IPC
   let res = await invoke('immersion:role', { op: 'create', name: 'факты и ЛОГИКА', base: 'free', prompt: 'x' })

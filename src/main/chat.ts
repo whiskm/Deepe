@@ -8,12 +8,14 @@ import { get } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
 import { controlsComputer, isPluginTool, installDir, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import type { ToolContext } from './deepseekWeb'
 import { REPO_URL } from './source'
 import { pluginToolAsk, TAKE_CONTROL, toolRisk } from '../shared/risk'
 import { auditOverride, checkBudget, computeState } from './limits'
 import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
 import { chatEffortTag } from './immersionBudget'
+import { autoEffort, toolFailed, type EffortSignals } from '../shared/effort'
 import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore'
 import { endPause, enterPilot, exitPilot, isPilotActive, onPilotChange, onResumeRequest, pauseBegunSince, pausedSince, reclaimedSince, setPilotTask, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
@@ -329,6 +331,7 @@ const EXTERNAL_TOOLS: Record<string, (args: Record<string, unknown>) => string> 
     }
   },
   web_search: (a) => `поиск «${String(a.query ?? '').slice(0, 40)}»`,
+  deep_research: (a) => `глубокий поиск «${String(a.question ?? '').slice(0, 40)}»`,
   read_file: (a) => `файл ${basename(String(a.path ?? '')) || '?'}`,
   // в ответе правки строки файла вокруг замены
   edit_file: (a) => `файл ${basename(String(a.path ?? '')) || '?'}`,
@@ -357,6 +360,11 @@ function toolArgs(raw: string): Record<string, unknown> {
   } catch {
     return {}
   }
+}
+
+/** Откуда чужой текст в ответе инструмента (сайт, файл, поиск) или undefined, если ответ свой. */
+export function externalSource(name: string, rawArgs: string): string | undefined {
+  return Object.hasOwn(EXTERNAL_TOOLS, name) ? EXTERNAL_TOOLS[name](toolArgs(rawArgs)) : undefined
 }
 
 /** Обернуть ответ инструмента в метки. Поддельные метки внутри текста ломаем, чтобы страница не «закрыла» блок сама. */
@@ -962,14 +970,32 @@ export function moodsEnabled(): boolean {
 /** API не принял reasoning_effort (старый прокси или другой Base URL): дальше не отправляем. */
 let effortUnsupported = false
 
-/** Уровень размышления для шага: на шагах со снимком экрана можно думать сильнее. */
-function effortFor(hasImages: boolean, sessionId?: string): string | undefined {
+/**
+ * Уровень размышления для шага: на шагах со снимком экрана можно думать сильнее.
+ * «Авто» выбирает ступень по сообщению пользователя и ходу задачи (auto).
+ */
+function effortFor(hasImages: boolean, sessionId?: string, auto?: () => EffortSignals): string | undefined {
   if (effortUnsupported || !thinkingEnabled(sessionId)) return undefined
   const text = String(chatSetting<string>(sessionId, 'model.reasoningEffort') ?? 'high')
   const vision = String(get<string>('model.visionEffort') ?? 'same')
-  const effort = hasImages && vision !== 'same' ? vision : text
+  let effort = hasImages && vision !== 'same' ? vision : text
+  if (effort === 'auto') {
+    // картинку без своей ступени не разбираем на «низком»: мелкий текст на снимке легко прочитать неверно
+    const level = auto ? autoEffort(auto()) : 'high'
+    effort = hasImages && level === 'low' ? 'high' : level
+  }
   // три ступени DeepSeek V4 (документация «Режим размышления»): low, high, max
   return effort === 'low' || effort === 'high' || effort === 'max' ? effort : undefined
+}
+
+/** Последнее сообщение пользователя хода: по нему «Авто» выбирает начальную ступень. */
+function lastAsk(all: StoredMessage[]): { text: string; files: string[] } {
+  for (let i = all.length - 1; i >= 0; i--) {
+    const m = all[i]
+    if (m.role !== 'user' || m.notice) continue
+    return { text: m.content, files: (m.files ?? []).map((f) => f.name) }
+  }
+  return { text: '', files: [] }
 }
 
 /** Рассуждение входит в max_tokens: на «максимуме» 8К обрезали бы мысль на середине. */
@@ -1112,7 +1138,8 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
       '{"type":"bar|line|parts","title":"…","unit":"…","labels":[…],"series":[{"name":"…","values":[числа]}]}. ' +
       'bar сравнивает, line показывает изменение по времени, parts это доли одного целого (одна серия). Только числа из разговора и инструментов, ничего не выдумывай; ' +
       'меньше трёх чисел графиком не показывай. Окно чата рисует график и таблицу с теми же числами.',
-    'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы — web_fetch.',
+    'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы web_fetch. ' +
+      'Если в инструментах есть deep_research, сложный вопрос, где нужны свежие данные из многих источников, отдай ему одним вызовом.',
     'Несколько чтений, которые не зависят друг от друга (read_file, list_dir, file_search, web_search, web_fetch), проси одним ответом: Deepe выполняет их одновременно, до 4 сразу. ' +
       'Например, три страницы из результатов поиска или файл и поиск по папке. Если следующий вызов зависит от ответа предыдущего, жди ответа. Действия, которые меняют файлы или экран, делай по одному.',
     'Файлы и код. Найти файл по имени или текст внутри файлов: file_search (не dir /s и не findstr). Большой файл читай частями: read_file с offset и limit, у строк будут номера. ' +
@@ -1348,6 +1375,13 @@ export interface TurnState {
   closed: boolean
   budgetApproved: boolean
   notices: Set<string>
+  /** вызовы инструментов хода со сбоем или остановленные защитой от повторов: поднимают уровень «Авто» */
+  troubles?: number
+}
+
+/** Сбой инструмента в ходе: после двух модель думает на максимуме (уровень «Авто»). */
+function noteTrouble(turn: TurnState, output: string | null): void {
+  if (output === null || toolFailed(output)) turn.troubles = (turn.troubles ?? 0) + 1
 }
 
 export function closeTurn(turn: TurnState, channel: 'chat:done' | 'chat:error', payload: Record<string, unknown>): void {
@@ -1382,6 +1416,8 @@ export interface ToolRunOptions {
   stepsLeft?: number
   /** подсказка режима к ответу последнего инструмента (напоминание отметить план) */
   stepNote?: () => string
+  /** куда записать расход платных инструментов (поиск DeepSeek); номер чата добавляется сам */
+  toolContext?: ToolContext
 }
 
 /** Защита от циклов: своя у каждого хода. */
@@ -1468,6 +1504,7 @@ async function runReadBatch(
     }
     const verdict = loops.before(call.function.name, call.function.arguments)
     if (verdict.block) {
+      noteTrouble(turn, null)
       fixed.push(verdict.block + (isLast(i) ? budgetNote + modeNote : ''))
       emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: call.function.name, args: call.function.arguments, output: 'повтор без результата: не выполнено' })
       continue
@@ -1487,7 +1524,8 @@ async function runReadBatch(
     const args = call.function.arguments
     if (signal.aborted) return INTERRUPTED_TOOL
     emit('chat:tool', { sessionId, id: call.id, status: 'start', name, args })
-    let output = await untilStopped(runTool(name, args, signal), signal)
+    let output = await untilStopped(runTool(name, args, signal, { sessionId, ...opts.toolContext }), signal)
+    noteTrouble(turn, output)
     // чужой текст помечаем, как у одиночного вызова
     const external = Object.hasOwn(EXTERNAL_TOOLS, name) ? EXTERNAL_TOOLS[name] : undefined
     if (external) output = wrapExternal(external(toolArgs(args)), output)
@@ -1598,6 +1636,7 @@ export async function executeToolCalls(
     const loops = loopWatch(turn)
     const verdict = loops.before(toolName, callArgs)
     if (verdict.block) {
+      noteTrouble(turn, null)
       opts.store(toolMessage(call, verdict.block + budgetNote + modeNote))
       emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: callArgs, output: 'повтор без результата: не выполнено' })
       continue
@@ -1694,7 +1733,8 @@ export async function executeToolCalls(
       args: callArgs
     })
     const callStarted = Date.now()
-    let output = await untilStopped(runTool(toolName, callArgs, signal), signal)
+    let output = await untilStopped(runTool(toolName, callArgs, signal, { sessionId, ...opts.toolContext }), signal)
+    noteTrouble(turn, output)
     // исходящие файлы (send_file): событие чата и привязка к ответу Дипи в этом ходе
     for (const file of takeTurnFiles()) {
       emit('chat:file', { sessionId, file })
@@ -1856,6 +1896,8 @@ async function runSteps(
   /** самопроверка ответа: ещё не было, проверен, исправляется по замечаниям */
   let review: 'none' | 'checked' | 'fixing' = 'none'
   let reviewOk = false
+  const ask = lastAsk(readSession(sessionId))
+  const autoSignals = (): EffortSignals => ({ ...ask, troubles: turn.troubles ?? 0, fixing: review === 'fixing' })
   for (let step = 0; step < maxSteps; step++) {
     if (signal.aborted) return
     const all = readSession(sessionId)
@@ -1898,7 +1940,7 @@ async function runSteps(
 
     const extTools = extension ? extension.tools() : []
     for (let attempt = 0; attempt < 3; attempt++) {
-      const effort = effortFor(hasImages, sessionId)
+      const effort = effortFor(hasImages, sessionId, autoSignals)
       // тег эмоции в начале ответа вырезаем из потока, а реакцию включаем сразу, как он пришёл
       mood = new MoodStream(
         (text) => {
@@ -1967,7 +2009,7 @@ async function runSteps(
         mode: 'chat',
         profile: 'shared',
         // уровень размышления: по средней стоимости таких вызовов «Погружение» резервирует бюджет
-        effort: effortFor(hasImages, sessionId) ?? chatEffortTag(hasImages)
+        effort: effortFor(hasImages, sessionId, autoSignals) ?? chatEffortTag(hasImages)
       })
       onLimitsChange(computeState())
     }

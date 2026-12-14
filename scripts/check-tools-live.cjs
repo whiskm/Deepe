@@ -384,6 +384,11 @@ async function main() {
     writeFileSync(join(target, 'report.md'), report.join('\n'))
   }
   assert.equal(confirms.length, 0, `cards with «Не спрашивать»: ${JSON.stringify(confirms)}`)
+  // «Поиск в интернете: Авто» с Base URL заглушки: бесплатный поиск, глубокого поиска DeepSeek в инструментах нет
+  const requests = readFileSync(mockLog, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  const withTools = requests.filter((e) => e.role === 'chat' && e.tools.length > 0)
+  assert.ok(withTools.length > 0 && withTools.every((e) => !e.tools.includes('deep_research')), 'deep_research offered without DeepSeek')
+  assert.equal(requests.filter((e) => e.role === 'web-search' || e.role === 'web-fetch').length, 0, 'Search or Fetch API used without DeepSeek')
   console.log('check-tools-live: ok')
 }
 

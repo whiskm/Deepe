@@ -308,9 +308,10 @@ export const CHAT_SETTINGS: ChatSettingDef[] = [
     options: [
       { value: 'low', label: 'Низкий: быстро и дёшево' },
       { value: 'high', label: 'Обычный' },
-      { value: 'max', label: 'Максимум: для сложных задач' }
+      { value: 'max', label: 'Максимум: для сложных задач' },
+      { value: 'auto', label: 'Авто: по сообщению и ходу задачи' }
     ],
-    help: 'Сколько модель думает перед ответом. «Максимум» дольше и дороже'
+    help: 'Сколько модель думает перед ответом. «Максимум» дольше и дороже, «Авто» выбирает ступень на каждый ответ'
   },
   { key: 'model.temperature', label: 'Температура', type: 'number', group: 'model', min: 0, max: 2, step: 0.05, help: 'Ниже: точнее и однообразнее, выше: живее и разнообразнее' },
   { key: 'model.maxTokens', label: 'Максимум токенов ответа', type: 'number', group: 'model', min: 256, max: 65536, step: 256, help: 'Длина одного ответа модели' },

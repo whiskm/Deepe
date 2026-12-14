@@ -15,6 +15,7 @@ const ui = require('../src/renderer/shared/ui.ts')
 const md = require('../src/main/chatMarkdown.ts')
 const chart = require('../src/renderer/shared/chart.ts')
 const plain = require('../src/renderer/mini/plain.ts')
+const effort = require('../src/shared/effort.ts')
 if (tsLoader) require.extensions['.ts'] = tsLoader
 else delete require.extensions['.ts']
 
@@ -250,4 +251,62 @@ test('quick bar: answer without markup, chart as a note', () => {
   assert.equal(text, 'Итог\nЖирный и код, ссылка.\n• один\n• два\n[график в чате]\nКонец')
   assert.equal(plain.plainAnswer('```js\nconst a = 1\n```'), 'const a = 1')
   assert.equal(plain.plainAnswer('| a | b |\n|---|---|\n| 1 | 2 |'), '| a | b |\n| 1 | 2 |')
+})
+
+test('«Авто»: низкая ступень только для приветствий и благодарностей', () => {
+  for (const text of ['Привет!', 'привет, как дела?', 'Спасибо большое 🙂', 'ахаха', 'Доброе утро, Дипи', 'ясно, спасибо', '👍']) {
+    assert.equal(effort.startEffort(text, []), 'low', text)
+  }
+  // короткое согласие часто запускает предложенную работу: не низкая ступень
+  for (const text of ['да', 'ок', 'давай', 'привет, открой блокнот', 'Какая погода в Казани?']) {
+    assert.equal(effort.startEffort(text, []), 'high', text)
+  }
+  // приветствие с картинкой или файлом: тоже не низкая
+  assert.equal(effort.startEffort('привет', ['фото.png']), 'high')
+})
+
+test('«Авто»: максимум для кода, ошибок, формул, исходников и длинных задач', () => {
+  const max = [
+    'почему не работает?\n```js\nconst a = 1\n```',
+    'Traceback (most recent call last):\n  File "a.py", line 3',
+    'TypeError: x is not a function',
+    'Исправь баг в функции сортировки',
+    'напиши скрипт, который переименует файлы',
+    'Докажи, что корень из двух иррационален',
+    'Посчитай ∫ x² dx',
+    'please refactor this module',
+    'а'.repeat(1300)
+  ]
+  for (const text of max) assert.equal(effort.startEffort(text, []), 'max', text.slice(0, 40))
+  assert.equal(effort.startEffort('посмотри', ['main.py']), 'max')
+  assert.equal(effort.startEffort('посмотри', ['отчёт.docx']), 'high')
+})
+
+test('«Авто»: сбои инструментов и самопроверка поднимают ступень до максимума', () => {
+  const base = { text: 'привет', files: [], troubles: 0, fixing: false }
+  assert.equal(effort.autoEffort(base), 'low')
+  assert.equal(effort.autoEffort({ ...base, troubles: 1 }), 'low')
+  assert.equal(effort.autoEffort({ ...base, troubles: effort.TROUBLES_FOR_MAX }), 'max')
+  assert.equal(effort.autoEffort({ ...base, fixing: true }), 'max')
+})
+
+test('«Авто»: сбой инструмента узнаётся по началу ответа и коду выхода', () => {
+  for (const out of [
+    'Ошибка: файл не найден: C:\\a.txt',
+    'Ошибка инструмента shell_run: timeout',
+    'Не удалось открыть «x»',
+    'Поиск не удался: сеть',
+    'Файл не найден: /tmp/x.txt. Проверь путь через list_dir или file_search.',
+    'Файл не изменён: старый текст не найден.',
+    'Доступ к файлу запрещён настройками: /etc/x',
+    'HTTP 404 https://example.com\n\nnot found',
+    'stdout:\n...\nкод выхода: 1'
+  ]) {
+    assert.ok(effort.toolFailed(out), out)
+  }
+  for (const out of ['готово', 'код выхода: 0', 'HTTP 200 https://example.com', 'В файле написано: Ошибка: это цитата']) {
+    assert.ok(!effort.toolFailed(out), out)
+  }
+  assert.equal(effort.effortLabel('auto'), 'авто')
+  assert.equal(effort.effortLabel('max'), 'max')
 })

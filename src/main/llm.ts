@@ -20,6 +20,10 @@ export interface CompletionResult {
   usage: Usage
   /** stop — ответ закончен; length — упёрся в max_tokens; нет — поток оборвался без конца */
   finishReason?: string
+  /** DeepSeek web tools: ссылки ответа (url_citation), приходят в последнем чанке */
+  annotations?: unknown[]
+  /** DeepSeek web tools: шаги поиска на стороне сервиса (поиски, открытые страницы) */
+  serverToolCalls?: unknown[]
 }
 
 export type ContentPart =
@@ -80,6 +84,8 @@ interface StreamDelta {
     type?: string
     function?: { name?: string; arguments?: string }
   }>
+  annotations?: unknown
+  server_tool_calls?: unknown
 }
 
 export async function streamCompletion(opts: StreamOptions): Promise<CompletionResult> {
@@ -120,6 +126,8 @@ export async function streamCompletion(opts: StreamOptions): Promise<CompletionR
   let finishReason: string | undefined
   const usage: Usage = {}
   const toolAcc = new Map<number, ToolCall>()
+  let annotations: unknown[] | undefined
+  let serverToolCalls: unknown[] | undefined
 
   const handleData = (data: string, done: () => void): void => {
     if (data === '[DONE]') {
@@ -149,6 +157,8 @@ export async function streamCompletion(opts: StreamOptions): Promise<CompletionR
       reasoning += delta.reasoning_content
       opts.onReasoning?.(delta.reasoning_content)
     }
+    if (Array.isArray(delta.annotations)) annotations = delta.annotations
+    if (Array.isArray(delta.server_tool_calls)) serverToolCalls = delta.server_tool_calls
     if (Array.isArray(delta.tool_calls)) {
       for (const part of delta.tool_calls) {
         const index = part.index ?? 0
@@ -203,5 +213,5 @@ export async function streamCompletion(opts: StreamOptions): Promise<CompletionR
 
   for (const call of toolCalls) opts.onToolCall?.(call)
 
-  return { content, reasoning, toolCalls, usage, finishReason }
+  return { content, reasoning, toolCalls, usage, finishReason, annotations, serverToolCalls }
 }

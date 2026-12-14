@@ -22,6 +22,8 @@ import { plural } from '../shared/plural'
 import { drawGrid, gridLines } from './shotGrid'
 import { BROWSER_ACTIONS, browserAction } from './browser'
 import { OCR_LANG, findText, formatLine, ocrAvailable, recognizeText, toShot, withoutAreas, type Box, type OcrFailure } from './ocr'
+import { deepResearch, deepseekFetch, deepseekSearch, deepseekWebOrigin, type ToolContext } from './deepseekWeb'
+import { formatSearchHits, pageSlice, readsDirect } from '../shared/webSearch'
 import { MAX_WAIT_SEC, jobOutput, killTree, listJobs, spawnShell, startJob, stopJobText, type ShellKind } from './jobs'
 import { applyEdits, decodeText, editSnippet, encodeText, encodingLabel, lineAt, lineRange, looksBinary, splitLines, type DecodedText, type Edit } from './fileEdit'
 import { formatSearch, type SearchOptions, type SearchReport } from './fileSearch'
@@ -32,8 +34,11 @@ export interface ToolDef {
   description: string
   parameters: Record<string, unknown>
   dangerous?: boolean
-  /** signal: пользователь нажал «Остановить»; долгие инструменты (команды) по нему завершаются */
-  run: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<string>
+  /**
+   * signal: пользователь нажал «Остановить»; долгие инструменты (команды) по нему завершаются.
+   * ctx: чат или задача «Погружения», на которые записать расход платного инструмента (поиск DeepSeek).
+   */
+  run: (args: Record<string, unknown>, signal?: AbortSignal, ctx?: ToolContext) => Promise<string>
 }
 
 const MAX_RESULT = 20000
@@ -726,6 +731,67 @@ const SEARCH_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
   Accept: 'text/html',
   'Accept-Language': 'ru,en;q=0.8'
+}
+
+/** Прочитанные страницы для продолжения с offset: 8 последних, 10 минут. */
+const PAGE_CACHE_MS = 10 * 60_000
+const pageCache = new Map<string, { text: string; at: number }>()
+
+function cachedPage(url: string): string | null {
+  const hit = pageCache.get(url)
+  if (!hit || Date.now() - hit.at > PAGE_CACHE_MS) return null
+  return hit.text
+}
+
+function rememberPage(url: string, text: string): string {
+  pageCache.delete(url)
+  pageCache.set(url, { text, at: Date.now() })
+  while (pageCache.size > 8) pageCache.delete(pageCache.keys().next().value as string)
+  return text
+}
+
+async function fetchDirect(url: string, signal?: AbortSignal): Promise<{ text: string; ok: boolean }> {
+  const timeout = AbortSignal.timeout(20000)
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Deepe',
+      Accept: 'text/html,application/json;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'ru,en;q=0.8'
+    },
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+  })
+  const contentType = res.headers.get('content-type') ?? ''
+  if (/^(image|video|audio)\/|application\/(pdf|zip|octet-stream)/i.test(contentType)) {
+    return { text: `HTTP ${res.status} ${url}\n\nЭто не текстовая страница (${contentType}).`, ok: false }
+  }
+  const raw = await readBody(res)
+  const body = /json|text\/plain/i.test(contentType) ? raw : htmlToText(raw)
+  return { text: `HTTP ${res.status} ${res.url || url}\n\n${body}`, ok: res.ok }
+}
+
+/**
+ * Текст страницы: через DeepSeek Fetch API (Markdown с заголовками, списками и таблицами), при его ошибке напрямую.
+ * Адреса домашней сети, сырые файлы с кодом и данными и API всегда напрямую (readsDirect).
+ */
+async function loadPage(url: string, signal?: AbortSignal, ctx?: ToolContext): Promise<string> {
+  const origin = readsDirect(url) ? null : deepseekWebOrigin()
+  let serviceError = ''
+  if (origin) {
+    try {
+      const page = await deepseekFetch(origin, url, signal, ctx)
+      return rememberPage(url, `${url}${page.title ? `\n${page.title}` : ''}\n\n${page.content}`)
+    } catch (err) {
+      if (signal?.aborted) throw err
+      serviceError = err instanceof Error ? err.message : String(err)
+    }
+  }
+  try {
+    const direct = await fetchDirect(url, signal)
+    return direct.ok ? rememberPage(url, direct.text) : direct.text
+  } catch (err) {
+    if (!serviceError || signal?.aborted) throw err
+    throw new Error(`${serviceError}; напрямую: ${err instanceof Error ? err.message : String(err)}`)
+  }
 }
 
 async function searchDuckDuckGo(query: string): Promise<SearchResult[]> {
@@ -1782,18 +1848,30 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'web_search',
-    description: 'Найти в интернете. Возвращает заголовки, ссылки и короткие описания результатов. Чтобы прочитать страницу, затем вызови web_fetch.',
+    description: 'Найти в интернете. Возвращает заголовки, ссылки и описания результатов. Чтобы прочитать страницу, затем вызови web_fetch.',
     parameters: {
       type: 'object',
       properties: { query: { type: 'string', description: 'Поисковый запрос' } },
       required: ['query'],
       additionalProperties: false
     },
-    run: async (args) => {
+    run: async (args, signal, ctx) => {
       const query = String(args.query ?? '').trim()
       if (!query) return 'Пустой запрос.'
+      // DeepSeek Search API: выжимки для модели, даты, авторитетность; ошибка или пустая выдача: бесплатный поиск
+      const origin = deepseekWebOrigin()
+      let serviceError = ''
+      if (origin) {
+        try {
+          const hits = await deepseekSearch(origin, query, signal, ctx)
+          if (hits.length > 0) return formatSearchHits(hits)
+        } catch (err) {
+          if (signal?.aborted) throw err
+          serviceError = err instanceof Error ? err.message : String(err)
+        }
+      }
       let results: SearchResult[] = []
-      const errors: string[] = []
+      const errors: string[] = serviceError ? [serviceError] : []
       for (const engine of [searchDuckDuckGo, searchBing]) {
         try {
           results = await engine(query)
@@ -1805,38 +1883,52 @@ export const TOOLS: ToolDef[] = [
       if (results.length === 0) {
         return errors.length > 0 ? `Поиск не удался: ${errors.join('; ')}` : 'Ничего не найдено.'
       }
-      return results
-        .map((r, i) => `${i + 1}. ${r.title}\n${r.url}${r.snippet ? `\n${r.snippet}` : ''}`)
-        .join('\n\n')
+      const list = results.map((r, i) => `${i + 1}. ${r.title}\n${r.url}${r.snippet ? `\n${r.snippet}` : ''}`).join('\n\n')
+      return serviceError ? `${list}\n\n(${serviceError}: это выдача DuckDuckGo или Bing)` : list
     }
   },
   {
     name: 'web_fetch',
-    description: 'Скачать страницу по URL и вернуть её текст без HTML-разметки.',
+    description:
+      'Прочитать страницу по URL: текст без HTML-разметки. Длинная страница приходит частями: продолжение запрашивай с offset из подсказки в конце ответа.',
     parameters: {
       type: 'object',
-      properties: { url: { type: 'string', description: 'Полный http(s)-адрес' } },
+      properties: {
+        url: { type: 'string', description: 'Полный http(s)-адрес' },
+        offset: { type: 'number', description: 'С какого символа читать длинную страницу (число из подсказки «дальше»)' }
+      },
       required: ['url'],
       additionalProperties: false
     },
-    run: async (args) => {
-      const url = String(args.url ?? '')
+    run: async (args, signal, ctx) => {
+      const url = String(args.url ?? '').trim()
       if (!/^https?:\/\//i.test(url)) return 'Ошибка: нужен http(s)-адрес.'
-      const res = await fetch(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Deepe',
-          Accept: 'text/html,application/json;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'ru,en;q=0.8'
-        },
-        signal: AbortSignal.timeout(20000)
-      })
-      const contentType = res.headers.get('content-type') ?? ''
-      if (/^(image|video|audio)\/|application\/(pdf|zip|octet-stream)/i.test(contentType)) {
-        return `HTTP ${res.status} ${url}\n\nЭто не текстовая страница (${contentType}).`
-      }
-      const raw = await readBody(res)
-      const body = /json|text\/plain/i.test(contentType) ? raw : htmlToText(raw)
-      return truncate(`HTTP ${res.status} ${res.url || url}\n\n${body}`)
+      const offset = Number(args.offset ?? 0)
+      // продолжение длинной страницы берётся из памяти: без повторной загрузки и повторной оплаты
+      const text = (offset > 0 ? cachedPage(url) : null) ?? (await loadPage(url, signal, ctx))
+      return pageSlice(text, offset, resultLimit())
+    }
+  },
+  {
+    name: 'deep_research',
+    description:
+      'Глубокий поиск на стороне DeepSeek: сервис сам ищет несколькими запросами (до 20 шагов), открывает страницы, сверяет факты ' +
+      'и возвращает вывод со списком источников. Идёт 1-3 минуты и тратит токены модели (обычно несколько центов). ' +
+      'Бери для вопросов, где нужны свежие данные из нескольких источников, сравнение вариантов или проверка спорного факта. Простой факт быстрее найдёт web_search.',
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'Вопрос полностью: что узнать и зачем, уточнения (страна, год, версия)' }
+      },
+      required: ['question'],
+      additionalProperties: false
+    },
+    run: async (args, signal, ctx) => {
+      const question = String(args.question ?? '').trim()
+      if (!question) return 'Пустой вопрос.'
+      const origin = deepseekWebOrigin()
+      if (!origin) return 'Глубокий поиск работает только через DeepSeek, а настройка «Поиск в интернете» сейчас без него. Ищи через web_search.'
+      return deepResearch(origin, question, signal, ctx)
     }
   },
   {
@@ -2511,14 +2603,23 @@ export async function captureScreenNow(): Promise<Screenshot | null> {
   }
 }
 
+/** Операторы запроса, которые понимает DeepSeek Search API. */
+const SEARCH_OPERATORS =
+  ' Операторы запроса: site:сайт (несколько через OR), -site:сайт, "точная фраза", -слово, lang:ru,en, after:2025-01-01, before:2026. ' +
+  'У результатов дата, сайт и пометка «авторитетный источник».'
+
 export function toolsSchema(): unknown[] {
-  // выключенная память: модель и не видит инструмента
+  const deepseekWeb = deepseekWebOrigin() !== null
+  // выключенная память: модель и не видит инструмента; глубокий поиск есть только у DeepSeek
   return [...TOOLS, ...pluginTools()]
     .filter((tool) => tool.name !== 'memory' || memoryEnabled())
+    .filter((tool) => tool.name !== 'deep_research' || deepseekWeb)
     .map((tool) => {
       let description = tool.description
       let parameters = tool.parameters
-      if (tool.name === 'app_control') {
+      if (tool.name === 'web_search' && deepseekWeb) {
+        description += SEARCH_OPERATORS
+      } else if (tool.name === 'app_control') {
         // действия плагинов (host.app.register) попадают в схему сразу
         description = appControlDescription()
         parameters = appControlParameters()
@@ -2563,7 +2664,7 @@ export function toolIsDangerous(name: string): boolean {
 /** Действия, после которых может открыться окно программы. */
 const OPENS_WINDOWS = new Set(['shell_run', 'ui_click', 'ui_key', 'ui_type', 'open', 'browser'])
 
-export async function runTool(name: string, rawArgs: string, signal?: AbortSignal): Promise<string> {
+export async function runTool(name: string, rawArgs: string, signal?: AbortSignal, ctx?: ToolContext): Promise<string> {
   let args: Record<string, unknown> = {}
   try {
     const parsed = rawArgs.trim() ? (JSON.parse(rawArgs) as unknown) : {}
@@ -2590,7 +2691,7 @@ export async function runTool(name: string, rawArgs: string, signal?: AbortSigna
   const opens = OPENS_WINDOWS.has(name)
   if (opens) noteDeepeAction()
   try {
-    return truncate(await tool.run(args, signal))
+    return truncate(await tool.run(args, signal, ctx))
   } catch (err) {
     return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
   } finally {

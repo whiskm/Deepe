@@ -225,6 +225,7 @@ const TOOL_LABELS: Record<string, string> = {
   shell_job: 'фоновая команда',
   web_search: 'поиск',
   web_fetch: 'страница',
+  deep_research: 'глубокий поиск',
   screen_capture: 'снимок экрана',
   screen_text: 'текст экрана',
   ui_move: 'мышь',

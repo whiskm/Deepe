@@ -71,6 +71,11 @@ export interface ImmersionLimits {
   consult: { mode: ConsultMode; limit: number }
   /** напоминать о расходе задачи каждые $X; null — выключено */
   remindEveryUsd: number | null
+  /**
+   * участники (аналитики, проверяющие, помощники) читают файлы и интернет перед ответом:
+   * не больше steps запросов с инструментами на один ответ участника
+   */
+  tools: { enabled: boolean; steps: number }
 }
 
 /**
@@ -112,6 +117,8 @@ export interface ImmersionConfig {
 }
 
 export const DEFAULT_STEP_LIMIT = 40
+export const PARTICIPANT_TOOL_STEPS = 4
+export const PARTICIPANT_TOOL_STEPS_MAX = 20
 export const DEFAULT_CONSULT_LIMIT = 5
 export const STANDARD_PROFILE_ID = 'standard'
 export const STANDARD_PROFILE_NAME = 'Стандартный'
@@ -155,7 +162,8 @@ export function defaultLimits(): ImmersionLimits {
   return {
     steps: { unlimited: true, limit: DEFAULT_STEP_LIMIT },
     consult: { mode: 'auto', limit: DEFAULT_CONSULT_LIMIT },
-    remindEveryUsd: 1
+    remindEveryUsd: 1,
+    tools: { enabled: true, steps: PARTICIPANT_TOOL_STEPS }
   }
 }
 
@@ -264,8 +272,10 @@ export function normalizeLimits(raw: unknown): ImmersionLimits {
   const r = raw as Record<string, unknown>
   const steps = (r.steps ?? {}) as Record<string, unknown>
   const consult = (r.consult ?? {}) as Record<string, unknown>
+  const tools = (r.tools ?? {}) as Record<string, unknown>
   const stepLimit = Math.round(Number(steps.limit))
   const consultLimit = Math.round(Number(consult.limit))
+  const toolSteps = Math.round(Number(tools.steps))
   return {
     steps: {
       unlimited: steps.unlimited !== false,
@@ -275,7 +285,12 @@ export function normalizeLimits(raw: unknown): ImmersionLimits {
       mode: consult.mode === 'off' || consult.mode === 'limit' ? consult.mode : 'auto',
       limit: Number.isFinite(consultLimit) && consultLimit >= 1 ? Math.min(1000, consultLimit) : DEFAULT_CONSULT_LIMIT
     },
-    remindEveryUsd: r.remindEveryUsd === null ? null : money(r.remindEveryUsd) ?? (r.remindEveryUsd === undefined ? 1 : null)
+    remindEveryUsd: r.remindEveryUsd === null ? null : money(r.remindEveryUsd) ?? (r.remindEveryUsd === undefined ? 1 : null),
+    // в конфигах до инструментов участников поля нет: инструменты включены
+    tools: {
+      enabled: tools.enabled !== false,
+      steps: Number.isFinite(toolSteps) && toolSteps >= 1 ? Math.min(PARTICIPANT_TOOL_STEPS_MAX, toolSteps) : PARTICIPANT_TOOL_STEPS
+    }
   }
 }
 

@@ -90,18 +90,22 @@ async function checkComposer(pet) {
   const chip = '.effort-chip select'
   await click(popup, chip)
   const m = await waitFor(() => menu(popup), 'по нажатию мыши своё меню не открылось')
-  assert.deepEqual(m.labels, ['Без размышления', 'Низкое', 'Обычное', 'Максимум'])
+  assert.deepEqual(m.labels, ['Без размышления', 'Низкое', 'Обычное', 'Максимум', 'Авто'])
   assert.deepEqual(m.chosen, ['Обычное'], 'в меню не отмечено «Обычное»')
   assert.equal(m.active, 'Обычное', 'выделен не выбранный пункт')
   assert.ok(m.hints.every((h) => h.length > 0), 'у пунктов нет подсказок')
   const [l, t, r, b] = m.box
   assert.ok(l >= 0 && t >= 0 && r <= m.view[0] && b <= m.view[1], `меню за краем окна: ${m.box} при ${m.view}`)
   await shot(popup, 'select-composer-dark')
-  // стрелка и Enter: «Максимум»
+  // стрелки и Enter: «Максимум»
   await key(popup, 'Down')
   assert.equal((await menu(popup)).active, 'Максимум')
   await key(popup, 'Down')
-  assert.equal((await menu(popup)).active, 'Максимум', 'стрелка вниз ушла за последний пункт')
+  assert.equal((await menu(popup)).active, 'Авто')
+  await key(popup, 'Down')
+  assert.equal((await menu(popup)).active, 'Авто', 'стрелка вниз ушла за последний пункт')
+  await key(popup, 'Up')
+  assert.equal((await menu(popup)).active, 'Максимум')
   await key(popup, 'Return')
   await waitFor(async () => !(await menu(popup)), 'Enter не закрыл меню')
   await waitFor(async () => (await values(popup))['model.reasoningEffort'] === 'max', 'Enter не выбрал «Максимум»')

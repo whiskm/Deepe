@@ -1,6 +1,7 @@
 // Unit tests for the agent tools helpers: loop protection (src/main/loops.ts), the coordinate grid
 // (src/main/shotGrid.ts), key names (src/shared/keyNames.ts), confirmation rules (src/shared/risk.ts)
-// the text recognition helpers of screen_text (src/main/ocr.ts) and parallel reads (src/main/toolBatch.ts).
+// the text recognition helpers of screen_text (src/main/ocr.ts), parallel reads (src/main/toolBatch.ts)
+// and the DeepSeek Search, Fetch and deep search parsers (src/shared/webSearch.ts).
 // Run: node --test scripts/check-tools.cjs
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
@@ -18,6 +19,7 @@ const ocr = require('../src/main/ocr.ts')
 const batch = require('../src/main/toolBatch.ts')
 const abilities = require('../src/shared/abilities.ts')
 const schema = require('../src/shared/schema.ts')
+const web = require('../src/shared/webSearch.ts')
 if (tsLoader) require.extensions['.ts'] = tsLoader
 else delete require.extensions['.ts']
 
@@ -365,4 +367,103 @@ test('set_setting: общий множитель букв понимает «120
   assert.equal(abilities.settingValue(scale, '+10%', 1).value, 1.1)
   assert.equal(abilities.settingValue(scale, '300', 1).value, 2)
   assert.equal(abilities.settingValue(schema.fieldByKey('ui.fontChat'), '120%', 100).value, 120)
+})
+
+/* ---------------- DeepSeek Search, Fetch, deep search ---------------- */
+
+test('web search provider: auto only for api.deepseek.com, deepseek for any base, free and no key never', () => {
+  assert.equal(web.deepseekOrigin('auto', 'https://api.deepseek.com', true), 'https://api.deepseek.com')
+  assert.equal(web.deepseekOrigin('auto', 'https://api.deepseek.com/v1', true), 'https://api.deepseek.com')
+  assert.equal(web.deepseekOrigin(undefined, 'https://api.deepseek.com', true), 'https://api.deepseek.com')
+  assert.equal(web.deepseekOrigin('auto', 'https://openrouter.ai/api/v1', true), null)
+  assert.equal(web.deepseekOrigin('auto', 'http://127.0.0.1:8787', true), null)
+  assert.equal(web.deepseekOrigin('deepseek', 'http://127.0.0.1:8787/v1', true), 'http://127.0.0.1:8787')
+  assert.equal(web.deepseekOrigin('free', 'https://api.deepseek.com', true), null)
+  assert.equal(web.deepseekOrigin('auto', 'https://api.deepseek.com', false), null)
+  assert.equal(web.deepseekOrigin('deepseek', 'не адрес', true), null)
+  assert.equal(web.deepseekOrigin('deepseek', 'file:///C:/x', true), null)
+})
+
+test('local and home network addresses are read directly', () => {
+  for (const url of ['http://localhost:3000', 'http://127.0.0.1/x', 'http://192.168.1.5', 'http://10.0.0.2', 'http://172.20.1.1', 'http://[::1]:8080/', 'http://nas.local/', 'http://intranet/wiki', 'http://169.254.1.1']) {
+    assert.equal(web.isLocalUrl(url), true, url)
+  }
+  for (const url of ['https://example.com', 'https://8.8.8.8/', 'https://172.32.0.1', 'https://ru.wikipedia.org/wiki/X', 'не адрес']) {
+    assert.equal(web.isLocalUrl(url), false, url)
+  }
+})
+
+test('raw files, code and APIs are read directly, ordinary pages go to the Fetch API', () => {
+  for (const url of ['https://raw.githubusercontent.com/a/b/main/x.ts', 'https://api.github.com/repos/a/b', 'https://example.com/data.json', 'https://example.com/src/main.PY', 'http://localhost/x']) {
+    assert.equal(web.readsDirect(url), true, url)
+  }
+  for (const url of ['https://ru.wikipedia.org/wiki/Токио', 'https://example.com/docs/', 'https://example.com/page.html', 'https://github.com/a/b/blob/main/x.ts']) {
+    assert.equal(web.readsDirect(url), false, url)
+  }
+})
+
+test('Search API results: summary for the model, date, site, authority mark; broken items are skipped', () => {
+  const hits = web.parseSearchResults({
+    results: [
+      { title: 'A', url: 'https://a.example', snippet: 'коротко', summary: 'длинная\n  выжимка', site_name: 'Сайт', date: '2026-06-01T00:00:00+00:00', authority: 4 },
+      { title: '', url: 'https://b.example', snippet: 'только сниппет', summary: '', site_name: null, date: null, authority: -1 },
+      { title: 'без адреса', url: 'javascript:alert(1)' },
+      'мусор'
+    ]
+  })
+  assert.equal(hits.length, 2)
+  assert.deepEqual(hits[0], { title: 'A', url: 'https://a.example', text: 'длинная выжимка', site: 'Сайт', date: '2026-06-01', authority: 4 })
+  assert.equal(hits[1].title, 'https://b.example')
+  assert.equal(hits[1].text, 'только сниппет')
+  const text = web.formatSearchHits(hits)
+  assert.match(text, /^1\. A\nhttps:\/\/a\.example\n2026-06-01 · Сайт · авторитетный источник\nдлинная выжимка/)
+  assert.match(text, /2\. https:\/\/b\.example\nhttps:\/\/b\.example\nтолько сниппет$/)
+  assert.equal(web.parseSearchResults({ error: { message: 'x' } }), null)
+  assert.equal(web.parseSearchResults(null), null)
+  assert.deepEqual(web.parseSearchResults({ results: [] }), [])
+})
+
+test('Fetch API page: empty content is no page', () => {
+  assert.deepEqual(web.parseFetchPage({ title: 'T', content: '# T\n\nтекст' }), { title: 'T', content: '# T\n\nтекст' })
+  assert.equal(web.parseFetchPage({ title: 'T', content: '   ' }), null)
+  assert.equal(web.parseFetchPage('строка'), null)
+})
+
+test('a long page comes in slices with the next offset, the hint survives the tool limit', () => {
+  const page = 'x'.repeat(25000)
+  const first = web.pageSlice(page, 0, 10000)
+  assert.ok(first.length <= 10000, String(first.length))
+  assert.match(first, /дальше: web_fetch с тем же url и offset 9700, всего 25000 символов$/)
+  const second = web.pageSlice(page, 9700, 10000)
+  assert.match(second, /^… символы с 9700 по 19400 из 25000/)
+  const last = web.pageSlice(page, 19400, 10000)
+  assert.doesNotMatch(last, /дальше/)
+  assert.equal(web.pageSlice('коротко', 0, 10000), 'коротко')
+  assert.match(web.pageSlice('коротко', 50, 10000), /Страница короче: всего 7 символов/)
+})
+
+test('deep search: citations without repeats, steps counted, answer with sources', () => {
+  const citations = web.parseCitations([
+    { type: 'url_citation', url_citation: { url: 'https://a.example', title: 'A', start_index: 0, end_index: 3 } },
+    { type: 'url_citation', url_citation: { url: 'https://a.example', title: 'A', start_index: 4, end_index: 6 } },
+    { type: 'url_citation', url_citation: { url: 'https://c.example', title: 'https://c.example' } },
+    { type: 'other', url: 'https://d.example' }
+  ])
+  assert.deepEqual(citations, [{ url: 'https://a.example', title: 'A' }, { url: 'https://c.example', title: '' }])
+  const stats = web.countServerCalls([
+    { calls: [{ action: { type: 'search', queries: ['a'] }, status: 'completed' }] },
+    { calls: [{ action: { type: 'open_page', url: 'x' }, status: 'completed' }, { action: { type: 'find_in_page', url: 'x', pattern: '1' }, status: 'failed' }] }
+  ])
+  assert.deepEqual(stats, { searches: 1, pages: 2, failed: 1 })
+  assert.deepEqual(web.countServerCalls(undefined), { searches: 0, pages: 0, failed: 0 })
+  const text = web.formatResearch(' Вывод. ', citations, stats)
+  assert.equal(text, 'Вывод.\n\nИсточники:\n1. A: https://a.example\n2. https://c.example\n\n(поисков 1, страниц 2, не удалось 1)')
+  assert.match(web.formatResearch('', [], { searches: 0, pages: 0, failed: 0 }), /^Глубокий поиск не дал ответа\.\n\n\(поисков 0, страниц 0\)$/)
+})
+
+test('the web search provider setting exists with auto by default', () => {
+  const field = schema.SCHEMA.flatMap((s) => s.fields).find((f) => f.key === 'agent.webSearch')
+  assert.ok(field)
+  assert.equal(field.default, 'auto')
+  assert.deepEqual(field.options.map((o) => o.value), ['auto', 'deepseek', 'free'])
 })
