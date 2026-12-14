@@ -25,6 +25,7 @@ import { resetOutTurn, takeTurnFiles } from './outFiles'
 import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOptions } from './history'
 import { chatTitleFrom } from './chatMarkdown'
 import { LoopWatch } from './loops'
+import { mapLimit, PARALLEL_LIMIT, readBatchSize } from './toolBatch'
 import { browserHost } from './browser'
 import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest, TurnSpent } from '../shared/api'
 
@@ -1094,6 +1095,8 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
       'bar сравнивает, line показывает изменение по времени, parts это доли одного целого (одна серия). Только числа из разговора и инструментов, ничего не выдумывай; ' +
       'меньше трёх чисел графиком не показывай. Окно чата рисует график и таблицу с теми же числами.',
     'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы — web_fetch.',
+    'Несколько чтений, которые не зависят друг от друга (read_file, list_dir, file_search, web_search, web_fetch), проси одним ответом: Deepe выполняет их одновременно, до 4 сразу. ' +
+      'Например, три страницы из результатов поиска или файл и поиск по папке. Если следующий вызов зависит от ответа предыдущего, жди ответа. Действия, которые меняют файлы или экран, делай по одному.',
     'Файлы и код. Найти файл по имени или текст внутри файлов: file_search (не dir /s и не findstr). Большой файл читай частями: read_file с offset и limit, у строк будут номера. ' +
       'Поменять часть файла: edit_file с точным фрагментом old_text из файла и new_text; весь файл write_file переписывает только для нового файла или полной замены. ' +
       'Если edit_file не нашёл фрагмент, его ответ показывает строки файла: скопируй текст оттуда без номеров. После правки проверь результат: прочитай место, запусти тесты или сборку. ' +
@@ -1412,6 +1415,79 @@ function noteText(fn: (() => string) | undefined): string {
   }
 }
 
+/**
+ * Пачка чтений одного ответа (readBatchSize): свои инструменты режима и защита от циклов по порядку,
+ * сами чтения одновременно (не больше PARALLEL_LIMIT), подсказки защиты и ответы в историю снова по порядку вызовов.
+ * Разрешение такие вызовы не спрашивают, мышь и клавиатуру не трогают: пауза по TAB и снимки их не касаются.
+ * lastOfAnswer: пачка кончает ответ модели, к её последнему ответу идут остаток шагов и напоминание режима.
+ */
+async function runReadBatch(
+  turn: TurnState,
+  calls: ToolCall[],
+  lastOfAnswer: boolean,
+  signal: AbortSignal,
+  opts: ToolRunOptions
+): Promise<'done' | 'aborted'> {
+  const { sessionId } = turn
+  const loops = loopWatch(turn)
+  const modeNote = lastOfAnswer ? noteText(opts.stepNote) : ''
+  const budgetNote = lastOfAnswer ? stepBudgetNote(opts.stepsLeft) : ''
+  const isLast = (i: number): boolean => i === calls.length - 1
+  // готовый ответ вызова; null: вызов выполняется в пачке
+  const fixed: Array<string | null> = []
+  for (const [i, call] of calls.entries()) {
+    if (signal.aborted) {
+      fixed.push(INTERRUPTED_TOOL)
+      continue
+    }
+    const internal = opts.internal ? await opts.internal(call) : null
+    if (internal !== null) {
+      fixed.push(internal + (isLast(i) ? modeNote : ''))
+      continue
+    }
+    const verdict = loops.before(call.function.name, call.function.arguments)
+    if (verdict.block) {
+      fixed.push(verdict.block + (isLast(i) ? budgetNote + modeNote : ''))
+      emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: call.function.name, args: call.function.arguments, output: 'повтор без результата: не выполнено' })
+      continue
+    }
+    fixed.push(null)
+  }
+  if (signal.aborted) {
+    for (const [i, call] of calls.entries()) opts.store(toolMessage(call, fixed[i] ?? INTERRUPTED_TOOL))
+    return 'aborted'
+  }
+
+  const runs = calls.flatMap((call, i) => (fixed[i] === null ? [call] : []))
+  // поза действия маскота «Погружения» одна на всю пачку: иначе первое готовое чтение вернуло бы позу этапа
+  if (runs.length > 0) opts.onAction?.(runs[0].function.name)
+  const outputs = await mapLimit(runs, PARALLEL_LIMIT, async (call) => {
+    const name = call.function.name
+    const args = call.function.arguments
+    if (signal.aborted) return INTERRUPTED_TOOL
+    emit('chat:tool', { sessionId, id: call.id, status: 'start', name, args })
+    let output = await untilStopped(runTool(name, args, signal), signal)
+    // чужой текст помечаем, как у одиночного вызова
+    const external = Object.hasOwn(EXTERNAL_TOOLS, name) ? EXTERNAL_TOOLS[name] : undefined
+    if (external) output = wrapExternal(external(toolArgs(args)), output)
+    emit('chat:tool', { sessionId, id: call.id, status: 'done', name, args, output: output.slice(0, 600) })
+    return output
+  })
+  if (runs.length > 0) opts.onActionDone?.(runs[runs.length - 1].function.name)
+
+  const done = new Map(runs.map((call, k) => [call.id, outputs[k]]))
+  for (const [i, call] of calls.entries()) {
+    let output = fixed[i] ?? done.get(call.id) ?? INTERRUPTED_TOOL
+    if (fixed[i] === null) {
+      const hint = loops.after(call.function.name, call.function.arguments, output, false)
+      if (hint) output = `${output}\n\n${hint}`
+      if (isLast(i)) output += budgetNote + modeNote
+    }
+    opts.store(toolMessage(call, output))
+  }
+  return 'done'
+}
+
 export async function executeToolCalls(
   turn: TurnState,
   calls: ToolCall[],
@@ -1429,6 +1505,18 @@ export async function executeToolCalls(
       for (const rest of calls.slice(index)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
       return 'aborted'
     }
+    // чтения подряд (файлы, папки, поиск, страницы) идут одновременно, ответы ложатся в историю по порядку вызовов
+    const batch = readBatchSize(calls, index, (c) => needsConfirmation(c.function.name, c.function.arguments, false) !== null)
+    if (batch > 1) {
+      const outcome = await runReadBatch(turn, calls.slice(index, index + batch), index + batch === calls.length, signal, opts)
+      if (outcome === 'aborted') {
+        for (const rest of calls.slice(index + batch)) opts.store(toolMessage(rest, INTERRUPTED_TOOL))
+        return 'aborted'
+      }
+      index += batch - 1
+      continue
+    }
+
     const toolName = call.function.name
     const isUiTool = controlsComputer(toolName)
 

@@ -249,6 +249,8 @@ function emitSettingChange(key: string, value: unknown): void {
 }
 
 let pendingConfirm: { type: string; payload: unknown } | null = null
+/** Шаги, которые идут сейчас (id → инструмент): поза Дипи держится, пока не кончится последний. */
+const runningTools = new Map<string, string>()
 
 function toolToState(name: string): string {
   if (name.startsWith('ui_')) return 'pilot'
@@ -330,6 +332,7 @@ function sendChatEvent(channel: string, payload: unknown): void {
     if (!current || current.id === data.id) pendingConfirm = null
   }
   if (type === 'done' || type === 'error') pendingConfirm = null
+  if (type === 'start' || type === 'done' || type === 'error') runningTools.clear()
   // задача с телефона: Дипи просыпается или выходит из укрытия, над ней подпись, пока ход идёт
   if (type === 'start' && data.origin === 'phone') wake()
   if (type === 'start') setChibiBadge(data.origin === 'phone' ? '📱 Задача с телефона' : '')
@@ -342,8 +345,12 @@ function sendChatEvent(channel: string, payload: unknown): void {
   emitPluginEvent('chat:event', event)
   if (type) emitPluginEvent(`chat:${type}`, payload)
   if (type === 'tool') {
-    if (String(data.status) === 'start') chibiMode(toolToState(String(data.name ?? '')))
-    else chibiMode('working')
+    // чтения одного ответа идут одновременно: поза последнего начатого шага, пока идёт хоть один
+    const id = String(data.id ?? '')
+    if (String(data.status) === 'start') runningTools.set(id, String(data.name ?? ''))
+    else runningTools.delete(id)
+    const names = [...runningTools.values()]
+    chibiMode(names.length > 0 ? toolToState(names[names.length - 1]) : 'working')
   } else if (type === 'start' || type === 'confirmResolved') {
     chibiMode('working')
   } else if (type === 'confirm') {

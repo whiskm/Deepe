@@ -1170,8 +1170,11 @@ export class ChatLog {
         if (this.streamingBubble) this.finalize(this.streamingText, false)
         const raw = String(payload.status ?? 'start')
         const status: ChipStatus = raw === 'done' ? 'done' : raw === 'denied' ? 'denied' : 'start'
-        this.chip(String(payload.id ?? ''), String(payload.name ?? ''), String(payload.args ?? ''), status, String(payload.output ?? ''))
-        if (status !== 'start' && this.busy) this.showThinking()
+        const id = String(payload.id ?? '')
+        this.chip(id, String(payload.name ?? ''), String(payload.args ?? ''), status, String(payload.output ?? ''))
+        // чтения одного ответа идут одновременно: точки «думает» только после последнего из них
+        const running = this.chips.get(id)?.closest('.steps')?.classList.contains('running') ?? false
+        if (status !== 'start' && this.busy && !running) this.showThinking()
         break
       }
       case 'confirm':

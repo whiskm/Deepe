@@ -6,9 +6,10 @@
 // поддельный движок scripts/fake-ocr.js) с точками для ui_click,
 // клавиши по именам, ввод с Enter, прокрутка в точке, буфер обмена, wait, open, read_file по строкам, edit_file,
 // file_search в отдельном потоке (с зависшим выражением), фоновая команда shell_run и shell_job,
-// защита от циклов и остаток шагов. DEEPE_SHOTS=<папка>: сохранить снимки, которые видела модель.
+// одновременные чтения одним ответом, защита от циклов и остаток шагов. DEEPE_SHOTS=<папка>: сохранить снимки, которые видела модель.
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
+const http = require('node:http')
 const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 const { app, BrowserWindow, clipboard } = require('electron')
@@ -189,14 +190,15 @@ async function main() {
   const textSize = /Текст экрана (\d+)×(\d+), распознано 3 строки, язык ru-RU/.exec(out)
   assert.ok(textSize, out)
   assert.match(out, /ВНЕШНИЙ ТЕКСТ · текст экрана/)
-  assert.match(out, /\) Файл \| \(\d+, \d+\) Правка\n/)
+  // у каждой надписи точка и размер в пикселях снимка: поле ввода широкое, подписи узкие
+  assert.match(out, /\(\d+, \d+\) \d+×\d+ Файл \| \(\d+, \d+\) \d+×\d+ Правка\n/)
   const [TW, TH] = [Number(textSize[1]), Number(textSize[2])]
   let sizes = readFileSync(ocrLog, 'utf8').trim().split('\n')
   assert.equal(sizes.length, 2, sizes.join('; '))
   assert.ok(Math.max(...sizes[1].split(' ')[0].split('x').map(Number)) <= 1000, sizes.join('; '))
   out = await tool('screen_text', { find: 'сохранить' })
   // точка: центр найденного слова, а не всей строки
-  const hit = /1\. \((\d+), (\d+)\) «Сохранить» в строке «Сохранить изменения\?»/.exec(out)
+  const hit = /1\. \((\d+), (\d+)\) \d+×\d+ «Сохранить» в строке «Сохранить изменения\?»/.exec(out)
   assert.ok(hit, out)
   assert.ok(Math.abs(Number(hit[1]) - TW * 0.445) <= 2 && Math.abs(Number(hit[2]) - TH * 0.495) <= 2, out)
   out = await tool('ui_click', { x: Number(hit[1]), y: Number(hit[2]) })
@@ -209,7 +211,7 @@ async function main() {
   // одно окно: область окна «Fake window» (10, 10)…(410, 310), координаты всё равно в пикселях всего экрана
   out = await tool('screen_text', { title: 'Fake', find: 'правка' })
   assert.match(out, /в тексте окна «Fake window» \(область экрана от \(10, 10\) до \(410, 310\)\)/)
-  assert.match(out, /1\. \(70, 18\) «Правка» в строке «Файл Правка»/)
+  assert.match(out, /1\. \(70, 18\) \d+×\d+ «Правка» в строке «Файл Правка»/)
   assert.match(out, /ВНЕШНИЙ ТЕКСТ · текст окна «Fake»/)
   sizes = readFileSync(ocrLog, 'utf8').trim().split('\n')
   assert.equal(sizes[sizes.length - 1], '800x600 -')
@@ -336,6 +338,42 @@ async function main() {
   assert.match(out, /№1 .*работает/)
   out = await tool('shell_job', { action: 'stop', id: 1 })
   assert.match(out, /№1 .*остановлена/)
+
+  // 10. чтения одним ответом идут одновременно, ответы в порядке вызовов; повтор того же вызова ждёт первый
+  // сервер отвечает тем дольше, чем раньше страница в ответе модели: готовность идёт в обратном порядке
+  const slow = { '/a': 1500, '/b': 1000, '/c': 500 }
+  const arrivals = []
+  const pages = http.createServer((req, res) => {
+    arrivals.push({ url: req.url, at: Date.now() })
+    setTimeout(() => {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end(`страница ${req.url}`)
+    }, slow[req.url] ?? 0)
+  })
+  await new Promise((done) => pages.listen(0, '127.0.0.1', done))
+  const base = `http://127.0.0.1:${pages.address().port}`
+  const reads = [
+    { $tool: 'web_fetch', url: `${base}/a` },
+    { $tool: 'web_fetch', url: `${base}/b` },
+    { $tool: 'read_file', path: notes, offset: 1, limit: 1 },
+    { $tool: 'web_fetch', url: `${base}/c` }
+  ]
+  out = await say(`набор ${JSON.stringify(reads)}`)
+  // по очереди запросы пришли бы с разрывом 1,5 и 1 с; одновременно приходят почти вместе
+  const spread = Math.max(...arrivals.map((a) => a.at)) - Math.min(...arrivals.map((a) => a.at))
+  report.push(`### набор: 3 страницы и файл одним ответом (запросы за ${spread} мс)\n${out}\n`)
+  assert.deepEqual(arrivals.map((a) => a.url).sort(), ['/a', '/b', '/c'])
+  assert.ok(spread < 500, `reads in one answer ran one by one: requests ${spread} ms apart`)
+  const order = ['страница /a', 'страница /b', '1\tстрока 1', 'страница /c'].map((text) => out.indexOf(text))
+  assert.ok(order.every((at) => at >= 0), `a read answer is missing: ${order}`)
+  assert.deepEqual([...order].sort((x, y) => x - y), order, 'answers are not in the order of the calls')
+  // одинаковые вызовы в одном ответе: второй ждёт первый (защита от циклов видит оба)
+  arrivals.length = 0
+  out = await say(`набор ${JSON.stringify([{ $tool: 'web_fetch', url: `${base}/b` }, { $tool: 'web_fetch', url: `${base}/b` }])}`)
+  const gap = arrivals.length === 2 ? arrivals[1].at - arrivals[0].at : -1
+  report.push(`### набор: одна страница дважды (второй запрос через ${gap} мс)\n${out}\n`)
+  assert.ok(gap >= 1000, `the same call twice ran at once: ${gap} ms`)
+  pages.close()
 
   // снимки, которые видела модель
   const shotsDir = join(profile, 'screenshots')

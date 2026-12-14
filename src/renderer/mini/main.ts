@@ -46,6 +46,8 @@ let quiet = false
 let doneAt = 0
 let lastAsked = ''
 let step = ''
+/** Шаги, которые идут сейчас (id → подпись): чтения одного ответа идут одновременно. */
+const running = new Map<string, string>()
 let pilot = false
 let attached = false
 let typing = false
@@ -198,6 +200,7 @@ function handle(type: string, payload: Record<string, unknown>): void {
       quiet = false
       doneAt = 0
       step = ''
+      running.clear()
       segmentClosed = false
       outFiles = []
       break
@@ -219,7 +222,12 @@ function handle(type: string, payload: Record<string, unknown>): void {
     case 'tool': {
       segmentClosed = true
       const status = String(payload.status ?? 'start')
-      step = status === 'start' ? toolSummary(String(payload.name ?? ''), String(payload.args ?? ''), 38) : 'думает…'
+      const id = String(payload.id ?? '')
+      if (status === 'start') running.set(id, toolSummary(String(payload.name ?? ''), String(payload.args ?? ''), 34))
+      else running.delete(id)
+      // последний начатый шаг и сколько ещё идёт рядом с ним
+      const labels = [...running.values()]
+      step = labels.length > 0 ? `${labels[labels.length - 1]}${labels.length > 1 ? ` +${labels.length - 1}` : ''}` : 'думает…'
       break
     }
     case 'assistant': {

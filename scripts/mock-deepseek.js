@@ -333,8 +333,8 @@ const server = http.createServer((req, res) => {
       return
     }
 
-    // сквозные сценарии «инструмент …», «повтори …», «цепочка …» и «пачка …» отвечают текстом инструмента и со снимком в запросе
-    if (hasImage && !/^(инструмент|повтори|цепочка|пачка)\s/i.test(userText.trim())) {
+    // сквозные сценарии «инструмент …», «повтори …», «цепочка …», «пачка …» и «набор …» отвечают текстом инструмента и со снимком в запросе
+    if (hasImage && !/^(инструмент|повтори|цепочка|пачка|набор)\s/i.test(userText.trim())) {
       answer(res, [
         'Вижу',
         ' экран',
@@ -405,6 +405,16 @@ const server = http.createServer((req, res) => {
       while (lastUser >= 0 && messages[lastUser].role !== 'user') lastUser--
       const results = messages.slice(lastUser).filter((m) => m.role === 'tool')
       if (results.length === 0) toolCalls(res, Array.from({ length: Number(batch[1]) }, () => [batch[2], batch[3]]), thinking)
+      else reply(['Ответы:\n', results.map((m) => String(m.content)).join('\n---\n').slice(0, 8000)], 'none')
+      return
+    }
+    // «набор [{"$tool":NAME, ...args}, ...]»: разные вызовы одним ответом, потом все ответы по порядку (одновременные чтения)
+    const set = /^набор\s+(\[.*\])\s*$/i.exec(userText.trim())
+    if (set) {
+      let lastUser = messages.length - 1
+      while (lastUser >= 0 && messages[lastUser].role !== 'user') lastUser--
+      const results = messages.slice(lastUser).filter((m) => m.role === 'tool')
+      if (results.length === 0) toolCalls(res, JSON.parse(set[1]).map(({ $tool, ...args }) => [$tool, JSON.stringify(args)]), thinking)
       else reply(['Ответы:\n', results.map((m) => String(m.content)).join('\n---\n').slice(0, 8000)], 'none')
       return
     }
