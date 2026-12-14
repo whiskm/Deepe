@@ -211,6 +211,10 @@ select {
   appearance: none;
   padding-right: 28px;
   cursor: pointer;
+  /* длинное название варианта (модель с описанием) кончается многоточием, полное видно в открытом списке */
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238797c2' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 9px center;
@@ -326,6 +330,8 @@ input[type='color'] {
   z-index: 60;
   min-width: 200px;
   max-width: min(320px, calc(100vw - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 5px;
   border-radius: 12px;
   background: var(--popover);
@@ -380,6 +386,109 @@ input[type='color'] {
   background: var(--line);
 }
 
+/* открытый список у <select> (src/renderer/shared/select-menu.ts) */
+.selmenu {
+  position: fixed;
+  z-index: 1000;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--popover);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-lg);
+  color: var(--text);
+  font-size: calc(12px * var(--font-scale, 1));
+  scrollbar-width: thin;
+  animation: popIn 0.12s ease-out;
+}
+
+.selmenu.up {
+  animation-name: popUp;
+}
+
+.selmenu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 10px 5px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.selmenu-item.nested {
+  padding-left: 14px;
+}
+
+.selmenu-item.active {
+  background: var(--surface-hover);
+}
+
+.selmenu-item.chosen {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.selmenu-item.disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+.selmenu-item.disabled.active {
+  background: transparent;
+}
+
+.selmenu-mark {
+  display: inline-flex;
+  flex: 0 0 16px;
+  justify-content: center;
+}
+
+.selmenu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.selmenu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selmenu-hint {
+  color: var(--muted);
+  font-size: calc(10.5px * var(--font-scale, 1));
+  font-weight: 400;
+  line-height: 1.3;
+}
+
+.selmenu-group {
+  padding: 6px 10px 3px;
+  color: var(--muted);
+  font-size: calc(10.5px * var(--font-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+select[aria-expanded='true'] {
+  border-color: var(--focus);
+}
+
+@keyframes popUp {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 @keyframes popIn {
   from {
     opacity: 0;
@@ -393,6 +502,7 @@ input[type='color'] {
 
 @media (prefers-reduced-motion: reduce) {
   .popmenu,
+  .selmenu,
   .spin {
     animation: none;
   }

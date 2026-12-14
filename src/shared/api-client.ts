@@ -117,7 +117,7 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     chatList: () => t.invoke('chat:list') as Promise<ChatSessionMeta[]>,
     chatNew: () => t.invoke('chat:new') as Promise<ChatSessionMeta>,
     chatLoad: (id) => t.invoke('chat:load', id) as Promise<ChatView>,
-    chatSend: (text) => t.invoke('chat:send', text) as Promise<{ ok: boolean; error?: string; local?: boolean }>,
+    chatSend: (text) => t.invoke('chat:send', text) as Promise<{ ok: boolean; error?: string; local?: boolean; quiet?: boolean }>,
     chatStop: () => t.send('chat:stop'),
     chatDelete: (id) => t.invoke('chat:delete', id) as Promise<void>,
     chatCurrent: () => t.invoke('chat:current') as Promise<ChatView>,

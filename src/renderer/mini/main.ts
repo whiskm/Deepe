@@ -319,6 +319,11 @@ async function send(): Promise<void> {
     errorText = result.error ?? 'Не удалось отправить'
     doneAt = Date.now()
     input.value = text
+  } else if (result.quiet) {
+    // снимок без вопроса: ответа не будет, Дипи посмотрит его вместе со следующим вопросом
+    raw = 'Снимок в чате. Спроси про него следующим вопросом.'
+    quiet = true
+    doneAt = Date.now()
   }
   render()
 }

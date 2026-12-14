@@ -234,6 +234,13 @@
   opacity: 0.85;
 }
 
+/* снимок, отправленный без текста: пометка и есть всё сообщение */
+.image-tag.only {
+  margin-top: 0;
+  font-size: inherit;
+  opacity: 1;
+}
+
 /* системные строки */
 .bubble-error,
 .bubble-notice {
@@ -1017,8 +1024,10 @@
   cursor: pointer;
 }
 
-.chip-select select:focus {
+.chip-select select:focus,
+.chip-select select:focus-visible {
   box-shadow: none;
+  outline: none;
 }
 
 .chip-select.off {
@@ -1463,6 +1472,17 @@
   font-weight: 600;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+/* доля не помещается в свой блок (узкое окно, крупный текст): подписи нет, число в подсказке и таблице */
+.viz-part:has(> span) {
+  container-type: inline-size;
+}
+
+@container (max-width: 3.4em) {
+  .viz-part > span {
+    visibility: hidden;
+  }
 }
 
 .viz-part.s4 span {

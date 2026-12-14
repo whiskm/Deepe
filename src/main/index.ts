@@ -3339,7 +3339,7 @@ function registerIpc(): void {
     }
     try {
       const result = sendMessage(value, { origin })
-      return { ok: true, sessionId: result.sessionId }
+      return result.quiet ? { ok: true, sessionId: result.sessionId, quiet: true } : { ok: true, sessionId: result.sessionId }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }

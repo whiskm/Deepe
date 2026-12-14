@@ -7,7 +7,7 @@ import { ImmersionBar } from '../shared/immersion-bar'
 import { ExtendedBar, extendedPluginOn } from '../shared/extended-ui'
 import { IMMERSION_SETTINGS_CSS } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
-import { PLUGINS_VIEW_CSS, applyPluginsChange, renderPlugins } from './plugins-view'
+import { PLUGINS_VIEW_CSS, applyPluginsChange, closePluginOverlays, renderPlugins } from './plugins-view'
 import { EXTENDED_SETTINGS_CSS } from './extended-settings'
 import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
 import { PLUGIN_VIEWS_CSS, createPluginFrame, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
@@ -27,6 +27,10 @@ import { onPhone } from '../shared/remote'
 import { icon, mountIcons, setIcon, type IconName } from '../shared/icons'
 import { EffortChip, autosize } from '../shared/composer'
 import { openPopmenu } from '../shared/popmenu'
+import { installSelectMenus } from '../shared/select-menu'
+
+// открытые списки <select> в стиле окна, а не системные
+installSelectMenus()
 
 mountIcons(document.body)
 
@@ -215,7 +219,7 @@ function syncFieldValues(): void {
   }
 }
 
-function commit(key: string, value: string | number | boolean, delay = 110): void {
+function commit(key: string, value: string | number | boolean, delay = 110, saved?: () => void): void {
   // поле, от которого зависят другие: они прячутся или появляются сразу, не дожидаясь main
   if (sections.some((s) => s.fields.some((f) => f.showIf?.some((c) => c.key === key)))) {
     syncFieldVisibility({ ...values, [key]: value })
@@ -230,6 +234,7 @@ function commit(key: string, value: string | number | boolean, delay = 110): voi
         values = bundle.values
         syncFieldVisibility()
         if (key.startsWith('hotkeys.')) void showHotkeyErrors()
+        saved?.()
       })
     }, delay)
   )
@@ -373,9 +378,21 @@ function durationControl(field: FieldDef, value: string | number | boolean): HTM
     const k = UNIT_SECONDS[unitSel.value as TimeUnit] ?? 1
     const a = Number(from.value.replace(',', '.')) * k
     const b = rangeChk.checked ? Number(to.value.replace(',', '.')) * k : a
-    if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= 0) return
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= 0) {
+      // пустое поле или 0: в поле снова то, что сохранено, иначе оно расходится с настройкой
+      from.value = lastFrom
+      to.value = lastTo
+      unitSel.value = lastUnit
+      return
+    }
+    lastFrom = from.value
+    lastTo = to.value
+    lastUnit = unitSel.value
     commit(field.key, writeSpan({ min: Math.min(a, b), max: Math.max(a, b) }))
   }
+  let lastFrom = from.value
+  let lastTo = to.value
+  let lastUnit = unitSel.value
   rangeChk.addEventListener('change', () => {
     // включили диапазон: «до» начинается с «от», дальше его двигает пользователь
     if (rangeChk.checked && Number(to.value) <= Number(from.value)) to.value = String(Number(from.value) * 2)
@@ -420,11 +437,15 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
       input.step = String(field.step ?? 1)
       input.value = String(value)
       input.addEventListener('change', () => {
-        commit(field.key, Number(input.value))
-        // показываем значение после ограничения min/max
-        window.setTimeout(() => {
+        // пустое поле не значит «минимум»: возвращаем то, что было
+        if (input.value.trim() === '' || !Number.isFinite(Number(input.value))) {
+          input.value = String(values[field.key] ?? field.default)
+          return
+        }
+        // после сохранения поле показывает значение, которое main оставил после ограничения min/max
+        commit(field.key, Number(input.value), 110, () => {
           if (typeof values[field.key] === 'number') input.value = String(values[field.key])
-        }, 300)
+        })
       })
       wrap.append(input)
       break
@@ -734,7 +755,8 @@ function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean
       (key, value) => {
         values = { ...values, [key]: value }
         commit(key, value, 0)
-      }
+      },
+      withHead
     )
   }
   const card = el('div', withHead ? 'section' : 'section page-card')
@@ -1669,6 +1691,8 @@ function render(): void {
 
 function setView(view: PanelView): void {
   if (currentView === 'settings' && view !== 'settings') flushCommits()
+  // диалог настроек плагина закрывает всё окно; вкладку сменили снаружи (чат от Дипи, трей): набранное сохраняется
+  if (currentView === 'plugins' && view !== 'plugins') closePluginOverlays()
   const same = view === currentView && content.childElementCount > 0
   currentView = view
   for (const tab of document.querySelectorAll<HTMLElement>('.tab[data-view]')) tab.classList.toggle('active', tab.dataset.view === view)
@@ -1860,6 +1884,8 @@ const moreTab = document.querySelector<HTMLButtonElement>('.tab-more')
 let fitFrame = 0
 
 function labelsCut(bar: HTMLElement): boolean {
+  // свои вкладки не уже названия: им тесно, когда вся полоса шире окна
+  if (bar.scrollWidth > bar.clientWidth + 1) return true
   for (const label of bar.querySelectorAll<HTMLElement>('.tab:not([hidden]) .tab-label')) {
     if (label.scrollWidth > label.clientWidth + 1) return true
   }

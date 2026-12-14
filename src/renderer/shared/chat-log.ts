@@ -290,7 +290,7 @@ export class ChatLog {
     if (files.length > 0) bubble.append(fileTags(files))
     else if (image) {
       const tag = document.createElement('span')
-      tag.className = 'image-tag'
+      tag.className = text.trim() ? 'image-tag' : 'image-tag only'
       tag.textContent = '📷 снимок экрана'
       bubble.append(tag)
     }
@@ -360,7 +360,8 @@ export class ChatLog {
 
   /** Строка расхода под итоговым ответом: токены, доля кэша, стоимость, запросы (скрыта при tokens.showUsage = false). */
   private attachSpent(row: HTMLDivElement | null, spent: TurnSpent | undefined): void {
-    if (!row || !spent || spent.calls < 1) return
+    // API не прислал расход (ответ оборван или прокси без usage): строка «0 → 0 ток. · $0.00000» ничего не говорит
+    if (!row || !spent || spent.calls < 1 || (spent.tokensIn === 0 && spent.tokensOut === 0 && spent.costUsd === 0)) return
     row.querySelector('.msg-usage')?.remove()
     const line = document.createElement('div')
     line.className = 'msg-usage'
@@ -1115,7 +1116,8 @@ export class ChatLog {
     switch (type) {
       case 'user': {
         const message = payload.message as StoredChatMessage | undefined
-        if (!message?.content) break
+        // снимок без текста тоже сообщение: пузырь с пометкой «снимок экрана»
+        if (!message || (!message.content && !message.image && !message.files?.length)) break
         const echo = this.localEcho
         const echoed = echo && echo.text === message.content && Date.now() - echo.at < 8000
         if (echoed) {

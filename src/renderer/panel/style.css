@@ -188,6 +188,11 @@ body {
   text-overflow: ellipsis;
 }
 
+/* свои вкладки равной ширины, но не уже названия: при крупном тексте «Статистика» не режется до «Статист…» */
+.tab[data-view] {
+  min-width: min-content;
+}
+
 /* вкладки плагинов шириной по названию */
 .tab[data-plugin],
 .tab.tab-more {
@@ -661,9 +666,10 @@ input.search {
   margin: 0 13px 10px;
 }
 
+/* подпись не уже своего самого длинного слова: при крупном тексте сжимается поле справа, а не подпись под ним */
 .field {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(min-content, 1fr) auto;
   align-items: center;
   gap: 4px 12px;
   padding: 9px 13px;
@@ -700,7 +706,7 @@ input.search {
 .field-control input[type='password'],
 .field-control input[type='number'],
 .field-control select {
-  max-width: 210px;
+  max-width: min(250px, 58vw);
 }
 
 .settings-results {
@@ -709,6 +715,14 @@ input.search {
 
 .field-control input[type='number'] {
   width: 92px;
+}
+
+.field-control > input[type='text'],
+.field-control > input[type='password'],
+.field-control > input[type='number'],
+.field-control > select {
+  min-width: 64px;
+  flex: 0 1 auto;
 }
 
 .field.wide .field-control {

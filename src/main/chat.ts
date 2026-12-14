@@ -131,6 +131,17 @@ function keepPilot(): void {
 let pendingAttachments: Attachment[] = []
 const SHOT_NAME = 'Снимок экрана'
 
+/**
+ * Снимки, отправленные без текста: в ленте они уже есть, а модель получает их вместе со следующим
+ * сообщением этого чата. Дипи не отвечает на голый снимок описанием экрана.
+ */
+let heldShots: { sessionId: string; shots: Screenshot[] } | null = null
+const HELD_SHOTS_MAX = 3
+/** Снимки из heldShots в текущем ходе: подпись для модели говорит, что они пришли раньше вопроса. */
+const earlierShots = new WeakSet<Screenshot>()
+/** Сообщение пользователя без текста со снимком: модели нужен непустой текст. */
+const QUIET_SHOT_TEXT = '(Снимок экрана без вопроса.)'
+
 /** Отправить событие в окна чата (панель и диалог). */
 export function emitChat(channel: string, payload: unknown): void {
   emit(channel, payload)
@@ -744,7 +755,8 @@ export function appendMessage(id: string, message: StoredMessage): void {
   if (meta) {
     meta.count += 1
     meta.updatedAt = message.ts
-    if (meta.title === NEW_TITLE && message.role === 'user') {
+    // снимок без текста не даёт имени: чат назовёт следующий вопрос
+    if (meta.title === NEW_TITLE && message.role === 'user' && (message.content.trim() || !message.image)) {
       meta.title = chatTitleFrom(message.content) || 'Диалог'
     }
     writeIndex(index)
@@ -969,6 +981,7 @@ export function toApiMessage(message: StoredMessage, withReasoning: boolean, wit
   let content = withMood && message.role === 'assistant' && message.mood ? `[[mood:${message.mood}]] ${message.content}` : message.content
   // итоговый ответ «Погружения»: модель обычного чата знает, что он получен после консультации
   if (message.role === 'assistant' && message.immersion?.kind === 'final') content = `${IMMERSION_FINAL_NOTE} ${content}`
+  if (message.role === 'user' && message.image && !content.trim() && !message.files?.length) content = QUIET_SHOT_TEXT
   if (message.role === 'user' && message.origin === 'phone') content = `${PHONE_MARK} ${content}`
   // текст приложенных файлов: модель видит его и в следующих шагах, лента показывает только подписи
   if (message.role === 'user' && message.files?.length) {
@@ -1808,7 +1821,8 @@ async function runSteps(
   const extra: ChatMessage[] = []
   for (const [i, shot] of images.entries()) {
     const what = images.length > 1 ? `Картинка ${i + 1} из ${images.length}, которую` : 'Картинка (снимок экрана или фото), которую'
-    extra.push(imageMessage(shot, `${what} пользователь приложил к сообщению (${shot.width}×${shot.height}).`))
+    const when = earlierShots.has(shot) ? 'прислал перед этим сообщением отдельно, без вопроса' : 'приложил к сообщению'
+    extra.push(imageMessage(shot, `${what} пользователь ${when} (${shot.width}×${shot.height}).`))
   }
   let lastUsage: Usage = {}
   const spent: TurnSpent = { tokensIn: 0, tokensOut: 0, cacheHit: 0, costUsd: 0, calls: 0 }
@@ -2067,7 +2081,7 @@ export function activeSession(): string | null {
 }
 
 /** Сообщение пользователя: из окон ПК или с телефона (`origin: 'phone'`). Дальше путь одинаковый. */
-export function sendMessage(text: string, options: { origin?: 'phone' } = {}): { sessionId: string } {
+export function sendMessage(text: string, options: { origin?: 'phone' } = {}): { sessionId: string; quiet?: boolean } {
   let trimmed = text.trim()
   if (!trimmed && pendingAttachments.length === 0) throw new Error('Пустое сообщение')
   if (busy) throw new Error('Deepe ещё не закончила')
@@ -2077,19 +2091,31 @@ export function sendMessage(text: string, options: { origin?: 'phone' } = {}): {
 
   const attached = pendingAttachments
   if (attached.length > 0) setAttachment(null)
-  const images = attached.flatMap((a) => (a.kind === 'image' ? [a.shot] : []))
-  const files: StoredFile[] = attached.map((a) => (a.kind === 'text' ? { ...infoOf(a), text: a.text, truncated: a.truncated } : infoOf(a)))
-  if (!trimmed) {
-    const onlyShot = attached.length === 1 && attached[0].name === SHOT_NAME
-    trimmed = onlyShot ? 'Посмотри на снимок экрана и коротко скажи, что видишь.' : 'Посмотри приложенное и коротко скажи, что там.'
-  }
-
   const session = ensureSession()
+  if (heldShots && heldShots.sessionId !== session.id) heldShots = null
+  const fresh = attached.flatMap((a) => (a.kind === 'image' ? [a.shot] : []))
+  if (!trimmed && attached.every((a) => a.name === SHOT_NAME)) {
+    // только снимок экрана: он ложится в ленту, модель увидит его со следующим сообщением
+    heldShots = { sessionId: session.id, shots: [...(heldShots?.shots ?? []), ...fresh].slice(-HELD_SHOTS_MAX) }
+    const quiet: StoredMessage = { role: 'user', content: '', image: true, ts: Date.now() }
+    if (options.origin) quiet.origin = options.origin
+    appendMessage(session.id, quiet)
+    emit('chat:user', { sessionId: session.id, message: quiet })
+    return { sessionId: session.id, quiet: true }
+  }
+  const earlier = heldShots?.shots ?? []
+  heldShots = null
+  for (const shot of earlier) earlierShots.add(shot)
+  // свежие вложения первыми: «Погружение» и плагин-перехватчик берут первую картинку
+  const images = [...fresh, ...earlier]
+  const files: StoredFile[] = attached.map((a) => (a.kind === 'text' ? { ...infoOf(a), text: a.text, truncated: a.truncated } : infoOf(a)))
+  if (!trimmed) trimmed = 'Посмотри приложенное и коротко скажи, что там.'
+
   // «Погружение» получает вопрос вместе с текстом файлов: участники видят то же, что и обычный чат
   const block = filesBlock(files)
   const delegated = delegate ? delegate.prepare(session.id, block ? `${trimmed}\n\n${block}` : trimmed, images[0] ?? null) : null
   const userMessage: StoredMessage = { role: 'user', content: trimmed, ts: Date.now() }
-  if (images.length > 0) userMessage.image = true
+  if (fresh.length > 0) userMessage.image = true
   // снимок по горячей клавише остаётся пометкой «снимок», остальные вложения видны подписями
   const shown = files.filter((f) => f.name !== SHOT_NAME || attached.length > 1)
   if (shown.length > 0) userMessage.files = shown
