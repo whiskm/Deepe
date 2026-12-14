@@ -352,6 +352,11 @@ export const SCHEMA: SectionDef[] = [
         { value: 'light', label: 'Светлая' }
       ], help: 'Цвета всех окон Deepe: чат, настройки, меню, «Знакомство»', agent: 'ask' },
       { key: 'ui.fontScale', label: 'Размер текста', type: 'range', min: 80, max: 150, step: 5, unit: '%', default: 100, help: 'Буквы во всех окнах Deepe: чат, настройки, меню, «Знакомство». 100% обычный размер', agent: 'ask' },
+      { key: 'ui.clickOpens', label: 'Клик по Дипи открывает', type: 'select', default: 'mini', options: [
+        { value: 'mini', label: 'Строку быстрого вопроса' },
+        { value: 'popup', label: 'Маленькое окно чата' },
+        { value: 'panel', label: 'Большое окно' }
+      ], help: 'Строка встаёт над Дипи: вопрос, ответ в 4 строки и «Открыть в чате». Окна чата открываются и из меню по правому клику', agent: 'ask' },
       { key: 'ui.popupWidth', label: 'Маленькое окно чата: ширина, px', type: 'number', min: 320, max: 900, step: 10, default: 380, help: 'Окно рядом с Дипи по клику на неё. Больше экрана не станет', agent: 'ask' },
       { key: 'ui.popupHeight', label: 'Маленькое окно чата: высота, px', type: 'number', min: 360, max: 1200, step: 10, default: 440, agent: 'ask' },
       { key: 'ui.panelWidth', label: 'Большое окно чата: ширина, px', type: 'number', min: 380, max: 1600, step: 10, default: 430, help: 'Окно с чатом, настройками и плагинами. Его можно тянуть за край: новый размер запомнится здесь', agent: 'ask' },

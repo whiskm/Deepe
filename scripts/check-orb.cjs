@@ -224,10 +224,15 @@ async function checkClick(pet, popup) {
   const at = { x: Math.round(g.cx), y: Math.round(g.cy), button: 'left', clickCount: 1 }
   pet.webContents.sendInputEvent({ ...at, type: 'mouseDown' })
   pet.webContents.sendInputEvent({ ...at, type: 'mouseUp' })
-  await waitFor(() => popup.isVisible(), 'клик по сфере не открыл диалог')
+  // по умолчанию клик открывает строку быстрого вопроса: над сферой или под ней, не поверх
+  const mini = await waitFor(() => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.isVisible() && w.webContents.getURL().endsWith('/mini/index.html')), 'клик по сфере не открыл строку быстрого вопроса')
+  assert.ok(!popup.isVisible(), 'клик по сфере открыл маленькое окно вместо строки')
+  const mb = mini.getBounds()
+  const pb = pet.getBounds()
+  assert.ok(mb.y + mb.height <= pb.y + pb.height / 2 || mb.y >= pb.y + pb.height / 2, `строка легла на сферу: ${JSON.stringify(mb)} при ${JSON.stringify(pb)}`)
   await stateIs(pet, ['greet', 'happy', 'idle'], 'после клика нет приветствия', 4000)
-  popup.hide()
-  console.log('ok: клик по сфере открывает диалог')
+  mini.hide()
+  console.log('ok: клик по сфере открывает строку быстрого вопроса')
 }
 
 async function checkDrag(pet) {

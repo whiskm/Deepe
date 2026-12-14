@@ -28,7 +28,9 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
     'plugins.catalogUrl': '', 'presence.startAsleep': false, 'system.autostart': false, 'system.autoUpdate': false,
     'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': '',
     'model.baseUrl': `http://127.0.0.1:${MOCK_PORT}`,
-    'agent.confirmations': 'never', 'agent.maxSteps': 20, 'character.reactToMessages': false
+    'agent.confirmations': 'never', 'agent.maxSteps': 20, 'character.reactToMessages': false,
+    // клик по Дипи открывает маленькое окно (по умолчанию строку быстрого вопроса, её проверяет check-mini)
+    'ui.clickOpens': 'popup'
   }
 }))
 writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true }))

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <title>Быстрый вопрос</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="mini" id="mini" data-side="above">
+      <section class="card" id="card" aria-live="polite" hidden>
+        <header class="card-head">
+          <span class="spark" data-icon="sparkles" data-icon-size="14" aria-hidden="true"></span>
+          <span class="who" id="name">Дипи</span>
+          <span class="step" id="step" hidden><span class="step-icon" data-icon="loader" data-icon-size="13" aria-hidden="true"></span><span id="stepText"></span></span>
+          <span class="spacer"></span>
+          <button id="openChat" class="link" type="button" title="Открыть этот чат в маленьком окне">
+            <span id="openChatText">Продолжить в чате</span><span data-icon="chevron-right" data-icon-size="14" aria-hidden="true"></span>
+          </button>
+        </header>
+        <p class="answer" id="answer"></p>
+        <div class="out-note" id="outNote" hidden></div>
+        <div class="ask" id="ask" hidden></div>
+      </section>
+      <div class="bar-wrap" id="barWrap">
+        <div id="tray"></div>
+        <div class="bar">
+          <span class="logo" data-icon="logo" data-icon-size="20" aria-hidden="true"></span>
+          <input id="input" type="text" placeholder="Быстрый вопрос…" autocomplete="off" spellcheck="true" aria-label="Быстрый вопрос" />
+          <button id="eyeBtn" class="ib" type="button" title="Снять экран и приложить к вопросу" aria-label="Снять экран" data-icon="eye" data-icon-size="17"></button>
+          <button id="stopBtn" class="stop-btn" type="button" title="Остановить" aria-label="Остановить" data-icon="stop" data-icon-size="12" hidden></button>
+          <button id="sendBtn" class="send-btn" type="button" title="Отправить (Enter)" aria-label="Отправить" data-icon="arrow-up" data-icon-size="16"></button>
+          <button id="closeBtn" class="ib" type="button" title="Закрыть (Esc)" aria-label="Закрыть" data-icon="x" data-icon-size="16"></button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -23,7 +23,9 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
   values: {
     'plugins.catalogUrl': '', 'presence.startAsleep': false, 'system.autostart': false, 'system.autoUpdate': false,
     'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': '',
-    'walk.wander': false
+    'walk.wander': false,
+    // клик по Дипи открывает маленькое окно (по умолчанию строку быстрого вопроса, её проверяет check-mini)
+    'ui.clickOpens': 'popup'
   }
 }))
 writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true, onboarded: true }))

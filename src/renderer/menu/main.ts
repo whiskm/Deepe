@@ -8,6 +8,7 @@ import { applyTheme } from '../shared/ui'
 
 /** Значки 24×24 линией: эмодзи в Windows цветные и разного размера. */
 const ICONS: Record<ChibiMenuIcon, string> = {
+  quick: '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/>',
   chat: '<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>',
   window: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
   settings: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',

@@ -150,6 +150,15 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     typing: (active) => t.send('chat:typing', Boolean(active)),
     chatCaptureScreen: () => t.send('chat:captureScreen'),
     closePopup: () => t.send('popup:close'),
+    closeMini: () => t.send('mini:close'),
+    expandMini: () => t.send('mini:expand'),
+    miniResize: (height) => t.send('mini:size', Math.round(Number(height) || 0)),
+    onMiniOpen: (cb) => {
+      t.on('mini:open', () => cb())
+    },
+    onMiniSide: (cb) => {
+      t.on('mini:side', (side: unknown) => cb(side === 'below' ? 'below' : side === 'beside' ? 'beside' : 'above'))
+    },
     switchChatWindow: (to) => t.send('chat:window', to === 'popup' ? 'popup' : 'panel'),
     switchPanelShell: (shell, view, section) => t.send('panel:shell', shell === 'app' ? 'app' : 'float', view, section ?? null),
     wallpaperPick: () =>

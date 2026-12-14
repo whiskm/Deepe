@@ -168,6 +168,8 @@ import { boxOf, orbCircle, scaleKeyFor } from '../shared/layout'
 let chibi: BrowserWindow | null = null
 let panel: BrowserWindow | null = null
 let popup: BrowserWindow | null = null
+/** Строка быстрого вопроса над Дипи (src/renderer/mini). */
+let mini: BrowserWindow | null = null
 const chatPlacement = new WeakMap<BrowserWindow, 'beside' | 'manual'>()
 /** Размер, который окну чата поставило само приложение: его изменение событием resize не пишется в настройки. */
 const chatSizedByApp = new WeakMap<BrowserWindow, { width: number; height: number }>()
@@ -286,7 +288,11 @@ function chibiMode(mode: string): void {
 }
 
 function anyChatWindowVisible(): boolean {
-  return Boolean((panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused()) || (popup && !popup.isDestroyed() && popup.isVisible()))
+  return Boolean(
+    (panel && !panel.isDestroyed() && panel.isVisible() && panel.isFocused()) ||
+      (popup && !popup.isDestroyed() && popup.isVisible()) ||
+      (mini && !mini.isDestroyed() && mini.isVisible())
+  )
 }
 
 function notifyDone(): void {
@@ -328,7 +334,7 @@ function sendChatEvent(channel: string, payload: unknown): void {
   if (type === 'start' && data.origin === 'phone') wake()
   if (type === 'start') setChibiBadge(data.origin === 'phone' ? '📱 Задача с телефона' : '')
   if (type === 'done' || type === 'error') setChibiBadge('')
-  for (const win of [panel, popup]) {
+  for (const win of [panel, popup, mini]) {
     if (win && !win.isDestroyed()) win.webContents.send('chat:event', event)
   }
   emitRemoteEvent('chat:event', [event])
@@ -413,7 +419,12 @@ function createChibi(): BrowserWindow {
   chibi.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   // клик по Дипи под большим окном поднимает её окно: возвращаем под большое
   chibi.on('focus', () => restack())
+  // строка быстрого вопроса идёт за Дипи: перетаскивание, прогулка, смена размера
+  chibi.on('move', () => {
+    if (mini && !mini.isDestroyed() && mini.isVisible()) placeMini()
+  })
   chibi.on('hide', () => {
+    hideMini()
     stopDrag(true)
     chibi?.setIgnoreMouseEvents(false)
     ignoringChibi = false
@@ -857,7 +868,7 @@ let pilotHidden: BrowserWindow[] = []
 /** Управление ПК началось: окна чата не закрывают экран и не попадают на снимки Дипи. */
 function hideChatForPilot(): void {
   if (get('agent.hideChatInPilot') === false) return
-  for (const win of [popup, panel]) {
+  for (const win of [popup, panel, mini]) {
     if (!win || win.isDestroyed() || !win.isVisible() || pilotHidden.includes(win)) continue
     pilotHidden.push(win)
     win.hide()
@@ -871,8 +882,11 @@ function hideChatForPilot(): void {
 function restoreChatAfterPilot(reason: string | undefined): void {
   const back = pilotHidden.filter((win) => !win.isDestroyed())
   pilotHidden = []
-  for (const win of back) win.showInactive()
-  const visible = [popup, panel].some((win) => win && !win.isDestroyed() && win.isVisible())
+  for (const win of back) {
+    if (win === mini) placeMini()
+    win.showInactive()
+  }
+  const visible = [popup, panel, mini].some((win) => win && !win.isDestroyed() && win.isVisible())
   if ((reason === 'pause' || reason === 'confirm') && !visible) showPopupQuiet()
 }
 
@@ -956,12 +970,137 @@ function togglePopup(): void {
   openPopup()
 }
 
+/* ---------------------- строка быстрого вопроса ---------------------- */
+
+/** Ширина строки и зазор до силуэта Дипи. Высоту строка сообщает сама (mini:size): строка, карточка ответа. */
+const MINI_WIDTH = 400
+const MINI_GAP = 2
+let miniHeight = 64
+let miniSide: 'above' | 'below' | 'beside' = 'above'
+let miniOpenedAt = 0
+
+function createMini(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: MINI_WIDTH,
+    height: miniHeight,
+    frame: false,
+    transparent: true,
+    roundedCorners: false,
+    hasShadow: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    show: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: chatWebPrefs
+  })
+  mini = win
+  win.setAlwaysOnTop(true, 'screen-saver')
+  loadPage(win, 'mini')
+  win.on('blur', () => {
+    // задача идёт или ждёт ответа: строка остаётся, в ней «Остановить» и карточка вопроса
+    if (working || pendingConfirm || capturing || pickingFiles) return
+    if (Date.now() - miniOpenedAt < 600) return
+    setTimeout(() => {
+      if (!win.isDestroyed() && !win.isFocused() && !working && !pendingConfirm && !capturing && !dragOffset) win.hide()
+    }, 200)
+  })
+  win.on('close', (e) => {
+    if (quitting) return
+    e.preventDefault()
+    win.hide()
+  })
+  win.on('closed', () => {
+    if (mini === win) mini = null
+  })
+  return win
+}
+
+/**
+ * Строка над Дипи по центру её силуэта. Сверху нет места (Дипи у верхнего края): под ней.
+ * И снизу тесно: сбоку, слева или справа. Сторону узнаёт строка (mini:side): под Дипи карточка ниже строки.
+ */
+function placeMini(): void {
+  if (!mini || mini.isDestroyed()) return
+  const cb = chibiBounds()
+  const area = displayFor(cb).workArea
+  const width = Math.min(MINI_WIDTH, area.width - 16)
+  const height = Math.min(miniHeight, area.height - 16)
+  const b = cb ? boxOf(cb) : { x: area.x + area.width - 220, y: area.y + area.height - 220, width: 180, height: 200 }
+  const clampX = (x: number): number => Math.min(Math.max(x, area.x + 8), area.x + area.width - width - 8)
+  const clampY = (y: number): number => Math.min(Math.max(y, area.y + 8), area.y + area.height - height - 8)
+  let side: 'above' | 'below' | 'beside'
+  let x = clampX(b.x + b.width / 2 - width / 2)
+  let y: number
+  if (b.y - MINI_GAP - height >= area.y + 8) {
+    side = 'above'
+    y = b.y - MINI_GAP - height
+  } else if (b.y + b.height + MINI_GAP + height <= area.y + area.height - 8) {
+    side = 'below'
+    y = b.y + b.height + MINI_GAP
+  } else {
+    side = 'beside'
+    x = clampX(b.x - MINI_GAP - width >= area.x + 8 ? b.x - MINI_GAP - width : b.x + b.width + MINI_GAP)
+    y = clampY(b.y + b.height / 2 - height / 2)
+  }
+  mini.setBounds({ x: Math.round(x), y: Math.round(y), width, height })
+  if (side !== miniSide) {
+    miniSide = side
+    mini.webContents.send('mini:side', side)
+  }
+}
+
+function openMini(): void {
+  if (capturing) return
+  touchActivity()
+  const fresh = !mini || mini.isDestroyed()
+  const win = fresh ? createMini() : mini!
+  miniOpenedAt = Date.now()
+  placeMini()
+  const show = (): void => {
+    if (win.isDestroyed()) return
+    win.webContents.send('mini:side', miniSide)
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win.show()
+    win.moveTop()
+    win.focus()
+    win.webContents.send('mini:open')
+    if (pendingConfirm) win.webContents.send('chat:event', pendingConfirm)
+  }
+  if (fresh) win.once('ready-to-show', show)
+  else show()
+}
+
+function hideMini(): void {
+  if (mini && !mini.isDestroyed()) mini.hide()
+}
+
+function toggleMini(): void {
+  if (mini && !mini.isDestroyed() && mini.isVisible()) hideMini()
+  else openMini()
+}
+
+/**
+ * Клик по Дипи: настройка «Клик по Дипи открывает» (ui.clickOpens). Пока идёт «Знакомство» и пока нет
+ * ключа API, всегда маленькое окно: обучение показывает его, а ключ вставляется в его поле.
+ */
+function openOnClick(): void {
+  const mode = welcomeActive() || !hasApiKey() ? 'popup' : String(get('ui.clickOpens'))
+  if (mode === 'panel') openPanel('chat')
+  else if (mode === 'mini') toggleMini()
+  else togglePopup()
+}
+
 function startTopmostGuard(): void {
   if (topmostTimer) clearInterval(topmostTimer)
   topmostTimer = setInterval(() => {
     // Дипи «поверх всех» или под большим окном, если зашла под него (src/main/cover.ts)
     restack()
     if (popup && !popup.isDestroyed() && popup.isVisible()) popup.setAlwaysOnTop(true, 'screen-saver')
+    if (mini && !mini.isDestroyed() && mini.isVisible()) mini.setAlwaysOnTop(true, 'screen-saver')
     if (isPilotActive() && shield && !shield.isDestroyed() && shield.isVisible()) shield.setAlwaysOnTop(true, 'screen-saver')
   }, 5000)
 }
@@ -1019,6 +1158,7 @@ function goSleep(): void {
   stopDrag(true)
   presence = 'asleep'
   hidePopup()
+  hideMini()
   fallAsleep()
   chibiMode('sleep')
   broadcastPresence()
@@ -1127,11 +1267,15 @@ async function withCaptureWindows<T>(kind: CaptureKind, take: () => Promise<T>):
   const showDeepe = kind === 'agent' ? seeSelf : get('vision.hotkeyShowsDeepe') !== false
   const dialog = !seeSelf && popup?.isVisible() ? popup : null
   const focused = dialog?.isFocused()
-  const hidden = (seeSelf ? [shield] : showDeepe ? [panel, popup, shield] : [chibi, panel, popup, shield]).filter(
+  // строка быстрого вопроса тоже уходит со снимка: она над Дипи и закрывает экран
+  const quick = !seeSelf && mini?.isVisible() ? mini : null
+  const quickFocused = quick?.isFocused()
+  const hidden = (seeSelf ? [shield] : showDeepe ? [panel, popup, mini, shield] : [chibi, panel, popup, mini, shield]).filter(
     (win): win is BrowserWindow => Boolean(win && !win.isDestroyed())
   )
   try {
     dialog?.hide()
+    quick?.hide()
     if (process.platform === 'win32') {
       for (const win of hidden) win.setContentProtection(true)
     }
@@ -1145,6 +1289,10 @@ async function withCaptureWindows<T>(kind: CaptureKind, take: () => Promise<T>):
     if (dialog && !dialog.isDestroyed() && !quitting) {
       if (focused) dialog.show()
       else dialog.showInactive()
+    }
+    if (quick && !quick.isDestroyed() && !quitting) {
+      if (quickFocused) quick.show()
+      else quick.showInactive()
     }
   }
 }
@@ -1980,6 +2128,8 @@ function stopDrag(save: boolean): void {
     const size = chibiSize(displayFor(b))
     if (size.width !== b.width || size.height !== b.height) chibi.setSize(size.width, size.height)
   }
+  // Дипи унесли со строкой над ней: фокус обратно строке, клик мимо снова её закрывает
+  if (movedDuringDrag && mini && !mini.isDestroyed() && mini.isVisible()) mini.focus()
   touchActivity()
 }
 
@@ -2031,6 +2181,17 @@ let menuOpenedAt = 0
 function chibiMenuActions(): Array<MenuAction | null> {
   const asleep = presence === 'asleep'
   const items: Array<MenuAction | null> = [
+    {
+      id: 'mini',
+      label: 'Быстрый вопрос',
+      icon: 'quick',
+      run: () => {
+        if (presence !== 'awake') wake()
+        // без ключа вопрос некуда отправить: ключ вставляется в маленьком окне
+        if (!hasApiKey() || welcomeActive()) openPopup()
+        else openMini()
+      }
+    },
     // второе окно остаётся открытым: оба окна можно держать сразу
     {
       id: 'popup',
@@ -2656,7 +2817,7 @@ function startCover(): void {
   initCover({
     chibi: () => chibi,
     // окно приложения «На весь экран» обычное: Дипи над ним, как над окнами других программ
-    windows: () => [isAppWindow(panel) ? null : panel, popup],
+    windows: () => [isAppWindow(panel) ? null : panel, popup, mini],
     overlays: () => [menuWin],
     dragging: () => dragOffset !== null,
     canLeave: () =>
@@ -3401,13 +3562,25 @@ function registerIpc(): void {
     touchActivity()
     emitPluginEvent('contact', { text: '' })
     if (presence !== 'awake') wake()
-    togglePopup()
+    openOnClick()
   })
   routeSend('chibi:menu', () => showChibiMenu())
   routeSend('menu:ready', (_ctx, width: number, height: number) => placeChibiMenu(Number(width), Number(height)))
   routeSend('menu:pick', (_ctx, id: string) => pickChibiMenu(String(id)))
   routeSend('menu:close', () => hideChibiMenu())
   routeSend('popup:close', () => hidePopup())
+  routeSend('mini:close', () => hideMini())
+  // «Открыть в чате»: тот же чат в маленьком окне, строка уходит
+  routeSend('mini:expand', () => {
+    hideMini()
+    openPopup()
+  })
+  routeSend('mini:size', (_ctx, height: unknown) => {
+    const h = Math.round(Number(height))
+    if (!Number.isFinite(h)) return
+    miniHeight = Math.min(Math.max(h, 48), 560)
+    if (mini && !mini.isDestroyed() && mini.isVisible()) placeMini()
+  })
   routeSend('chat:window', (_ctx, to: unknown) => switchChatWindow(to === 'popup' ? 'popup' : 'panel'))
   routeSend('window:dragStart', (_ctx, offsetX: number, offsetY: number) => {
     touchActivity()
