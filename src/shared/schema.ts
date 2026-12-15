@@ -275,6 +275,11 @@ export const SCHEMA: SectionDef[] = [
         { value: 'readonly', label: 'Только чтение' },
         { value: 'full', label: 'Полный доступ' }
       ], agent: 'guarded' },
+      { key: 'agent.runCode', label: 'Запуск кода', type: 'select', default: 'full', options: [
+        { value: 'off', label: 'Запрещён' },
+        { value: 'sandbox', label: 'Только JavaScript в песочнице' },
+        { value: 'full', label: 'JavaScript, Python и PowerShell' }
+      ], agent: 'guarded', help: 'Инструмент run_code: Дипи пишет и запускает короткие скрипты для расчётов, таблиц и пакетной обработки файлов. JavaScript идёт в песочнице Node: читает разрешённые папки, пишет только в рабочую папку чата и не запускает программы, поэтому без вопросов. Python и PowerShell работают как обычные программы на ПК: с подтверждением и только если командная строка не запрещена' },
       { key: 'agent.allowedDirs', label: 'Разрешённые папки', type: 'textarea', default: 'D:\\AI Work Region', help: 'По одной папке на строку', agent: 'guarded' },
       { key: 'agent.webSearch', label: 'Поиск в интернете', type: 'select', default: 'auto', options: [
         { value: 'auto', label: 'Авто' },
@@ -359,11 +364,11 @@ export const SCHEMA: SectionDef[] = [
   {
     id: 'files',
     title: 'Файлы в чате',
-    description: 'Файлы и фото, приложенные к сообщению: кнопка 📎, перетаскивание в окно чата или на Дипи, Ctrl+V картинки.',
+    description: 'Файлы, фото, архивы и папки, приложенные к сообщению: кнопка 📎, перетаскивание в окно чата или на Дипи, Ctrl+V картинки. Копии лежат в рабочей папке чата: Дипи может их читать, менять, конвертировать и упаковывать.',
     fields: [
-      { key: 'files.maxFileMb', label: 'Предел размера файла', type: 'number', min: 1, max: 500, step: 1, unit: 'МБ', default: 20, help: 'Файл больше этого не прикрепится. Картинки перед отправкой всё равно уменьшаются до 1920 px', agent: 'ask' },
-      { key: 'files.maxTextKb', label: 'Предел текста из файла', type: 'number', min: 1, max: 2000, step: 1, unit: 'КБ', default: 100, help: 'Сколько текста из файла (txt, код, PDF, .docx) уходит модели; дальше обрезается с пометкой. Большой текст дороже: 100 КБ это около 30 000 токенов', agent: 'ask' },
-      { key: 'files.maxCount', label: 'Файлов в одном сообщении', type: 'number', min: 1, max: 20, step: 1, default: 5, agent: 'ask' }
+      { key: 'files.maxFileMb', label: 'Предел размера файла', type: 'number', min: 1, max: 4096, step: 1, unit: 'МБ', default: 50, help: 'Файл больше этого не прикрепится. Копия файла ложится в рабочую папку чата; картинка уходит модели уменьшенной до 1920 px', agent: 'ask' },
+      { key: 'files.maxTextKb', label: 'Предел текста из файла', type: 'number', min: 1, max: 2000, step: 1, unit: 'КБ', default: 100, help: 'Сколько текста из файла (txt, код, PDF, Word, Excel, PowerPoint) уходит модели в сообщении; на все файлы сообщения вдвое больше. Остальное Дипи дочитывает сама по пути. 100 КБ это около 30 000 токенов', agent: 'ask' },
+      { key: 'files.maxCount', label: 'Файлов в одном сообщении', type: 'number', min: 1, max: 50, step: 1, default: 10, help: 'Папка или архив считаются одним вложением', agent: 'ask' }
     ]
   },
   {
@@ -430,6 +435,16 @@ export const SCHEMA: SectionDef[] = [
     description: 'Каталог плагинов на вкладке «Плагины». Плагины каталога Deepe работают с правами приложения. Плагины другого каталога работают в песочнице с разрешениями, которые ты выдал.',
     fields: [
       { key: 'plugins.catalogUrl', label: 'Адрес каталога плагинов', type: 'text', default: 'https://raw.githubusercontent.com/whiskm/deepe/main/plugins/catalog.json', help: 'Пусто — только каталог, встроенный в Deepe. Обычный каталог лежит в репозитории Deepe' }
+    ]
+  },
+  {
+    id: 'mcp',
+    title: 'Серверы MCP',
+    description:
+      'Серверы MCP дают Дипи инструменты других программ и сервисов: GitHub, Notion, базы данных, браузер. Сервер это программа на ПК (npx, uvx) или адрес в интернете. ' +
+      'Ключи хранятся зашифрованными. Перед вызовом, который может изменить данные, Дипи спрашивает, если серверу не включено «Доверять».',
+    fields: [
+      { key: 'mcp.timeoutSec', label: 'Ожидание ответа инструмента, с', type: 'number', min: 10, max: 1800, step: 10, default: 120, agent: 'ask', help: 'Долгие инструменты могут продлевать ожидание сами, присылая ход работы' }
     ]
   }
 ]

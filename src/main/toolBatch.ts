@@ -23,15 +23,21 @@ export interface BatchCall {
 /**
  * Сколько вызовов подряд с позиции start выполняются одновременно (0 или 1: обычный порядок).
  * asks: вызов спросит разрешение. Карточки показываются по одной, такое чтение идёт по очереди.
+ * isRead: только ли читает инструмент (свои чтения и инструменты MCP с пометкой «только чтение»).
  * Повтор того же вызова тоже идёт по очереди: защита от циклов должна увидеть первый ответ до второго вызова.
  */
-export function readBatchSize(calls: readonly BatchCall[], start: number, asks: (call: BatchCall) => boolean): number {
+export function readBatchSize(
+  calls: readonly BatchCall[],
+  start: number,
+  asks: (call: BatchCall) => boolean,
+  isRead: (name: string) => boolean = (name) => PARALLEL_READS.has(name)
+): number {
   const seen: CallSignature[] = []
   let end = start
   while (end < calls.length) {
     const call = calls[end]
     const name = call.function.name
-    if (!PARALLEL_READS.has(name) || asks(call)) break
+    if (!isRead(name) || asks(call)) break
     const signature = callSignature(name, call.function.arguments)
     if (seen.some((s) => sameCall(s, signature))) break
     seen.push(signature)

@@ -1,7 +1,8 @@
 import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, powerMonitor, protocol, screen, session, shell } from 'electron'
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { basename, extname, join, normalize } from 'node:path'
+import { basename, dirname, extname, join, normalize } from 'node:path'
+import { homedir } from 'node:os'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -30,6 +31,8 @@ import {
   listSessions,
   readSession,
   resolveConfirmation,
+  restoreChanges,
+  chatProjectOp,
   sendLocalAssistant,
   sendLocalExchange,
   sendMessage,
@@ -97,8 +100,11 @@ import { attachShield, enterPilot, exitPilot, isPilotActive, isPilotPaused, onPa
 import { input } from './input'
 import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
-import { imageAttachment, maxFiles, readAttachment } from './attachments'
+import { clearPending, maxFiles, stageAttachment, stageImage } from './attachments'
 import { cleanupOutFiles, outFilePath, saveOutFile, showOutFile } from './outFiles'
+import { flushCheckpoints } from './checkpoints'
+import { realPath, samePath } from './access'
+import { probeSandbox } from './runCode'
 import { exportChat, exportChatToDir } from './chatExport'
 import { bindIpc, callRoute, phoneRoute, PHONE_DENIED, routeInvoke, routeSend } from './apiRoutes'
 import { addDownload, downloadPath, inboxFile, remoteInboxDir } from './remoteFiles'
@@ -135,6 +141,8 @@ import {
   uninstallPlugin,
   updatePlugin
 } from './plugins'
+import { mcpImport, mcpParse, mcpRemove, mcpRestart, mcpSave, mcpSet, mcpSources, mcpView, setMcpChangeListener, startMcp, stopMcp } from './mcp'
+import { draftFromUnknown, importFromUnknown, patchFromUnknown } from '../shared/mcp'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, clickLoopGuard, clickRemember, describeDrag, describeInput, inputDiagnosticsReport, noteScreenLook, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { closeBrowser } from './browser'
@@ -1327,7 +1335,7 @@ async function attachPaths(paths: string[]): Promise<string[]> {
       errors.push(`Не больше ${maxFiles()} файлов в одном сообщении (Настройки → Файлы в чате).`)
       break
     }
-    const att = await readAttachment(path)
+    const att = await stageAttachment(path).catch((err: unknown) => `«${basename(path)}»: не удалось приложить (${err instanceof Error ? err.message : String(err)}).`)
     if (typeof att === 'string') errors.push(att)
     else errors.push(...addAttachments([att]))
   }
@@ -1357,7 +1365,8 @@ async function pasteImage(): Promise<void> {
       const blob = await item.getType(type)
       if (!(blob instanceof Blob)) continue
       const img = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()))
-      const att = imageAttachment(img, `Картинка из буфера ${new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}.jpg`)
+      const stamp = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }).replace(':', '-')
+      const att = await stageImage(img, `Картинка из буфера ${stamp}.png`)
       if (typeof att === 'string') break
       reportAttachErrors(addAttachments([att]))
       return
@@ -1388,14 +1397,37 @@ async function pickPinFiles(parent: BrowserWindow | null, sessionId: string): Pr
   }
 }
 
+/**
+ * Диалог «Папка проекта». Корень диска, папка профиля и системные папки не подходят: Дипи получила
+ * бы доступ ко всему их содержимому.
+ */
+async function pickProjectDir(parent: BrowserWindow | null): Promise<string | null> {
+  const options: Electron.OpenDialogOptions = {
+    title: 'Папка проекта этого чата',
+    buttonLabel: 'Выбрать папку',
+    properties: ['openDirectory', 'createDirectory']
+  }
+  const res = parent && parent !== popup ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+  if (res.canceled || !res.filePaths[0]) return null
+  const dir = await realPath(res.filePaths[0])
+  const broad = [homedir(), process.env.SystemRoot ?? 'C:\\Windows', process.env.ProgramFiles ?? '', process.env['ProgramFiles(x86)'] ?? '']
+  if (dirname(dir) === dir || broad.some((b) => b && samePath(b, dir))) {
+    throw new Error(`Папка ${dir} слишком широкая для проекта: Дипи получила бы доступ ко всему внутри. Выберите папку самого проекта.`)
+  }
+  return dir
+}
+
 /** 📎: окно выбора файлов Windows. */
 async function pickFiles(parent: BrowserWindow | null): Promise<void> {
   const options: Electron.OpenDialogOptions = {
     title: 'Прикрепить файлы или фото',
     properties: ['openFile', 'multiSelections'],
+    // любой файл: тексты и документы читаются, архивы распаковываются, остальное приходит путём
     filters: [
-      { name: 'Картинки, текст, PDF и Word', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'ts', 'js', 'py', 'cs', 'html', 'css'] },
-      { name: 'Все файлы', extensions: ['*'] }
+      { name: 'Все файлы', extensions: ['*'] },
+      { name: 'Картинки', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
+      { name: 'Документы и таблицы', extensions: ['pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'epub', 'txt', 'md', 'csv', 'json'] },
+      { name: 'Архивы', extensions: ['zip', 'tar', 'gz', 'tgz'] }
     ]
   }
   // маленький диалог прячется при потере фокуса: окно выбора открываем без родителя, диалог держим открытым
@@ -3354,6 +3386,10 @@ function registerIpc(): void {
   // карточка файла Дипи: «Сохранить» и «Показать в папке» — только по id, путь в окно не отдаётся
   routeInvoke('chat:saveFile', (ctx, id: string) => saveOutFile(ctx.win, String(id ?? '')))
   routeInvoke('chat:showFile', (_ctx, id: string) => showOutFile(String(id ?? '')))
+  // «Откатить» / «Вернуть» под ответом: точка текущего чата по id, путь из окна не приходит
+  routeInvoke('chat:restoreChanges', (_ctx, checkpoint: string) => restoreChanges(String(checkpoint ?? '')))
+  // «Папка проекта»: путь выбирает только диалог Windows, из окна приходит одно действие
+  routeInvoke('chat:project', (ctx, op: string) => chatProjectOp(String(op ?? ''), () => pickProjectDir(ctx.win)))
   routeInvoke('chat:export', (ctx, id: string) => exportChat(ctx.win, String(id ?? '')))
   routeInvoke('immersion:get', () => getImmersionConfig())
   routeInvoke('immersion:profile', (_ctx, raw: unknown) => {
@@ -3529,6 +3565,19 @@ function registerIpc(): void {
   })
   routeSend('plugins:openFolder', (_ctx, id: string) => openPluginFolder(String(id ?? '')))
   routeInvoke('plugins:refresh', () => refreshPluginCatalog())
+
+  /* ---------- серверы MCP ---------- */
+  routeInvoke('mcp:list', () => mcpView())
+  routeInvoke('mcp:save', (_ctx, raw: unknown) => {
+    const draft = draftFromUnknown(raw)
+    return draft ? mcpSave(draft) : { ok: false, error: 'Пустой сервер', view: mcpView() }
+  })
+  routeInvoke('mcp:remove', (_ctx, id: string) => mcpRemove(String(id ?? '')))
+  routeInvoke('mcp:set', (_ctx, id: string, raw: unknown) => mcpSet(String(id ?? ''), patchFromUnknown(raw)))
+  routeInvoke('mcp:restart', (_ctx, id: string) => mcpRestart(String(id ?? '')))
+  routeInvoke('mcp:sources', () => mcpSources())
+  routeInvoke('mcp:parse', (_ctx, raw: unknown) => mcpParse(importFromUnknown(raw)))
+  routeInvoke('mcp:import', (_ctx, raw: unknown) => mcpImport(importFromUnknown(raw)))
   // декларативный интерфейс плагинов: виджеты, секции настроек, пункты меню
   routeInvoke('plugins:ui', () => pluginsUiView())
   routeInvoke('plugins:ui-call', (_ctx, pluginId: string, controlId: string, op: 'set' | 'run', value?: string | number | boolean) =>
@@ -3677,6 +3726,10 @@ if (!gotLock) {
     )
     // старые копии исходящих файлов (send_file) — в фон, чтобы не задерживать запуск
     void cleanupOutFiles()
+    // неотправленные вложения прошлого запуска (приёмная рабочих папок)
+    void clearPending()
+    // run_code: есть ли песочница Node в этой сборке Electron (одна короткая проверка в фоне)
+    setTimeout(() => void probeSandbox(), 4000)
     // «Погружение»: движок живёт здесь, но активирует его только плагин deepe.immersion
     // (host.immersion.arm/recover — в адаптерах startPlugins); конфиг грузится лениво при первом обращении
     initImmerseMascot((op) => broadcast('chibi:immerse', op))
@@ -3775,6 +3828,9 @@ if (!gotLock) {
     startCursorLoop()
     startCover()
     startKeepAway()
+    // серверы MCP: программы стартуют в фоне, их инструменты модель видит сразу из последнего списка
+    setMcpChangeListener((view) => broadcast('mcp:changed', view))
+    startMcp()
     void startPlugins()
       .then(() => {
         if (syncSkinOptions()) broadcastSettings()
@@ -3809,7 +3865,8 @@ if (!gotLock) {
     // браузер Дипи закрывается вместе с Deepe, если она его запустила
     stoppingPlugins ??= Promise.all([
       stopPlugins().catch(err => console.error('[plugins] shutdown failed', err)),
-      closeBrowser().catch(err => console.error('[browser] shutdown failed', err))
+      closeBrowser().catch(err => console.error('[browser] shutdown failed', err)),
+      stopMcp().catch(err => console.error('[mcp] shutdown failed', err))
     ]).then(() => undefined).finally(() => {
       pluginsStopped = true
       app.quit()
@@ -3817,6 +3874,8 @@ if (!gotLock) {
   })
 
   app.on('will-quit', () => {
+    // отложенные индексы точек отката: последняя правка перед выходом тоже откатывается
+    flushCheckpoints()
     if (cursorTimer) clearInterval(cursorTimer)
     if (topmostTimer) clearInterval(topmostTimer)
     stopCover()

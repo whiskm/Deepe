@@ -17,6 +17,7 @@
  * Модуль без Electron: проверяется юнит-тестами.
  */
 import { parseKey } from './keyNames'
+import { plural } from './plural'
 
 export interface Risk {
   risky: boolean
@@ -191,18 +192,89 @@ export function openRisk(target: string): Risk {
   return SAFE
 }
 
+/** Что main знает о диске для решения о вопросе. */
+export interface RiskContext {
+  /** путь в рабочей папке чата: там копии вложений и результаты Дипи, правки без вопросов */
+  scratch?: (path: string) => boolean
+  /** есть ли путь на диске */
+  exists?: (path: string) => boolean
+  /** run_code: JavaScript запускается в песочнице (писать только в рабочую папку, без программ) */
+  sandbox?: boolean
+}
+
+function strings(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map((x) => String(x ?? '').trim()).filter(Boolean)
+  const one = String(v ?? '').trim()
+  return one ? [one] : []
+}
+
+/** Риск file_manage: в рабочей папке ничего не спрашивается; копия и новая папка спрашиваются, только если что-то заменяют. */
+export function fileManageRisk(args: Record<string, unknown>, ctx: RiskContext): Risk {
+  const action = String(args.action ?? '')
+  const paths = [...strings(args.paths), ...strings(args.path)]
+  const to = String(args.to ?? '').trim()
+  const scratch = (p: string): boolean => Boolean(ctx.scratch?.(p))
+  const all = (list: string[]): boolean => list.length > 0 && list.every(scratch)
+  if (action === 'mkdir') return SAFE
+  if (action === 'delete') return all(paths) ? SAFE : risky(`удаляет в Корзину: ${paths.map((p) => p.split(/[\\/]/).pop()).slice(0, 3).join(', ')}${paths.length > 3 ? ' …' : ''}`)
+  if (action === 'copy') return args.overwrite === true && !scratch(to) ? risky('копирует с заменой существующих файлов') : SAFE
+  if (action === 'rename') return all(paths) ? SAFE : risky(`переименовывает ${paths[0]?.split(/[\\/]/).pop() ?? ''} в ${to}`)
+  if (action === 'move') return all(paths) && scratch(to) ? SAFE : risky(`перемещает ${plural(paths.length, 'путь', 'пути', 'путей')} в ${to}`)
+  return SAFE
+}
+
+/** Риск archive: чтение и распаковка новых файлов без вопросов; замена файлов и изменение чужого архива спрашиваются. */
+export function archiveRisk(args: Record<string, unknown>, ctx: RiskContext): Risk {
+  const action = String(args.action ?? '')
+  const path = String(args.path ?? '').trim()
+  const scratch = (p: string): boolean => Boolean(ctx.scratch?.(p))
+  if (action === 'extract') {
+    const dest = String(args.dest ?? '').trim()
+    return args.overwrite === true && !(dest ? scratch(dest) : scratch(path)) ? risky('распаковывает с заменой существующих файлов') : SAFE
+  }
+  if (action === 'create') return args.overwrite === true && !scratch(path) && Boolean(ctx.exists?.(path)) ? risky(`заменяет архив ${path.split(/[\\/]/).pop()}`) : SAFE
+  if (action === 'add') return scratch(path) ? SAFE : risky(`дописывает файлы в архив ${path.split(/[\\/]/).pop()}`)
+  return SAFE
+}
+
+/** Риск convert: новый файл без вопросов, замена существующего вне рабочей папки спрашивается. */
+export function convertRisk(args: Record<string, unknown>, ctx: RiskContext): Risk {
+  const output = String(args.output ?? '').trim()
+  if (!output || args.overwrite !== true || ctx.scratch?.(output)) return SAFE
+  return ctx.exists?.(output) ? risky(`заменяет файл ${output.split(/[\\/]/).pop()}`) : SAFE
+}
+
+/** Риск run_code: JavaScript в песочнице без вопросов, Python и PowerShell это запуск программ. */
+export function runCodeRisk(args: Record<string, unknown>, ctx: RiskContext): Risk {
+  const language = String(args.language ?? 'javascript')
+  if (language === 'javascript' && ctx.sandbox && strings(args.write).length === 0) return SAFE
+  if (language === 'javascript') return strings(args.write).length > 0 ? risky(`скрипт пишет в ${strings(args.write).join(', ')}`) : risky('запускает код JavaScript без песочницы')
+  return risky(`запускает код ${language === 'python' ? 'Python' : 'PowerShell'}`)
+}
+
 /**
  * Риск вызова инструмента. exists — есть ли уже файл (для write_file; main проверяет диск).
  * Инструменты не из списка (чтение, поиск, снимок экрана, память) безопасны.
  */
-export function toolRisk(name: string, args: Record<string, unknown>, exists = false): Risk {
+export function toolRisk(name: string, args: Record<string, unknown>, exists = false, ctx: RiskContext = {}): Risk {
+  const path = String(args.path ?? '')
   switch (name) {
     case 'shell_run':
       return shellRisk(String(args.command ?? ''))
     case 'write_file':
-      return writeRisk(String(args.path ?? ''), exists, Boolean(args.append))
+      return ctx.scratch?.(path) ? SAFE : writeRisk(path, exists, Boolean(args.append))
     case 'edit_file':
-      return editRisk(String(args.path ?? ''))
+      return ctx.scratch?.(path) ? SAFE : editRisk(path)
+    case 'file_manage':
+      return fileManageRisk(args, ctx)
+    case 'archive':
+      return archiveRisk(args, ctx)
+    case 'convert':
+      return convertRisk(args, ctx)
+    case 'run_code':
+      return runCodeRisk(args, ctx)
+    case 'undo':
+      return String(args.action ?? '') === 'restore' ? risky('возвращает файлы к прежним версиям') : SAFE
     case 'ui_key': {
       // клавиша по имени («alt+f4») проверяется так же, как по коду
       const named = typeof args.key === 'string' && args.key.trim() ? parseKey(args.key) : null

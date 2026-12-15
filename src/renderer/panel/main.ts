@@ -1,4 +1,4 @@
-import type { ChatAttachmentInfo, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
+import type { ChatAttachmentInfo, ChatProject, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
 import { fieldVisible, type FieldDef, type SectionDef } from '../../shared/schema'
 import { ChatLog, costText } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
@@ -9,6 +9,7 @@ import { IMMERSION_SETTINGS_CSS } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, closePluginOverlays, renderPlugins } from './plugins-view'
 import { EXTENDED_SETTINGS_CSS } from './extended-settings'
+import { MCP_SETTINGS_CSS, buildMcpSettings, type McpSettingsHandle } from './mcp-settings'
 import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
 import { PLUGIN_VIEWS_CSS, createPluginFrame, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import type { PluginsView } from '../../shared/plugins'
@@ -18,7 +19,7 @@ import { plural } from '../../shared/plural'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + MCP_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName, recallLast } from '../shared/ui'
@@ -657,7 +658,8 @@ const SECTION_ICONS: Record<string, IconName> = {
   interface: 'layout',
   text: 'type',
   system: 'monitor',
-  plugins: 'plugins'
+  plugins: 'plugins',
+  mcp: 'zap'
 }
 
 /** Карточка «Быстрые»: то, что меняют чаще всего, без захода в раздел. */
@@ -700,6 +702,7 @@ function navRow(opts: { icon: IconName; title: string; sub?: string; onOpen?: ()
 /** Что внутри раздела: первые поля через точку («Имя · Облик · Скин»). */
 function sectionSummary(section: SectionDef): string {
   if (section.id === 'limits') return 'Обычный чат · Неделя · Пароль'
+  if (section.id === 'mcp') return 'GitHub, Notion, базы данных · Импорт из Claude Desktop'
   const labels = section.fields.filter((f) => fieldVisible(f, values)).map((f) => f.label.replace(/,.*$/, ''))
   const unique = [...new Set(labels)]
   return unique.slice(0, 3).join(' · ') + (unique.length > 3 ? ' …' : '')
@@ -749,8 +752,23 @@ function settingsNotice(text: string, ms = 3200): void {
   window.setTimeout(() => notice.remove(), ms)
 }
 
+/** Открытая карточка «Серверы MCP»: событие mcp:changed обновляет её на месте. */
+let mcpCard: McpSettingsHandle | null = null
+window.deepe.onMcpChanged((view) => {
+  if (mcpCard?.root.isConnected) mcpCard.update(view)
+})
+
 /** Карточка раздела схемы. withHead: своё название сверху (результаты поиска); на странице раздела название в шапке страницы. */
 function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean, query: string): HTMLElement {
+  if (section.id === 'mcp' && !query) {
+    // список серверов, форма и импорт; под ними обычные поля раздела (ожидание ответа)
+    const wrap = el('div', 'mcp-page')
+    mcpCard = buildMcpSettings(withHead)
+    const rest = fieldsCard({ ...section, description: undefined }, fields, false, query)
+    rest.style.marginTop = '12px'
+    wrap.append(mcpCard.root, rest)
+    return wrap
+  }
   if (section.id === 'limits') {
     // три лимита, замок паролем и сброс: своя карточка вместо полей схемы
     return buildLimitsSettings(
@@ -762,6 +780,11 @@ function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean
       withHead
     )
   }
+  return fieldsCard(section, fields, withHead, query)
+}
+
+/** Карточка из полей схемы: название, описание, пресеты, поля. */
+function fieldsCard(section: SectionDef, fields: FieldDef[], withHead: boolean, query: string): HTMLElement {
   const card = el('div', withHead ? 'section' : 'section page-card')
   card.dataset.section = section.id
   if (withHead) {
@@ -1007,6 +1030,9 @@ let attachmentBar: HTMLDivElement | null = null
 let historyOverlay: HTMLDivElement | null = null
 let sessionTitle: HTMLSpanElement | null = null
 let sessionSpent: HTMLSpanElement | null = null
+/** кнопка «Папка проекта» в строке чата и папка открытого чата */
+let projectBtn: HTMLButtonElement | null = null
+let currentProject: ChatProject | null = null
 /** Усилие размышления у поля ввода: одна на окно, каждый новый экран чата ставит её в свою строку кнопок. */
 const effortChip = new EffortChip()
 
@@ -1071,7 +1097,7 @@ async function loadSession(id?: string): Promise<void> {
   if (token !== renderToken || !log) return
   busy = Boolean(view.busy)
   currentSessionId = view.meta?.id ?? null
-  log.render(view.messages ?? [], busy, view.meta?.id ?? null)
+  log.render(view.messages ?? [], busy, view.meta?.id ?? null, view.changes)
   immersionBar?.setSession(view.meta?.id ?? null)
   extendedBar?.setSession(view.meta?.id ?? null)
   // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
@@ -1080,8 +1106,47 @@ async function loadSession(id?: string): Promise<void> {
     log.handle(e.type, e.payload)
   }
   if (sessionTitle) sessionTitle.textContent = view.meta?.title ?? ''
+  showProject(view.project ?? null)
   applyBusyUi()
   void historyColumn?.refresh()
+}
+
+/** Кнопка «Папка проекта»: значок папки и имя, если папка выбрана. */
+function showProject(project: ChatProject | null): void {
+  currentProject = project
+  const btn = projectBtn
+  if (!btn) return
+  btn.replaceChildren(icon('folder', 15))
+  btn.classList.toggle('set', Boolean(project))
+  if (project) {
+    const name = el('span', 'project-name')
+    name.textContent = project.name
+    btn.append(name)
+    btn.title = `Папка проекта: ${project.dir}${project.notes ? `\nЗаметки: ${project.notes}` : '\nЗаметок DEEPE.md пока нет'}`
+    btn.setAttribute('aria-label', `Папка проекта ${project.name}`)
+  } else {
+    btn.title = 'Папка проекта: команды и код Дипи идут в ней, правила из DEEPE.md всегда у неё перед глазами'
+    btn.setAttribute('aria-label', 'Выбрать папку проекта')
+  }
+}
+
+function openProjectMenu(anchor: HTMLButtonElement): void {
+  const run = (op: 'pick' | 'show' | 'clear'): void => {
+    void window.deepe.chatProject(op).then((res) => {
+      showProject(res.project)
+      if (!res.ok && res.error) log?.addNotice(res.error)
+    })
+  }
+  const project = currentProject
+  if (!project) {
+    run('pick')
+    return
+  }
+  openPopmenu(anchor, [
+    { label: 'Открыть в Проводнике', icon: 'external', onSelect: () => run('show') },
+    { label: 'Выбрать другую папку', icon: 'folder', onSelect: () => run('pick') },
+    { label: 'Убрать папку проекта', icon: 'x', onSelect: () => run('clear') }
+  ])
 }
 
 function renderChat(): void {
@@ -1144,7 +1209,16 @@ function renderChat(): void {
   tplBtn.setAttribute('aria-label', 'Новый чат по шаблону')
   tplBtn.append(icon('chevron-down', 14))
   newTemplateBtn = tplBtn
-  toolbar.append(historyBtn, el('span', 'spacer'), sessionSpent, saveBtn, newBtn, tplBtn)
+  // папку проекта выбирает диалог Windows на ПК: с телефона кнопки нет
+  projectBtn = onPhone() ? null : el('button', 'project-btn')
+  if (projectBtn) {
+    const btn = projectBtn
+    btn.type = 'button'
+    btn.setAttribute('aria-haspopup', 'menu')
+    btn.addEventListener('click', () => openProjectMenu(btn))
+    showProject(currentProject)
+  }
+  toolbar.append(historyBtn, ...(projectBtn ? [projectBtn] : []), el('span', 'spacer'), sessionSpent, saveBtn, newBtn, tplBtn)
 
   const msgs = el('div', 'messages')
   const msgsWrap = el('div', 'messages-wrap')
@@ -2060,6 +2134,10 @@ window.deepe.onChatEvent((event) => {
       items: Array.isArray(payload.items) ? (payload.items as ChatAttachmentInfo[]) : []
     }
     renderAttachment()
+    return
+  }
+  if (event.type === 'project') {
+    if (payload.sessionId === currentSessionId) showProject((payload.project as ChatProject | null | undefined) ?? null)
     return
   }
   if (event.type === 'start') busy = true

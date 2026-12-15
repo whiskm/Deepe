@@ -33,6 +33,9 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'chat:confirm': 'allow',
   'chat:saveFile': 'phone',
   'chat:showFile': 'phone',
+  'chat:restoreChanges': 'allow',
+  // выбор папки проекта открывает диалог Windows и даёт Дипи доступ к папке: только на ПК
+  'chat:project': 'deny',
   'chat:export': 'phone',
   'chat:clearAttachment': 'allow',
   'chat:removeAttachment': 'allow',
@@ -103,6 +106,16 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'plugins:ui-call': 'allow',
   'plugins:menu-run': 'allow',
   'plugins:openFolder': 'deny',
+
+  // серверы MCP запускают программы на ПК и хранят ключи: с телефона только смотреть
+  'mcp:list': 'allow',
+  'mcp:save': 'deny',
+  'mcp:remove': 'deny',
+  'mcp:set': 'deny',
+  'mcp:restart': 'deny',
+  'mcp:sources': 'deny',
+  'mcp:parse': 'deny',
+  'mcp:import': 'deny',
 
   'presence:wake': 'allow',
   'presence:sleep': 'allow',

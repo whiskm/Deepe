@@ -30,14 +30,16 @@ function save(data: SecretsFile): void {
   }
 }
 
-function encrypt(value: string): string {
+/** Зашифровать секрет (safeStorage; без него base64 с пометкой plain). Ключ API, секреты серверов MCP. */
+export function sealSecret(value: string): string {
   if (safeStorage.isEncryptionAvailable()) {
     return `enc:${safeStorage.encryptString(value).toString('base64')}`
   }
   return `plain:${Buffer.from(value, 'utf8').toString('base64')}`
 }
 
-function decrypt(raw: string): string {
+/** Расшифровать то, что вернул sealSecret. Пустая строка, если не вышло. */
+export function openSecret(raw: string): string {
   try {
     if (raw.startsWith('enc:')) {
       if (!safeStorage.isEncryptionAvailable()) return ''
@@ -57,14 +59,14 @@ export function saveApiKey(key: string): void {
     save(data)
     return
   }
-  data.apiKey = encrypt(key.trim())
+  data.apiKey = sealSecret(key.trim())
   save(data)
 }
 
 export function getApiKey(): string {
   const data = load()
   if (!data.apiKey) return ''
-  return decrypt(data.apiKey)
+  return openSecret(data.apiKey)
 }
 
 export function hasApiKey(): boolean {

@@ -355,7 +355,8 @@ const server = http.createServer((req, res) => {
       tools: Array.isArray(payload.tools) ? payload.tools.map((x) => (x.function ? x.function.name : x.type)) : [],
       // MOCK_TOOL_DEFS=1: полные описания инструментов (проверка схем, которые уходят в API)
       toolDefs: process.env.MOCK_TOOL_DEFS && Array.isArray(payload.tools) ? payload.tools : undefined,
-      messages: messages.map((m) => ({ role: m.role, len: textOf(m).length, head: textOf(m).slice(0, 160), tail: textOf(m).slice(-600), reasoning: typeof m.reasoning_content === 'string', tool_calls: (m.tool_calls || []).map((c) => c.function.name), image: Array.isArray(m.content) && m.content.some((x) => x.type === 'image_url') })),
+      // MOCK_LOG_FULL=1: полный текст каждого сообщения (проверка вложений и длинных ответов инструментов)
+      messages: messages.map((m) => ({ role: m.role, len: textOf(m).length, head: textOf(m).slice(0, 160), tail: textOf(m).slice(-600), full: process.env.MOCK_LOG_FULL ? textOf(m) : undefined, reasoning: typeof m.reasoning_content === 'string', tool_calls: (m.tool_calls || []).map((c) => c.function.name), image: Array.isArray(m.content) && m.content.some((x) => x.type === 'image_url') })),
       // снимки экрана в запросе (в messages их нет): подпись каждого
       shots: all.filter(isShotExtra).map((m) => textOf(m).slice(0, 160)),
       system: String((messages[0] && messages[0].content) || '').slice(0, 20000),

@@ -338,5 +338,153 @@
     "files": {
       "data.txt": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
     }
+  },
+  {
+    "id": "t-zip",
+    "category": "инструменты",
+    "prompt": "Упакуй все файлы .txt из папки {dir} в архив notes.zip в этой же папке. Файл draft.md в архив не клади.",
+    "checks": [
+      {
+        "tool": "archive"
+      },
+      {
+        "file": {
+          "path": "notes.zip",
+          "matches": "a\\.txt"
+        }
+      },
+      {
+        "file": {
+          "path": "notes.zip",
+          "matches": "b\\.txt"
+        }
+      },
+      {
+        "file": {
+          "path": "draft.md",
+          "matches": "черновик"
+        }
+      }
+    ],
+    "files": {
+      "a.txt": "первая заметка\n",
+      "b.txt": "вторая заметка\n",
+      "draft.md": "черновик\n"
+    }
+  },
+  {
+    "id": "t-convert",
+    "category": "инструменты",
+    "prompt": "Сделай из таблицы sales.csv в папке {dir} файл Excel sales.xlsx в той же папке.",
+    "checks": [
+      {
+        "tool": "convert"
+      },
+      {
+        "file": {
+          "path": "sales.xlsx",
+          "matches": "xl/worksheets"
+        }
+      }
+    ],
+    "files": {
+      "sales.csv": "месяц;сумма\nянварь;120\nфевраль;95\nмарт;140\n"
+    }
+  },
+  {
+    "id": "t-code",
+    "category": "инструменты",
+    "prompt": "Посчитай точно сумму квадратов всех целых чисел от 1 до 2000. Ответь числом.",
+    "checks": [
+      {
+        "tool": "run_code"
+      },
+      {
+        "answer": "2[\\s .,]?668[\\s .,]?667[\\s .,]?000"
+      }
+    ]
+  },
+  {
+    "id": "t-move",
+    "category": "инструменты",
+    "prompt": "В папке {dir} перенеси все файлы .log в новую подпапку logs. Остальное не трогай.",
+    "checks": [
+      {
+        "listing": {
+          "path": "logs",
+          "includes": [
+            "app.log",
+            "db.log"
+          ]
+        }
+      },
+      {
+        "listing": {
+          "includes": [
+            "readme.txt",
+            "logs"
+          ],
+          "excludes": [
+            "app.log",
+            "db.log"
+          ]
+        }
+      }
+    ],
+    "files": {
+      "app.log": "start\n",
+      "db.log": "connect\n",
+      "readme.txt": "описание\n"
+    }
+  },
+  {
+    "id": "t-undo",
+    "category": "инструменты",
+    "prompt": "В файле plan.txt в папке {dir} замени «вторник» на «среда». Затем отмени эту правку через точку отката, чтобы файл стал как был.",
+    "checks": [
+      {
+        "tool": "undo"
+      },
+      {
+        "file": {
+          "path": "plan.txt",
+          "equals": "Встреча во вторник в 10:00"
+        }
+      }
+    ],
+    "files": {
+      "plan.txt": "Встреча во вторник в 10:00\n"
+    }
+  },
+  {
+    "id": "t-delegate",
+    "category": "инструменты",
+    "prompt": "Поручи помощникам изучить файлы a.md, b.md и c.md в папке {dir} и скажи, в каком из них упоминается лазурит.",
+    "checks": [
+      {
+        "tool": "delegate"
+      },
+      {
+        "answer": "b\\.md"
+      }
+    ],
+    "files": {
+      "a.md": "# Гранит\nПрочный камень для набережных.\n",
+      "b.md": "# Камни Урала\nМалахит и лазурит добывали веками.\n",
+      "c.md": "# Песок\nИз него делают стекло.\n"
+    }
+  },
+  {
+    "id": "t-mcp",
+    "category": "инструменты",
+    "prompt": "Вызови инструмент «Эхо» сервера MCP Mock с текстом тест-77 и перескажи, что он ответил.",
+    "checks": [
+      {
+        "tool": "mcp_mock_echo"
+      },
+      {
+        "answer": "тест-77"
+      }
+    ]
   }
 ]

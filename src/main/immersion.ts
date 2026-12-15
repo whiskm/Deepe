@@ -14,6 +14,7 @@
  *     их видит только Дипи в следующих задачах «Погружения» и через read_advice;
  *   — цепочка шагов Дипи (ходы с reasoning_content и ответы инструментов) живёт только в памяти до конца задачи.
  */
+import { currentTurnChanges } from './checkpoints'
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -1537,6 +1538,9 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
         immersion: { taskId: task.record.id, number: task.record.number, kind: 'final' },
         ts: Date.now()
       }
+      // ведущая меняла файлы: под ответом кнопка «Откатить», как в обычном чате
+      const changes = currentTurnChanges(sessionId)
+      if (changes) final.changes = changes
       appendMessage(sessionId, final)
       task.record.final = final.content
       task.record.status = 'done'

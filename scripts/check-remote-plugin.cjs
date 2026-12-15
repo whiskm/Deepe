@@ -381,7 +381,8 @@ async function panelCalls(phone) {
   const last = requests[requests.length - 1]
   const user = [...last.messages].reverse().find(m => m.role === 'user')
   assert.match(JSON.stringify(user), /\[с телефона\] Привет с телефона/)
-  assert.match(last.messages.find(m => m.role === 'system').tail, /пользователь пишет с телефона через удалённое подключение/)
+  // строка плагина в общей инструкции, после неё блок чата (рабочая папка): смотрим весь текст
+  assert.match(last.messages.find(m => m.role === 'system').full, /пользователь пишет с телефона через удалённое подключение/)
   const deltas = phone.messages.filter(m => m.type === 'event' && m.channel === 'chat:event' && m.args[0].type === 'delta')
   phone.messages = phone.messages.filter(m => !deltas.includes(m))
   const current = await phone.call('chat:current')
@@ -418,7 +419,8 @@ async function panelCalls(phone) {
   assert.equal(up.type, 'uploadDone', JSON.stringify(up))
   const saved = readdirSync(inbox).map(d => join(inbox, d, 'архив.bin')).find(f => existsSync(f))
   assert.ok(saved && readFileSync(saved).equals(blob), 'the upload matches on the PC')
-  const refused = await phone.post({ type: 'upload', uploadId: 'a'.repeat(32), name: 'x.bin', size: 25 * 1024 * 1024, attach: false })
+  // больше files.maxFileMb (по умолчанию 50 МБ)
+  const refused = await phone.post({ type: 'upload', uploadId: 'a'.repeat(32), name: 'x.bin', size: 60 * 1024 * 1024, attach: false })
     .then(() => phone.next(m => m.type === 'uploadError' && m.uploadId === 'a'.repeat(32), 'uploadError for a big file'))
   assert.match(refused.error, /МБ/)
   const note = await phone.upload('заметка.txt', Buffer.from('Секретное слово: черника-42'), true)
@@ -479,6 +481,7 @@ async function revoke(view, phone) {
 const prepared = prepare()
 process.env.PORT = String(MOCK_PORT)
 process.env.MOCK_LOG = mockLog
+process.env.MOCK_LOG_FULL = '1'
 require('./mock-deepseek.js')
 require(join(root, 'out/main/index.js'))
 
