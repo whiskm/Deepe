@@ -24,6 +24,7 @@ jobs:
       - run: pnpm test:welcome
       - run: pnpm test:files
       - run: pnpm test:tools
+      - run: pnpm test:eval
       - run: pnpm build
       - run: pnpm exec electron scripts/check-sleep-wake.cjs
       - run: pnpm exec electron scripts/check-plugin-sandbox.cjs
@@ -37,6 +38,9 @@ jobs:
       - run: pnpm exec electron scripts/check-pilot.cjs
       - run: pnpm exec electron scripts/check-browser.cjs
       - run: pnpm exec electron scripts/check-websearch.cjs
+      - run: pnpm exec electron scripts/eval/run.cjs
+        env:
+          EVAL_MOCK: '1'
       - run: pnpm exec electron scripts/check-ocr.cjs
       - run: .\build\helper\deepe-input.exe --diag
       - run: pnpm exec electron-builder --win --x64 --dir --publish never

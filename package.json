@@ -24,7 +24,9 @@
     "test:welcome": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"tests/welcome/*.test.ts\"",
     "test:remote": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"tests/remote/*.test.ts\"",
     "test:remote-server": "node plugins/src/deepe.remote/build.mjs && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/remote/server.check.ts",
-    "plugins:build": "node scripts/build-plugins.cjs"
+    "plugins:build": "node scripts/build-plugins.cjs",
+    "test:eval": "node --test scripts/check-eval.cjs",
+    "eval": "electron-vite build && electron scripts/eval/run.cjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261119.1",
