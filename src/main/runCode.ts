@@ -66,6 +66,21 @@ export function probeSandbox(): Promise<boolean> {
   return sandboxProbe
 }
 
+/**
+ * Папки для флагов --allow-fs-*: путь как есть и настоящий путь. Модель разрешений Node сравнивает
+ * строки путей, а один и тот же каталог пишется по-разному: короткое имя 8.3 (C:\Users\RUNNER~1 во
+ * временной папке Windows), регистр букв, junction. cwd скрипта берётся настоящим путём, поэтому
+ * без настоящей формы запись в рабочую папку чата отклонялась.
+ */
+async function bothForms(dirs: string[]): Promise<string[]> {
+  const out = new Set<string>()
+  for (const dir of dirs) {
+    out.add(dir)
+    out.add(await realPath(dir))
+  }
+  return [...out]
+}
+
 /** Окружение без ключей, токенов и паролей Deepe и пользователя. */
 function baseEnv(): NodeJS.ProcessEnv {
   const keep = /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\)|PROGRAMW6432|COMMONPROGRAMFILES|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|OS|LANG|LC_ALL|LC_CTYPE|TZ|USERNAME|USER|LOGNAME|SHELL|HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|NODE_USE_ENV_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|PYTHONHOME|VIRTUAL_ENV|CONDA_PREFIX)$/i
@@ -281,8 +296,8 @@ const runCode: ToolDef = {
     if (language === 'javascript') {
       const sandbox = await probeSandbox()
       script = await scriptFile('.mjs', `${JS_PRELUDE}\n${code}`)
-      const read = [...new Set([script.dir, cwd, await realPath(workspacesRoot()), ...(await allowedDirs())])]
-      const write = [...new Set([workspace, ...extraWrite])]
+      const read = await bothForms([script.dir, cwd, workspacesRoot(), ...(await allowedDirs())])
+      const write = await bothForms([workspace, ...extraWrite])
       const flags = sandbox
         ? ['--permission', ...read.map((d) => `--allow-fs-read=${d}`), ...write.map((d) => `--allow-fs-write=${d}`)]
         : []
