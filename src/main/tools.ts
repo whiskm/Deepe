@@ -33,6 +33,7 @@ import { FILE_TOOLS } from './fileTools'
 import { CODE_TOOLS } from './runCode'
 import { CONVERT_TOOLS } from './convert'
 import { DELEGATE_TOOLS } from './delegate'
+import { MCP_TOOLS, isMcpTool, mcpToolDefs, runMcpTool } from './mcp'
 import { projectDir } from './project'
 import createSearchWorker from './fileSearchWorker?nodeWorker'
 
@@ -1681,6 +1682,7 @@ export const TOOLS: ToolDef[] = [
   ...CODE_TOOLS,
   ...CONVERT_TOOLS,
   ...DELEGATE_TOOLS,
+  ...MCP_TOOLS,
   {
     name: 'file_search',
     description:
@@ -2578,7 +2580,8 @@ const SEARCH_OPERATORS =
 export function toolsSchema(): unknown[] {
   const deepseekWeb = deepseekWebOrigin() !== null
   // выключенная память: модель и не видит инструмента; глубокий поиск есть только у DeepSeek
-  return [...TOOLS, ...pluginTools()]
+  // инструменты серверов MCP (src/main/mcp.ts) идут последними: mcp_<сервер>_<инструмент>
+  return [...TOOLS, ...pluginTools(), ...mcpToolDefs()]
     .filter((tool) => tool.name !== 'memory' || memoryEnabled())
     .filter((tool) => tool.name !== 'deep_research' || deepseekWeb)
     .map((tool) => {
@@ -2625,7 +2628,7 @@ export function controlsComputer(name: string): boolean {
 }
 
 export function toolIsDangerous(name: string): boolean {
-  return Boolean([...TOOLS, ...pluginTools()].find((t) => t.name === name)?.dangerous)
+  return Boolean([...TOOLS, ...pluginTools(), ...mcpToolDefs()].find((t) => t.name === name)?.dangerous)
 }
 
 /** Действия, после которых может открыться окно программы. */
@@ -2644,6 +2647,14 @@ export async function runTool(name: string, rawArgs: string, signal?: AbortSigna
   if (plugin) {
     try {
       return truncate(await pluginRunTool(name, args) ?? '')
+    } catch (err) {
+      return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+  // инструмент сервера MCP: вызов уходит программе или адресу сервера
+  if (isMcpTool(name)) {
+    try {
+      return truncate(await runMcpTool(name, args, signal, ctx))
     } catch (err) {
       return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
     }

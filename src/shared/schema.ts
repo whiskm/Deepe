@@ -436,6 +436,16 @@ export const SCHEMA: SectionDef[] = [
     fields: [
       { key: 'plugins.catalogUrl', label: 'Адрес каталога плагинов', type: 'text', default: 'https://raw.githubusercontent.com/whiskm/deepe/main/plugins/catalog.json', help: 'Пусто — только каталог, встроенный в Deepe. Обычный каталог лежит в репозитории Deepe' }
     ]
+  },
+  {
+    id: 'mcp',
+    title: 'Серверы MCP',
+    description:
+      'Серверы MCP дают Дипи инструменты других программ и сервисов: GitHub, Notion, базы данных, браузер. Сервер это программа на ПК (npx, uvx) или адрес в интернете. ' +
+      'Ключи хранятся зашифрованными. Перед вызовом, который может изменить данные, Дипи спрашивает, если серверу не включено «Доверять».',
+    fields: [
+      { key: 'mcp.timeoutSec', label: 'Ожидание ответа инструмента, с', type: 'number', min: 10, max: 1800, step: 10, default: 120, agent: 'ask', help: 'Долгие инструменты могут продлевать ожидание сами, присылая ход работы' }
+    ]
   }
 ]
 

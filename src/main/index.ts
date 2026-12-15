@@ -141,6 +141,8 @@ import {
   uninstallPlugin,
   updatePlugin
 } from './plugins'
+import { mcpImport, mcpParse, mcpRemove, mcpRestart, mcpSave, mcpSet, mcpSources, mcpView, setMcpChangeListener, startMcp, stopMcp } from './mcp'
+import { draftFromUnknown, importFromUnknown, patchFromUnknown } from '../shared/mcp'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, clickLoopGuard, clickRemember, describeDrag, describeInput, inputDiagnosticsReport, noteScreenLook, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { closeBrowser } from './browser'
@@ -3563,6 +3565,19 @@ function registerIpc(): void {
   })
   routeSend('plugins:openFolder', (_ctx, id: string) => openPluginFolder(String(id ?? '')))
   routeInvoke('plugins:refresh', () => refreshPluginCatalog())
+
+  /* ---------- серверы MCP ---------- */
+  routeInvoke('mcp:list', () => mcpView())
+  routeInvoke('mcp:save', (_ctx, raw: unknown) => {
+    const draft = draftFromUnknown(raw)
+    return draft ? mcpSave(draft) : { ok: false, error: 'Пустой сервер', view: mcpView() }
+  })
+  routeInvoke('mcp:remove', (_ctx, id: string) => mcpRemove(String(id ?? '')))
+  routeInvoke('mcp:set', (_ctx, id: string, raw: unknown) => mcpSet(String(id ?? ''), patchFromUnknown(raw)))
+  routeInvoke('mcp:restart', (_ctx, id: string) => mcpRestart(String(id ?? '')))
+  routeInvoke('mcp:sources', () => mcpSources())
+  routeInvoke('mcp:parse', (_ctx, raw: unknown) => mcpParse(importFromUnknown(raw)))
+  routeInvoke('mcp:import', (_ctx, raw: unknown) => mcpImport(importFromUnknown(raw)))
   // декларативный интерфейс плагинов: виджеты, секции настроек, пункты меню
   routeInvoke('plugins:ui', () => pluginsUiView())
   routeInvoke('plugins:ui-call', (_ctx, pluginId: string, controlId: string, op: 'set' | 'run', value?: string | number | boolean) =>
@@ -3813,6 +3828,9 @@ if (!gotLock) {
     startCursorLoop()
     startCover()
     startKeepAway()
+    // серверы MCP: программы стартуют в фоне, их инструменты модель видит сразу из последнего списка
+    setMcpChangeListener((view) => broadcast('mcp:changed', view))
+    startMcp()
     void startPlugins()
       .then(() => {
         if (syncSkinOptions()) broadcastSettings()
@@ -3847,7 +3865,8 @@ if (!gotLock) {
     // браузер Дипи закрывается вместе с Deepe, если она его запустила
     stoppingPlugins ??= Promise.all([
       stopPlugins().catch(err => console.error('[plugins] shutdown failed', err)),
-      closeBrowser().catch(err => console.error('[browser] shutdown failed', err))
+      closeBrowser().catch(err => console.error('[browser] shutdown failed', err)),
+      stopMcp().catch(err => console.error('[mcp] shutdown failed', err))
     ]).then(() => undefined).finally(() => {
       pluginsStopped = true
       app.quit()

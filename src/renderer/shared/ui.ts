@@ -228,6 +228,7 @@ const TOOL_LABELS: Record<string, string> = {
   undo: 'откат',
   project: 'проект',
   delegate: 'помощники',
+  mcp: 'серверы MCP',
   shell_run: 'команда',
   shell_job: 'фоновая команда',
   web_search: 'поиск',
@@ -252,6 +253,8 @@ const TOOL_LABELS: Record<string, string> = {
 }
 
 export function toolLabel(name: string): string {
+  // инструменты серверов MCP: mcp_<сервер>_<инструмент>
+  if (!TOOL_LABELS[name] && name.startsWith('mcp_')) return `MCP · ${name.slice(4)}`
   return TOOL_LABELS[name] ?? name
 }
 
@@ -331,6 +334,13 @@ export function toolSummary(name: string, args: string, max = 56): string {
     const tasks = Array.isArray(obj.tasks) ? obj.tasks : []
     const titles = tasks.map((t, k) => (t && typeof t === 'object' && typeof (t as { title?: unknown }).title === 'string' ? String((t as { title: string }).title) : `${k + 1}`))
     detail = `${tasks.length}: ${titles.join(', ')}`
+  } else if (obj && name === 'mcp') {
+    // значения ключей (env, headers) в строку не попадают
+    const verbs: Record<string, string> = { list: 'список', logs: 'вывод', restart: 'перезапуск', enable: 'включить', disable: 'выключить', add: 'подключить', remove: 'удалить' }
+    const action = String(obj.action ?? 'list')
+    const target = String(obj.name ?? '')
+    const launch = action === 'add' ? (typeof obj.url === 'string' && obj.url ? obj.url : [obj.command, ...(Array.isArray(obj.args) ? obj.args : [])].filter((x) => typeof x === 'string').join(' ')) : ''
+    detail = [verbs[action] ?? action, target, launch ? `(${launch})` : ''].filter(Boolean).join(' ')
   } else if (obj && name === 'undo') {
     detail = obj.action === 'restore' ? `вернуть к ${String(obj.id ?? '')}`.trim() : 'точки отката'
   } else if (obj && name === 'shell_job') {

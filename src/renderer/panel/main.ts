@@ -9,6 +9,7 @@ import { IMMERSION_SETTINGS_CSS } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, closePluginOverlays, renderPlugins } from './plugins-view'
 import { EXTENDED_SETTINGS_CSS } from './extended-settings'
+import { MCP_SETTINGS_CSS, buildMcpSettings, type McpSettingsHandle } from './mcp-settings'
 import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
 import { PLUGIN_VIEWS_CSS, createPluginFrame, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
 import type { PluginsView } from '../../shared/plugins'
@@ -18,7 +19,7 @@ import { plural } from '../../shared/plural'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + MCP_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName, recallLast } from '../shared/ui'
@@ -657,7 +658,8 @@ const SECTION_ICONS: Record<string, IconName> = {
   interface: 'layout',
   text: 'type',
   system: 'monitor',
-  plugins: 'plugins'
+  plugins: 'plugins',
+  mcp: 'zap'
 }
 
 /** Карточка «Быстрые»: то, что меняют чаще всего, без захода в раздел. */
@@ -700,6 +702,7 @@ function navRow(opts: { icon: IconName; title: string; sub?: string; onOpen?: ()
 /** Что внутри раздела: первые поля через точку («Имя · Облик · Скин»). */
 function sectionSummary(section: SectionDef): string {
   if (section.id === 'limits') return 'Обычный чат · Неделя · Пароль'
+  if (section.id === 'mcp') return 'GitHub, Notion, базы данных · Импорт из Claude Desktop'
   const labels = section.fields.filter((f) => fieldVisible(f, values)).map((f) => f.label.replace(/,.*$/, ''))
   const unique = [...new Set(labels)]
   return unique.slice(0, 3).join(' · ') + (unique.length > 3 ? ' …' : '')
@@ -749,8 +752,23 @@ function settingsNotice(text: string, ms = 3200): void {
   window.setTimeout(() => notice.remove(), ms)
 }
 
+/** Открытая карточка «Серверы MCP»: событие mcp:changed обновляет её на месте. */
+let mcpCard: McpSettingsHandle | null = null
+window.deepe.onMcpChanged((view) => {
+  if (mcpCard?.root.isConnected) mcpCard.update(view)
+})
+
 /** Карточка раздела схемы. withHead: своё название сверху (результаты поиска); на странице раздела название в шапке страницы. */
 function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean, query: string): HTMLElement {
+  if (section.id === 'mcp' && !query) {
+    // список серверов, форма и импорт; под ними обычные поля раздела (ожидание ответа)
+    const wrap = el('div', 'mcp-page')
+    mcpCard = buildMcpSettings(withHead)
+    const rest = fieldsCard({ ...section, description: undefined }, fields, false, query)
+    rest.style.marginTop = '12px'
+    wrap.append(mcpCard.root, rest)
+    return wrap
+  }
   if (section.id === 'limits') {
     // три лимита, замок паролем и сброс: своя карточка вместо полей схемы
     return buildLimitsSettings(
@@ -762,6 +780,11 @@ function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean
       withHead
     )
   }
+  return fieldsCard(section, fields, withHead, query)
+}
+
+/** Карточка из полей схемы: название, описание, пресеты, поля. */
+function fieldsCard(section: SectionDef, fields: FieldDef[], withHead: boolean, query: string): HTMLElement {
   const card = el('div', withHead ? 'section' : 'section page-card')
   card.dataset.section = section.id
   if (withHead) {

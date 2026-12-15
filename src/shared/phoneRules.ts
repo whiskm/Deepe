@@ -107,6 +107,16 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'plugins:menu-run': 'allow',
   'plugins:openFolder': 'deny',
 
+  // серверы MCP запускают программы на ПК и хранят ключи: с телефона только смотреть
+  'mcp:list': 'allow',
+  'mcp:save': 'deny',
+  'mcp:remove': 'deny',
+  'mcp:set': 'deny',
+  'mcp:restart': 'deny',
+  'mcp:sources': 'deny',
+  'mcp:parse': 'deny',
+  'mcp:import': 'deny',
+
   'presence:wake': 'allow',
   'presence:sleep': 'allow',
   // «пользователь за ПК»: с телефона это неправда

@@ -33,7 +33,8 @@ import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOp
 import { sameAnswer } from '../shared/facts'
 import { chatTitleFrom } from './chatMarkdown'
 import { LoopWatch } from './loops'
-import { mapLimit, PARALLEL_LIMIT, readBatchSize } from './toolBatch'
+import { mapLimit, PARALLEL_LIMIT, PARALLEL_READS, readBatchSize } from './toolBatch'
+import { isMcpTool, mcpConfirmation, mcpControlConfirmation, mcpReadOnly, mcpServerOf } from './mcp'
 import { browserHost } from './browser'
 import type { ChangesState, ChatProject, ConfirmChoice, OutFileInfo, RestoreChangesResult, SettingDuration, SettingRequest, TurnSpent } from '../shared/api'
 import { plural } from '../shared/plural'
@@ -408,6 +409,9 @@ function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): str
   if (name === 'send_file') return null
   const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
   if (isPluginTool(name)) return pluginConfirmation(name, policy, inPilot)
+  // серверы MCP: «только чтение» и доверенный сервер без вопроса; новый сервер спрашивается всегда
+  if (isMcpTool(name)) return mcpConfirmation(name, policy)
+  if (name === 'mcp') return mcpControlConfirmation(toolArgs(rawArgs), policy)
   if (name === 'app_control') {
     const tier = appControlTier(rawArgs)
     // защитные настройки спрашиваются всегда, даже при «Не спрашивать»
@@ -515,6 +519,20 @@ function toolArgs(raw: string): Record<string, unknown> {
 /** Откуда чужой текст в ответе инструмента (сайт, файл, поиск) или undefined, если ответ свой. */
 export function externalSource(name: string, rawArgs: string): string | undefined {
   return Object.hasOwn(EXTERNAL_TOOLS, name) ? EXTERNAL_TOOLS[name](toolArgs(rawArgs)) : undefined
+}
+
+/**
+ * Пометка чужого текста в ходе чата: свои инструменты чтения, серверы MCP (их ответ и вывод программы)
+ * и, если plugins, инструменты плагинов. Метка без «·» и скобок: по ним externalSourcesOf находит источник.
+ */
+function externalLabel(name: string, rawArgs: string, plugins: boolean): string | undefined {
+  const args = toolArgs(rawArgs)
+  if (Object.hasOwn(EXTERNAL_TOOLS, name)) return EXTERNAL_TOOLS[name](args)
+  if (name === 'mcp' && args.action === 'logs') return 'вывод сервера MCP'
+  const server = mcpServerOf(name)
+  if (server) return `сервер MCP «${server.replace(/[·[\]]/g, ' ').trim()}»`
+  if (plugins && isPluginTool(name)) return 'данные плагина ' + name
+  return undefined
 }
 
 /** Обернуть ответ инструмента в метки. Поддельные метки внутри текста ломаем, чтобы страница не «закрыла» блок сама. */
@@ -1340,6 +1358,8 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
       'результат лежит в рабочей папке, пользователю его отдаёт send_file. ' +
       'Прочитать много файлов или страниц и вернуть суть (изучить папку или код, сравнить источники, собрать факты по нескольким темам): delegate, до трёх помощников с чистым контекстом одновременно; ' +
       'в task пиши полную постановку с путями, а важное из отчётов проверь сама. ' +
+      'Инструменты mcp_<сервер>_<инструмент> дают серверы MCP, которые подключил пользователь (GitHub, Notion, базы данных и другие): для своих сервисов бери их, а не браузер; ' +
+      'сервер не отвечает: mcp logs и mcp restart. Подключить новый сервер по просьбе пользователя: mcp add. ' +
       'Расчёты, разбор таблиц и JSON, пакетная обработка файлов, проверка гипотез: run_code с javascript (песочница, без подтверждения), вывод печатай console.log; ' +
       'считай кодом, а не в уме, если чисел больше десятка или нужна точность. ' +
       'Каждая правка файлов запоминает прежние версии: если правка вышла неудачной или пользователь просит вернуть как было, undo list и undo restore.',
@@ -1777,8 +1797,8 @@ async function runReadBatch(
     let output = await untilStopped(runTool(name, args, signal, { sessionId, sources: opts.sources, ...opts.toolContext }), signal)
     const first = noteTrouble(turn, output)
     // чужой текст помечаем, как у одиночного вызова
-    const external = Object.hasOwn(EXTERNAL_TOOLS, name) ? EXTERNAL_TOOLS[name] : undefined
-    if (external) output = wrapExternal(external(toolArgs(args)), output)
+    const external = externalLabel(name, args, false)
+    if (external) output = wrapExternal(external, output)
     output += lessonHint(first)
     emit('chat:tool', { sessionId, id: call.id, status: 'done', name, args, output: output.slice(0, 600) })
     return output
@@ -1816,7 +1836,12 @@ export async function executeToolCalls(
       return 'aborted'
     }
     // чтения подряд (файлы, папки, поиск, страницы) идут одновременно, ответы ложатся в историю по порядку вызовов
-    const batch = readBatchSize(calls, index, (c) => needsConfirmation(c.function.name, c.function.arguments, false) !== null)
+    const batch = readBatchSize(
+      calls,
+      index,
+      (c) => needsConfirmation(c.function.name, c.function.arguments, false) !== null,
+      (name) => PARALLEL_READS.has(name) || mcpReadOnly(name)
+    )
     if (batch > 1) {
       const outcome = await runReadBatch(turn, calls.slice(index, index + batch), index + batch === calls.length, signal, opts)
       if (outcome === 'aborted') {
@@ -1992,8 +2017,8 @@ export async function executeToolCalls(
       opts.onFiles?.(file)
     }
     // чужой текст помечаем: модель видит, где кончается просьба пользователя и начинаются данные
-    const external = Object.hasOwn(EXTERNAL_TOOLS, toolName) ? EXTERNAL_TOOLS[toolName] : isPluginTool(toolName) ? () => 'данные плагина ' + toolName : undefined
-    if (external) output = wrapExternal(external(toolArgs(callArgs)), output)
+    const external = externalLabel(toolName, callArgs, true)
+    if (external) output = wrapExternal(external, output)
     if (isUiTool) touchWatchdog()
     // TAB посреди действия: helper прервал ввод, модель узнаёт решение по паузе (и уже принятое, пока действие возвращалось)
     if (isUiTool && !signal.aborted && pauseBegunSince(callStarted)) {

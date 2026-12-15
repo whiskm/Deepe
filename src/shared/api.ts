@@ -3,6 +3,7 @@ import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
 import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult, RoleOp, RoleResult } from './immersion'
 import type { PluginOpResult, PluginUiView, PluginsView, PluginValue } from './plugins'
+import type { McpConfigSource, McpImportInput, McpImportItem, McpImportResult, McpOpResult, McpPatch, McpServerDraft, McpView } from './mcp'
 import type { ChatOp, ExtendedReply, ExtendedState, TemplateCall } from './extended'
 import type { JsonValue } from './plugin-api'
 import type { TourEvent, TourMark, TourMode, TourOp, WelcomeKeyResult, WelcomeMode, WelcomeView } from './welcome'
@@ -522,6 +523,16 @@ export interface DeepeApi {
   pluginsRefresh(): Promise<PluginsView>
   /** любое изменение в плагинах: установка, обновление, настройки, каталог */
   onPluginsChanged(cb: (view: PluginsView) => void): void
+  /** Серверы MCP: список, изменения, проверка, импорт конфигов Claude Desktop, Cursor, VS Code. */
+  mcpList(): Promise<McpView>
+  mcpSave(draft: McpServerDraft): Promise<McpOpResult>
+  mcpRemove(id: string): Promise<McpOpResult>
+  mcpSet(id: string, patch: McpPatch): Promise<McpOpResult>
+  mcpRestart(id: string): Promise<McpOpResult>
+  mcpSources(): Promise<McpConfigSource[]>
+  mcpParse(input: McpImportInput): Promise<{ items: McpImportItem[]; errors: string[] }>
+  mcpImport(input: McpImportInput & { names: string[] }): Promise<McpImportResult>
+  onMcpChanged(cb: (view: McpView) => void): void
   /** установка из файла, второй шаг: выбранные разрешения */
   pluginsInstallStaged(token: string, grants: string[]): Promise<PluginOpResult>
   pluginsDiscardStaged(token: string): Promise<PluginsView>

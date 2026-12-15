@@ -31,6 +31,7 @@ import type {
 } from './api'
 import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult, RoleResult } from './immersion'
 import type { PluginUiView } from './plugins'
+import type { McpConfigSource, McpImportItem, McpImportResult, McpOpResult, McpView } from './mcp'
 import type { ExtendedReply, ExtendedState } from './extended'
 import type { JsonValue } from './plugin-api'
 import type { TourMark, WelcomeKeyResult, WelcomeView } from './welcome'
@@ -278,6 +279,17 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     pluginsRefresh: () => t.invoke('plugins:refresh') as Promise<PluginsView>,
     onPluginsChanged: (cb) => {
       t.on('plugins:changed', (view: PluginsView) => cb(view))
+    },
+    mcpList: () => t.invoke('mcp:list') as Promise<McpView>,
+    mcpSave: (draft) => t.invoke('mcp:save', draft) as Promise<McpOpResult>,
+    mcpRemove: (id) => t.invoke('mcp:remove', String(id)) as Promise<McpOpResult>,
+    mcpSet: (id, patch) => t.invoke('mcp:set', String(id), patch) as Promise<McpOpResult>,
+    mcpRestart: (id) => t.invoke('mcp:restart', String(id)) as Promise<McpOpResult>,
+    mcpSources: () => t.invoke('mcp:sources') as Promise<McpConfigSource[]>,
+    mcpParse: (input) => t.invoke('mcp:parse', input) as Promise<{ items: McpImportItem[]; errors: string[] }>,
+    mcpImport: (input) => t.invoke('mcp:import', input) as Promise<McpImportResult>,
+    onMcpChanged: (cb) => {
+      t.on('mcp:changed', (view: McpView) => cb(view))
     },
     pluginsInstallStaged: (token, grants) =>
       t.invoke('plugins:installStaged', String(token), Array.isArray(grants) ? grants.map(String) : []) as Promise<PluginOpResult>,
