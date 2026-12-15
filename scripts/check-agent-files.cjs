@@ -9,7 +9,7 @@
 // - project: папка проекта и её DEEPE.md в системной инструкции, кнопка «Папка проекта» в окне,
 //   выбор папки диалогом даёт доступ, корень диска не принимается.
 const assert = require('node:assert/strict')
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } = require('node:fs')
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } = require('node:fs')
 const { join, resolve, parse } = require('node:path')
 const electron = require('electron')
 const { app, BrowserWindow } = electron
@@ -236,7 +236,9 @@ async function main() {
   await waitFor(() => js(panel, `document.querySelector('.project-btn.set .project-name')?.textContent === 'work'`), 'кнопка не показала папку проекта')
   await send('Какие правила проекта?')
   const sys2 = requests().pop().system
-  assert.ok(sys2.includes(`Папка проекта этого чата: ${work}`), 'нет папки проекта в инструкции')
+  // Deepe хранит настоящий путь: временная папка Windows в CI записана коротким именем (RUNNER~1)
+  const workReal = realpathSync.native(work)
+  assert.ok(sys2.includes(`Папка проекта этого чата: ${workReal}`), `нет папки проекта в инструкции: ${workReal}`)
   assert.match(sys2, /ПРАВИЛО-123/)
   console.log('ok: папка проекта и DEEPE.md в системной инструкции, кнопка показала папку')
 
