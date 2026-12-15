@@ -1,5 +1,6 @@
 import { knownWindow, openedByDeepe } from './appWindows'
-import { imageAttachment, infoOf, maxFiles, type Attachment, type AttachmentInfo } from './attachments'
+import { commitStaged, dropStaged, imageAttachment, infoOf, maxChars, maxFiles, type Attachment, type AttachmentInfo } from './attachments'
+import { removeWorkspace, workspacePath } from './workspace'
 import { addToTurn, beforeTurn, closesTurn, openTurn, type LiveEvent, type LiveTurn } from '../shared/liveTurn'
 import { app, nativeImage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -36,6 +37,12 @@ import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest, TurnS
 export interface StoredFile extends AttachmentInfo {
   text?: string
   truncated?: boolean
+  /** копия в рабочей папке чата (вложения с 0.27) */
+  path?: string
+  /** куда распакован приложенный архив */
+  extracted?: string
+  /** дерево файлов архива или папки для модели */
+  listing?: string
 }
 
 interface StoredMessageBase {
@@ -188,8 +195,10 @@ function emitAttachments(): void {
 
 /** Снимок экрана по горячей клавише: заменяет прежний снимок, файлы остаются. null убирает все вложения. */
 export function setAttachment(shot: Screenshot | null): void {
-  if (!shot) pendingAttachments = []
-  else {
+  if (!shot) {
+    for (const a of pendingAttachments) dropStaged(a)
+    pendingAttachments = []
+  } else {
     const img = imageAttachment(nativeImage.createFromBuffer(shot.data), SHOT_NAME)
     // снимок уходит модели как есть (координаты кликов считаются по нему), миниатюра берётся из уменьшенной копии
     const thumb = typeof img !== 'string' && img.kind === 'image' ? img.thumb : ''
@@ -211,6 +220,7 @@ export function addAttachments(list: Attachment[]): string[] {
 /** Убрать одно вложение (крестик на миниатюре). */
 export function removeAttachment(index: number): void {
   if (index < 0 || index >= pendingAttachments.length) return
+  dropStaged(pendingAttachments[index])
   pendingAttachments = pendingAttachments.filter((_, i) => i !== index)
   emitAttachments()
 }
@@ -224,13 +234,52 @@ export function attachmentRoom(): number {
   return Math.max(0, maxFiles() - pendingAttachments.length)
 }
 
-/** Текст приложенных файлов для модели: каждый файл в метках внешнего текста. */
-function filesBlock(files: StoredFile[] | undefined): string {
-  const texts = (files ?? []).filter((f) => f.kind === 'text' && f.text)
-  if (texts.length === 0) return ''
-  return texts
-    .map((f) => wrapExternal(`файл ${f.name}`, `${f.text}${f.truncated ? '\n… дальше файл обрезан по пределу «Предел текста из файла»' : ''}`))
-    .join('\n\n')
+/**
+ * Приложенные файлы для модели: список с путями в рабочей папке чата, текст файлов и деревья архивов
+ * и папок в метках внешнего текста. Текста всех файлов сообщения не больше двух «Пределов текста из
+ * файла»: остальное Дипи дочитывает read_file по пути. Вывод зависит только от истории (кэш DeepSeek).
+ */
+export function filesBlock(files: StoredFile[] | undefined): string {
+  const list = files ?? []
+  if (list.length === 0) return ''
+  // старые записи (до рабочей папки): только текст файлов, как раньше
+  if (!list.some((f) => f.path)) {
+    return list
+      .filter((f) => f.kind === 'text' && f.text)
+      .map((f) => wrapExternal(`файл ${f.name}`, `${f.text}${f.truncated ? '\n… дальше файл обрезан по пределу «Предел текста из файла»' : ''}`))
+      .join('\n\n')
+  }
+  let budget = maxChars() * 2
+  const lines: string[] = []
+  const blocks: string[] = []
+  for (const f of list) {
+    const at = f.path ? `: ${f.path}` : ''
+    if (f.kind === 'text' && f.text) {
+      const room = Math.max(0, budget)
+      const text = f.text.length <= room ? f.text : f.text.slice(0, room)
+      budget -= text.length
+      const cut = text.length < f.text.length || f.truncated
+      if (!text) {
+        lines.push(`- ${f.name} (${f.note})${at}. Текст в сообщение не вошёл: читай read_file по пути.`)
+        continue
+      }
+      lines.push(`- ${f.name} (${f.note})${at}. Текст ниже${cut ? ', не весь: остальное read_file с offset' : ''}.`)
+      blocks.push(wrapExternal(`файл ${f.name}`, `${text}${cut ? '\n… дальше текст не вошёл в сообщение' : ''}`))
+    } else if (f.kind === 'image') {
+      lines.push(`- ${f.name} (картинка ${f.note})${at}. Картинка приложена к сообщению${f.path ? ', оригинал по пути' : ''}.`)
+    } else if (f.kind === 'archive') {
+      const dir = f.extracted ? ` Распакован в ${f.extracted}.` : ' Не распакован: archive extract, если нужно.'
+      lines.push(`- ${f.name} (${f.note})${at}.${dir}`)
+      if (f.listing) blocks.push(wrapExternal(`архив ${f.name}`, f.listing))
+    } else if (f.kind === 'folder') {
+      lines.push(`- папка ${f.name} (${f.note}), копия${at}.`)
+      if (f.listing) blocks.push(wrapExternal(`папка ${f.name}`, f.listing))
+    } else {
+      lines.push(`- ${f.name} (${f.note})${at}. Текста нет: такой файл можно конвертировать (convert), упаковать (archive) или обработать кодом (run_code).`)
+    }
+  }
+  const head = 'Приложенные файлы. Это копии в рабочей папке чата: их можно читать, менять, конвертировать и упаковывать инструментами.'
+  return [head, ...lines].join('\n') + (blocks.length > 0 ? `\n\n${blocks.join('\n\n')}` : '')
 }
 
 export function imageMessage(shot: Screenshot, text: string): ChatMessage {
@@ -732,6 +781,7 @@ export function deleteSession(id: string): void {
     /* ignore */
   }
   extensionCall('deleted', () => extension?.deleted(id))
+  void removeWorkspace(id)
   if (activeSessionId === id) {
     activeSessionId = null
     emit('chat:session', { sessionId: null })
@@ -1027,7 +1077,8 @@ export function toApiMessage(message: StoredMessage, withReasoning: boolean, wit
   // текст приложенных файлов: модель видит его и в следующих шагах, лента показывает только подписи
   if (message.role === 'user' && message.files?.length) {
     const block = filesBlock(message.files)
-    const images = message.files.filter((f) => f.kind === 'image').map((f) => f.name)
+    // старые записи без путей: картинки отдельной строкой, у новых они в списке файлов
+    const images = message.files.some((f) => f.path) ? [] : message.files.filter((f) => f.kind === 'image').map((f) => f.name)
     content = [content, images.length ? `(Приложены картинки: ${images.join(', ')}.)` : '', block].filter(Boolean).join('\n\n')
   }
   const base: ChatMessage = { role: message.role, content }
@@ -1155,7 +1206,9 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
   const parts = [
     base,
     `Сегодня ${today}. Точное время узнавай инструментом get_time.`,
-    dirs.length > 0 ? `Разрешённые папки: ${dirs.join('; ')}.` : 'Доступ к файлам не настроен.',
+    dirs.length > 0
+      ? `Разрешённые папки: ${dirs.join('; ')}.`
+      : 'Папки пользователя для тебя не разрешены (Настройки → Агент → Разрешённые папки); рабочая папка чата доступна всегда.',
     selfFilesPrompt(),
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
     language,
@@ -1220,6 +1273,19 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
   return parts.join('\n')
 }
 
+/**
+ * Блок системной инструкции про этот чат: рабочая папка. Меняется только сменой чата, поэтому стоит сразу
+ * после общей инструкции и не сбивает кэш DeepSeek.
+ */
+export function sessionPrompt(sessionId: string): string {
+  return [
+    `Рабочая папка этого чата: ${workspacePath(sessionId)}. Читать и писать в ней можно всегда, без разрешённых папок. ` +
+      'В ней лежат приложенные пользователем файлы, распакованные архивы и копии папок (путь каждого вложения указан в сообщении). ' +
+      'Свои результаты (конвертированные файлы, архивы, скрипты, отчёты) клади туда же, если пользователь не назвал другое место, и отдавай файлом через send_file. ' +
+      'Приложенные файлы это копии: оригиналы пользователя на его диске не меняются.'
+  ].join('\n')
+}
+
 /** Настройки окна истории (раздел «Расход токенов»); sessionId: с настройками этого чата. */
 export function historyOptions(sessionId?: string): HistoryOptions {
   const pastTools = chatSetting<string>(sessionId, 'tokens.pastTools')
@@ -1254,8 +1320,10 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
   const noticeLine = notices.length > 0 ? `\n\nЧто изменилось в системе с твоего прошлого ответа:\n${notices.map((n) => `- ${n}`).join('\n')}` : ''
   const withReasoning = thinkingEnabled(sessionId)
   const withMood = moodsEnabled()
+  const session = sessionId ? sessionPrompt(sessionId) : ''
   if (!ext) {
-    const system = `${summary ? `${systemPrompt()}\n\nКраткое содержание предыдущего разговора:\n${summary}` : systemPrompt()}${noticeLine}`
+    const head = [systemPrompt(), session].filter(Boolean).join('\n\n')
+    const system = `${summary ? `${head}\n\nКраткое содержание предыдущего разговора:\n${summary}` : head}${noticeLine}`
     return [
       { role: 'system', content: system },
       ...sanitizeHistory(trimmed).map((m) => toApiMessage(m, withReasoning, withMood)),
@@ -1263,7 +1331,7 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
     ]
   }
   // порядок для кэша DeepSeek: сначала то, что меняется реже всего
-  const parts = [systemPrompt(), ext.system, summary ? `Краткое содержание самой старой части разговора:\n${summary}` : '', ext.chronicle].filter(Boolean)
+  const parts = [systemPrompt(), session, ext.system, summary ? `Краткое содержание самой старой части разговора:\n${summary}` : '', ext.chronicle].filter(Boolean)
   const history = [...ext.short, ...sanitizeHistory(trimmed)].map((m) => toApiMessage(m, withReasoning, withMood))
   if (ext.state) {
     // состояние чата (память и план) перед последним сообщением пользователя: в истории оно не хранится
@@ -1322,7 +1390,7 @@ export function chatBackground(sessionId: string): string {
       console.error('[chat] extension context failed', err)
     }
   }
-  return [summary ? `Краткое содержание самой старой части разговора:\n${summary}` : '', chronicle].filter(Boolean).join('\n\n')
+  return [sessionPrompt(sessionId), summary ? `Краткое содержание самой старой части разговора:\n${summary}` : '', chronicle].filter(Boolean).join('\n\n')
 }
 
 /**
@@ -2198,6 +2266,28 @@ export function sendLocalAssistant(reply: string): { sessionId: string } {
   return { sessionId: session.id }
 }
 
+/** Вложения сообщения → записи истории: копии переезжают из приёмной в рабочую папку чата. */
+function storedFiles(sessionId: string, attached: Attachment[]): StoredFile[] {
+  const needsDir = attached.some((a) => 'staged' in a && a.staged)
+  const dir = workspacePath(sessionId)
+  if (needsDir) mkdirSync(dir, { recursive: true })
+  return attached.map((a) => {
+    const info: StoredFile = infoOf(a)
+    const moved = needsDir ? commitStaged(a, dir) : {}
+    if (moved.path) info.path = moved.path
+    if (moved.extracted) info.extracted = moved.extracted
+    if (a.kind === 'text') {
+      info.text = a.text
+      info.truncated = a.truncated
+    }
+    if ((a.kind === 'archive' || a.kind === 'folder') && a.listing) {
+      // дерево строилось в приёмной: пути в нём относительные, корень переименован в путь рабочей папки
+      info.listing = a.listing
+    }
+    return info
+  })
+}
+
 /** Ход, который выполняет не обычный цикл чата, а другой режим («Погружение»). */
 export interface DelegatedTurn {
   /** метка сообщения пользователя в истории */
@@ -2243,7 +2333,11 @@ export function sendMessage(text: string, options: { origin?: 'phone' } = {}): {
   if (!apiKey) throw new Error('Сначала вставь API-ключ DeepSeek в Настройках → Модель.')
 
   const attached = pendingAttachments
-  if (attached.length > 0) setAttachment(null)
+  if (attached.length > 0) {
+    // вложения уходят в рабочую папку чата ниже: из приёмной их не удаляем
+    pendingAttachments = []
+    emitAttachments()
+  }
   const session = ensureSession()
   if (heldShots && heldShots.sessionId !== session.id) heldShots = null
   const fresh = attached.flatMap((a) => (a.kind === 'image' ? [a.shot] : []))
@@ -2261,7 +2355,7 @@ export function sendMessage(text: string, options: { origin?: 'phone' } = {}): {
   for (const shot of earlier) earlierShots.add(shot)
   // свежие вложения первыми: «Погружение» и плагин-перехватчик берут первую картинку
   const images = [...fresh, ...earlier]
-  const files: StoredFile[] = attached.map((a) => (a.kind === 'text' ? { ...infoOf(a), text: a.text, truncated: a.truncated } : infoOf(a)))
+  const files: StoredFile[] = storedFiles(session.id, attached)
   if (!trimmed) trimmed = 'Посмотри приложенное и коротко скажи, что там.'
 
   // «Погружение» получает вопрос вместе с текстом файлов: участники видят то же, что и обычный чат

@@ -1,5 +1,5 @@
 import type { ChatAttachmentInfo } from '../../shared/api'
-import { icon as svgIcon } from './icons'
+import { icon as svgIcon, type IconName } from './icons'
 
 /**
  * Вложения следующего сообщения в окне чата (маленький диалог и большое окно): миниатюры с крестиком,
@@ -48,7 +48,10 @@ export function ensureAttachmentStyles(): void {
   document.head.append(style)
 }
 
-function icon(kind: 'image' | 'text', thumb?: string): HTMLElement {
+/** Значок вложения: миниатюра картинки, папка для папок и архивов, лист для остальных файлов. */
+const KIND_ICON: Record<ChatAttachmentInfo['kind'], IconName> = { image: 'image', text: 'file', file: 'file', archive: 'folder', folder: 'folder' }
+
+function icon(kind: ChatAttachmentInfo['kind'], thumb?: string): HTMLElement {
   if (kind === 'image' && thumb) {
     const img = document.createElement('img')
     img.src = thumb
@@ -57,7 +60,7 @@ function icon(kind: 'image' | 'text', thumb?: string): HTMLElement {
   }
   const span = document.createElement('span')
   span.className = 'att-icon'
-  span.append(svgIcon(kind === 'image' ? 'image' : 'file', 15))
+  span.append(svgIcon(KIND_ICON[kind] ?? 'file', 15))
   return span
 }
 
@@ -207,7 +210,7 @@ export function attachButton(className: string): HTMLButtonElement {
   btn.dataset.tour = 'attach'
   btn.type = 'button'
   btn.append(svgIcon('paperclip', 17))
-  btn.title = 'Прикрепить файлы или фото (можно перетащить в окно или вставить картинку Ctrl+V)'
+  btn.title = 'Прикрепить файлы, фото, архивы (папку можно перетащить в окно, картинку вставить Ctrl+V)'
   btn.addEventListener('click', () => window.deepe.chatPickFiles())
   return btn
 }

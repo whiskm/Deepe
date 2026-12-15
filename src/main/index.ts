@@ -97,7 +97,7 @@ import { attachShield, enterPilot, exitPilot, isPilotActive, isPilotPaused, onPa
 import { input } from './input'
 import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
-import { imageAttachment, maxFiles, readAttachment } from './attachments'
+import { clearPending, maxFiles, stageAttachment, stageImage } from './attachments'
 import { cleanupOutFiles, outFilePath, saveOutFile, showOutFile } from './outFiles'
 import { exportChat, exportChatToDir } from './chatExport'
 import { bindIpc, callRoute, phoneRoute, PHONE_DENIED, routeInvoke, routeSend } from './apiRoutes'
@@ -1327,7 +1327,7 @@ async function attachPaths(paths: string[]): Promise<string[]> {
       errors.push(`Не больше ${maxFiles()} файлов в одном сообщении (Настройки → Файлы в чате).`)
       break
     }
-    const att = await readAttachment(path)
+    const att = await stageAttachment(path).catch((err: unknown) => `«${basename(path)}»: не удалось приложить (${err instanceof Error ? err.message : String(err)}).`)
     if (typeof att === 'string') errors.push(att)
     else errors.push(...addAttachments([att]))
   }
@@ -1357,7 +1357,8 @@ async function pasteImage(): Promise<void> {
       const blob = await item.getType(type)
       if (!(blob instanceof Blob)) continue
       const img = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()))
-      const att = imageAttachment(img, `Картинка из буфера ${new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}.jpg`)
+      const stamp = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }).replace(':', '-')
+      const att = await stageImage(img, `Картинка из буфера ${stamp}.png`)
       if (typeof att === 'string') break
       reportAttachErrors(addAttachments([att]))
       return
@@ -1393,9 +1394,12 @@ async function pickFiles(parent: BrowserWindow | null): Promise<void> {
   const options: Electron.OpenDialogOptions = {
     title: 'Прикрепить файлы или фото',
     properties: ['openFile', 'multiSelections'],
+    // любой файл: тексты и документы читаются, архивы распаковываются, остальное приходит путём
     filters: [
-      { name: 'Картинки, текст, PDF и Word', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'pdf', 'docx', 'txt', 'md', 'csv', 'json', 'log', 'xml', 'yaml', 'yml', 'ini', 'ts', 'js', 'py', 'cs', 'html', 'css'] },
-      { name: 'Все файлы', extensions: ['*'] }
+      { name: 'Все файлы', extensions: ['*'] },
+      { name: 'Картинки', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] },
+      { name: 'Документы и таблицы', extensions: ['pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'epub', 'txt', 'md', 'csv', 'json'] },
+      { name: 'Архивы', extensions: ['zip', 'tar', 'gz', 'tgz'] }
     ]
   }
   // маленький диалог прячется при потере фокуса: окно выбора открываем без родителя, диалог держим открытым
@@ -3677,6 +3681,8 @@ if (!gotLock) {
     )
     // старые копии исходящих файлов (send_file) — в фон, чтобы не задерживать запуск
     void cleanupOutFiles()
+    // неотправленные вложения прошлого запуска (приёмная рабочих папок)
+    void clearPending()
     // «Погружение»: движок живёт здесь, но активирует его только плагин deepe.immersion
     // (host.immersion.arm/recover — в адаптерах startPlugins); конфиг грузится лениво при первом обращении
     initImmerseMascot((op) => broadcast('chibi:immerse', op))

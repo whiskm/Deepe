@@ -27,6 +27,7 @@ import { formatSearchHits, pageSlice, readsDirect } from '../shared/webSearch'
 import { MAX_WAIT_SEC, jobOutput, killTree, listJobs, spawnShell, startJob, stopJobText, type ShellKind } from './jobs'
 import { applyEdits, decodeText, editSnippet, encodeText, encodingLabel, lineAt, lineRange, looksBinary, splitLines, type DecodedText, type Edit } from './fileEdit'
 import { formatSearch, type SearchOptions, type SearchReport } from './fileSearch'
+import { workspacesRoot } from './workspace'
 import createSearchWorker from './fileSearchWorker?nodeWorker'
 
 export interface ToolDef {
@@ -300,14 +301,19 @@ async function realPath(target: string): Promise<string> {
   return absolute
 }
 
-async function allowedDirs(): Promise<string[]> {
-  // папка исходников (копия репозитория Дипи на ПК) разрешена вместе с остальными
+/** Папки пользователя из настроек: «Разрешённые папки» и папка исходников (копия репозитория Дипи на ПК). */
+async function userDirs(): Promise<string[]> {
   const raw = `${String(get<string>('agent.allowedDirs') ?? '')}\n${String(get<string>('agent.sourceDir') ?? '')}`
   const dirs = raw
     .split(/\r?\n/)
     .map((line) => line.trim().replace(/^"|"$/g, ''))
     .filter(Boolean)
   return Promise.all(dirs.map((dir) => realPath(dir)))
+}
+
+/** Где Дипи может читать и писать: папки пользователя и рабочие папки чатов (вложения и результаты). */
+async function allowedDirs(): Promise<string[]> {
+  return [...(await userDirs()), await realPath(workspacesRoot())]
 }
 
 async function isAllowed(target: string): Promise<boolean> {
@@ -1588,7 +1594,7 @@ export const TOOLS: ToolDef[] = [
     name: 'send_file',
     description:
       'Отправить пользователю файл: он появится в чате карточкой, и пользователь сохранит его кнопкой. ' +
-      'Файл должен быть в разрешённых папках, файлах чата или папке снимков Дипи; не больше предела «Файл больше этого не прикрепится» и «Файлов в одном сообщении».',
+      'Файл должен быть в разрешённых папках, рабочей папке чата, файлах чата или папке снимков Дипи; не больше предела «Файл больше этого не прикрепится» и «Файлов в одном сообщении».',
     parameters: {
       type: 'object',
       properties: {
@@ -1605,15 +1611,15 @@ export const TOOLS: ToolDef[] = [
       if (!isAbsolute(path)) return `Ошибка: нужен абсолютный путь к файлу: ${path}`
       // исходник — только из разрешённых папок и папки файлов чата Дипи; путь показываем в ошибке
       const real = await realPath(path)
-      const dirs = await allowedDirs()
+      const dirs = await userDirs()
       const dataDir = await realPath(app.getPath('userData'))
-      const generatedDirs = ['chat-files', 'screenshots'].map(dir => join(dataDir, dir))
+      const generatedDirs = ['workspaces', 'chat-files', 'screenshots'].map(dir => join(dataDir, dir))
       const allowed = [...dirs, ...generatedDirs].some(dir => startsWithPath(real, dir))
       if (!allowed) {
         return [
           `Ошибка: файл вне разрешённых папок: ${path}`,
           `Разрешённые папки: ${dirs.length > 0 ? dirs.join('; ') : 'не настроены (Настройки → Агент → Разрешённые папки)'}`,
-          `Файлы чата и снимки: ${generatedDirs.join('; ')}`
+          `Рабочие папки, файлы чата и снимки: ${generatedDirs.join('; ')}`
         ].join('\n')
       }
       let stat
@@ -1797,7 +1803,7 @@ export const TOOLS: ToolDef[] = [
         }
       }
       const cwdArg = String(args.cwd ?? '').trim()
-      const dirs = await allowedDirs()
+      const dirs = await userDirs()
       let cwd = dirs[0] || process.env.USERPROFILE || process.cwd()
       if (cwdArg) {
         if (!isAbsolute(cwdArg) || !(await isAllowed(cwdArg))) return `Рабочая папка вне разрешённых: ${cwdArg}`

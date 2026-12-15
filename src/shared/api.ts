@@ -130,7 +130,8 @@ export interface ChatSessionMeta {
 /** Вложение в окне чата и в ленте: подпись, миниатюра картинки. */
 export interface ChatAttachmentInfo {
   name: string
-  kind: 'image' | 'text'
+  /** image: картинка; text: текст в сообщении; file: любой другой файл; archive: zip и tar; folder: папка */
+  kind: 'image' | 'text' | 'file' | 'archive' | 'folder'
   note: string
   thumb?: string
 }
