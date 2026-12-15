@@ -227,6 +227,7 @@ const TOOL_LABELS: Record<string, string> = {
   run_code: 'код',
   undo: 'откат',
   project: 'проект',
+  delegate: 'помощники',
   shell_run: 'команда',
   shell_job: 'фоновая команда',
   web_search: 'поиск',
@@ -326,6 +327,10 @@ export function toolSummary(name: string, args: string, max = 56): string {
     const lang: Record<string, string> = { javascript: 'JavaScript', python: 'Python', powershell: 'PowerShell' }
     const first = String(obj.code ?? '').split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('//') && !l.startsWith('#')) ?? ''
     detail = `${lang[String(obj.language ?? 'javascript')] ?? String(obj.language ?? '')}: ${first}`
+  } else if (obj && name === 'delegate') {
+    const tasks = Array.isArray(obj.tasks) ? obj.tasks : []
+    const titles = tasks.map((t, k) => (t && typeof t === 'object' && typeof (t as { title?: unknown }).title === 'string' ? String((t as { title: string }).title) : `${k + 1}`))
+    detail = `${tasks.length}: ${titles.join(', ')}`
   } else if (obj && name === 'undo') {
     detail = obj.action === 'restore' ? `вернуть к ${String(obj.id ?? '')}`.trim() : 'точки отката'
   } else if (obj && name === 'shell_job') {

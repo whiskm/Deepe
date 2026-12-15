@@ -5,10 +5,11 @@
 // - file_manage переименовывает, инструмент undo откатывает, пометка под ответом обновляется сама;
 // - archive создаёт zip из папки, показывает список, читает файл внутри и распаковывает;
 // - run_code: JavaScript в песочнице пишет в рабочую папку чата, а в чужую папку и запуск программ нет;
+// - delegate: помощники читают параллельно с чистым контекстом, писать не могут, расход записан;
 // - project: папка проекта и её DEEPE.md в системной инструкции, кнопка «Папка проекта» в окне,
 //   выбор папки диалогом даёт доступ, корень диска не принимается.
 const assert = require('node:assert/strict')
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } = require('node:fs')
 const { join, resolve, parse } = require('node:path')
 const electron = require('electron')
 const { app, BrowserWindow } = electron
@@ -204,6 +205,28 @@ async function main() {
   const py = await tool('run_code', { language: 'python', code: 'print(1)' })
   assert.match(py.text, /разрешён только JavaScript/, py.text)
   console.log('ok: run_code в песочнице: пишет в рабочую папку, чужие папки и программы закрыты')
+
+  /* ---------------- delegate ---------------- */
+  const brief = join(work, 'brief.txt')
+  writeFileSync(brief, 'кодовое слово: малина-7')
+  const sentBefore = requests().length
+  const d = await tool('delegate', { tasks: [
+    { title: 'Чтение', task: `инструмент read_file ${JSON.stringify({ path: brief })}` },
+    { title: 'Запись', task: `инструмент write_file ${JSON.stringify({ path: join(work, 'evil.txt'), content: 'x' })}` }
+  ] })
+  assert.match(d.text, /2 отчёта помощников/, d.text)
+  assert.match(d.text, /## 1\. Чтение\n[\s\S]*малина-7/, d.text)
+  assert.match(d.text, /write_file помощнику недоступен/, d.text)
+  assert.ok(!existsSync(join(work, 'evil.txt')), 'помощник записал файл')
+  assert.match(d.text, /ВНЕШНИЙ ТЕКСТ · отчёты помощников/, 'отчёты не помечены чужим текстом')
+  // помощник видит только свою подзадачу: системная инструкция помощника и одно сообщение пользователя
+  const helperCalls = requests().slice(sentBefore).filter((r) => String(r.messages?.[0]?.full ?? '').startsWith('Ты помощник Дипи'))
+  assert.equal(helperCalls.length, 4, `запросов помощников: ${helperCalls.length}`)
+  assert.ok(helperCalls.every((r) => r.messages.filter((m) => m.role === 'user').length === 1), 'помощник видит историю чата')
+  assert.ok(helperCalls.every((r) => !r.messages.some((m) => String(m.full ?? '').includes('Что с файлами?'))), 'в запросе помощника есть сообщения чата')
+  const spent = readdirSync(join(profile, 'ledger')).flatMap((f) => readFileSync(join(profile, 'ledger', f), 'utf8').split('\n').filter(Boolean)).map((l) => JSON.parse(l)).filter((e) => e.label === 'delegate')
+  assert.equal(spent.length, 4, 'расход помощников не записан')
+  console.log('ok: delegate: два помощника параллельно, только чтение, чистый контекст, расход записан')
 
   /* ---------------- project и DEEPE.md ---------------- */
   writeFileSync(join(work, 'DEEPE.md'), 'ПРАВИЛО-123: отвечать списком.')
