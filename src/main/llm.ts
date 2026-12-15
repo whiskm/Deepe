@@ -24,6 +24,20 @@ export interface CompletionResult {
   annotations?: unknown[]
   /** DeepSeek web tools: шаги поиска на стороне сервиса (поиски, открытые страницы) */
   serverToolCalls?: unknown[]
+  /** фрагментов потока, которые не разобрались как JSON: часть ответа могла потеряться */
+  brokenChunks?: number
+}
+
+/**
+ * Почему ответ нельзя считать готовым: null, если поток закончился штатно (stop или tool_calls) и все фрагменты целы.
+ * Вызовы инструментов из неполного ответа не выполняются: аргументы могли оборваться на середине.
+ */
+export function incompleteReason(result: CompletionResult): string | null {
+  if (result.brokenChunks) return 'часть ответа потерялась: в потоке был повреждённый фрагмент'
+  if (result.finishReason === 'stop' || result.finishReason === 'tool_calls') return null
+  if (result.finishReason === 'length') return 'ответ упёрся в лимит токенов'
+  if (!result.finishReason) return 'связь оборвалась до конца ответа'
+  return `модель остановилась с причиной ${result.finishReason}`
 }
 
 export type ContentPart =
@@ -50,10 +64,13 @@ export class LlmError extends Error {
   }
 }
 
+/** Адрес API без хвоста /chat/completions: к нему дописываются /chat/completions, /user/balance и другие пути. */
+export function apiBase(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '').replace(/\/+$/, '')
+}
+
 function endpoint(baseUrl: string): string {
-  const base = baseUrl.trim().replace(/\/+$/, '')
-  if (base.endsWith('/chat/completions')) return base
-  return `${base}/chat/completions`
+  return `${apiBase(baseUrl)}/chat/completions`
 }
 
 export interface StreamOptions {
@@ -86,6 +103,15 @@ interface StreamDelta {
   }>
   annotations?: unknown
   server_tool_calls?: unknown
+}
+
+function parses(text: string): boolean {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
 }
 
 export async function streamCompletion(opts: StreamOptions): Promise<CompletionResult> {
@@ -128,6 +154,7 @@ export async function streamCompletion(opts: StreamOptions): Promise<CompletionR
   const toolAcc = new Map<number, ToolCall>()
   let annotations: unknown[] | undefined
   let serverToolCalls: unknown[] | undefined
+  let brokenChunks = 0
 
   const handleData = (data: string, done: () => void): void => {
     if (data === '[DONE]') {
@@ -137,11 +164,20 @@ export async function streamCompletion(opts: StreamOptions): Promise<CompletionR
     let json: {
       choices?: Array<{ delta?: StreamDelta; finish_reason?: string | null }>
       usage?: Usage
+      error?: { message?: string; code?: string | number; type?: string } | string
     }
     try {
       json = JSON.parse(data)
     } catch {
+      brokenChunks += 1
       return
+    }
+    if (json.error) {
+      // ошибка посреди ответа 200 (перегрузка, лимит): это не готовый ответ
+      const e = json.error
+      const message = typeof e === 'string' ? e : e.message || String(e.code ?? e.type ?? 'неизвестная ошибка')
+      const code = typeof e === 'object' && typeof e.code === 'number' ? e.code : 0
+      throw new LlmError(code >= 400 && code < 600 ? code : 0, `Ошибка API в потоке: ${message.slice(0, 600)}`)
     }
     if (json.usage) Object.assign(usage, json.usage)
     const choice = json.choices?.[0]
@@ -181,29 +217,55 @@ export async function streamCompletion(opts: StreamOptions): Promise<CompletionR
   const markDone = (): void => {
     finished = true
   }
-
-  while (!finished) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    let sep = buffer.indexOf('\n\n')
-    while (sep >= 0) {
-      const chunk = buffer.slice(0, sep)
-      buffer = buffer.slice(sep + 2)
-      for (const rawLine of chunk.split(/\r?\n/)) {
-        const line = rawLine.trim()
-        if (!line.startsWith('data:')) continue
-        handleData(line.slice(5).trim(), markDone)
-        if (finished) break
-      }
+  /** строки data: текущего события SSE; событие кончается пустой строкой */
+  let eventData: string[] = []
+  const dispatch = (): void => {
+    const lines = eventData.map((l) => l.trim()).filter(Boolean)
+    eventData = []
+    if (lines.length === 0) return
+    const joined = lines.join('\n')
+    // по стандарту строки data: одного события склеиваются; часть прокси шлёт так несколько JSON подряд
+    if (lines.length === 1 || parses(joined)) return handleData(joined, markDone)
+    for (const line of lines) {
       if (finished) break
-      sep = buffer.indexOf('\n\n')
+      handleData(line, markDone)
     }
   }
+  const takeLine = (line: string): void => {
+    if (line === '') return dispatch()
+    if (line.startsWith('data:')) eventData.push(line.slice(line.startsWith('data: ') ? 6 : 5))
+  }
+
   try {
-    reader.releaseLock()
-  } catch {
-    /* ignore */
+    while (!finished) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      // строки SSE кончаются на CRLF, LF или CR; одиночный \r в конце ждёт следующего фрагмента: за ним может прийти \n
+      let match: RegExpExecArray | null
+      const eol = /\r\n|\n|\r(?=[^\n])/g
+      let from = 0
+      while (!finished && (match = eol.exec(buffer)) !== null) {
+        takeLine(buffer.slice(from, match.index))
+        from = match.index + match[0].length
+      }
+      buffer = buffer.slice(from)
+    }
+    if (!finished) {
+      // поток закончился без пустой строки в конце: последнее событие всё равно разбираем
+      buffer += decoder.decode()
+      for (const line of buffer.split(/\r\n|\n|\r/)) {
+        if (finished) break
+        takeLine(line)
+      }
+      if (!finished) dispatch()
+    }
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {
+      /* ignore */
+    }
   }
 
   const toolCalls = Array.from(toolAcc.entries())
@@ -213,5 +275,5 @@ export async function streamCompletion(opts: StreamOptions): Promise<CompletionR
 
   for (const call of toolCalls) opts.onToolCall?.(call)
 
-  return { content, reasoning, toolCalls, usage, finishReason, annotations, serverToolCalls }
+  return { content, reasoning, toolCalls, usage, finishReason, annotations, serverToolCalls, ...(brokenChunks > 0 ? { brokenChunks } : {}) }
 }

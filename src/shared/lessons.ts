@@ -3,6 +3,8 @@
  * Хранятся строками «- …» в настройке memory.lessons и попадают в системный промпт каждого чата.
  */
 
+import { hasWord, queryWords } from './facts'
+
 /** Длина одного урока. */
 export const LESSON_MAX = 240
 /** Уроков в списке: старые уходят первыми. */
@@ -75,9 +77,7 @@ export function untrustedSources(sources: string[]): string[] {
 /** Уроки с этими словами запроса: короткие слова целиком, длинные с любым окончанием. */
 export function lessonMatches(lesson: string, query: string): boolean {
   const tokens = normalize(lesson).split(' ')
-  const words = normalize(query)
-    .split(' ')
-    .filter((w) => w.length > 2 || /\d/.test(w))
+  const words = queryWords(query)
   if (words.length === 0) return false
-  return words.every((w) => (w.length < 5 ? tokens.includes(w) : tokens.some((t) => t.startsWith(w.slice(0, w.length - 2)))))
+  return words.every((w) => hasWord(tokens, w))
 }

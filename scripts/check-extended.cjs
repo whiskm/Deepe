@@ -222,6 +222,8 @@ async function main() {
   assert.match(reviews[0].system, /Проверь делом:/)
   assert.match(reviews[0].last, /Требования и закреплённое:\n- Отчёт по продажам за март\n- Формат: Отчёт только таблицей Markdown/)
   assert.match(reviews[0].last, /Черновик ответа:\n2\+2=5 ОШИБКА$/)
+  // прошлый обмен репликами виден проверке: вопрос может ссылаться на него
+  assert.match(reviews[0].last, /^Перед этим в чате:\n/)
   const fixReq = log.filter((e) => e.role === 'chat').at(-1)
   assert.match(fixReq.last, /^\[Самопроверка Deepe перед отправкой ответа/)
   ;({ message } = await ask('просто ответь'))
@@ -234,7 +236,34 @@ async function main() {
     assert.equal(message.check, undefined, `${word}: ответ отмечен как проверенный`)
     assert.equal(journal().filter((e) => e.role === 'review').length, 2, `${word}: проверка не повторилась`)
   }
+  // после замечаний модель повторила тот же ответ: отметки «исправлено» нет
+  ;({ answer, message } = await ask('посчитай упрямо'))
+  assert.equal(answer, 'Ответ: 15 УПРЯМО')
+  assert.equal(message.check, undefined, 'тот же ответ отмечен как исправленный')
   await invoke('extended:op', chatA, { op: 'reset', key: 'ext.selfCheck' })
+
+  // 6в. обрывы потока: вызов из неполного ответа не выполняется, обрезанный текст помечается, CRLF читается
+  const notices = []
+  host.events.on('chat:notice', (p) => notices.push(String((p && p.message) || '')))
+  /** Сообщение без ожидания ответа с текстом: ход может кончиться пустым ответом. */
+  async function sendAndWait(text) {
+    const before = (await invoke('chat:current')).messages.length
+    assert.equal((await invoke('chat:send', text)).ok, true)
+    await wait(300)
+    await waitFor(async () => !(await invoke('chat:current')).busy, `turn did not finish: ${text}`, 60000)
+    return (await invoke('chat:current')).messages.slice(before)
+  }
+  journal()
+  let added = await sendAndWait('оборви вызов')
+  assert.ok(!added.some((m) => m.role === 'tool' || (m.tool_calls && m.tool_calls.length > 0)), `вызов из оборванного ответа выполнен: ${JSON.stringify(added)}`)
+  assert.equal(chatRequests().length, 3, 'обрыв до первого слова повторяется дважды')
+  assert.ok(notices.some((n) => /оборвался в самом начале/.test(n)), `нет заметки о повторе: ${notices}`)
+  assert.ok(notices.some((n) => /Вызов get_time не выполнен: связь оборвалась/.test(n)), `нет заметки о невыполненном вызове: ${notices}`)
+  ;({ answer } = await ask('оборви ответ'))
+  assert.equal(answer, 'Начало ответа, дальше обрыв')
+  assert.ok(notices.some((n) => /^Ответ неполный: связь оборвалась/.test(n)), `нет заметки о неполном ответе: ${notices}`)
+  ;({ answer } = await ask('ответь через CRLF'))
+  assert.equal(answer, 'Ответ по CRLF.')
 
   // 6б. уровень «Авто» у этого чата: привет на низком, два сбоя инструментов поднимают ход до максимума
   await invoke('extended:op', chatA, { op: 'set', key: 'model.thinking', value: true })

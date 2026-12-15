@@ -1,8 +1,10 @@
 import { get, setValue } from './settings'
 import { getApiKey } from './secrets'
-import { streamCompletion } from './llm'
+import { streamCompletion, incompleteReason } from './llm'
 import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
+import { checkBudget } from './limits'
+import { duplicateOf, matchFacts } from '../shared/facts'
 import { addLesson, formatLessons, lessonMatches, parseLessons, untrustedSources } from '../shared/lessons'
 
 /**
@@ -45,19 +47,6 @@ function save(facts: string[]): void {
   onChange()
 }
 
-function normalize(text: string): string {
-  return text.toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
-}
-
-/** Почти тот же факт уже есть: совпадение без учёта регистра и знаков или одно содержит другое. */
-function duplicateOf(facts: string[], fact: string): number {
-  const n = normalize(fact)
-  return facts.findIndex((f) => {
-    const m = normalize(f)
-    return m === n || (m.length > 12 && n.includes(m)) || (n.length > 12 && m.includes(n))
-  })
-}
-
 /** Ключи, пароли и номера карт в память не пишем, даже если попросили. */
 const SECRET = /\bsk-[A-Za-z0-9_-]{16,}|\b(?:\d[ -]?){13,19}\b|парол[ья]\s*[:=]|password\s*[:=]|api[- ]?key\s*[:=]/i
 
@@ -97,33 +86,30 @@ export function factAfter(prefix: string): string {
   return fact ? fact.slice(prefix.length).trim() : ''
 }
 
-/** Слово запроса есть в факте: короткие слова и числа целиком, длинные с любым окончанием («собаку» — «собака»). */
-function hasWord(tokens: string[], word: string): boolean {
-  if (word.length < 5) return tokens.includes(word)
-  const stem = word.slice(0, word.length - 2)
-  return tokens.some((t) => t.startsWith(stem))
-}
-
-export function forget(raw: string): string {
-  const query = normalize(raw)
-  if (!query) return 'Не указано, что забыть.'
+/**
+ * «Забудь …»: факты, в которых есть все значимые слова запроса, и такие же уроки. Если под запрос подходит
+ * несколько фактов, без all ничего не удаляется: Дипи показывает их и уточняет, какой забыть.
+ */
+export function forget(raw: string, all = false): string {
+  if (!raw.trim()) return 'Не указано, что забыть.'
   const facts = memoryFacts()
-  const words = query.split(' ').filter((w) => w.length > 2 || /\d/.test(w))
-  const keep = facts.filter((f) => {
-    const tokens = normalize(f).split(' ')
-    // «забудь про собаку», «забудь номер 3»: в факте есть все значимые слова запроса
-    return !(words.length > 0 && words.every((w) => hasWord(tokens, w)))
-  })
-  const removed = facts.length - keep.length
+  const hit = matchFacts(facts, raw)
+  if (hit.length > 1 && !all) {
+    return (
+      `Под «${raw.trim()}» подходят ${hit.length} факта, ничего не удалено:\n${hit.map((i) => `- ${facts[i]}`).join('\n')}\n` +
+      'Чтобы забыть один, повтори forget с его полным текстом. Чтобы забыть все эти факты, повтори с all: true.'
+    )
+  }
+  const keep = facts.filter((_, i) => !hit.includes(i))
   // уроки забываются той же просьбой: «забудь про python»
   const lessons = lessonsList()
   const keptLessons = lessons.filter((l) => !lessonMatches(l, raw))
   const removedLessons = lessons.length - keptLessons.length
-  if (removed === 0 && removedLessons === 0) return `В памяти нет ничего про «${raw.trim()}». Сейчас там:\n${listMemory()}`
-  if (removed > 0) save(keep)
+  if (hit.length === 0 && removedLessons === 0) return `В памяти нет ничего про «${raw.trim()}». Сейчас там:\n${listMemory()}`
+  if (hit.length > 0) save(keep)
   if (removedLessons > 0) saveLessons(keptLessons)
-  const parts = [removed > 0 ? `фактов: ${removed}` : '', removedLessons > 0 ? `уроков: ${removedLessons}` : ''].filter(Boolean)
-  return `Забыла ${parts.join(', ')}. Осталось фактов: ${keep.length}, уроков: ${keptLessons.length}.`
+  const gone = [...hit.map((i) => `- ${facts[i]}`), ...lessons.filter((l) => !keptLessons.includes(l)).map((l) => `- урок: ${l}`)]
+  return `Забыла:\n${gone.join('\n')}\nОсталось фактов: ${keep.length}, уроков: ${keptLessons.length}.`
 }
 
 export function clearMemory(): string {
@@ -198,6 +184,10 @@ export function lessonsPrompt(): string {
 }
 
 /** Память переросла предел: просим дешёвую модель свести её в краткую выжимку. */
+/**
+ * Сжатие сохраняет память, если что-то пошло не так: при обрыве, пустом или подозрительно коротком ответе,
+ * исчерпанном лимите и правке памяти во время запроса факты остаются как были. Без ключа API остаются свежие.
+ */
 async function compressIfNeeded(force = false): Promise<boolean> {
   const notes = memoryNotes()
   if (!force && notes.length <= MEMORY_SOFT_LIMIT) return false
@@ -217,6 +207,9 @@ async function compressIfNeeded(force = false): Promise<boolean> {
     return true
   }
   if (!apiKey) return fallback()
+  // сжатие платное: при исчерпанном лимите или до согласия на перерасход факты просто копятся
+  const budget = checkBudget()
+  if (!budget.allowed || budget.needsApproval) return false
   const model = 'deepseek-flash'
   try {
     const result = await streamCompletion({
@@ -251,13 +244,17 @@ async function compressIfNeeded(force = false): Promise<boolean> {
         label: 'memory'
       })
     }
+    // пока шёл запрос, память правили (очистка, «забудь», окно настроек): выжимка устарела
+    if (memoryNotes() !== notes) return false
+    if (incompleteReason(result)) return false
     const compact = memoryFacts(result.content)
-    if (compact.length === 0 || compact.join('\n').length >= notes.length) return fallback()
+    // одна-две строки вместо десятка фактов: ответ скорее сломан, чем сжат
+    if (compact.length < Math.min(3, facts.length) || compact.join('\n').length >= notes.length) return false
     save(compact)
     return true
   } catch (err) {
     console.error('[memory] compression failed', err)
-    return fallback()
+    return false
   }
 }
 
@@ -275,6 +272,14 @@ export function memoryPrompt(auto: boolean): string {
     )
   }
   const facts = memoryFacts()
-  lines.push(facts.length > 0 ? `Что ты помнишь:\n${facts.map((f) => `- ${f}`).join('\n').slice(0, MEMORY_HARD_LIMIT)}` : 'Пока ты ничего не запомнила.')
+  // память больше предела (сжатие отложено): в промпт идут самые свежие факты
+  const shown: string[] = []
+  let size = 0
+  for (const f of [...facts].reverse()) {
+    if (size + f.length + 3 > MEMORY_HARD_LIMIT) break
+    shown.unshift(`- ${f}`)
+    size += f.length + 3
+  }
+  lines.push(shown.length > 0 ? `Что ты помнишь:\n${shown.join('\n')}` : 'Пока ты ничего не запомнила.')
   return lines.join('\n')
 }

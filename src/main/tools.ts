@@ -1451,7 +1451,8 @@ export const TOOLS: ToolDef[] = [
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['remember', 'lesson', 'forget', 'list', 'clear'] },
-        text: { type: 'string', description: 'Для remember: факт. Для lesson: урок. Для forget: о чём забыть' }
+        text: { type: 'string', description: 'Для remember: факт. Для lesson: урок. Для forget: о чём забыть' },
+        all: { type: 'boolean', description: 'Для forget: забыть все подходящие факты, если их несколько' }
       },
       required: ['action'],
       additionalProperties: false
@@ -1461,7 +1462,7 @@ export const TOOLS: ToolDef[] = [
       const text = String(args.text ?? '')
       if (action === 'remember') return remember(text)
       if (action === 'lesson') return saveLesson(text, ctx?.sources?.() ?? [])
-      if (action === 'forget') return forget(text)
+      if (action === 'forget') return forget(text, args.all === true)
       if (action === 'clear') return clearMemory()
       return listMemory()
     }

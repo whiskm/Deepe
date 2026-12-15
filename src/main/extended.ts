@@ -94,7 +94,7 @@ import { streamCompletion, type ChatMessage, type ToolCall } from './llm'
 import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
 import { checkBudget } from './limits'
-import { listModels } from './immersionStore'
+import { listModels, modelInfo } from './immersionStore'
 import { reserveToolNames } from './plugins'
 
 /* ---------------------------------- состояние ---------------------------------- */
@@ -775,13 +775,39 @@ const REVIEW_SYSTEM =
   '(тогда замечание начинай с «Проверь делом:» и назови, чем проверить). Не придирайся к стилю, длине и формулировкам. ' +
   'Ответь строго JSON без пояснений: {"ok": true} или {"ok": false, "problems": ["что не так и как исправить", "..."]}, не больше 4 пунктов.'
 
-function reviewPrompt(input: ReviewInput, data: ChatExtData): string {
+/** Сколько текста приложенных файлов видит проверка: на файл и всего. */
+const REVIEW_FILE_CHARS = 6000
+const REVIEW_FILES_CHARS = 12000
+/** Ответ инструмента в проверке: на шаг и всего (сверка цифр и кодов из прочитанного). */
+const REVIEW_STEP_CHARS = 2000
+const REVIEW_STEPS_CHARS = 12000
+
+function reviewPrompt(input: ReviewInput, data: ChatExtData, seesImages: boolean): string {
   const all = input.all
   const lastUserIndex = all.map((m) => m.role === 'user' && !m.notice).lastIndexOf(true)
   const user = lastUserIndex >= 0 ? all[lastUserIndex] : undefined
   const parts: string[] = []
+  // прошлый обмен репликами: вопрос часто ссылается на него («а второй?», «тот код»)
+  const before = all.slice(0, Math.max(0, lastUserIndex)).filter((m) => !m.notice && m.role !== 'tool' && m.content.trim())
+  const previous = before.slice(-2).map((m) => `${m.role === 'user' ? 'Пользователь' : 'Дипи'}: ${clip(m.content.trim(), 1500)}`)
+  if (previous.length > 0) parts.push(`Перед этим в чате:\n${previous.join('\n')}`)
   const files = user?.files?.length ? `\n(приложены файлы: ${user.files.map((f) => f.name).join(', ')})` : ''
   parts.push(`Вопрос пользователя:\n${user ? clip(user.content.trim(), 4000) : '(нет)'}${files}`)
+  // текст приложенных файлов: без него проверка не может сверить ответ с содержимым
+  let left = REVIEW_FILES_CHARS
+  for (const f of user?.files ?? []) {
+    if (!f.text || left <= 0) continue
+    const text = clip(f.text, Math.min(REVIEW_FILE_CHARS, left))
+    left -= text.length
+    parts.push(`Файл ${f.name}${f.truncated ? ' (в чат попало начало файла)' : ''}:\n${text}`)
+  }
+  if (input.images?.length) {
+    parts.push(
+      seesImages
+        ? `К вопросу приложены картинки (${input.images.length}), они ниже: сверь с ними то, что ответ говорит о них.`
+        : `К вопросу приложены картинки (${input.images.length}), которых ты не видишь. Утверждения о них не оценивай.`
+    )
+  }
   const reqs = data.memory.filter((m) => m.section === 'goal' || m.section === 'requirements' || m.section === 'decisions')
   const pins = settings.pins ? data.pins.filter((p) => p.kind === 'text').map((p) => `- ${pinTitle(p)}: ${clip(p.text.replace(/\s+/g, ' '), 300)}`) : []
   if (reqs.length > 0 || pins.length > 0) {
@@ -792,10 +818,10 @@ function reviewPrompt(input: ReviewInput, data: ChatExtData): string {
     const turn = all.slice(lastUserIndex + 1)
     const outputs = new Map(turn.filter((m) => m.role === 'tool' && m.tool_call_id).map((m) => [m.tool_call_id ?? '', m.content]))
     for (const m of turn) {
-      for (const c of m.tool_calls ?? []) steps.push(`- ${c.function.name} ${clip(c.function.arguments, 200)} → ${clip((outputs.get(c.id) ?? '(нет ответа)').replace(/\s+/g, ' '), 600)}`)
+      for (const c of m.tool_calls ?? []) steps.push(`- ${c.function.name} ${clip(c.function.arguments, 200)} → ${clip((outputs.get(c.id) ?? '(нет ответа)').replace(/\s+/g, ' '), REVIEW_STEP_CHARS)}`)
     }
   }
-  if (steps.length > 0) parts.push(`Что Дипи делала в этом ходе (инструменты и их ответы, сокращённо):\n${steps.slice(-12).join('\n').slice(-7000)}`)
+  if (steps.length > 0) parts.push(`Что Дипи делала в этом ходе (инструменты и их ответы, сокращённо):\n${steps.slice(-12).join('\n').slice(-REVIEW_STEPS_CHARS)}`)
   parts.push(`Черновик ответа:\n${clip(input.draft.trim(), 8000)}`)
   return parts.join('\n\n')
 }
@@ -811,12 +837,16 @@ async function review(input: ReviewInput): Promise<ReviewResult> {
   if (mode === 'off') return { verdict: 'skip' }
   if (mode === 'tools' && !input.tools.some((n) => !(TOOL_NAMES as readonly string[]).includes(n))) return { verdict: 'skip' }
   if (!input.draft.trim()) return { verdict: 'skip' }
-  if (!checkBudget().allowed) return { verdict: 'skip' }
+  // проверка необязательна: при исчерпанном лимите и до согласия на перерасход её нет
+  const budget = checkBudget()
+  if (!budget.allowed || (budget.needsApproval && !input.approved)) return { verdict: 'skip' }
   const model = settings.selfCheckModel || input.model
+  const seesImages = Boolean(input.images?.length) && modelInfo(model).vision
   input.onStart?.()
   const messages: ChatMessage[] = [
     { role: 'system', content: REVIEW_SYSTEM },
-    { role: 'user', content: reviewPrompt(input, chatData(input.sessionId)) }
+    { role: 'user', content: reviewPrompt(input, chatData(input.sessionId), seesImages) },
+    ...(seesImages ? (input.images ?? []) : [])
   ]
   const spent = { tokensIn: 0, tokensOut: 0, cacheHit: 0, costUsd: 0 }
   for (let attempt = 0; attempt < REVIEW_ATTEMPTS; attempt++) {

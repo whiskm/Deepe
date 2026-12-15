@@ -17,6 +17,8 @@ const chart = require('../src/renderer/shared/chart.ts')
 const plain = require('../src/renderer/mini/plain.ts')
 const effort = require('../src/shared/effort.ts')
 const lessons = require('../src/shared/lessons.ts')
+const llm = require('../src/main/llm.ts')
+const facts = require('../src/shared/facts.ts')
 if (tsLoader) require.extensions['.ts'] = tsLoader
 else delete require.extensions['.ts']
 
@@ -344,3 +346,107 @@ test('уроки: после сайтов, снимков и буфера обм
   assert.ok(lessons.lessonMatches('Python здесь запускается командой py', 'python'))
   assert.ok(!lessons.lessonMatches('Python здесь запускается командой py', 'node'))
 })
+
+/* ------------------------------ поток SSE (src/main/llm.ts) ------------------------------ */
+
+/** Ответ API по одному байту (или целиком): поток так, как его режет сеть. */
+async function streamOf(body, bytewise = true) {
+  const bytes = Buffer.from(body, 'utf8')
+  const stream = new ReadableStream({
+    start(c) {
+      if (bytewise) for (const b of bytes) c.enqueue(new Uint8Array([b]))
+      else c.enqueue(new Uint8Array(bytes))
+      c.close()
+    }
+  })
+  const saved = globalThis.fetch
+  globalThis.fetch = async () => new Response(stream, { status: 200 })
+  try {
+    return await llm.streamCompletion({ baseUrl: 'http://mock', apiKey: 'k', model: 'm', messages: [], temperature: 0, maxTokens: 100, signal: new AbortController().signal })
+  } finally {
+    globalThis.fetch = saved
+  }
+}
+const ev = (obj) => (typeof obj === 'string' ? obj : JSON.stringify(obj))
+const sseOf = (events, eol = '\n') => events.map((e) => `data: ${ev(e)}${eol}${eol}`).join('')
+const greeting = [
+  { choices: [{ index: 0, delta: { content: 'Привет 👋' } }] },
+  { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+  { choices: [], usage: { prompt_tokens: 100, completion_tokens: 120 } },
+  '[DONE]'
+]
+
+test('SSE: LF, CRLF and CR line endings give the same text and usage, byte by byte', async () => {
+  for (const eol of ['\n', '\r\n', '\r']) {
+    const r = await streamOf(sseOf(greeting, eol))
+    assert.equal(r.content, 'Привет 👋', JSON.stringify(eol))
+    assert.equal(r.usage.completion_tokens, 120, JSON.stringify(eol))
+    assert.equal(r.finishReason, 'stop')
+    assert.equal(llm.incompleteReason(r), null)
+  }
+})
+
+test('SSE: the last event without a blank line after it is still read', async () => {
+  const r = await streamOf(`data: ${ev(greeting[0])}\n\ndata: ${ev(greeting[1])}`)
+  assert.equal(r.content, 'Привет 👋')
+  assert.equal(r.finishReason, 'stop')
+})
+
+test('SSE: an error inside a 200 answer is an error, not a finished answer', async () => {
+  await assert.rejects(streamOf(sseOf([greeting[0], { error: { message: 'Server overloaded', code: 'overloaded' } }])), /Ошибка API в потоке: Server overloaded/)
+})
+
+test('SSE: a broken chunk is counted and the answer is not complete', async () => {
+  const r = await streamOf(sseOf([{ choices: [{ index: 0, delta: { content: '12' } }] }, '{"choices":[{"delta":{"content":"xx"', { choices: [{ index: 0, delta: { content: '34' }, finish_reason: 'stop' }] }]))
+  assert.equal(r.content, '1234')
+  assert.equal(r.brokenChunks, 1)
+  assert.match(llm.incompleteReason(r), /повреждённый фрагмент/)
+})
+
+test('SSE: a stream without finish_reason or with length is incomplete', async () => {
+  const call = { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'get_time', arguments: '{}' } }] } }] }
+  const cut = await streamOf(sseOf([call]))
+  assert.equal(cut.toolCalls.length, 1)
+  assert.match(llm.incompleteReason(cut), /связь оборвалась/)
+  const length = await streamOf(sseOf([call, { choices: [{ index: 0, delta: {}, finish_reason: 'length' }] }]))
+  assert.match(llm.incompleteReason(length), /лимит токенов/)
+  const ok = await streamOf(sseOf([call, { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }]))
+  assert.equal(llm.incompleteReason(ok), null)
+})
+
+test('apiBase drops a trailing /chat/completions and keeps a proxy prefix', () => {
+  assert.equal(llm.apiBase('https://api.deepseek.com/chat/completions/'), 'https://api.deepseek.com')
+  assert.equal(llm.apiBase(' https://proxy.example/v1/ '), 'https://proxy.example/v1')
+  assert.equal(llm.apiBase('https://proxy.example/v1/chat/completions'), 'https://proxy.example/v1')
+})
+
+/* --------------------------- память: дубли и «забудь» (src/shared/facts.ts) --------------------------- */
+
+test('facts with different numbers are not duplicates', () => {
+  for (const [a, b] of [['42', '427'], ['15', '150'], ['91', '917']]) {
+    assert.equal(facts.duplicateOf([`Пользователь хранит ящик ${a}`], `Пользователь хранит ящик ${b}`), -1, `${a} и ${b}`)
+    assert.equal(facts.duplicateOf([`Пользователь хранит ящик ${b}`], `Пользователь хранит ящик ${a}`), -1, `${b} и ${a}`)
+  }
+  assert.equal(facts.duplicateOf(['Температура на балконе +18'], 'Температура на балконе -18'), -1)
+  assert.equal(facts.duplicateOf(['Пользователь любит кофе'], 'Пользователь любит кофе без сахара'), 0, 'уточнение без чисел остаётся дублем')
+  assert.equal(facts.numbersOf('Летал на Ту-154 при -5,5 градусах'), '-5.5 154')
+})
+
+test('forget matches whole words and asks when several facts fit', () => {
+  const list = ['Пользователь живёт в городе Казань', 'Увлечение: горы Урала', 'Запас воды на даче', 'Ездит в заповедник', 'Меняет масло в машине', 'Изучает масштабирование сервисов', 'У пользователя есть собака Шарик']
+  assert.deepEqual(facts.matchFacts(list, 'город'), [0])
+  assert.deepEqual(facts.matchFacts(list, 'запас'), [2])
+  assert.deepEqual(facts.matchFacts(list, 'масло'), [4])
+  assert.deepEqual(facts.matchFacts(list, 'собаку'), [6])
+  assert.deepEqual(facts.matchFacts(list, 'Увлечение: горы Урала'), [1], 'полный текст факта')
+  assert.deepEqual(facts.matchFacts(['Ящик 42 в гараже', 'Ящик 427 в подвале'], 'ящик'), [0, 1])
+  assert.deepEqual(facts.matchFacts(['Ящик 42 в гараже', 'Ящик 427 в подвале'], 'ящик 42'), [0])
+})
+
+test('an answer after review notes that keeps the same numbers is not "fixed"', () => {
+  assert.equal(facts.sameAnswer('Ответ: 15', 'Ответ: 15.'), true)
+  assert.equal(facts.sameAnswer('15', 'Проверила ещё раз: ответ 15'), true)
+  assert.equal(facts.sameAnswer('2+2=5', 'Исправила: 2+2=4.'), false)
+  assert.equal(facts.sameAnswer('Ответ: 115', 'Ответ: 114'), false)
+})
+

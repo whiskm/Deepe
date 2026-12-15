@@ -218,20 +218,22 @@ export function exceededText(info: LimitInfo): string {
 
 // пороги предупреждений: сколько процентов бюджета израсходовано
 const THRESHOLDS = [50, 80, 95]
-const announced = new Set<string>()
+/** лимит и его окно → самый высокий порог, о котором уже предупредили */
+const announced = new Map<string, number>()
 
-/** Одно предупреждение на каждый порог в текущем окне лимита. */
+/**
+ * Одно предупреждение на каждый порог в окне лимита. У скользящего окна начало сдвигается с каждой проверкой,
+ * поэтому оно в ключ не входит: порог объявляется снова, только когда расход опустился ниже него и поднялся опять.
+ */
 function thresholdWarning(list: LimitInfo[]): string | undefined {
   let message: string | undefined
   for (const info of list) {
     const used = 100 - info.percent
-    for (const threshold of THRESHOLDS) {
-      if (used < threshold) continue
-      const key = `${info.id}:${info.since}:${resetOf(info.id)}:${threshold}`
-      if (announced.has(key)) continue
-      announced.add(key)
-      message = `Израсходовано ${Math.round(used)}% лимита «${info.title}» (${limitText(info)}).`
-    }
+    const key = `${info.id}:${info.kind === 'rolling' ? 'rolling' : info.since}:${resetOf(info.id)}`
+    const passed = THRESHOLDS.filter((t) => used >= t).pop() ?? 0
+    const before = announced.get(key) ?? 0
+    if (passed > before) message = `Израсходовано ${Math.round(used)}% лимита «${info.title}» (${limitText(info)}).`
+    if (passed !== before) announced.set(key, passed)
   }
   return message
 }

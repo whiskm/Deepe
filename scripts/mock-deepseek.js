@@ -393,9 +393,50 @@ const server = http.createServer((req, res) => {
       console.log('[mock] memory notes in system prompt:', systemText.slice(idx, idx + 80).replace(/\n/g, ' '))
     }
 
-    // самопроверка нашла ошибку: модель пишет ответ заново
+    // самопроверка нашла ошибку: модель пишет ответ заново (упрямая модель повторяет тот же ответ)
     if (/^\[Самопроверка Deepe/.test(userText.trim())) {
-      reply(['Исправила:', ' 2+2=4.'], 'none')
+      const draft = textOf(messages[messages.length - 2])
+      if (/УПРЯМО/.test(draft)) reply(['Ответ:', ' 15', ' УПРЯМО'], 'none')
+      else reply(['Исправила:', ' 2+2=4.'], 'none')
+      return
+    }
+    if (/^посчитай упрямо/i.test(userText.trim())) {
+      reply(['Ответ: 15', ' ОШИБКА', ' УПРЯМО'], 'none')
+      return
+    }
+    // обрывы потока: вызов без finish_reason, текст без конца, строки SSE через CRLF
+    if (/^оборви вызов/i.test(userText.trim())) {
+      const send = sse(res)
+      send({ choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: `call_${++callCounter}`, type: 'function', function: { name: 'get_time', arguments: '{}' } }] } }] })
+      res.end()
+      return
+    }
+    if (/^оборви ответ/i.test(userText.trim())) {
+      const send = sse(res)
+      send({ choices: [{ index: 0, delta: { role: 'assistant', content: 'Начало ответа, ' } }] })
+      send({ choices: [{ index: 0, delta: { content: 'дальше обрыв' } }] })
+      res.end()
+      return
+    }
+    if (/^ответь через CRLF/i.test(userText.trim())) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
+      const line = (obj) => `data: ${JSON.stringify(obj)}\r\n\r\n`
+      const body = [
+        ...['Ответ', ' по', ' CRLF.'].map((w) => line({ choices: [{ index: 0, delta: { content: w } }] })),
+        line({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
+        line({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13, prompt_cache_hit_tokens: 0 } }),
+        'data: [DONE]\r\n\r\n'
+      ].join('')
+      // по одному байту: разделитель \r\n попадает на границу фрагментов
+      const bytes = Buffer.from(body, 'utf8')
+      let i = 0
+      const timer = setInterval(() => {
+        for (let k = 0; k < 40 && i < bytes.length; k++, i++) res.write(bytes.subarray(i, i + 1))
+        if (i >= bytes.length) {
+          clearInterval(timer)
+          res.end()
+        }
+      }, 5)
       return
     }
     if (/^посчитай с ошибкой/i.test(userText.trim())) {
