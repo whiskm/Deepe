@@ -62,6 +62,11 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
   }
 }))
 writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true }))
+// сервер MCP для задачи t-mcp: тестовый scripts/mock-mcp.cjs через node
+writeFileSync(join(profile, 'mcp.json'), JSON.stringify({
+  version: 1,
+  servers: [{ id: 'eval-mock', name: 'Mock', transport: 'stdio', command: 'node', args: [join(__dirname, '..', 'mock-mcp.cjs')], env: [], headers: [], enabled: true, trusted: false }]
+}))
 writeFileSync(join(profile, 'secrets.json'), JSON.stringify({ apiKey: 'plain:' + Buffer.from(apiKey).toString('base64') }))
 
 // пробный плагин с разрешением remote: через него набор шлёт сообщения и читает чат, как телефон
