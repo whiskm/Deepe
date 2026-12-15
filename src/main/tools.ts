@@ -8,7 +8,7 @@ import { copyOutFile, formatBytes, outTurnCount } from './outFiles'
 import { appControlDescription, appControlParameters, runAbility } from '../shared/abilities'
 import { helperPath, input, inputLogPath, type InputOutcome, type WindowDiag } from './input'
 import { withShieldHidden } from './pilot'
-import { clearMemory, forget, listMemory, memoryEnabled, remember } from './memory'
+import { clearMemory, forget, listMemory, memoryEnabled, remember, saveLesson } from './memory'
 import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
 import { sourceTool, REPO_URL } from './source'
@@ -1444,21 +1444,23 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'memory',
     description:
-      'Долговременная память о пользователе, общая для всех чатов. remember — сохранить короткий факт (одно предложение от третьего лица), ' +
-      'forget — забыть факты по ключевым словам, list — показать всё, clear — забыть всё (только по прямой просьбе пользователя).',
+      'Долговременная память, общая для всех чатов. remember: сохранить короткий факт о пользователе (одно предложение от третьего лица). ' +
+        'lesson: записать урок о работе на этом компьютере, способ, который сработал после ошибки, одним предложением. ' +
+        'forget: забыть факты и уроки по ключевым словам. list: показать всё. clear: забыть всё (только по прямой просьбе пользователя).',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['remember', 'forget', 'list', 'clear'] },
-        text: { type: 'string', description: 'Для remember: факт. Для forget: о чём забыть' }
+        action: { type: 'string', enum: ['remember', 'lesson', 'forget', 'list', 'clear'] },
+        text: { type: 'string', description: 'Для remember: факт. Для lesson: урок. Для forget: о чём забыть' }
       },
       required: ['action'],
       additionalProperties: false
     },
-    run: async (args) => {
+    run: async (args, _signal, ctx) => {
       const action = String(args.action ?? '')
       const text = String(args.text ?? '')
       if (action === 'remember') return remember(text)
+      if (action === 'lesson') return saveLesson(text, ctx?.sources?.() ?? [])
       if (action === 'forget') return forget(text)
       if (action === 'clear') return clearMemory()
       return listMemory()

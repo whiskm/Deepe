@@ -20,7 +20,7 @@ import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore
 import { endPause, enterPilot, exitPilot, isPilotActive, onPilotChange, onResumeRequest, pauseBegunSince, pausedSince, reclaimedSince, setPilotTask, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
 import { moodsCatalog } from '../shared/animations'
-import { memoryEnabled, memoryPrompt } from './memory'
+import { LESSON_HINT, learnEnabled, lessonsPrompt, memoryEnabled, memoryPrompt } from './memory'
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
@@ -1186,6 +1186,7 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     )
   }
   if (memoryEnabled()) parts.push(memoryPrompt(get<boolean>('memory.auto') !== false))
+  if (learnEnabled()) parts.push(lessonsPrompt())
   if (systemExtensions.size > 0) {
     parts.push(
       `Дополнительные правила от плагинов (действуют, пока плагины включены):\n${[...systemExtensions.values()].join('\n')}`
@@ -1379,9 +1380,19 @@ export interface TurnState {
   troubles?: number
 }
 
-/** Сбой инструмента в ходе: после двух модель думает на максимуме (уровень «Авто»). */
-function noteTrouble(turn: TurnState, output: string | null): void {
-  if (output === null || toolFailed(output)) turn.troubles = (turn.troubles ?? 0) + 1
+/**
+ * Сбой инструмента в ходе: после двух модель думает на максимуме (уровень «Авто»).
+ * true у первого сбоя хода: к нему добавляется подсказка записать урок.
+ */
+function noteTrouble(turn: TurnState, output: string | null): boolean {
+  if (output !== null && !toolFailed(output)) return false
+  turn.troubles = (turn.troubles ?? 0) + 1
+  return turn.troubles === 1
+}
+
+/** Подсказка урока к первому сбою хода, вне меток чужого текста: это указание Deepe. */
+function lessonHint(first: boolean): string {
+  return first && learnEnabled() ? `\n\n${LESSON_HINT}` : ''
 }
 
 export function closeTurn(turn: TurnState, channel: 'chat:done' | 'chat:error', payload: Record<string, unknown>): void {
@@ -1524,11 +1535,12 @@ async function runReadBatch(
     const args = call.function.arguments
     if (signal.aborted) return INTERRUPTED_TOOL
     emit('chat:tool', { sessionId, id: call.id, status: 'start', name, args })
-    let output = await untilStopped(runTool(name, args, signal, { sessionId, ...opts.toolContext }), signal)
-    noteTrouble(turn, output)
+    let output = await untilStopped(runTool(name, args, signal, { sessionId, sources: opts.sources, ...opts.toolContext }), signal)
+    const first = noteTrouble(turn, output)
     // чужой текст помечаем, как у одиночного вызова
     const external = Object.hasOwn(EXTERNAL_TOOLS, name) ? EXTERNAL_TOOLS[name] : undefined
     if (external) output = wrapExternal(external(toolArgs(args)), output)
+    output += lessonHint(first)
     emit('chat:tool', { sessionId, id: call.id, status: 'done', name, args, output: output.slice(0, 600) })
     return output
   })
@@ -1733,8 +1745,8 @@ export async function executeToolCalls(
       args: callArgs
     })
     const callStarted = Date.now()
-    let output = await untilStopped(runTool(toolName, callArgs, signal, { sessionId, ...opts.toolContext }), signal)
-    noteTrouble(turn, output)
+    let output = await untilStopped(runTool(toolName, callArgs, signal, { sessionId, sources: opts.sources, ...opts.toolContext }), signal)
+    const firstTrouble = noteTrouble(turn, output)
     // исходящие файлы (send_file): событие чата и привязка к ответу Дипи в этом ходе
     for (const file of takeTurnFiles()) {
       emit('chat:file', { sessionId, file })
@@ -1756,7 +1768,7 @@ export async function executeToolCalls(
     // действие в браузере с реакцией страницы, как клик мышью, повтором не считается
     const hint = loops.after(toolName, callArgs, output, isUiTool || toolName === 'browser')
     if (hint) output = `${output}\n\n${hint}`
-    output += budgetNote + modeNote
+    output += lessonHint(firstTrouble) + budgetNote + modeNote
 
     if (toolName === 'screen_capture' || toolName === 'browser') {
       const shot = takeScreenshot()

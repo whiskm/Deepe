@@ -2476,7 +2476,7 @@ function toJsonValue(value: unknown): JsonValue {
 }
 
 /** Ключи, которые плагины не видят: адрес и ключ API. Текст памяти: только через разрешение memory. */
-const PLUGIN_HIDDEN_KEYS = new Set(['model.apiKey', 'model.baseUrl', 'memory.notes'])
+const PLUGIN_HIDDEN_KEYS = new Set(['model.apiKey', 'model.baseUrl', 'memory.notes', 'memory.lessons'])
 
 /**
  * Настройка приложения для плагина с разрешением app.settings. Локальный плагин не видит секреты

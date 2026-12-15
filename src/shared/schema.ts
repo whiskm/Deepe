@@ -240,6 +240,23 @@ export const SCHEMA: SectionDef[] = [
         type: 'textarea',
         default: '',
         help: 'Краткая выжимка, по факту на строку. Можно править вручную. Больше ~1800 символов сжимается моделью'
+      },
+      {
+        key: 'memory.learn',
+        label: 'Учиться на своих задачах',
+        type: 'boolean',
+        default: true,
+        help: 'Когда Дипи после ошибки находит рабочий способ, она записывает урок и помнит его в следующих чатах. Пример: «Python здесь запускается командой py». Урок не пишется в чате, где Дипи читала сайты, снимки экрана или буфер обмена',
+        agent: 'ask',
+        showIf: [{ key: 'memory.enabled', values: [true] }]
+      },
+      {
+        key: 'memory.lessons',
+        label: 'Уроки из задач',
+        type: 'textarea',
+        default: '',
+        help: 'По уроку на строку, до 25 уроков. Можно править и удалять вручную. Старые уроки уходят первыми',
+        showIf: [{ key: 'memory.enabled', values: [true] }, { key: 'memory.learn', values: [true] }]
       }
     ]
   },

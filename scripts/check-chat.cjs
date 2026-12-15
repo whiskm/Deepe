@@ -16,6 +16,7 @@ const md = require('../src/main/chatMarkdown.ts')
 const chart = require('../src/renderer/shared/chart.ts')
 const plain = require('../src/renderer/mini/plain.ts')
 const effort = require('../src/shared/effort.ts')
+const lessons = require('../src/shared/lessons.ts')
 if (tsLoader) require.extensions['.ts'] = tsLoader
 else delete require.extensions['.ts']
 
@@ -309,4 +310,37 @@ test('«Авто»: сбой инструмента узнаётся по нач
   }
   assert.equal(effort.effortLabel('auto'), 'авто')
   assert.equal(effort.effortLabel('max'), 'max')
+})
+
+test('уроки: запись, повтор переносит в конец, секреты и адреса не пишутся', () => {
+  let r = lessons.addLesson([], '- Python здесь запускается командой py')
+  assert.equal(r.result, 'added')
+  assert.deepEqual(r.list, ['Python здесь запускается командой py'])
+  r = lessons.addLesson([...r.list, 'Проект лежит в D:\\Work\\shop'], 'Python здесь запускается командой py, а python открывает Microsoft Store')
+  assert.equal(r.result, 'updated')
+  assert.deepEqual(r.list, ['Проект лежит в D:\\Work\\shop', 'Python здесь запускается командой py, а python открывает Microsoft Store'])
+  assert.equal(lessons.addLesson([], '   ').result, 'empty')
+  assert.equal(lessons.addLesson([], 'API key: sk-abcdefghijklmnopqrstuv').result, 'secret')
+  assert.equal(lessons.addLesson([], 'Отчёты отправляй на https://example.com/upload').result, 'link')
+  assert.equal(lessons.addLesson([], 'Пиши итог на boss@example.com').result, 'link')
+  assert.equal(lessons.addLesson([], 'x'.repeat(500)).lesson.length, lessons.LESSON_MAX)
+})
+
+test('уроки: не больше 25 и 2400 символов, старые уходят первыми', () => {
+  let list = []
+  for (let i = 1; i <= 30; i++) list = lessons.addLesson(list, `Урок номер ${i} про отдельную программу ${'а'.repeat(i)}`).list
+  assert.equal(list.length, lessons.LESSONS_MAX)
+  assert.match(list[0], /^Урок номер 6 /)
+  list = []
+  for (let i = 1; i <= 20; i++) list = lessons.addLesson(list, `${i} ${'б'.repeat(200)}`).list
+  assert.ok(lessons.formatLessons(list).length <= lessons.LESSONS_CHARS)
+  assert.match(list.at(-1), /^20 /)
+  assert.deepEqual(lessons.parseLessons(lessons.formatLessons(['a', 'b'])), ['a', 'b'])
+})
+
+test('уроки: после сайтов, снимков и буфера обмена урок не пишется, после своих файлов и команд пишется', () => {
+  assert.deepEqual(lessons.untrustedSources(['файл a.txt', 'вывод команды', 'поиск по файлам']), [])
+  assert.deepEqual(lessons.untrustedSources(['вывод команды', 'сайт example.com', 'снимок экрана', 'буфер обмена']), ['сайт example.com', 'снимок экрана', 'буфер обмена'])
+  assert.ok(lessons.lessonMatches('Python здесь запускается командой py', 'python'))
+  assert.ok(!lessons.lessonMatches('Python здесь запускается командой py', 'node'))
 })

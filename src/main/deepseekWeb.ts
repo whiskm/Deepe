@@ -26,6 +26,8 @@ export interface ToolContext {
   participant?: string
   /** «Погружение» прибавляет стоимость к расходу задачи */
   onCost?: (usd: number) => void
+  /** чужой текст, прочитанный в этом чате: урок после него не записывается */
+  sources?: () => string[]
 }
 
 const REQUEST_USD = 0.00075
