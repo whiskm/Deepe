@@ -221,6 +221,12 @@ const TOOL_LABELS: Record<string, string> = {
   write_file: 'запись файла',
   edit_file: 'правка файла',
   file_search: 'поиск файлов',
+  file_manage: 'файлы',
+  archive: 'архив',
+  convert: 'конвертация',
+  run_code: 'код',
+  undo: 'откат',
+  project: 'проект',
   shell_run: 'команда',
   shell_job: 'фоновая команда',
   web_search: 'поиск',
@@ -255,6 +261,10 @@ function parseArgs(args: string): Record<string, unknown> | null {
   } catch {
     return null
   }
+}
+
+function baseName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path
 }
 
 /** Короткое описание вызова для чипа: «команда dir C:\». */
@@ -299,6 +309,25 @@ export function toolSummary(name: string, args: string, max = 56): string {
     const what = typeof obj.text === 'string' && obj.text ? `«${obj.text}»` : String(obj.name ?? '')
     const where = String(obj.path ?? '').split(/[\\/]/).filter(Boolean).pop() ?? ''
     detail = where ? `${what} в ${where}` : what
+  } else if (obj && name === 'file_manage') {
+    // «файлы: переместить отчёт.docx → Архив»
+    const verbs: Record<string, string> = { copy: 'копировать', move: 'переместить', rename: 'переименовать', delete: 'в Корзину', mkdir: 'новая папка' }
+    const paths = [...(Array.isArray(obj.paths) ? obj.paths.map(String) : []), ...(typeof obj.path === 'string' ? [obj.path] : [])]
+    const what = paths.length > 1 ? `${paths.length} шт.` : baseName(paths[0] ?? '')
+    const to = typeof obj.to === 'string' && obj.to ? ` → ${baseName(obj.to)}` : ''
+    detail = `${verbs[String(obj.action ?? '')] ?? String(obj.action ?? '')} ${what}${to}`
+  } else if (obj && name === 'archive') {
+    const verbs: Record<string, string> = { list: 'содержимое', read: 'прочитать', extract: 'распаковать', create: 'упаковать в', add: 'дописать в' }
+    detail = `${verbs[String(obj.action ?? '')] ?? String(obj.action ?? '')} ${baseName(String(obj.path ?? ''))}${obj.action === 'read' && typeof obj.name === 'string' ? `: ${obj.name}` : ''}`
+  } else if (obj && name === 'convert') {
+    const inputs = Array.isArray(obj.input) ? obj.input.map(String) : [String(obj.input ?? '')]
+    detail = `${inputs.length > 1 ? `${inputs.length} файлов` : baseName(inputs[0] ?? '')} → ${String(obj.to ?? '')}${obj.merge === true ? ' (один файл)' : ''}`
+  } else if (obj && name === 'run_code') {
+    const lang: Record<string, string> = { javascript: 'JavaScript', python: 'Python', powershell: 'PowerShell' }
+    const first = String(obj.code ?? '').split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('//') && !l.startsWith('#')) ?? ''
+    detail = `${lang[String(obj.language ?? 'javascript')] ?? String(obj.language ?? '')}: ${first}`
+  } else if (obj && name === 'undo') {
+    detail = obj.action === 'restore' ? `вернуть к ${String(obj.id ?? '')}`.trim() : 'точки отката'
   } else if (obj && name === 'shell_job') {
     const verbs: Record<string, string> = { output: 'вывод', stop: 'остановить', list: 'список' }
     const action = verbs[String(obj.action ?? '')] ?? String(obj.action ?? '')

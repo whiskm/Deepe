@@ -31,6 +31,7 @@ import { allowedDirs, installDir, isAllowed, isReadable, realPath, startsWithPat
 import { beforeChange } from './checkpoints'
 import { FILE_TOOLS } from './fileTools'
 import { CODE_TOOLS } from './runCode'
+import { CONVERT_TOOLS } from './convert'
 import { projectDir } from './project'
 import createSearchWorker from './fileSearchWorker?nodeWorker'
 
@@ -1677,6 +1678,7 @@ export const TOOLS: ToolDef[] = [
   },
   ...FILE_TOOLS,
   ...CODE_TOOLS,
+  ...CONVERT_TOOLS,
   {
     name: 'file_search',
     description:
