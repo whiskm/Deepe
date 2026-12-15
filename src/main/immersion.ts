@@ -21,7 +21,9 @@ import { get } from './settings'
 import {
   appendMessage,
   closeTurn,
+  chatBackground,
   conversation,
+  markPastImages,
   emitChat,
   extensionBrief,
   requestConfirmation,
@@ -29,7 +31,7 @@ import {
   externalSource,
   externalSourcesOf,
   sessionProfileId,
-  imageMessage,
+  imagesMessage,
   isRetriable,
   noticeOnce,
   readSession,
@@ -41,7 +43,7 @@ import {
   type StoredMessage,
   type TurnState
 } from './chat'
-import { streamCompletion, LlmError, type ChatMessage, type CompletionResult, type ToolCall, type Usage } from './llm'
+import { streamCompletion, LlmError, incompleteReason as streamProblem, type ChatMessage, type CompletionResult, type ToolCall, type Usage } from './llm'
 import { runTool, toolsSchema, type Screenshot } from './tools'
 import { mapLimit } from './toolBatch'
 import { resetOutTurn } from './outFiles'
@@ -130,6 +132,8 @@ export interface TaskRecord {
   createdAt: number
   finishedAt?: number
   final?: string
+  /** итоговый ответ ведущей неполный: почему (лимит токенов, обрыв потока) */
+  incomplete?: string
   advice: Advice[]
   consults: Array<{ n: number; to: string[]; question: string }>
   /** рабочая сводка после сжатия контекста */
@@ -202,8 +206,9 @@ interface Task {
   attach: ChatMessage[]
   /** снимки экрана инструмента screen_capture: в конце запроса, как в обычном чате */
   extra: ChatMessage[]
-  shot: Screenshot | null
-  /** текстовое описание снимка для моделей без зрения: готовится один раз */
+  /** картинки, приложенные к вопросу, по порядку */
+  shots: Screenshot[]
+  /** текстовое описание картинок для моделей без зрения: готовится один раз */
   shotText?: Promise<string>
   /** вопрос для Дипи без зрения: текст и описание снимка */
   askText?: string
@@ -507,7 +512,7 @@ function advisorHistory(task: Task): ChatMessage[] {
   const all = readSession(task.record.sessionId)
   // вопрос задачи ещё не в истории (findIndex = -1): участники видят всю переписку, а не пустую
   const startIndex = all.findIndex((m) => m.immersion?.taskId === task.record.id)
-  const before = conversation(all.slice(0, startIndex >= 0 ? startIndex : all.length))
+  const before = markPastImages(conversation(all.slice(0, startIndex >= 0 ? startIndex : all.length)))
   const picked: ChatMessage[] = []
   let left = HISTORY_CHARS
   // с конца: последние реплики важнее; длинные итоговые ответы прошлых задач не съедают бюджет участника
@@ -527,17 +532,20 @@ function advisorHistory(task: Task): ChatMessage[] {
 
 /** Описание снимка для моделей без зрения: один вызов штатной модели зрения на задачу. */
 function screenshotText(task: Task, signal: AbortSignal): Promise<string> {
-  if (!task.shot) return Promise.resolve('')
+  if (task.shots.length === 0) return Promise.resolve('')
   if (!task.shotText) {
-    const shot = task.shot
     const visionModel = String(get<string>('model.visionModel') ?? 'deepseek-flash')
+    const many = task.shots.length > 1
     task.shotText = call(
       task,
       {
         model: visionModel,
         messages: [
-          { role: 'system', content: `Опиши снимок экрана подробно и по фактам: окна, тексты, числа, ошибки. ${language()}` },
-          imageMessage(shot, `Снимок экрана (${shot.width}×${shot.height}), который пользователь приложил к вопросу.`)
+          {
+            role: 'system',
+            content: `Опиши ${many ? 'каждую картинку по порядку, с её номером' : 'снимок экрана'} подробно и по фактам: окна, тексты, числа, ошибки, цвета. ${language()}`
+          },
+          imagesMessage(task.shots, shotsCaption(task.shots, 'к вопросу'))
         ],
         thinking: false,
         maxTokens: 1500,
@@ -558,10 +566,20 @@ function screenshotText(task: Task, signal: AbortSignal): Promise<string> {
 
 /** Вопрос пользователя для участника: с картинкой, если модель видит, иначе с описанием снимка. */
 async function questionFor(task: Task, model: string, text: string, signal: AbortSignal): Promise<ChatMessage> {
-  if (!task.shot) return { role: 'user', content: text }
-  if (modelInfo(model).vision) return imageMessage(task.shot, text)
+  if (task.shots.length === 0) return { role: 'user', content: text }
+  if (modelInfo(model).vision) return imagesMessage(task.shots, `${text}\n\n${shotsCaption(task.shots, 'к вопросу')}`)
   const described = await screenshotText(task, signal)
-  return { role: 'user', content: `${text}\n\nОписание приложенного снимка экрана (подготовлено моделью зрения):\n${described}` }
+  return { role: 'user', content: `${text}\n\n${shotsDescribed(task.shots)}:\n${described}` }
+}
+
+/** Подпись к картинкам вопроса: сколько их и размеры. */
+function shotsCaption(shots: Screenshot[], where: string): string {
+  if (shots.length === 1) return `Картинка (снимок экрана или фото), которую пользователь приложил ${where} (${shots[0].width}×${shots[0].height}).`
+  return `Картинки (${shots.length}), которые пользователь приложил ${where}, по порядку: ${shots.map((s, i) => `${i + 1}) ${s.width}×${s.height}`).join(', ')}.`
+}
+
+function shotsDescribed(shots: Screenshot[]): string {
+  return shots.length > 1 ? `Описание приложенных картинок (${shots.length}), подготовлено моделью зрения` : 'Описание приложенного снимка экрана (подготовлено моделью зрения)'
 }
 
 /** Требования к артефакту (код, файл, таблица, конфиг): одни для аналитиков и консультаций. */
@@ -629,6 +647,7 @@ function reviewerSystem(p?: Participant, team: Participant[] = []): string {
     'Обязательно проверь целостность артефактов (код, файлы, таблицы): нет ли обрыва на середине, закрыты ли теги, скобки и массивы, нет ли «...» вместо кода.',
     'Проверь представление данных: не кодирует ли одно значение два разных состояния, одинаково ли его используют все части кода.',
     'Варианты с пометкой [ВНИМАНИЕ] пришли неполными: не принимай их как готовое решение.',
+    'Структуру варианта («Решение», «Допущения», «Недостающие данные», «Проверка») задаёт инструкция аналитика. Требования пользователя к форме ответа («только число», «коротко») относятся к итоговому ответу ведущей: не считай такую структуру ошибкой, проверяй суть.',
     'Если ошибок нет, начни ответ словами «Замечаний нет».',
     ...(p ? shapeLines(p, team, 'reviewer') : []),
     nowLine()
@@ -749,6 +768,7 @@ function incompleteReason(result: CompletionResult, maxTokens: number): string |
   }
   if (!result.finishReason) return 'поток оборвался без finish_reason'
   if (result.finishReason !== 'stop') return `finish_reason=${result.finishReason}`
+  if (result.brokenChunks) return 'в потоке был повреждённый фрагмент'
   return null
 }
 
@@ -830,7 +850,10 @@ async function askParticipant(task: Task, p: Participant, consult: number, userT
     const toolSteps = task.snap.limits.tools.steps
     // с инструментами и размышлением API требует reasoning_content у каждой реплики ассистента (иначе HTTP 400)
     const history = advisorHistory(task).map((m) => (tools.length > 0 && m.role === 'assistant' ? { ...m, reasoning_content: '' } : m))
-    const messages: ChatMessage[] = [{ role: 'system', content: tools.length > 0 ? `${system}\n\n${participantToolsNote(toolSteps)}` : system }, ...history, last]
+    // сводка старой части чата: участники видят то же, что ведущая и обычный чат
+    const background = chatBackground(task.record.sessionId)
+    const head = [system, background, tools.length > 0 ? participantToolsNote(toolSteps) : ''].filter(Boolean).join('\n\n')
+    const messages: ChatMessage[] = [{ role: 'system', content: head }, ...history, last]
     // шаги с инструментами: вызовы, их ответы и размышление каждого шага; повтор ответа их не повторяет
     const chain: ChatMessage[] = []
     let stepsUsed = 0
@@ -854,7 +877,8 @@ async function askParticipant(task: Task, p: Participant, consult: number, userT
           },
           signal
         )
-        if (tools.length === 0 || result.toolCalls.length === 0 || signal.aborted) break
+        // вызовы из неполного ответа не выполняются: дальше он считается обрезанным и повторяется
+        if (tools.length === 0 || result.toolCalls.length === 0 || signal.aborted || streamProblem(result)) break
         chain.push({ role: 'assistant', content: result.content, reasoning_content: result.reasoning, tool_calls: result.toolCalls })
         if (stepsUsed >= toolSteps) {
           // предел исчерпан, а модель снова зовёт инструменты: отказ на каждый вызов, после двух отказов ответ как есть
@@ -1093,6 +1117,7 @@ function deepeSystem(task: Task): string {
         : []),
       `Участники (номер · роль · модель · уровень размышления):\n${participantList(task)}`
     ].join('\n'),
+    chatBackground(task.record.sessionId),
     pastTasksText(task),
     `Стартовый разбор К0 задачи З${task.record.number}:\n\n${adviceBlock(k0) || '(вариантов нет)'}${failed.length > 0 ? `\n\nНе вошли (${failed.join(', ')}):\n${issues}\nОбрезанный текст можно посмотреть через read_advice, но как готовое решение его не используй.` : ''}`,
     task.record.summary ? `Рабочая сводка ранних шагов этой задачи (подробности — read_advice):\n${task.record.summary}` : ''
@@ -1416,7 +1441,8 @@ async function compactChain(task: Task, signal: AbortSignal): Promise<void> {
     signal
   )
   const summary = result.content.trim()
-  if (!summary) return
+  // оборванная сводка не заменяет ранние шаги: свернём их на следующем шаге
+  if (!summary || (streamProblem(result) && result.finishReason !== 'length')) return
   task.record.summary = summary
   task.chain.splice(0, cut)
   saveTask(task.record)
@@ -1438,9 +1464,9 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
   const cfg = task.snap.limits
   leadSignal = signal
   leadTurn = turn
-  if (task.shot && !task.askText && !modelInfo(task.snap.deepeModel).vision) {
-    // модель Дипи без зрения: снимок приходит ей общим описанием (один вызов модели зрения на задачу)
-    task.askText = `${task.ask.content}\n\nОписание приложенного снимка экрана (подготовлено моделью зрения):\n${await screenshotText(task, signal)}`
+  if (task.shots.length > 0 && !task.askText && !modelInfo(task.snap.deepeModel).vision) {
+    // модель Дипи без зрения: картинки приходят ей общим описанием (один вызов модели зрения на задачу)
+    task.askText = `${task.ask.content}\n\n${shotsDescribed(task.shots)}:\n${await screenshotText(task, signal)}`
   }
   for (;;) {
     if (signal.aborted) return
@@ -1472,7 +1498,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
           effort: task.snap.deepeEffort,
           maxTokens: task.snap.deepeMaxTokens,
           participant: 'Дипи',
-          kind: task.shot && task.record.steps === 0 && modelInfo(task.snap.deepeModel).vision ? 'vision' : 'chat'
+          kind: task.shots.length > 0 && task.record.steps === 0 && modelInfo(task.snap.deepeModel).vision ? 'vision' : 'chat'
         },
         signal,
         {
@@ -1494,6 +1520,12 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
     task.record.steps += 1
     emitStatus(task, {})
 
+    // неполный ответ ведущей: вызовы не выполняются (аргументы могли оборваться), итог помечается
+    const problem = streamProblem(result)
+    if (problem && result.toolCalls.length > 0) {
+      noticeOnce(turn, `Вызов ${result.toolCalls.map((c) => c.function.name).join(', ')} не выполнен: ${problem}.`)
+      result = { ...result, toolCalls: [] }
+    }
     const assistant: StoredMessage = { role: 'assistant', content: result.content, reasoning: result.reasoning, out: null, ts: Date.now() }
     if (result.toolCalls.length === 0) {
       // итоговый ответ: один в истории, вместе с reasoning_content и отправленными в чат файлами
@@ -1509,9 +1541,11 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
       task.record.final = final.content
       task.record.status = 'done'
       task.record.finishedAt = Date.now()
+      if (problem) task.record.incomplete = problem
       saveTask(task.record)
       emitChat('chat:assistant', { sessionId, message: final, usage: result.usage })
-      emitStatus(task, { line: 'Готово', phase: 'done' })
+      emitStatus(task, { line: problem ? 'Готово, но ответ неполный' : 'Готово', phase: 'done' })
+      if (problem) noticeOnce(turn, `Итоговый ответ неполный: ${problem}. Напиши «продолжай», чтобы Дипи закончила.`)
       immerseMascot.end('done')
       closeTurn(turn, 'chat:done', { usage: result.usage })
       return
@@ -1585,7 +1619,7 @@ function pause(task: Task, turn: TurnState, ask: ToolCall): void {
 
 /* ------------------------------ запуск ------------------------------ */
 
-function startTask(sessionId: string, text: string, attachment: Screenshot | null): Task {
+function startTask(sessionId: string, text: string, shots: Screenshot[]): Task {
   // счётчик «файлов в одном сообщении» начинается заново с каждой задачей
   resetOutTurn()
   // профиль погружения этого чата (удалённый или неизвестный — «Стандартный»)
@@ -1619,12 +1653,12 @@ function startTask(sessionId: string, text: string, attachment: Screenshot | nul
   const task: Task = {
     record,
     snap,
-    ask: { role: 'user', content: text, ts: Date.now(), image: attachment ? true : undefined, immersion: { taskId: id, number, kind: 'ask' } },
+    ask: { role: 'user', content: text, ts: Date.now(), image: shots.length > 0 ? true : undefined, immersion: { taskId: id, number, kind: 'ask' } },
     chain: [],
     out: [],
     attach: [],
     extra: [],
-    shot: attachment,
+    shots,
     consultCache: new Map(),
     consultsExhausted: false,
     reminded: 0,
@@ -1712,17 +1746,17 @@ function closeParked(reason: 'closed' | 'stopped', line: string): void {
 }
 
 /** Подключается к chat.ts: сообщение при включённом тумблере выполняет «Погружение». */
-export function immersionDelegate(sessionId: string, text: string, attachment: Screenshot | null): DelegatedTurn | null {
+export function immersionDelegate(sessionId: string, text: string, images: Screenshot[]): DelegatedTurn | null {
   const cfg = getImmersionConfig()
   if (parked && parked.park?.kind === 'ask' && parked.park.call && parked.record.sessionId === sessionId && cfg.enabled) {
-    return resumeParked(parked, text, attachment)
+    return resumeParked(parked, text, images)
   }
   if (parked) {
     // новое сообщение: задача без вариантов закрывается; ответ в другом чате закрывает вопрос без продолжения
     closeParked(parked.park?.kind === 'ask' ? 'closed' : 'stopped', parked.park?.kind === 'ask' ? 'Закрыта без продолжения' : 'Остановлено')
   }
   if (!cfg.enabled) return null
-  const task = startTask(sessionId, text, attachment)
+  const task = startTask(sessionId, text, images)
   current = task
   return {
     tag: { taskId: task.record.id, number: task.record.number, kind: 'ask' },
@@ -1734,8 +1768,8 @@ export function immersionDelegate(sessionId: string, text: string, attachment: S
       const deepe = deepeModelFor(task.snap.cfg)
       task.snap.deepeModel = deepe.model
       task.snap.deepeEffort = deepe.effort ?? 'max'
-      if (task.shot && modelInfo(deepe.model).vision && task.attach.length === 0) {
-        task.attach.push(imageMessage(task.shot, `Снимок экрана, который пользователь приложил к вопросу (${task.shot.width}×${task.shot.height}).`))
+      if (task.shots.length > 0 && modelInfo(deepe.model).vision && task.attach.length === 0) {
+        task.attach.push(imagesMessage(task.shots, shotsCaption(task.shots, 'к вопросу')))
       }
       await runTask(task, turn, signal)
     },
@@ -1744,7 +1778,7 @@ export function immersionDelegate(sessionId: string, text: string, attachment: S
 }
 
 /** Ответ пользователя на вопрос Дипи: та же задача, бюджет, счётчики и снимок настроек, без нового разбора. */
-function resumeParked(task: Task, text: string, attachment: Screenshot | null): DelegatedTurn {
+function resumeParked(task: Task, text: string, images: Screenshot[]): DelegatedTurn {
   const call = task.park?.call as ToolCall
   parked = null
   task.park = undefined
@@ -1754,7 +1788,7 @@ function resumeParked(task: Task, text: string, attachment: Screenshot | null): 
     run: async (turn, signal, ctx) => {
       currentKey = ctx.apiKey
       task.chain.push({ role: 'tool', content: `Ответ пользователя: ${text}`, tool_call_id: call.id, name: 'ask_user', ts: Date.now() })
-      if (attachment) task.extra.push(imageMessage(attachment, `Снимок экрана, который пользователь приложил к ответу (${attachment.width}×${attachment.height}).`))
+      if (images.length > 0) task.extra.push(imagesMessage(images, shotsCaption(images, 'к ответу')))
       task.record.status = 'running'
       saveTask(task.record)
       immerseMascot.stage('think')

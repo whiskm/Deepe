@@ -1,5 +1,6 @@
 import { get } from './settings'
 import { getApiKey } from './secrets'
+import { apiBase } from './llm'
 
 export interface BalanceInfo {
   ok: boolean
@@ -22,8 +23,7 @@ export async function fetchBalance(force = false): Promise<BalanceInfo> {
     cachedAt = Date.now()
     return cached
   }
-  const base = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com').trim().replace(/\/+$/, '')
-  const url = base.endsWith('/v1') ? `${base}/user/balance` : `${base}/user/balance`
+  const url = `${apiBase(String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com'))}/user/balance`
   try {
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
@@ -61,7 +61,7 @@ export async function fetchBalance(force = false): Promise<BalanceInfo> {
 
 /** Проверка ключа, вставленного в чат, до сохранения: запрос баланса с этим ключом. */
 export async function checkApiKey(key: string): Promise<{ ok: boolean; status?: number; total?: string; currency?: string; error?: string }> {
-  const base = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com').trim().replace(/\/+$/, '')
+  const base = apiBase(String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com'))
   try {
     const res = await fetch(`${base}/user/balance`, {
       headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from '
 import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
 import { getApiKey } from './secrets'
-import { streamCompletion, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
+import { streamCompletion, incompleteReason, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
 import { controlsComputer, isPluginTool, installDir, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
 import { REPO_URL } from './source'
@@ -25,6 +25,7 @@ import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } f
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
 import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOptions } from './history'
+import { sameAnswer } from '../shared/facts'
 import { chatTitleFrom } from './chatMarkdown'
 import { LoopWatch } from './loops'
 import { mapLimit, PARALLEL_LIMIT, readBatchSize } from './toolBatch'
@@ -233,11 +234,16 @@ function filesBlock(files: StoredFile[] | undefined): string {
 }
 
 export function imageMessage(shot: Screenshot, text: string): ChatMessage {
+  return imagesMessage([shot], text)
+}
+
+/** Одно сообщение с текстом и всеми картинками по порядку. */
+export function imagesMessage(shots: Screenshot[], text: string): ChatMessage {
   return {
     role: 'user',
     content: [
       { type: 'text', text },
-      { type: 'image_url', image_url: { url: `data:${shot.mime};base64,${shot.data.toString('base64')}` } }
+      ...shots.map((shot): ContentPart => ({ type: 'image_url', image_url: { url: `data:${shot.mime};base64,${shot.data.toString('base64')}` } }))
     ]
   }
 }
@@ -876,6 +882,10 @@ export interface ReviewInput {
   apiKey: string
   baseUrl: string
   signal: AbortSignal
+  /** пользователь уже согласился на перерасход в этом ходе: проверка не спрашивает снова */
+  approved?: boolean
+  /** картинки хода (снимки, фото): проверка сверяет с ними ответ, если её модель видит изображения */
+  images?: ChatMessage[]
 }
 
 export interface ReviewSpent {
@@ -1070,7 +1080,22 @@ export function sanitizeHistory(messages: StoredMessage[]): StoredMessage[] {
       )
     }
   }
-  return out
+  return markPastImages(out)
+}
+
+/** Картинка прошлого сообщения в запрос не попадает: модель узнаёт об этом и не гадает по памяти. */
+export const PAST_IMAGE_NOTE =
+  '[К этому сообщению была приложена картинка. В этом запросе её нет: если она снова нужна, попроси пользователя прислать её ещё раз или сделай новый снимок.]'
+
+/**
+ * Пометка у картинок до последнего ответа Дипи. Картинки после него (снимок без вопроса, текущее сообщение)
+ * уходят в запрос сами и пометки не получают.
+ */
+export function markPastImages(list: StoredMessage[]): StoredMessage[] {
+  const lastReply = list.map((m) => m.role === 'assistant').lastIndexOf(true)
+  return list.map((m, i) =>
+    i < lastReply && m.role === 'user' && m.image ? { ...m, content: `${m.content.trim() || QUIET_SHOT_TEXT}\n${PAST_IMAGE_NOTE}` } : m
+  )
 }
 
 /** Где файлы самой Дипи: установка, исходники на GitHub, копия репозитория на ПК. */
@@ -1283,6 +1308,24 @@ export function readSummary(sessionId: string): string | undefined {
 }
 
 /**
+ * То, что обычный чат знает о переписке за пределами окна истории: сводка самой старой части и хроника
+ * «Расширенных возможностей». «Погружение» передаёт это ведущей и участникам, чтобы смена режима ничего не теряла.
+ */
+export function chatBackground(sessionId: string): string {
+  const summary = readSummary(sessionId)
+  let chronicle = ''
+  const ext = extension
+  if (ext) {
+    try {
+      chronicle = ext.context(sessionId, readSession(sessionId), historyOptions(sessionId).replies)?.chronicle ?? ''
+    } catch (err) {
+      console.error('[chat] extension context failed', err)
+    }
+  }
+  return [summary ? `Краткое содержание самой старой части разговора:\n${summary}` : '', chronicle].filter(Boolean).join('\n\n')
+}
+
+/**
  * Сводка того, что вышло из окна истории. Обновляется, когда начало окна сдвигается (раз в несколько ходов):
  * системная инструкция со сводкой меняется в тот же запрос, что и начало окна, и кэш DeepSeek теряется один раз.
  */
@@ -1291,9 +1334,13 @@ async function compactIfNeeded(
   apiKey: string,
   baseUrl: string,
   model: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  approved: boolean
 ): Promise<void> {
   if (chatSetting<boolean>(sessionId, 'tokens.summary') === false) return
+  // сводка тоже платный запрос: при исчерпанном лимите или до согласия на перерасход её нет
+  const budget = checkBudget()
+  if (!budget.allowed || (budget.needsApproval && !approved)) return
   const all = readSession(sessionId)
   const replies = historyOptions(sessionId).replies
   // «Расширенные возможности»: в сводку уходит только то, что старше хроники
@@ -1317,15 +1364,17 @@ async function compactIfNeeded(
   for (const m of chunk) {
     if (m.role === 'tool') continue
     if (m.role === 'assistant' && m.tool_calls?.length) lines.push(`(Дипи вызвала: ${m.tool_calls.map((c) => c.function.name).join(', ')})`)
-    if (!m.content.trim()) continue
-    lines.push(`${m.role === 'user' ? 'Пользователь' : 'Дипи'}: ${clipText(m.content.trim(), 1200)}`)
+    // имена приложенных файлов остаются в сводке: Дипи знает, что их можно попросить снова
+    const files = m.role === 'user' && m.files?.length ? ` (приложены файлы: ${m.files.map((f) => f.name).join(', ')})` : ''
+    if (!m.content.trim() && !files) continue
+    lines.push(`${m.role === 'user' ? 'Пользователь' : 'Дипи'}: ${clipText(m.content.trim(), 1200)}${files}`)
   }
   // самое новое важнее: если фрагмент длинный, остаётся его конец
   const transcript = lines.join('\n').slice(-16000)
 
   const prompt = record?.summary
-    ? `Предыдущая сводка:\n${record.summary}\n\nНовый фрагмент диалога:\n${transcript}\n\nОбнови сводку: 5–10 предложений, сохрани факты, решения, пути к файлам и договорённости.`
-    : `Фрагмент диалога:\n${transcript}\n\nСожми в 5–10 предложений: факты, решения, пути к файлам, договорённости.`
+    ? `Предыдущая сводка:\n${record.summary}\n\nНовый фрагмент диалога:\n${transcript}\n\nОбнови сводку: от 5 до 10 предложений, сохрани факты, решения, пути к файлам, имена приложенных файлов и договорённости.`
+    : `Фрагмент диалога:\n${transcript}\n\nСожми в объём от 5 до 10 предложений: факты, решения, пути к файлам, имена приложенных файлов, договорённости.`
 
   const result = await streamCompletion({
     baseUrl,
@@ -1341,9 +1390,7 @@ async function compactIfNeeded(
     signal
   })
 
-  const summary = result.content.trim()
-  if (!summary) return
-
+  // расход учитываем до проверки текста: пустой ответ тоже оплачен
   const cost = estimateCost(model, result.usage)
   if (cost > 0) {
     recordSpend({
@@ -1362,6 +1409,10 @@ async function compactIfNeeded(
     })
     onLimitsChange(computeState())
   }
+
+  const summary = result.content.trim()
+  // оборванная сводка не заменяет прежнюю: старая часть диалога свернётся в следующий раз
+  if (!summary || (incompleteReason(result) && result.finishReason !== 'length')) return
 
   updateSummary(sessionId, summary, start)
   emit('chat:notice', { sessionId, message: 'Старую часть диалога свернула в краткую сводку.' })
@@ -1897,7 +1948,7 @@ async function runSteps(
   resetOutTurn()
 
   try {
-    await compactIfNeeded(sessionId, apiKey, baseUrl, model, signal)
+    await compactIfNeeded(sessionId, apiKey, baseUrl, model, signal, turn.budgetApproved === true)
   } catch (err) {
     if (signal.aborted) return
     console.error('[chat] compaction failed', err)
@@ -1908,6 +1959,8 @@ async function runSteps(
   /** самопроверка ответа: ещё не было, проверен, исправляется по замечаниям */
   let review: 'none' | 'checked' | 'fixing' = 'none'
   let reviewOk = false
+  /** черновик, который самопроверка отправила на исправление */
+  let draft = ''
   const ask = lastAsk(readSession(sessionId))
   const autoSignals = (): EffortSignals => ({ ...ask, troubles: turn.troubles ?? 0, fixing: review === 'fixing' })
   for (let step = 0; step < maxSteps; step++) {
@@ -1985,6 +2038,12 @@ async function runSteps(
           }
         })
         stream.end()
+        // поток оборвался до первого слова: повторяем, как при сетевой ошибке (в ленте ещё ничего нет)
+        if (!result.finishReason && !emitted && !result.content && attempt < 2 && !signal.aborted) {
+          emit('chat:notice', { sessionId, message: 'Ответ API оборвался в самом начале, пробую ещё раз.' })
+          await new Promise((resolve) => setTimeout(resolve, 900 * (attempt + 1)))
+          continue
+        }
         break
       } catch (err) {
         if (effort && !emitted && err instanceof LlmError && err.status === 400 && /reasoning_effort/i.test(err.message)) {
@@ -2001,6 +2060,13 @@ async function runSteps(
     }
     if (!result) throw new Error('Модель не ответила')
     lastUsage = result.usage
+    // неполный ответ: вызовы инструментов не выполняем (аргументы могли оборваться), текст помечаем
+    const problem = incompleteReason(result)
+    const dropped = Boolean(problem) && result.toolCalls.length > 0
+    if (dropped) {
+      noticeOnce(turn, `Вызов ${result.toolCalls.map((c) => c.function.name).join(', ')} не выполнен: ${problem}. Напиши «продолжай», чтобы я попробовала снова.`)
+      result = { ...result, toolCalls: [] }
+    }
 
     const cost = estimateCost(usedModel, result.usage)
     spent.tokensIn += Number(result.usage.prompt_tokens ?? 0)
@@ -2029,12 +2095,28 @@ async function runSteps(
     const parsed = extractMood(result.content)
 
     // самопроверка итогового ответа (плагин «Расширенные возможности»): раз за ход и не на последнем шаге
-    if (result.toolCalls.length === 0 && extension && review === 'none' && step < maxSteps - 1 && result.finishReason !== 'length') {
+    if (result.toolCalls.length === 0 && extension && review === 'none' && step < maxSteps - 1 && !problem) {
       review = 'checked'
-      const verdict = await selfCheck(turn, { sessionId, all, draft: parsed.text, tools: turnTools, model: usedModel, apiKey, baseUrl, signal }, spent)
+      const verdict = await selfCheck(
+        turn,
+        {
+          sessionId,
+          all,
+          draft: parsed.text,
+          tools: turnTools,
+          model: usedModel,
+          apiKey,
+          baseUrl,
+          signal,
+          approved: turn.budgetApproved === true,
+          images: hasImages ? extra.filter((m) => Array.isArray(m.content)) : undefined
+        },
+        spent
+      )
       if (signal.aborted) return
       if (verdict.verdict === 'fix' && extension) {
         // черновик убираем из ленты, модель получает его и замечания и отвечает заново
+        draft = parsed.text
         emit('chat:discard', { sessionId })
         extra.push({ role: 'assistant', content: parsed.text, ...(thinkingEnabled(sessionId) ? { reasoning_content: '' } : {}) })
         extra.push({ role: 'user', content: extension.reviewNote(verdict.problems) })
@@ -2058,12 +2140,16 @@ async function runSteps(
     if (result.reasoning) assistant.reasoning = result.reasoning
     if (result.toolCalls.length > 0) assistant.tool_calls = result.toolCalls
     else assistant.spent = { ...spent, costUsd: Number(spent.costUsd.toFixed(8)) }
-    if (result.toolCalls.length === 0 && review === 'fixing') assistant.check = 'fixed'
-    else if (result.toolCalls.length === 0 && reviewOk) assistant.check = 'ok'
+    // «исправлено» только когда ответ изменился: тот же ответ после замечаний не проверен и не исправлен
+    if (result.toolCalls.length === 0 && review === 'fixing') {
+      if (!sameAnswer(parsed.text, draft)) assistant.check = 'fixed'
+    } else if (result.toolCalls.length === 0 && reviewOk) assistant.check = 'ok'
     appendMessage(sessionId, assistant)
     emit('chat:assistant', { sessionId, message: assistant, usage: result.usage })
     if (result.finishReason === 'length') {
       noticeOnce(turn, 'Ответ обрезан лимитом токенов (Настройки → Модель → Максимум токенов ответа).')
+    } else if (problem && !dropped) {
+      noticeOnce(turn, `${result.content.trim() ? 'Ответ неполный' : 'Ответ не пришёл'}: ${problem}. Напиши «продолжай», чтобы я закончила.`)
     }
 
     if (result.toolCalls.length === 0) {
@@ -2122,8 +2208,8 @@ export interface DelegatedTurn {
 }
 
 export interface TurnDelegate {
-  /** Решить до записи сообщения пользователя: null — обычный чат. */
-  prepare(sessionId: string, text: string, attachment: Screenshot | null): DelegatedTurn | null
+  /** Решить до записи сообщения пользователя: null значит обычный чат. images: все картинки сообщения по порядку. */
+  prepare(sessionId: string, text: string, images: Screenshot[]): DelegatedTurn | null
   /** «Остановить», когда ход не идёт (задача на паузе): true — что-то остановлено. */
   stopIdle(): boolean
 }
@@ -2180,7 +2266,7 @@ export function sendMessage(text: string, options: { origin?: 'phone' } = {}): {
 
   // «Погружение» получает вопрос вместе с текстом файлов: участники видят то же, что и обычный чат
   const block = filesBlock(files)
-  const delegated = delegate ? delegate.prepare(session.id, block ? `${trimmed}\n\n${block}` : trimmed, images[0] ?? null) : null
+  const delegated = delegate ? delegate.prepare(session.id, block ? `${trimmed}\n\n${block}` : trimmed, images) : null
   const userMessage: StoredMessage = { role: 'user', content: trimmed, ts: Date.now() }
   if (fresh.length > 0) userMessage.image = true
   // снимок по горячей клавише остаётся пометкой «снимок», остальные вложения видны подписями
