@@ -219,7 +219,9 @@ function connect(s: McpServerConfig): Promise<McpClient> {
   l.error = undefined
   changed()
   const attempt = (async (): Promise<McpClient> => {
-    const client = await openClient(
+    // хуки могут сработать, пока openClient ещё не вернул клиента: сравнение с null тогда ничего не делает
+    let client: McpClient | null = null
+    client = await openClient(
       specOf(s),
       { name: 'Deepe', version: app.getVersion() },
       {
@@ -227,7 +229,7 @@ function connect(s: McpServerConfig): Promise<McpClient> {
           if (method === 'notifications/tools/list_changed') void refreshTools(s.id)
         },
         close: (reason) => {
-          if (l.client !== client) return
+          if (!client || l.client !== client) return
           l.client = null
           l.status = 'error'
           l.error = reason
@@ -237,24 +239,25 @@ function connect(s: McpServerConfig): Promise<McpClient> {
       },
       CONNECT_TIMEOUT_MS
     )
+    const opened = client
     if (generation !== l.generation) {
-      await client.close()
+      await opened.close()
       throw new Error('настройки сервера изменились во время запуска')
     }
-    const tools = await client.listTools().catch(async (err: unknown) => {
-      await client.close()
+    const tools = await opened.listTools().catch(async (err: unknown) => {
+      await opened.close()
       throw err
     })
-    l.client = client
+    l.client = opened
     l.status = 'ready'
-    l.log = client.log()
-    l.serverName = client.serverName
-    l.serverVersion = client.serverVersion
+    l.log = opened.log()
+    l.serverName = opened.serverName
+    l.serverVersion = opened.serverVersion
     if (!sameTools(s.tools, tools)) {
       s.tools = tools
       save()
     }
-    return client
+    return opened
   })()
   l.connecting = attempt
   attempt

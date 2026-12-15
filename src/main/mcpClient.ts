@@ -135,6 +135,7 @@ export class StdioTransport implements Transport {
     const plan = launchPlan(this.spec, env)
     return new Promise((resolve, reject) => {
       let child: ChildProcess
+      let started = false
       try {
         child = spawn(plan.file, plan.args, {
           cwd: this.spec.cwd || undefined,
@@ -174,15 +175,19 @@ export class StdioTransport implements Transport {
       })
       child.stderr?.on('data', (chunk: Buffer) => this.note(errText.write(chunk)))
       child.stdin?.on('error', () => undefined)
-      child.once('spawn', () => resolve())
+      child.once('spawn', () => {
+        started = true
+        resolve()
+      })
       child.once('error', (err: NodeJS.ErrnoException) => {
         const text =
           err.code === 'ENOENT'
             ? `не найдена программа «${this.spec.command}»${/^(npx|npm|node)(\.cmd)?$/i.test(this.spec.command) ? ': установи Node.js с nodejs.org' : /^uvx?$/i.test(this.spec.command) ? ': установи uv (docs.astral.sh/uv)' : ''}`
             : `не удалось запустить «${this.spec.command}»: ${err.message}`
         if (this.child === child) this.child = null
-        reject(new Error(text))
-        h.close(text)
+        // не запустилась: ошибка уходит в start; уже работала: соединение закрывается
+        if (started) h.close(text)
+        else reject(new Error(text))
       })
       child.once('exit', (code, signal) => {
         if (this.child === child) this.child = null
@@ -559,14 +564,23 @@ export class McpClient {
       for (const [id, entry] of this.pending) if (entry.progressToken !== undefined && entry.progressToken === token) this.arm(id, entry)
       return
     }
-    if (m.method) this.hooks.notification?.(m.method, m.params)
+    if (m.method) this.safeHook(() => this.hooks.notification?.(m.method ?? '', m.params))
+  }
+
+  /** Ошибка в хуке не должна стать необработанным исключением в обработчике события процесса или потока. */
+  private safeHook(fn: () => void): void {
+    try {
+      fn()
+    } catch (err) {
+      console.error('[mcp] hook failed', err)
+    }
   }
 
   private onClose(reason: string): void {
     if (this.closedReason) return
     this.closedReason = reason
     for (const entry of [...this.pending.values()]) entry.reject(new Error(reason))
-    this.hooks.close?.(reason)
+    this.safeHook(() => this.hooks.close?.(reason))
   }
 
   async close(): Promise<void> {

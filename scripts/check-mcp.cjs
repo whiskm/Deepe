@@ -265,10 +265,13 @@ test('stdio: crash on start and missing program give clear errors', async () => 
     client.openClient({ transport: 'stdio', command: process.execPath, args: [MOCK], env: { MOCK_MCP_CRASH: '1' } }, INFO, {}, 5000),
     /завершилась \(код 3\).*GITHUB_TOKEN is not set/
   )
+  // программа не запустилась: только отказ openClient, хук close не зовётся (клиента ещё нет у вызывающего)
+  let closes = 0
   await assert.rejects(
-    client.openClient({ transport: 'stdio', command: 'deepe-no-such-program', args: [], env: {} }, INFO, {}, 5000),
+    client.openClient({ transport: 'stdio', command: 'deepe-no-such-program', args: [], env: {} }, INFO, { close: () => closes++ }, 5000),
     /не найдена программа «deepe-no-such-program»/
   )
+  assert.equal(closes, 0)
   await assert.rejects(
     client.openClient({ transport: 'stdio', command: 'npx-missing-test', args: [], env: {} }, INFO, {}, 5000),
     /не найдена программа/

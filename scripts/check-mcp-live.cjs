@@ -47,11 +47,19 @@ process.env.MOCK_LOG_FULL = '1'
 process.env.MOCK_TOOL_DEFS = '1'
 process.env.MOCK_TOOL_SLICE = '4000'
 require('./mock-deepseek.js')
+// исключение в главном процессе открыло бы окно ошибки и заморозило проверку
+process.on('uncaughtException', (err) => {
+  console.error('FAIL uncaught', err)
+  app.exit(1)
+})
 require(join(root, 'out/main/index.js'))
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const byPage = (page) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().endsWith(`/${page}/index.html`))
-const js = (win, code) => win.webContents.executeJavaScript(code)
+const js = (win, code) => {
+  if (process.env.MCP_TRACE) console.log('js:', code.slice(0, 90).replace(/\s+/g, ' '))
+  return Promise.race([win.webContents.executeJavaScript(code), wait(15000).then(() => { throw new Error(`executeJavaScript завис: ${code.slice(0, 120)}`) })])
+}
 
 async function waitFor(fn, message, ms = 30000) {
   const end = Date.now() + ms
