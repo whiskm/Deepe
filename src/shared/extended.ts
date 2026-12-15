@@ -152,6 +152,27 @@ export function cleanLine(raw: unknown, max: number): string {
   return cleanText(raw, max * 2).replace(/\s+/g, ' ').trim().slice(0, max)
 }
 
+export type ReviewVerdict = { kind: 'ok' } | { kind: 'fix'; problems: string[] } | { kind: 'unclear' }
+
+/**
+ * Ответ проверяющей модели. ok только при явном {"ok": true}; замечания при {"ok": false} с непустым списком.
+ * Всё остальное (не JSON, обрезанный JSON, нет поля ok, ok false без замечаний) непонятно: такой ответ
+ * не может засчитаться как успешная проверка.
+ */
+export function parseReview(text: string): ReviewVerdict {
+  const m = /\{[\s\S]*\}/.exec(text)
+  if (!m) return { kind: 'unclear' }
+  try {
+    const parsed = JSON.parse(m[0]) as { ok?: unknown; problems?: unknown }
+    if (parsed.ok === true) return { kind: 'ok' }
+    if (parsed.ok !== false || !Array.isArray(parsed.problems)) return { kind: 'unclear' }
+    const problems = parsed.problems.map((p) => cleanLine(p, 400)).filter(Boolean).slice(0, 4)
+    return problems.length > 0 ? { kind: 'fix', problems } : { kind: 'unclear' }
+  } catch {
+    return { kind: 'unclear' }
+  }
+}
+
 /** Длинный текст: начало и конец с пометкой, сколько вырезано. */
 export function clip(text: string, max: number): string {
   if (text.length <= max) return text
@@ -287,9 +308,10 @@ export const CHAT_SETTINGS: ChatSettingDef[] = [
     options: [
       { value: 'low', label: 'Низкий: быстро и дёшево' },
       { value: 'high', label: 'Обычный' },
-      { value: 'max', label: 'Максимум: для сложных задач' }
+      { value: 'max', label: 'Максимум: для сложных задач' },
+      { value: 'auto', label: 'Авто: по сообщению и ходу задачи' }
     ],
-    help: 'Сколько модель думает перед ответом. «Максимум» дольше и дороже'
+    help: 'Сколько модель думает перед ответом. «Максимум» дольше и дороже, «Авто» выбирает ступень на каждый ответ'
   },
   { key: 'model.temperature', label: 'Температура', type: 'number', group: 'model', min: 0, max: 2, step: 0.05, help: 'Ниже: точнее и однообразнее, выше: живее и разнообразнее' },
   { key: 'model.maxTokens', label: 'Максимум токенов ответа', type: 'number', group: 'model', min: 256, max: 65536, step: 256, help: 'Длина одного ответа модели' },

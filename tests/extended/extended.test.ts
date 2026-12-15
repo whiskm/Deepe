@@ -23,6 +23,7 @@ import {
   memoryTool,
   normalizeChatData,
   normalizeExtendedSettings,
+  parseReview,
   normalizeTemplates,
   parseChatOp,
   parseMessageRef,
@@ -445,4 +446,17 @@ test('обрезка длинного текста: начало и конец �
   assert.ok(s.endsWith('b'.repeat(30)))
   assert.match(s, /сокращено 100 симв/)
   assert.equal(clip('коротко', 100), 'коротко')
+})
+
+test('parseReview: «ок» только при явном {"ok": true}, остальное непонятно', () => {
+  assert.deepEqual(parseReview('{"ok": true}'), { kind: 'ok' })
+  assert.deepEqual(parseReview('Вот вердикт: {"ok": false, "problems": ["нет ответа на второй вопрос", "  "]}'), {
+    kind: 'fix',
+    problems: ['нет ответа на второй вопрос']
+  })
+  // раньше всё это считалось успешной проверкой
+  for (const text of ['', 'Кажется, всё в порядке', '{"ok": true', '{"ok": false, "problems": []}', '{"problems": ["x"]}', '{"ok": "да"}', '[1, 2]']) {
+    assert.deepEqual(parseReview(text), { kind: 'unclear' }, text)
+  }
+  assert.equal((parseReview(`{"ok": false, "problems": [${Array.from({ length: 9 }, (_, i) => `"п${i}"`).join(',')}]}`) as { problems: string[] }).problems.length, 4)
 })

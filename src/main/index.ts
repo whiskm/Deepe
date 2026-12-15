@@ -78,6 +78,7 @@ import {
   setImmersionLimits
 } from './immersionStore'
 import { immerseActive, immerseJournal, initImmerseMascot } from './immerseMascot'
+import { effortLabel } from '../shared/effort'
 import { plural } from '../shared/plural'
 import { ROLE_BASE_LABELS, STANDARD_PROFILE_ID, parseProfileOp, parseRoleOp, roleUsage, type AdvisorCard, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
@@ -266,6 +267,7 @@ function toolToState(name: string): string {
       return 'type'
     case 'web_fetch':
     case 'web_search':
+    case 'deep_research':
     case 'browser':
       return 'search'
     case 'screen_capture':
@@ -1660,7 +1662,7 @@ function limitsLine(state: LimitState): string {
 
 /** Уровень участника словами: «как в чате (high)», «без размышления», «max». */
 function effortWords(effort: string): string {
-  if (effort === 'inherit') return `как в чате (${get('model.thinking') === false ? 'без размышления' : String(get('model.reasoningEffort') ?? 'high')})`
+  if (effort === 'inherit') return `как в чате (${get('model.thinking') === false ? 'без размышления' : effortLabel(String(get('model.reasoningEffort') ?? 'high'))})`
   return effort === 'none' ? 'без размышления' : effort
 }
 
@@ -2474,7 +2476,7 @@ function toJsonValue(value: unknown): JsonValue {
 }
 
 /** Ключи, которые плагины не видят: адрес и ключ API. Текст памяти: только через разрешение memory. */
-const PLUGIN_HIDDEN_KEYS = new Set(['model.apiKey', 'model.baseUrl', 'memory.notes'])
+const PLUGIN_HIDDEN_KEYS = new Set(['model.apiKey', 'model.baseUrl', 'memory.notes', 'memory.lessons'])
 
 /**
  * Настройка приложения для плагина с разрешением app.settings. Локальный плагин не видит секреты

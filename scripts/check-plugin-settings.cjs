@@ -344,10 +344,18 @@ async function main() {
     })()`)
     assert.deepEqual(await overlayState(run), full)
     const at = () => run("[document.getElementById('content').scrollTop, Math.round(document.querySelector('.pl-dialog').getBoundingClientRect().top)]")
-    const before = await at()
+    // окно только что открылось: на Windows размер ещё меняется после показа и фокуса, диалог по центру едет вместе с ним
     appWin.focus()
+    let before = await at()
+    for (let i = 0; i < 20; i++) {
+      await wait(150)
+      const now = await at()
+      if (now[0] === before[0] && now[1] === before[1]) break
+      before = now
+    }
     await wheelOver(appWin, run)
-    assert.deepEqual(await at(), before, 'вкладка или диалог прокрутились в окне приложения')
+    const after = await at()
+    assert.deepEqual(after, before, `вкладка или диалог прокрутились в окне приложения: ${before} → ${after}`)
   })
   assert.deepEqual(failures, [], 'настройки плагинов залипают')
 }

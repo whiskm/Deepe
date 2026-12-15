@@ -49,3 +49,5 @@ build/*profile*/
 plugins/dist/
 .wrangler/
 plugins/src/deepe.remote/server/worker.js
+# отчёты испытаний Дипи (pnpm eval): у каждого владельца свои
+eval-results/

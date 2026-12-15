@@ -31,6 +31,7 @@ import {
   chronicleText,
   cleanChatSetting,
   cleanLine,
+  parseReview,
   clip,
   contextZones,
   defaultExtendedSettings,
@@ -769,7 +770,9 @@ const REVIEW_SYSTEM =
   'Ты проверяешь черновик ответа ассистента Дипи перед отправкой пользователю. Найди только существенные проблемы: ' +
   'ответ не на тот вопрос или не на весь вопрос; нарушены требования пользователя (память чата, закреплённое); ' +
   'утверждение противоречит результатам инструментов; сказано «сделано», а инструмент сообщил об ошибке или действия не было; ' +
-  'выдуманные факты, пути, команды, ссылки; явная логическая или вычислительная ошибка. Не придирайся к стилю, длине и формулировкам. ' +
+  'выдуманные факты, пути, команды, ссылки; явная логическая или вычислительная ошибка; ' +
+  'сказано, что код работает, исправлен или проверен, а в шагах нет сборки, запуска, тестов или чтения результата, хотя инструменты для этого были ' +
+  '(тогда замечание начинай с «Проверь делом:» и назови, чем проверить). Не придирайся к стилю, длине и формулировкам. ' +
   'Ответь строго JSON без пояснений: {"ok": true} или {"ok": false, "problems": ["что не так и как исправить", "..."]}, не больше 4 пунктов.'
 
 function reviewPrompt(input: ReviewInput, data: ChatExtData): string {
@@ -797,18 +800,10 @@ function reviewPrompt(input: ReviewInput, data: ChatExtData): string {
   return parts.join('\n\n')
 }
 
-/** Ответ проверяющей модели: ok или список замечаний. Непонятный ответ считается «замечаний нет». */
-export function parseReview(text: string): string[] {
-  const m = /\{[\s\S]*\}/.exec(text)
-  if (!m) return []
-  try {
-    const parsed = JSON.parse(m[0]) as { ok?: unknown; problems?: unknown }
-    if (parsed.ok !== false || !Array.isArray(parsed.problems)) return []
-    return parsed.problems.map((p) => cleanLine(p, 400)).filter(Boolean).slice(0, 4)
-  } catch {
-    return []
-  }
-}
+/** Попыток проверки, если ответ непонятен: второй запрос обычно даёт JSON. */
+const REVIEW_ATTEMPTS = 2
+/** Лимит ответа проверки вместе с размышлением (max_tokens DeepSeek включает reasoning). */
+const REVIEW_MAX_TOKENS = 6000
 
 async function review(input: ReviewInput): Promise<ReviewResult> {
   if (!active) return { verdict: 'skip' }
@@ -819,31 +814,46 @@ async function review(input: ReviewInput): Promise<ReviewResult> {
   if (!checkBudget().allowed) return { verdict: 'skip' }
   const model = settings.selfCheckModel || input.model
   input.onStart?.()
-  const result = await streamCompletion({
-    baseUrl: input.baseUrl,
-    apiKey: input.apiKey,
-    model,
-    messages: [
-      { role: 'system', content: REVIEW_SYSTEM },
-      { role: 'user', content: reviewPrompt(input, chatData(input.sessionId)) }
-    ],
-    temperature: 0,
-    maxTokens: 500,
-    thinking: false,
-    signal: input.signal
-  })
-  const cost = estimateCost(model, result.usage)
-  const spent = {
-    tokensIn: Number(result.usage.prompt_tokens ?? 0),
-    tokensOut: Number(result.usage.completion_tokens ?? 0),
-    cacheHit: Number(result.usage.prompt_cache_hit_tokens ?? 0),
-    costUsd: cost
+  const messages: ChatMessage[] = [
+    { role: 'system', content: REVIEW_SYSTEM },
+    { role: 'user', content: reviewPrompt(input, chatData(input.sessionId)) }
+  ]
+  const spent = { tokensIn: 0, tokensOut: 0, cacheHit: 0, costUsd: 0 }
+  for (let attempt = 0; attempt < REVIEW_ATTEMPTS; attempt++) {
+    // с коротким размышлением: проверка без него пропускала ошибки в вычислениях и логике
+    const result = await streamCompletion({
+      baseUrl: input.baseUrl,
+      apiKey: input.apiKey,
+      model,
+      messages,
+      temperature: 0,
+      maxTokens: REVIEW_MAX_TOKENS,
+      thinking: true,
+      reasoningEffort: 'low',
+      jsonOutput: true,
+      signal: input.signal
+    })
+    const cost = estimateCost(model, result.usage)
+    const once = {
+      tokensIn: Number(result.usage.prompt_tokens ?? 0),
+      tokensOut: Number(result.usage.completion_tokens ?? 0),
+      cacheHit: Number(result.usage.prompt_cache_hit_tokens ?? 0),
+      costUsd: cost
+    }
+    spent.tokensIn += once.tokensIn
+    spent.tokensOut += once.tokensOut
+    spent.cacheHit += once.cacheHit
+    spent.costUsd += cost
+    if (cost > 0) {
+      recordSpend({ ts: Date.now(), model, kind: 'chat', ...once, sessionId: input.sessionId, label: 'self-check', mode: 'chat', profile: 'shared', effort: 'low' })
+    }
+    // обрезанный лимитом ответ не разбираем: «{"ok": true» без замечаний тоже не вердикт
+    const verdict = result.finishReason === 'length' ? ({ kind: 'unclear' } as const) : parseReview(result.content)
+    if (verdict.kind === 'ok') return { verdict: 'ok', spent }
+    if (verdict.kind === 'fix') return { verdict: 'fix', problems: verdict.problems, spent }
+    if (input.signal.aborted) break
   }
-  if (cost > 0) {
-    recordSpend({ ts: Date.now(), model, kind: 'chat', ...spent, sessionId: input.sessionId, label: 'self-check', mode: 'chat', profile: 'shared', effort: 'none' })
-  }
-  const problems = parseReview(result.content)
-  return problems.length > 0 ? { verdict: 'fix', problems, spent } : { verdict: 'ok', spent }
+  return { verdict: 'unclear', spent }
 }
 
 /** Сообщение для модели с замечаниями самопроверки. */

@@ -70,6 +70,12 @@ function lastUserText(messages) {
 // Проверки, которые делает настоящий API DeepSeek: без них клиент «работал» на заглушке,
 // но получал HTTP 400 от боевого API.
 function validate(payload) {
+  const tools = Array.isArray(payload.tools) ? payload.tools : []
+  if (tools.some((t) => t.type === 'deepseek_web_search' || t.type === 'deepseek_read_url')) {
+    if (tools.some((t) => t.type === 'function')) return 'tools: other tools cannot be used together with `deepseek_web_search`, `deepseek_read_url`, `safety_check` or `title` yet'
+    if (payload.model !== 'deepseek-flash') return 'web tools need deepseek-flash'
+    if (payload.response_format && payload.response_format.type !== 'text') return 'response_format is not supported with web tools'
+  }
   const messages = payload.messages ?? []
   const thinking = payload.thinking && payload.thinking.type === 'enabled'
   const withTools = Array.isArray(payload.tools) && payload.tools.length > 0
@@ -204,6 +210,82 @@ function answer(res, words) {
   }
 }
 
+function json(res, status, obj) {
+  res.writeHead(status, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify(obj))
+}
+
+/**
+ * Search API и Fetch API DeepSeek (POST /v1/tools/search, /v1/tools/fetch).
+ * Запрос со словом «пусто» не находит ничего, «сбой» даёт HTTP 500, «безденег» HTTP 402.
+ * Адрес с blocked даёт 403; с long страница в 50 000 символов с метками ЧАСТЬ-1 … ЧАСТЬ-5.
+ */
+function webTools(path, payload, res) {
+  if (path.endsWith('/v1/tools/search')) {
+    const query = String(payload.query || '')
+    journal({ role: 'web-search', query, count: payload.count })
+    if (!query.trim() || Array.from(query).length > 128) return json(res, 400, { error: { message: 'bad query', type: 'invalid_request_error' } })
+    if (/сбой/.test(query)) return json(res, 500, { error: { message: 'internal', type: 'server_error' } })
+    if (/безденег/.test(query)) return json(res, 402, { error: { message: 'Insufficient Balance', type: 'invalid_request_error' } })
+    if (/пусто/.test(query)) return json(res, 200, { results: [] })
+    const results = [1, 2, 3].map((n) => ({
+      rerank_score: 3 - n / 2,
+      title: `Результат DeepSeek ${n}: ${query}`,
+      url: `https://example.com/ds/${n}`,
+      snippet: `Короткое описание ${n}`,
+      summary: `Длинная выжимка ${n} для модели: ${query}`,
+      content: '',
+      site_name: n === 1 ? 'Официальный сайт' : null,
+      site_icon: null,
+      date: n === 1 ? '2026-06-01T00:00:00+00:00' : null,
+      authority: n === 1 ? 4 : -1
+    }))
+    return json(res, 200, { results })
+  }
+  if (path.endsWith('/v1/tools/fetch')) {
+    const url = String(payload.url || '')
+    journal({ role: 'web-fetch', url })
+    if (/blocked/.test(url)) return json(res, 403, { error: { message: 'blocked by policy', type: 'invalid_request_error' } })
+    if (/long/.test(url)) {
+      const parts = [1, 2, 3, 4, 5].map((n) => `ЧАСТЬ-${n} ` + 'слово '.repeat(1665))
+      return json(res, 200, { title: 'Длинная страница', content: parts.join('\n') })
+    }
+    return json(res, 200, { title: 'Страница через DeepSeek', content: `# Заголовок\n\nТекст страницы ${url} в Markdown.` })
+  }
+  return false
+}
+
+/** Глубокий поиск (deepseek_web_search): размышление, итог и в последнем чанке ссылки и шаги сервиса. */
+function deepSearch(payload, res) {
+  const question = lastUserText(payload.messages || [])
+  const send = sse(res)
+  send({ choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'ищу ' } }] })
+  send({ choices: [{ index: 0, delta: {}, server_tool_event: { type: 'step_reasoning_done', step: 0 } }] })
+  send({ choices: [{ index: 0, delta: { reasoning_content: 'сверяю ' } }] })
+  const content = `Вывод глубокого поиска: ${question}. Высота 330 м.`
+  send({ choices: [{ index: 0, delta: { content } }] })
+  const steps = [
+    { index: 0, reasoning_content: 'ищу ', calls: [{ index: 0, id: 's0', type: 'deepseek_web_search', kind: 'deep_search', action: { type: 'search', queries: ['a', 'b'] }, status: 'completed', sources: [] }] },
+    {
+      index: 1,
+      reasoning_content: 'сверяю ',
+      calls: [
+        { index: 0, id: 's1', type: 'deepseek_web_search', kind: 'deep_search', action: { type: 'open_page', url: 'https://example.com/a' }, status: 'completed', page: { url: 'https://example.com/a', title: 'A' } },
+        { index: 1, id: 's2', type: 'deepseek_web_search', kind: 'deep_search', action: { type: 'open_page', url: 'https://example.com/b' }, status: 'failed', error: { code: 'unavailable' } }
+      ]
+    }
+  ]
+  const annotations = [
+    { type: 'url_citation', url_citation: { url: 'https://example.com/a', title: 'Источник A', start_index: 0, end_index: 10 } },
+    { type: 'url_citation', url_citation: { url: 'https://example.com/a', title: 'Источник A', start_index: 11, end_index: 20 } },
+    { type: 'url_citation', url_citation: { url: 'https://example.com/c', title: 'https://example.com/c', start_index: 21, end_index: 30 } }
+  ]
+  send({ choices: [{ index: 0, delta: { annotations, server_tool_calls: steps }, finish_reason: 'stop' }] })
+  send({ choices: [], usage: { prompt_tokens: 30000, completion_tokens: 2000, total_tokens: 32000, prompt_cache_hit_tokens: 20000 } })
+  res.write('data: [DONE]\n\n')
+  res.end()
+}
+
 const server = http.createServer((req, res) => {
   if (req.method === 'GET' && req.url && req.url.startsWith('/models')) {
     res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -235,6 +317,8 @@ const server = http.createServer((req, res) => {
     } catch {
       /* ignore */
     }
+    const path = String(req.url || '').split('?')[0]
+    if (webTools(path, payload, res) !== false) return
     const all = payload.messages ?? []
     // снимки в конце запроса не мешают сценариям: «последнее сообщение» и «просьба» без них
     const messages = all.filter((m) => !isShotExtra(m))
@@ -266,8 +350,9 @@ const server = http.createServer((req, res) => {
       model: payload.model,
       thinking: payload.thinking ? payload.thinking.type : null,
       reasoning_effort: payload.reasoning_effort ?? null,
+      response_format: payload.response_format ? payload.response_format.type : null,
       max_tokens: payload.max_tokens,
-      tools: Array.isArray(payload.tools) ? payload.tools.map((x) => x.function && x.function.name) : [],
+      tools: Array.isArray(payload.tools) ? payload.tools.map((x) => (x.function ? x.function.name : x.type)) : [],
       // MOCK_TOOL_DEFS=1: полные описания инструментов (проверка схем, которые уходят в API)
       toolDefs: process.env.MOCK_TOOL_DEFS && Array.isArray(payload.tools) ? payload.tools : undefined,
       messages: messages.map((m) => ({ role: m.role, len: textOf(m).length, head: textOf(m).slice(0, 160), tail: textOf(m).slice(-600), reasoning: typeof m.reasoning_content === 'string', tool_calls: (m.tool_calls || []).map((c) => c.function.name), image: Array.isArray(m.content) && m.content.some((x) => x.type === 'image_url') })),
@@ -283,11 +368,18 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify({ error: { message: invalid, type: 'invalid_request_error' } }))
       return
     }
+    if (roleOf(payload) === 'research') {
+      deepSearch(payload, res)
+      return
+    }
     const thinking = Boolean(payload.thinking && payload.thinking.type === 'enabled')
-    // самопроверка «Расширенных возможностей»: черновик со словом ОШИБКА получает замечание
+    // самопроверка «Расширенных возможностей»: черновик со словом ОШИБКА получает замечание,
+    // со словом НЕВНЯТНО проверяющий отвечает не JSON (как бывает у модели), с ПУСТОЙ ok false без замечаний
     if (roleOf(payload) === 'review') {
       const draft = userText.split('Черновик ответа:').pop() || ''
-      answer(res, [/ОШИБКА/.test(draft) ? '{"ok": false, "problems": ["В ответе ошибка: 2+2 равно 4, а не 5"]}' : '{"ok": true}'])
+      if (/НЕВНЯТНО/.test(draft)) answer(res, ['Кажется, всё в порядке, но я не уверена.'])
+      else if (/ПУСТОЙ/.test(draft)) answer(res, ['{"ok": false, "problems": []}'])
+      else answer(res, [/ОШИБКА/.test(draft) ? '{"ok": false, "problems": ["В ответе ошибка: 2+2 равно 4, а не 5"]}' : '{"ok": true}'])
       return
     }
     if (immersion(payload, res)) return
@@ -312,6 +404,14 @@ const server = http.createServer((req, res) => {
     }
     if (/^просто ответь/i.test(userText.trim())) {
       reply(['Отвечаю', ' без', ' инструментов.'], 'none')
+      return
+    }
+    if (/^ответь невнятно/i.test(userText.trim())) {
+      reply(['Ответ', ' НЕВНЯТНО', ' проверен?'], 'none')
+      return
+    }
+    if (/^ответь пустой/i.test(userText.trim())) {
+      reply(['Ответ', ' ПУСТОЙ'], 'none')
       return
     }
 
@@ -659,6 +759,7 @@ const server = http.createServer((req, res) => {
  * со свободной ролью: free, временный помощник Дипи: helper (его консультация: advisor, как у остальных).
  */
 function roleOf(payload) {
+  if (Array.isArray(payload.tools) && payload.tools.some((t) => t.type === 'deepseek_web_search')) return 'research'
   const sys = String((payload.messages && payload.messages[0] && payload.messages[0].content) || '')
   const head = sys.split('\n')[0]
   if (head.startsWith('Ты проверяешь черновик ответа ассистента Дипи')) return 'review'
@@ -774,6 +875,24 @@ function immersion(payload, res) {
   if (role === 'summary') {
     later(() => say(res, role, 'Рабочая сводка: задача — ответить пользователю; выводы участников учтены; открытых вопросов нет.', ''))
     return true
+  }
+  // инструменты участников: «ПРОЧИТАЙ:путь» читает файл один раз и отвечает его началом,
+  // «ПРОЧИТАЙ-ВСЁ:путь» читает, пока Deepe не ответит, что инструменты закончились
+  if (['analyst', 'reviewer', 'free', 'helper', 'advisor'].includes(role)) {
+    const read = /ПРОЧИТАЙ(-ВСЁ)?:\s*(\S+)/.exec(lastUserText(messages))
+    const offered = Array.isArray(payload.tools) && payload.tools.some((t) => t.function && t.function.name === 'read_file')
+    if (read && offered) {
+      const thinking = Boolean(payload.thinking && payload.thinking.type === 'enabled')
+      const done = last && last.role === 'tool' && (!read[1] || /закончились/.test(lastText))
+      if (!done) toolCalls(res, [['read_file', JSON.stringify({ path: read[2] })]], thinking)
+      else {
+        const file = [...messages].reverse().find((m) => m.role === 'tool' && !/закончились/.test(textOf(m)))
+        const body = textOf(file).replace(/^\[ВНЕШНИЙ ТЕКСТ[^\]]*\]\n/, '').slice(0, 80)
+        const reads = messages.filter((m) => m.role === 'tool').length
+        later(() => say(res, role, `Решение: прочитано ${reads} раз, начало файла «${body}». Допущения: нет. Недостающие данные: нет.`, thinking ? 'думаю' : ''))
+      }
+      return true
+    }
   }
   if (role === 'analyst') {
     const question = lastText.replace(/^Вопрос пользователя:\s*/, '')

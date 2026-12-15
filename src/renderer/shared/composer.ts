@@ -5,19 +5,20 @@
 import type { SettingsBundle } from '../../shared/api'
 import { icon } from './icons'
 
-type Effort = 'off' | 'low' | 'high' | 'max'
+type Effort = 'off' | 'low' | 'high' | 'max' | 'auto'
 
 const EFFORTS: Array<{ value: Effort; label: string; hint: string }> = [
   { value: 'off', label: 'Без размышления', hint: 'Отвечает сразу, без шага рассуждения: быстрее и дешевле всего' },
   { value: 'low', label: 'Низкое', hint: 'Короткое рассуждение для простых вопросов' },
   { value: 'high', label: 'Обычное', hint: 'Обычное рассуждение на каждый день' },
-  { value: 'max', label: 'Максимум', hint: 'Долгое рассуждение для сложных задач: дольше и дороже' }
+  { value: 'max', label: 'Максимум', hint: 'Долгое рассуждение для сложных задач: дольше и дороже' },
+  { value: 'auto', label: 'Авто', hint: 'Дипи выбирает ступень на каждый ответ: низкую для приветствий, максимум для кода, ошибок и сложных задач' }
 ]
 
 function effortOf(values: SettingsBundle['values']): Effort {
   if (values['model.thinking'] === false) return 'off'
   const effort = String(values['model.reasoningEffort'] ?? 'high')
-  return effort === 'low' || effort === 'max' ? effort : 'high'
+  return effort === 'low' || effort === 'max' || effort === 'auto' ? effort : 'high'
 }
 
 /**

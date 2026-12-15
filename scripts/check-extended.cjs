@@ -216,14 +216,44 @@ async function main() {
   log = journal()
   const reviews = log.filter((e) => e.role === 'review')
   assert.equal(reviews.length, 1, 'одна проверка за ход')
-  assert.notEqual(reviews[0].thinking, 'enabled')
+  // проверка с коротким размышлением и ответом строго в JSON
+  assert.deepEqual([reviews[0].thinking, reviews[0].reasoning_effort, reviews[0].response_format], ['enabled', 'low', 'json_object'])
+  assert.ok(reviews[0].max_tokens >= 4000, `лимит проверки ${reviews[0].max_tokens}`)
+  assert.match(reviews[0].system, /Проверь делом:/)
   assert.match(reviews[0].last, /Требования и закреплённое:\n- Отчёт по продажам за март\n- Формат: Отчёт только таблицей Markdown/)
   assert.match(reviews[0].last, /Черновик ответа:\n2\+2=5 ОШИБКА$/)
   const fixReq = log.filter((e) => e.role === 'chat').at(-1)
   assert.match(fixReq.last, /^\[Самопроверка Deepe перед отправкой ответа/)
   ;({ message } = await ask('просто ответь'))
   assert.equal(message.check, 'ok')
+  // непонятный вердикт не засчитывается: повтор, потом ответ без отметки «проверено»
+  for (const [prompt, word] of [['ответь невнятно', 'НЕВНЯТНО'], ['ответь пустой', 'ПУСТОЙ']]) {
+    journal()
+    ;({ answer, message } = await ask(prompt))
+    assert.match(answer, new RegExp(word))
+    assert.equal(message.check, undefined, `${word}: ответ отмечен как проверенный`)
+    assert.equal(journal().filter((e) => e.role === 'review').length, 2, `${word}: проверка не повторилась`)
+  }
   await invoke('extended:op', chatA, { op: 'reset', key: 'ext.selfCheck' })
+
+  // 6б. уровень «Авто» у этого чата: привет на низком, два сбоя инструментов поднимают ход до максимума
+  await invoke('extended:op', chatA, { op: 'set', key: 'model.thinking', value: true })
+  r = await invoke('extended:op', chatA, { op: 'set', key: 'model.reasoningEffort', value: 'auto' })
+  assert.equal(r.state.data.overrides['model.reasoningEffort'], 'auto', JSON.stringify(r))
+  journal()
+  await ask('Привет!')
+  assert.deepEqual(chatRequests().map((e) => e.reasoning_effort), ['low'], '«Авто» на приветствии')
+  const missing = [1, 2, 3].map((n) => ({ path: join(root, `нет-такого-${n}.txt`) }))
+  ;({ answer } = await ask(`цепочка read_file ${JSON.stringify(missing)}`))
+  assert.match(answer, /Файл не найден/)
+  // шаг 1 до сбоев, шаг 2 после одного, шаги 3 и 4 после двух
+  assert.deepEqual(chatRequests().map((e) => e.reasoning_effort), ['high', 'high', 'max', 'max'], '«Авто» после сбоев инструментов')
+  await ask('Исправь баг в функции сортировки')
+  // заглушка может сначала вызвать инструмент: весь ход идёт на максимуме
+  const fixEfforts = chatRequests().map((e) => e.reasoning_effort)
+  assert.ok(fixEfforts.length > 0 && fixEfforts.every((e) => e === 'max'), `«Авто» на задаче с кодом: ${fixEfforts}`)
+  await invoke('extended:op', chatA, { op: 'reset', key: 'model.reasoningEffort' })
+  await invoke('extended:op', chatA, { op: 'reset', key: 'model.thinking' })
 
   // 7. шаблон из чата, шаблон новых чатов, новый чат по шаблону и без
   r = await invoke('extended:template', chatA, { op: 'save', name: 'Отчёты', pins: true })

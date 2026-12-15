@@ -176,8 +176,9 @@ export const SCHEMA: SectionDef[] = [
       { key: 'model.reasoningEffort', label: 'Усилие размышления', type: 'select', default: 'high', options: [
         { value: 'low', label: 'Низкое: быстро и дёшево' },
         { value: 'high', label: 'Обычное' },
-        { value: 'max', label: 'Максимум' }
-      ], help: 'Сколько модель думает перед ответом (reasoning_effort: low, high или max — три ступени DeepSeek). «Низкое» для простых вопросов, «Обычное» на каждый день, «Максимум» для сложных задач: дольше и дороже, рассуждение оплачивается как ответ, а лимит ответа поднимается до 32 768 токенов. Без размышления — выключите «Режим размышления»', agent: 'ask' },
+        { value: 'max', label: 'Максимум' },
+        { value: 'auto', label: 'Авто: Дипи выбирает сама' }
+      ], help: 'Сколько модель думает перед ответом (reasoning_effort, три ступени DeepSeek: low, high и max). «Низкое» для простых вопросов, «Обычное» на каждый день, «Максимум» для сложных задач: дольше и дороже, рассуждение оплачивается как ответ, а лимит ответа поднимается до 32 768 токенов. «Авто» выбирает ступень на каждый ответ: низкую для приветствий и благодарностей, максимум для кода, логов с ошибками, формул, приложенных исходников и длинных задач, обычную для остального. После двух сбоев инструментов или замечаний самопроверки ход идёт на максимуме. Без размышления: выключите «Режим размышления»', agent: 'ask' },
       { key: 'model.visionEffort', label: 'Усилие на скриншотах', type: 'select', default: 'max', options: [
         { value: 'same', label: 'Как текст' },
         { value: 'low', label: 'Низкое' },
@@ -239,6 +240,23 @@ export const SCHEMA: SectionDef[] = [
         type: 'textarea',
         default: '',
         help: 'Краткая выжимка, по факту на строку. Можно править вручную. Больше ~1800 символов сжимается моделью'
+      },
+      {
+        key: 'memory.learn',
+        label: 'Учиться на своих задачах',
+        type: 'boolean',
+        default: true,
+        help: 'Когда Дипи после ошибки находит рабочий способ, она записывает урок и помнит его в следующих чатах. Пример: «Python здесь запускается командой py». Урок не пишется в чате, где Дипи читала сайты, снимки экрана или буфер обмена',
+        agent: 'ask',
+        showIf: [{ key: 'memory.enabled', values: [true] }]
+      },
+      {
+        key: 'memory.lessons',
+        label: 'Уроки из задач',
+        type: 'textarea',
+        default: '',
+        help: 'По уроку на строку, до 25 уроков. Можно править и удалять вручную. Старые уроки уходят первыми',
+        showIf: [{ key: 'memory.enabled', values: [true] }, { key: 'memory.learn', values: [true] }]
       }
     ]
   },
@@ -258,6 +276,11 @@ export const SCHEMA: SectionDef[] = [
         { value: 'full', label: 'Полный доступ' }
       ], agent: 'guarded' },
       { key: 'agent.allowedDirs', label: 'Разрешённые папки', type: 'textarea', default: 'D:\\AI Work Region', help: 'По одной папке на строку', agent: 'guarded' },
+      { key: 'agent.webSearch', label: 'Поиск в интернете', type: 'select', default: 'auto', options: [
+        { value: 'auto', label: 'Авто' },
+        { value: 'deepseek', label: 'DeepSeek' },
+        { value: 'free', label: 'DuckDuckGo и Bing' }
+      ], agent: 'ask', help: '«Авто»: при ключе DeepSeek (Base URL api.deepseek.com) поиск и чтение страниц идут через Search API и Fetch API DeepSeek, $0.75 за 1000 запросов, и есть глубокий поиск deep_research. Иначе бесплатный разбор выдачи DuckDuckGo и Bing. «DeepSeek»: те же сервисы по адресу из Base URL. Ошибка сервиса: поиск идёт бесплатным способом' },
       { key: 'agent.browserPath', label: 'Браузер Дипи', type: 'text', default: '', help: 'Путь к chrome.exe, msedge.exe или другому браузеру на Chromium. Пусто: Chrome, если установлен, иначе Edge. Профиль у браузера Дипи свой, входы из вашего браузера в нём не видны', agent: 'guarded' },
       { key: 'agent.sourceDir', label: 'Папка исходников', type: 'text', default: '', help: 'Копия репозитория Дипи (github.com/whiskm/deepe) на этом ПК. Дипи читает и правит её файлы как в разрешённой папке. Пусто: Дипи может сама найти копию на дисках и предложить путь', agent: 'guarded' },
       { key: 'agent.maxSteps', label: 'Максимум шагов на задачу', type: 'number', min: 1, max: 60, step: 1, default: 20, agent: 'guarded' },

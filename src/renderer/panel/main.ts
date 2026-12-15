@@ -495,7 +495,7 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
       const area = el('textarea')
       area.dataset.key = field.key
       area.value = String(value)
-      area.rows = field.key === 'model.systemPrompt' || field.key === 'memory.notes' ? 6 : 3
+      area.rows = field.key === 'model.systemPrompt' || field.key === 'memory.notes' || field.key === 'memory.lessons' ? 6 : 3
       // сохраняем по ходу набора: закрытие окна не теряет текст
       area.addEventListener('input', () => commit(field.key, area.value, 600))
       area.addEventListener('change', () => commit(field.key, area.value, 0))
@@ -1651,7 +1651,14 @@ async function renderStats(): Promise<void> {
     for (const entry of data.recent) {
       const line = el('div', 'model-row')
       const when = new Date(entry.ts).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
-      const kind = entry.label === 'compact' ? 'сжатие' : entry.kind === 'vision' ? 'зрение' : 'чат'
+      const kind =
+        entry.label === 'compact'
+          ? 'сжатие'
+          : entry.kind === 'vision'
+            ? 'зрение'
+            : entry.kind === 'tool'
+              ? entry.label === 'web-fetch' ? 'страница' : entry.label === 'deep-research' ? 'глубокий поиск' : 'поиск'
+              : 'чат'
       line.append(
         el('span', undefined, `${when} · ${kind}`),
         el('span', undefined, `${formatUsd(entry.costUsd)} · ${entry.tokensIn}→${entry.tokensOut} ток.`)

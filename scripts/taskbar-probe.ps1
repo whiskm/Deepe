@@ -1,8 +1,9 @@
 # Значки Deepe глазами Windows, для scripts/check-taskbar.cjs. Вход: JSON-файл
-# { windows: [{ name, hwnd }], files: [{ name, path, index }], match: { name, path, pattern, save } | null }.
+# { pid, windows: [{ name, hwnd }], files: [{ name, path, index }], match: { name, path, pattern, save } | null }.
 # Выход: одна строка JSON.
 # - windows: стиль окна (кнопка на панели задач есть, если окно видно, без WS_EX_TOOLWINDOW и без владельца),
 #   AppUserModelID и RelaunchIconResource из свойств окна, значки WM_GETICON, нарисованные в 32 и 16 px;
+# - own: окна верхнего уровня процесса pid (видимость, владелец, класс, заголовок) для разбора сбоев;
 # - files: значок файла так, как его берут оболочка (PrivateExtractIcons) и Electron (LoadImage) в 16, 24, 32 и 48 px;
 # - taskbar: кнопки панели задач (UI Automation) и для кнопки с именем по pattern лучшее совпадение снимка кнопки
 #   со значком match.path в размерах от 16 до 48 px (средняя разница каналов на непрозрачных точках, 0..765).
@@ -11,7 +12,8 @@
 param([Parameter(Mandatory = $true)][string]$Spec)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$spec = Get-Content -Raw -Encoding UTF8 $Spec | ConvertFrom-Json
+# не $spec: имена переменных PowerShell без регистра, а $Spec строковый параметр, и JSON снова стал бы строкой
+$job = Get-Content -Raw -Encoding UTF8 $Spec | ConvertFrom-Json
 
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System;
@@ -48,6 +50,12 @@ public static class Probe {
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
   [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
   [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] static extern IntPtr GetClassLongPtr(IntPtr h, int i);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr LoadImage(IntPtr inst, string name, uint type, int cx, int cy, uint flags);
@@ -121,10 +129,36 @@ public static class Probe {
     return Marshal.PtrToStringUni(v.p);
   }
 
+  // чьё это окно: есть ли оно, класс, заголовок, процесс, стили (для разбора, если окно не то или не видно)
+  static string Who(IntPtr h) {
+    var cls = new StringBuilder(256);
+    GetClassName(h, cls, cls.Capacity);
+    var title = new StringBuilder(256);
+    GetWindowText(h, title, title.Capacity);
+    uint pid;
+    GetWindowThreadProcessId(h, out pid);
+    return ",\"exists\":" + (IsWindow(h) ? "true" : "false") + ",\"class\":" + Esc(cls.ToString()) +
+      ",\"title\":" + Esc(title.ToString()) + ",\"pid\":" + pid +
+      ",\"style\":" + GetWindowLong(h, -16) + ",\"exstyle\":" + GetWindowLong(h, -20);
+  }
+
+  // окна верхнего уровня процесса pid: хэндл, видимость, владелец и чьё окно
+  public static string Own(uint pid) {
+    var list = new List<string>();
+    EnumWindows((h, l) => {
+      uint p;
+      GetWindowThreadProcessId(h, out p);
+      if (p == pid) list.Add("{\"hwnd\":" + h.ToInt64() + ",\"visible\":" + (IsWindowVisible(h) ? "true" : "false") +
+        ",\"owner\":" + GetWindow(h, 4).ToInt64() + Who(h) + "}");
+      return true;
+    }, IntPtr.Zero);
+    return "[" + string.Join(",", list) + "]";
+  }
+
   public static string Window(string name, long handle) {
     IntPtr h = new IntPtr(handle);
     int ex = GetWindowLong(h, -20);
-    return "{\"name\":" + Esc(name) +
+    return "{\"name\":" + Esc(name) + ",\"hwnd\":" + handle + Who(h) +
       ",\"visible\":" + (IsWindowVisible(h) ? "true" : "false") +
       ",\"toolwindow\":" + ((ex & 0x80) != 0 ? "true" : "false") +
       ",\"appwindow\":" + ((ex & 0x40000) != 0 ? "true" : "false") +
@@ -198,8 +232,9 @@ public static class Probe {
 }
 '@
 
-$windows = @($spec.windows | ForEach-Object { [Probe]::Window($_.name, [long]$_.hwnd) })
-$files = @($spec.files | ForEach-Object { [Probe]::File($_.name, $_.path, [int]$_.index) })
+$windows = @($job.windows | ForEach-Object { [Probe]::Window($_.name, [long]$_.hwnd) })
+$own = if ($job.pid) { [Probe]::Own([uint32]$job.pid) } else { '[]' }
+$files = @($job.files | ForEach-Object { [Probe]::File($_.name, $_.path, [int]$_.index) })
 
 $taskbar = 'null'
 try {
@@ -217,9 +252,9 @@ try {
       if ($r.IsEmpty -or $r.Width -lt 8 -or $r.Height -lt 8) { continue }
       $box = '{"x":' + [int]$r.X + ',"y":' + [int]$r.Y + ',"w":' + [int]$r.Width + ',"h":' + [int]$r.Height + '}'
       $buttons += '{"name":' + [Probe]::Esc($c.Name) + ',"box":' + $box + '}'
-      if ($spec.match -and $found -eq 'null' -and $c.Name -match $spec.match.pattern) {
+      if ($job.match -and $found -eq 'null' -and $c.Name -match $job.match.pattern) {
         $found = '{"name":' + [Probe]::Esc($c.Name) + ',"box":' + $box + ',"match":' +
-          [Probe]::Match($spec.match.path, [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height, $spec.match.save) + '}'
+          [Probe]::Match($job.match.path, [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height, $job.match.save) + '}'
       }
     }
     $taskbar = '{"buttons":[' + ($buttons -join ',') + '],"found":' + $found + '}'
@@ -230,4 +265,4 @@ try {
   $taskbar = '{"error":' + [Probe]::Esc($_.Exception.Message) + '}'
 }
 
-'{"windows":[' + ($windows -join ',') + '],"files":[' + ($files -join ',') + '],"taskbar":' + $taskbar + '}'
+'{"windows":[' + ($windows -join ',') + '],"files":[' + ($files -join ',') + '],"taskbar":' + $taskbar + ',"own":' + $own + '}'

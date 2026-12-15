@@ -9,6 +9,7 @@ import {
   DEEPE_EFFORTS,
   FOCUS_MAX,
   HELPERS_MAX,
+  PARTICIPANT_TOOL_STEPS_MAX,
   PROFILES_MAX,
   PROFILE_NAME_MAX,
   ROLES_MAX,
@@ -57,6 +58,7 @@ import {
   type RoleOp,
   type RoleResult
 } from '../../shared/immersion'
+import { effortLabel } from '../../shared/effort'
 import { plural } from '../../shared/plural'
 
 type Values = Record<string, string | number | boolean>
@@ -223,7 +225,7 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
 
   const chatModel = (): string => String(getValues()['model.chatModel'] ?? 'deepseek-flash')
   const chatEffortLabel = (): string =>
-    getValues()['model.thinking'] === false ? 'без размышления' : String(getValues()['model.reasoningEffort'] ?? 'high')
+    getValues()['model.thinking'] === false ? 'без размышления' : effortLabel(String(getValues()['model.reasoningEffort'] ?? 'high'))
   const info = (id: string): ModelInfo | undefined => models.find((m) => m.id === id)
 
   const save = (next: ImmersionProfile, rerender = false): void => {
@@ -1327,6 +1329,23 @@ export function buildImmersionSettings(getValues: () => Values): HTMLElement {
     const remindRow = line('Напоминать о расходе каждые $X', remindOn, remindNum)
     remindRow.append(el('div', 'help', 'Мягкое напоминание в строке статуса, задачу не останавливает.'))
     limits.append(remindRow)
+
+    const toolsOn = el('input')
+    toolsOn.type = 'checkbox'
+    toolsOn.checked = lim.tools.enabled
+    const toolsNum = num(lim.tools.steps, 1, (v) => saveLimits({ ...lim, tools: { ...lim.tools, steps: v ?? lim.tools.steps } }))
+    toolsNum.max = String(PARTICIPANT_TOOL_STEPS_MAX)
+    toolsNum.hidden = !lim.tools.enabled
+    toolsOn.addEventListener('change', () => saveLimits({ ...lim, tools: { ...lim.tools, enabled: toolsOn.checked } }, true))
+    const toolsRow = line('Участники читают файлы и интернет', toolsOn, toolsNum)
+    toolsRow.append(
+      el(
+        'div',
+        'help',
+        'Аналитики, проверяющие и помощники перед ответом читают файлы в разрешённых папках, ищут и читают страницы. Число: сколько запросов с инструментами у одного ответа участника. Каждый такой запрос оплачивается как обычный. При «Подтверждения: Спрашивать всегда» участники ничего не читают.'
+      )
+    )
+    limits.append(toolsRow)
 
     const free = el('div', 'imm-free')
     const freeBtn = el('button', noAppLimits(lim) ? 'tool-btn active' : 'tool-btn', noAppLimits(lim) ? '✓ Без лимитов шагов и консультаций' : 'Без лимитов шагов и консультаций')
