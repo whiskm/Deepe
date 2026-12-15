@@ -27,7 +27,11 @@ import { formatSearchHits, pageSlice, readsDirect } from '../shared/webSearch'
 import { MAX_WAIT_SEC, jobOutput, killTree, listJobs, spawnShell, startJob, stopJobText, type ShellKind } from './jobs'
 import { applyEdits, decodeText, editSnippet, encodeText, encodingLabel, lineAt, lineRange, looksBinary, splitLines, type DecodedText, type Edit } from './fileEdit'
 import { formatSearch, type SearchOptions, type SearchReport } from './fileSearch'
-import { workspacesRoot } from './workspace'
+import { allowedDirs, installDir, isAllowed, isReadable, realPath, startsWithPath, userDirs } from './access'
+import { beforeChange } from './checkpoints'
+import { FILE_TOOLS } from './fileTools'
+import { CODE_TOOLS } from './runCode'
+import { projectDir } from './project'
 import createSearchWorker from './fileSearchWorker?nodeWorker'
 
 export interface ToolDef {
@@ -270,68 +274,6 @@ export function takeScreenshot(): Screenshot | null {
   const shot = lastScreenshot
   lastScreenshot = null
   return shot
-}
-
-function samePath(a: string, b: string): boolean {
-  return IS_WIN ? a.toLowerCase() === b.toLowerCase() : a === b
-}
-
-function startsWithPath(path: string, dir: string): boolean {
-  const p = IS_WIN ? path.toLowerCase() : path
-  const d = IS_WIN ? dir.toLowerCase() : dir
-  return p === d || p.startsWith(d.endsWith(sep) ? d : d + sep)
-}
-
-/** Реальный путь: раскрывает ссылки и junction, даже если сам файл ещё не создан. */
-async function realPath(target: string): Promise<string> {
-  const absolute = normalize(resolve(target))
-  let current = absolute
-  const rest: string[] = []
-  for (let i = 0; i < 64; i++) {
-    try {
-      const real = await fs.realpath(current)
-      return rest.length > 0 ? join(real, ...rest.reverse()) : real
-    } catch {
-      const parent = dirname(current)
-      if (samePath(parent, current)) break
-      rest.push(basename(current))
-      current = parent
-    }
-  }
-  return absolute
-}
-
-/** Папки пользователя из настроек: «Разрешённые папки» и папка исходников (копия репозитория Дипи на ПК). */
-async function userDirs(): Promise<string[]> {
-  const raw = `${String(get<string>('agent.allowedDirs') ?? '')}\n${String(get<string>('agent.sourceDir') ?? '')}`
-  const dirs = raw
-    .split(/\r?\n/)
-    .map((line) => line.trim().replace(/^"|"$/g, ''))
-    .filter(Boolean)
-  return Promise.all(dirs.map((dir) => realPath(dir)))
-}
-
-/** Где Дипи может читать и писать: папки пользователя и рабочие папки чатов (вложения и результаты). */
-async function allowedDirs(): Promise<string[]> {
-  return [...(await userDirs()), await realPath(workspacesRoot())]
-}
-
-async function isAllowed(target: string): Promise<boolean> {
-  const real = await realPath(target)
-  const dirs = await allowedDirs()
-  return dirs.some((dir) => startsWithPath(real, dir))
-}
-
-/** Папка, куда установлена Дипи (в ней resources/app.asar с собранным кодом): её можно читать всегда. */
-export function installDir(): string {
-  // из исходников (pnpm dev) это папка проекта
-  return app.isPackaged ? dirname(dirname(app.getAppPath())) : app.getAppPath()
-}
-
-/** Читать можно в разрешённых папках и в папке установки Дипи (писать там нельзя). */
-async function isReadable(target: string): Promise<boolean> {
-  if (await isAllowed(target)) return true
-  return startsWithPath(await realPath(target), await realPath(installDir()))
 }
 
 /** Текстовый файл для read_file и edit_file: размер, двоичное содержимое, кодировка и переводы строк. */
@@ -1657,13 +1599,21 @@ export const TOOLS: ToolDef[] = [
       required: ['path', 'content'],
       additionalProperties: false
     },
-    run: async (args) => {
+    run: async (args, _signal, ctx) => {
       const path = String(args.path ?? '')
       const content = String(args.content ?? '')
       const append = Boolean(args.append)
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
       if (!(await isAllowed(path))) return `Доступ к файлу запрещён настройками: ${path}`
       if (content.length > 2 * 1024 * 1024) return 'Слишком большой файл для записи.'
+      // прежняя версия (или «файла не было») для отката; новая папка тоже уберётся откатом
+      const parent = dirname(path)
+      try {
+        await fs.access(parent)
+      } catch {
+        await beforeChange(ctx?.sessionId, parent)
+      }
+      await beforeChange(ctx?.sessionId, path)
       await fs.mkdir(dirname(path), { recursive: true })
       if (append) await fs.appendFile(path, content, 'utf8')
       else await fs.writeFile(path, content, 'utf8')
@@ -1703,7 +1653,7 @@ export const TOOLS: ToolDef[] = [
       required: ['path'],
       additionalProperties: false
     },
-    run: async (args) => {
+    run: async (args, _signal, ctx) => {
       const path = String(args.path ?? '')
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
       if (!(await isAllowed(path))) return `Доступ к файлу запрещён настройками: ${path}`
@@ -1716,6 +1666,7 @@ export const TOOLS: ToolDef[] = [
       if ('error' in done) return `Файл не изменён. ${done.error}`
       const bytes = encodeText(decoded, done.text)
       if (!Buffer.isBuffer(bytes)) return `Файл не изменён: ${bytes.error}.`
+      await beforeChange(ctx?.sessionId, path)
       await fs.writeFile(path, bytes)
       const replaced = done.counts.reduce((a, b) => a + b, 0)
       const where = done.spans.map(([a, b]) => (a === b ? String(a) : `${a}-${b}`)).join(', ')
@@ -1724,6 +1675,8 @@ export const TOOLS: ToolDef[] = [
       return `Изменён ${path}: ${plural(replaced, 'замена', 'замены', 'замен')} (${lines} ${where}), ${format}. Строки после правки:\n${editSnippet(done.text, done.spans)}`
     }
   },
+  ...FILE_TOOLS,
+  ...CODE_TOOLS,
   {
     name: 'file_search',
     description:
@@ -1788,7 +1741,7 @@ export const TOOLS: ToolDef[] = [
       required: ['command'],
       additionalProperties: false
     },
-    run: async (args, signal) => {
+    run: async (args, signal, ctx) => {
       const command = String(args.command ?? '').trim()
       if (!command) return 'Пустая команда.'
       const mode = String(get<string>('agent.shellMode') ?? 'readonly')
@@ -1804,7 +1757,8 @@ export const TOOLS: ToolDef[] = [
       }
       const cwdArg = String(args.cwd ?? '').trim()
       const dirs = await userDirs()
-      let cwd = dirs[0] || process.env.USERPROFILE || process.cwd()
+      // папка проекта чата, иначе первая разрешённая папка (как раньше)
+      let cwd = projectDir(ctx?.sessionId) || dirs[0] || process.env.USERPROFILE || process.cwd()
       if (cwdArg) {
         if (!isAbsolute(cwdArg) || !(await isAllowed(cwdArg))) return `Рабочая папка вне разрешённых: ${cwdArg}`
         cwd = cwdArg

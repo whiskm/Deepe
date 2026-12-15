@@ -1,4 +1,4 @@
-import type { ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage, TurnSpent } from '../../shared/api'
+import type { ChangesState, ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage, TurnSpent } from '../../shared/api'
 import { ensureAttachmentStyles, fileTags } from './attachments'
 import { icon, setIcon, type IconName } from './icons'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
@@ -150,6 +150,8 @@ export class ChatLog {
   private pendingFiles: OutFileInfo[] = []
   /** id уже нарисованных карточек: событие file и само сообщение не дублируют друг друга */
   private shownFiles = new Set<string>()
+  /** точки отката открытого чата: пометки «Изменено N файлов · Откатить» под ответами */
+  private changeStates: Record<string, ChangesState> = {}
 
   constructor(private readonly opts: ChatLogOptions) {
     ensureAttachmentStyles()
@@ -372,6 +374,102 @@ export class ChatLog {
     row.classList.add('msg-with-usage')
     row.append(line)
     if (stick) this.scrollToBottom()
+  }
+
+  /* ------------------------- откат правок файлов ------------------------- */
+
+  /** Пометка под ответом, в котором Дипи меняла файлы: сколько путей и кнопка «Откатить». */
+  private attachChanges(row: HTMLDivElement | null, changes: StoredChatMessage['changes']): void {
+    if (!row || !changes || changes.files < 1) return
+    const stick = !this.bulk && this.nearBottom()
+    row.querySelector('.msg-changes')?.remove()
+    const line = document.createElement('div')
+    line.className = 'msg-changes'
+    line.dataset.checkpoint = changes.checkpoint
+    line.dataset.files = String(changes.files)
+    this.fillChanges(line)
+    // строка расхода остаётся последней
+    const usage = row.querySelector('.msg-usage')
+    if (usage) row.insertBefore(line, usage)
+    else row.append(line)
+    if (stick) this.scrollToBottom()
+  }
+
+  private refreshChanges(): void {
+    for (const line of this.el.querySelectorAll<HTMLElement>('.msg-changes')) this.fillChanges(line)
+  }
+
+  /** Строка по состоянию точки: «Откатить», «Откачено · Вернуть» или без кнопки, если копий уже нет. */
+  private fillChanges(line: HTMLElement, note?: { text: string; error: boolean }): void {
+    const id = line.dataset.checkpoint ?? ''
+    const files = Number(line.dataset.files) || 0
+    const state = this.changeStates[id]
+    line.replaceChildren()
+    line.classList.toggle('restored', Boolean(state?.restored))
+    const label = document.createElement('span')
+    label.className = 'msg-changes-label'
+    label.append(icon(state?.restored ? 'undo' : 'file', 13))
+    const text = document.createElement('span')
+    line.append(label)
+    label.append(text)
+    if (!state) {
+      text.textContent = `Изменено: ${plural(files, 'файл', 'файла', 'файлов')}`
+      line.title = 'Копии прежних версий уже удалены (хранятся 40 последних точек чата): откатить эти правки нельзя.'
+    } else if (!state.restored) {
+      text.textContent = `Изменено: ${plural(files, 'файл', 'файла', 'файлов')}`
+      line.title = 'Прежние версии этих файлов сохранены. «Откатить» вернёт их; текущие версии Deepe тоже сохранит, откат можно отменить.'
+      line.append(this.changesButton('Откатить', () => this.askRestore(line, id, files, state.later, false)))
+    } else {
+      text.textContent = 'Правки откачены'
+      line.title = state.undoId ? '«Вернуть» поставит правки обратно.' : 'Правки откачены. Вернуть их отсюда уже нельзя.'
+      const undoId = state.undoId
+      if (undoId) line.append(this.changesButton('Вернуть', () => this.askRestore(line, undoId, files, this.changeStates[undoId]?.later ?? 0, true)))
+    }
+    if (note) {
+      const out = document.createElement('span')
+      out.className = `msg-changes-note${note.error ? ' error' : ''}`
+      out.textContent = note.text
+      out.title = note.text
+      line.append(out)
+    }
+  }
+
+  private changesButton(text: string, onClick: () => void): HTMLButtonElement {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'msg-changes-btn'
+    button.textContent = text
+    button.addEventListener('click', onClick)
+    return button
+  }
+
+  /** Подтверждение в той же строке: что именно вернётся и что откатится вместе с этим. */
+  private askRestore(line: HTMLElement, id: string, files: number, later: number, redo: boolean): void {
+    line.replaceChildren()
+    const question = document.createElement('span')
+    question.className = 'msg-changes-question'
+    const what = redo ? 'Вернуть правки этого ответа?' : `Откатить ${plural(files, 'файл', 'файла', 'файлов')} к виду до этого ответа?`
+    const tail = later > 0 ? ` Откатятся и правки ${plural(later, 'более позднего ответа', 'более поздних ответов', 'более поздних ответов')}.` : ''
+    question.textContent = what + tail
+    const yes = this.changesButton(redo ? 'Вернуть' : 'Откатить', () => void this.runRestore(line, id))
+    yes.classList.add('primary')
+    const no = this.changesButton('Отмена', () => this.fillChanges(line))
+    line.append(question, yes, no)
+    yes.focus()
+  }
+
+  private async runRestore(line: HTMLElement, id: string): Promise<void> {
+    for (const b of line.querySelectorAll('button')) b.disabled = true
+    line.classList.add('pending')
+    try {
+      const result = await window.deepe.chatRestoreChanges(id)
+      line.classList.remove('pending')
+      // состояния всех точек приходят событием changes; строка с ошибкой показывает причину
+      this.fillChanges(line, result.error ? { text: result.error, error: true } : undefined)
+    } catch (err) {
+      line.classList.remove('pending')
+      this.fillChanges(line, { text: err instanceof Error ? err.message : String(err), error: true })
+    }
   }
 
   /* ------------------------- файлы от Дипи (send_file) ------------------------- */
@@ -962,7 +1060,8 @@ export class ChatLog {
 
   /* ----------------------------- история ----------------------------- */
 
-  render(messages: StoredChatMessage[], busy: boolean, sessionId: string | null): void {
+  render(messages: StoredChatMessage[], busy: boolean, sessionId: string | null, changes?: Record<string, ChangesState>): void {
+    this.changeStates = changes ?? {}
     this.el.innerHTML = ''
     this.lastUserText = ''
     this.chips.clear()
@@ -1065,6 +1164,7 @@ export class ChatLog {
           this.chip(call.id, call.function.name, call.function.arguments, status, result?.slice(0, 600))
         }
         this.attachOut(row, m.out ?? null)
+        this.attachChanges(row, m.changes)
         this.attachSpent(row, m.spent)
       }
     }
@@ -1079,6 +1179,11 @@ export class ChatLog {
     switch (type) {
       case 'session':
         this.opts.onSessionChange((payload.sessionId as string | null) ?? null)
+        return
+      case 'changes':
+        if (foreign) return
+        this.changeStates = (payload.states as Record<string, ChangesState> | undefined) ?? {}
+        this.refreshChanges()
         return
       case 'start':
         this.setBusy(true)
@@ -1146,8 +1251,13 @@ export class ChatLog {
         break
       }
       case 'assistant': {
-        this.hideThinking()
         const message = payload.message as StoredChatMessage
+        // служебная заметка (плагин выключен, правки откачены): та же плашка, что после перезагрузки ленты
+        if (message.notice) {
+          this.addNotice(message.content ?? '')
+          break
+        }
+        this.hideThinking()
         const row = this.finalize(message.content ?? '', Boolean(message.tool_calls?.length))
         if (row && message.content?.trim()) {
           this.stamp(row, message.ts)
@@ -1158,6 +1268,11 @@ export class ChatLog {
         const files = message.role === 'assistant' ? message.out ?? null : null
         this.attachOut(row, files)
         if (files && files.length > 0) this.pendingFiles = []
+        if (message.role === 'assistant' && message.changes) {
+          // свежая точка хода: откатывается одна, более поздних ещё нет
+          this.changeStates[message.changes.checkpoint] ??= { restored: false, later: 0 }
+          this.attachChanges(row, message.changes)
+        }
         this.attachSpent(row, message.spent)
         if (message.role === 'assistant' && message.spent && message.spent.calls > 0) {
           this.spent = addSpent(this.spent, message.spent)

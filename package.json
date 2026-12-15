@@ -19,6 +19,7 @@
     "test:tools": "node --test scripts/check-tools.cjs",
     "test:files": "node --test scripts/check-files.cjs",
     "test:archives": "node --test scripts/check-archives.cjs",
+    "test:checkpoints": "node --test scripts/check-checkpoints.cjs",
     "test:routes": "node --test scripts/check-routes.cjs",
     "test:immersion": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"tests/immersion/*.test.ts\"",
     "test:extended": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"tests/extended/*.test.ts\"",

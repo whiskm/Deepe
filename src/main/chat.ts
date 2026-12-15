@@ -2,16 +2,20 @@ import { knownWindow, openedByDeepe } from './appWindows'
 import { commitStaged, dropStaged, imageAttachment, infoOf, maxChars, maxFiles, type Attachment, type AttachmentInfo } from './attachments'
 import { removeWorkspace, workspacePath } from './workspace'
 import { addToTurn, beforeTurn, closesTurn, openTurn, type LiveEvent, type LiveTurn } from '../shared/liveTurn'
-import { app, nativeImage } from 'electron'
+import { app, nativeImage, shell } from 'electron'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
+import { inWorkspacesSync, installDir } from './access'
+import { changesStates, currentTurnChanges, onCheckpointsRestored, openTurn as openCheckpointTurn, removeCheckpoints, restoreCheckpoint, restoreText, type RestoreReport } from './checkpoints'
+import { codeSandboxReady } from './runCode'
+import { onProjectChange, projectInfo, projectPrompt, removeProject, setProjectDir } from './project'
 import { getApiKey } from './secrets'
 import { streamCompletion, incompleteReason, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
-import { controlsComputer, isPluginTool, installDir, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import { controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
 import { REPO_URL } from './source'
-import { pluginToolAsk, TAKE_CONTROL, toolRisk } from '../shared/risk'
+import { pluginToolAsk, TAKE_CONTROL, toolRisk, type RiskContext } from '../shared/risk'
 import { auditOverride, checkBudget, computeState } from './limits'
 import { estimateCost } from './pricing'
 import { recordSpend } from './ledger'
@@ -31,7 +35,8 @@ import { chatTitleFrom } from './chatMarkdown'
 import { LoopWatch } from './loops'
 import { mapLimit, PARALLEL_LIMIT, readBatchSize } from './toolBatch'
 import { browserHost } from './browser'
-import type { ConfirmChoice, OutFileInfo, SettingDuration, SettingRequest, TurnSpent } from '../shared/api'
+import type { ChangesState, ChatProject, ConfirmChoice, OutFileInfo, RestoreChangesResult, SettingDuration, SettingRequest, TurnSpent } from '../shared/api'
+import { plural } from '../shared/plural'
 
 /** Вложение в истории: подпись, миниатюра картинки, текст файла (модель видит его в каждом следующем шаге). */
 export interface StoredFile extends AttachmentInfo {
@@ -70,6 +75,8 @@ interface StoredMessageBase {
   origin?: 'phone'
   /** итоговый ответ прошёл самопроверку (плагин «Расширенные возможности»): ok или исправлен по замечаниям */
   check?: 'ok' | 'fixed'
+  /** у итогового ответа хода: в ходе менялись файлы, их можно откатить (src/main/checkpoints.ts) */
+  changes?: { checkpoint: string; files: number }
   ts: number
 }
 
@@ -165,6 +172,79 @@ export function postAssistantMessage(content: string): string | null {
   appendMessage(session.id, message)
   emit('chat:assistant', { sessionId: session.id, message })
   return session.id
+}
+
+/**
+ * Кнопка «Откатить» под ответом: файлы хода (и всех более поздних) возвращаются к прежним версиям.
+ * Модель узнаёт об откате на следующем шаге, в ленте остаётся пометка.
+ */
+export async function restoreChanges(checkpoint: string): Promise<RestoreChangesResult> {
+  // посреди хода Дипи может как раз менять эти файлы: откат подождёт конца ответа
+  if (busy) return { ok: false, text: '', error: 'Дипи сейчас работает. Откатить можно, когда она закончит ответ.' }
+  if (!activeSessionId) return { ok: false, text: '', error: 'Чат не открыт.' }
+  const sessionId = activeSessionId
+  const undoing = /^u\d/.test(checkpoint)
+  const report: RestoreReport = await restoreCheckpoint(sessionId, checkpoint)
+  const text = restoreText(report)
+  if (report.error) return { ok: false, text, error: report.error }
+  const paths = plural(report.restored.length, 'путь', 'пути', 'путей')
+  const failed = report.failed.length > 0 ? `, ${report.failed.length} не удалось` : ''
+  const head = undoing
+    ? `Откаченные правки файлов возвращены кнопкой «Вернуть»: ${paths}${failed}.`
+    : `Правки файлов откачены кнопкой «Откатить»: ${paths} к виду до ответа${failed}.`
+  pendingNotices.push(
+    undoing
+      ? `Пользователь вернул откаченные правки файлов (${paths}${failed}): эти правки снова на месте.\n${text}`
+      : `Пользователь откатил твои правки файлов (${paths}${failed}): не считай их сделанными.\n${text}`
+  )
+  const message: StoredMessage = { role: 'assistant', content: head, out: null, notice: true, ts: Date.now() }
+  appendMessage(sessionId, message)
+  emit('chat:assistant', { sessionId, message })
+  const first = report.failed[0]
+  return {
+    ok: report.ok,
+    text,
+    ...(first ? { error: `Не удалось вернуть ${plural(report.failed.length, 'путь', 'пути', 'путей')}: ${first.path} (${first.why})${report.failed.length > 1 ? ' и другие' : ''}` } : {})
+  }
+}
+
+// откат кнопкой или инструментом undo: окна обновляют пометки «Откатить» под ответами
+onCheckpointsRestored((sessionId) => emit('chat:changes', { sessionId, states: changesStates(sessionId) }))
+// папка проекта сменилась: кнопка «Папка проекта» в окнах
+onProjectChange((sessionId) => emit('chat:project', { sessionId, project: projectInfo(sessionId) }))
+
+/** Папка проекта открытого чата (кнопка в окне): выбрать диалогом, показать в Проводнике, убрать. */
+export async function chatProjectOp(
+  op: string,
+  pick: () => Promise<string | null>
+): Promise<{ ok: boolean; canceled?: boolean; project: ChatProject | null; error?: string }> {
+  const sessionId = ensureSession().id
+  if (op === 'clear') {
+    setProjectDir(sessionId, null, false)
+    return { ok: true, project: null }
+  }
+  if (op === 'show') {
+    const info = projectInfo(sessionId)
+    if (!info) return { ok: false, project: null, error: 'Папка проекта не выбрана.' }
+    const error = await shell.openPath(info.dir)
+    return error ? { ok: false, project: info, error } : { ok: true, project: info }
+  }
+  if (op !== 'pick') return { ok: false, project: projectInfo(sessionId), error: 'Неизвестное действие.' }
+  let dir: string | null
+  try {
+    dir = await pick()
+  } catch (err) {
+    return { ok: false, project: projectInfo(sessionId), error: err instanceof Error ? err.message : String(err) }
+  }
+  if (!dir) return { ok: true, canceled: true, project: projectInfo(sessionId) }
+  const sameChat = ensureSession().id === sessionId
+  setProjectDir(sessionId, dir, true)
+  const info = projectInfo(sessionId)
+  if (sameChat && info) {
+    const notes = info.notes ? ` Заметки проекта: ${info.notes}.` : ' Заметок проекта (DEEPE.md) пока нет.'
+    pendingNotices.push(`Пользователь выбрал папку проекта этого чата: ${dir}. Она разрешена тебе для чтения и правок, команды и код по умолчанию идут в ней.${notes}`)
+  }
+  return { ok: true, project: info }
 }
 
 /** Статусы системы (плагины выключены/включены и т.п.), которые модель должна узнать к следующему шагу. */
@@ -365,8 +445,17 @@ function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): str
   const args = toolArgs(rawArgs)
   const path = String(args.path ?? '')
   const exists = name === 'write_file' && isAbsolute(path) && existsSync(path)
-  const risk = toolRisk(name, args, exists)
+  const risk = toolRisk(name, args, exists, riskContext())
   return risk.risky ? risk.reason ?? '' : null
+}
+
+/** Что знает main о диске для src/shared/risk.ts: рабочая папка чата, есть ли файл, песочница run_code. */
+function riskContext(): RiskContext {
+  return {
+    scratch: (p) => inWorkspacesSync(p),
+    exists: (p) => isAbsolute(p) && existsSync(p),
+    sandbox: codeSandboxReady()
+  }
 }
 
 /* ------------------------------ внешний текст ------------------------------ */
@@ -648,10 +737,23 @@ function normalizeOut(messages: StoredMessage[]): StoredMessage[] {
 }
 
 /** Вид чата для окна: посреди задачи этого чата — история до её начала и журнал её событий. */
-function viewOf(meta: SessionMeta, messages: StoredMessage[]): { meta: SessionMeta; messages: StoredMessage[]; busy: boolean; live?: LiveEvent[] } {
+function viewOf(
+  meta: SessionMeta,
+  messages: StoredMessage[]
+): { meta: SessionMeta; messages: StoredMessage[]; busy: boolean; live?: LiveEvent[]; changes?: Record<string, ChangesState>; project?: ChatProject } {
   const normalized = normalizeOut(messages)
-  if (!live || live.sessionId !== meta.id) return { meta, messages: normalized, busy }
-  return { meta, messages: beforeTurn(normalized, live), busy, live: live.events.map((e) => ({ type: e.type, payload: { ...e.payload } })) }
+  // состояния точек отката читаются, только если в чате есть пометки «Изменено N файлов»
+  const changes = normalized.some((m) => m.role === 'assistant' && m.changes) ? changesStates(meta.id) : undefined
+  const project = projectInfo(meta.id)
+  const extra = { ...(changes ? { changes } : {}), ...(project ? { project } : {}) }
+  if (!live || live.sessionId !== meta.id) return { meta, messages: normalized, busy, ...extra }
+  return {
+    meta,
+    messages: beforeTurn(normalized, live),
+    busy,
+    live: live.events.map((e) => ({ type: e.type, payload: { ...e.payload } })),
+    ...extra
+  }
 }
 
 export function isBusy(): boolean {
@@ -782,6 +884,8 @@ export function deleteSession(id: string): void {
   }
   extensionCall('deleted', () => extension?.deleted(id))
   void removeWorkspace(id)
+  void removeCheckpoints(id)
+  removeProject(id)
   if (activeSessionId === id) {
     activeSessionId = null
     emit('chat:session', { sessionId: null })
@@ -1224,6 +1328,11 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
       'Поменять часть файла: edit_file с точным фрагментом old_text из файла и new_text; весь файл write_file переписывает только для нового файла или полной замены. ' +
       'Если edit_file не нашёл фрагмент, его ответ показывает строки файла: скопируй текст оттуда без номеров. После правки проверь результат: прочитай место, запусти тесты или сборку. ' +
       'Сервер, сборку, установку и тесты дольше минуты запускай shell_run с background: true, вывод читай shell_job output с wait и until, ненужный сервер останавливай shell_job stop.',
+    'Файлы целиком. Копировать, переместить, переименовать, удалить в Корзину и создать папку: file_manage (не shell_run с copy, move, del). ' +
+      'Архивы zip и tar: archive (list, read файла внутри без распаковки, extract, create, add), 7z и rar только через установленный 7-Zip. ' +
+      'Расчёты, разбор таблиц и JSON, пакетная обработка файлов, проверка гипотез: run_code с javascript (песочница, без подтверждения), вывод печатай console.log; ' +
+      'считай кодом, а не в уме, если чисел больше десятка или нужна точность. ' +
+      'Каждая правка файлов запоминает прежние версии: если правка вышла неудачной или пользователь просит вернуть как было, undo list и undo restore.',
     'Проверка делом. Прежде чем сказать «готово», «работает» или «исправлено», проверь это действием, если есть чем: код собери, запусти или прогони тесты; ' +
       'вычисление пересчитай другим способом или подставь ответ в условие; созданный или изменённый файл прочитай; важный факт из поиска сверь со страницей источника через web_fetch. ' +
       'Проверка не прошла: исправь и проверь снова. Проверить нечем: так и скажи, что результат не проверен и почему.',
@@ -1274,11 +1383,12 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
 }
 
 /**
- * Блок системной инструкции про этот чат: рабочая папка. Меняется только сменой чата, поэтому стоит сразу
- * после общей инструкции и не сбивает кэш DeepSeek.
+ * Блок системной инструкции про этот чат: рабочая папка и папка проекта с заметками. Меняется редко
+ * (сменой чата, папки или заметок), поэтому стоит сразу после общей инструкции и не сбивает кэш DeepSeek.
  */
 export function sessionPrompt(sessionId: string): string {
   return [
+    projectPrompt(sessionId),
     `Рабочая папка этого чата: ${workspacePath(sessionId)}. Читать и писать в ней можно всегда, без разрешённых папок. ` +
       'В ней лежат приложенные пользователем файлы, распакованные архивы и копии папок (путь каждого вложения указан в сообщении). ' +
       'Свои результаты (конвертированные файлы, архивы, скрипты, отчёты) клади туда же, если пользователь не назвал другое место, и отдавай файлом через send_file. ' +
@@ -2207,7 +2317,12 @@ async function runSteps(
     if (!mood?.mood && parsed.mood) emit('chat:mood', { sessionId, mood: parsed.mood })
     if (result.reasoning) assistant.reasoning = result.reasoning
     if (result.toolCalls.length > 0) assistant.tool_calls = result.toolCalls
-    else assistant.spent = { ...spent, costUsd: Number(spent.costUsd.toFixed(8)) }
+    else {
+      assistant.spent = { ...spent, costUsd: Number(spent.costUsd.toFixed(8)) }
+      // под итоговым ответом: сколько файлов изменено и кнопка «Откатить»
+      const changes = currentTurnChanges(sessionId)
+      if (changes) assistant.changes = changes
+    }
     // «исправлено» только когда ответ изменился: тот же ответ после замечаний не проверен и не исправлен
     if (result.toolCalls.length === 0 && review === 'fixing') {
       if (!sameAnswer(parsed.text, draft)) assistant.check = 'fixed'
@@ -2370,6 +2485,8 @@ export function sendMessage(text: string, options: { origin?: 'phone' } = {}): {
   if (options.origin) userMessage.origin = options.origin
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
+  // правки файлов до следующего сообщения пользователя попадут в одну точку отката
+  openCheckpointTurn(session.id, userMessage.ts, trimmed)
   if (!delegated && userInterceptor) {
     // плагин перехватил сообщение: ответит сам; null — обычный цикл
     startInterceptedTurn(session.id, apiKey, images, trimmed, options.origin)

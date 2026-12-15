@@ -210,7 +210,7 @@ const log = new ChatLog({
 async function loadCurrent(): Promise<void> {
   try {
     const current = await window.deepe.chatCurrent()
-    log.render(current.messages ?? [], Boolean(current.busy), current.meta?.id ?? null)
+    log.render(current.messages ?? [], Boolean(current.busy), current.meta?.id ?? null, current.changes)
     immersion?.setSession(current.meta?.id ?? null)
     extended?.setSession(current.meta?.id ?? null)
     // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время

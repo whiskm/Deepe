@@ -33,6 +33,9 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'chat:confirm': 'allow',
   'chat:saveFile': 'phone',
   'chat:showFile': 'phone',
+  'chat:restoreChanges': 'allow',
+  // выбор папки проекта открывает диалог Windows и даёт Дипи доступ к папке: только на ПК
+  'chat:project': 'deny',
   'chat:export': 'phone',
   'chat:clearAttachment': 'allow',
   'chat:removeAttachment': 'allow',

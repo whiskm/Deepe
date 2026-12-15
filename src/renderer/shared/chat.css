@@ -665,6 +665,87 @@
   color: var(--muted);
 }
 
+/* «Изменено N файлов · Откатить» под ответом, в котором Дипи меняла файлы */
+.msg-changes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  max-width: 100%;
+  margin: 5px 0 0 8px;
+  font-size: calc(11px * var(--font-scale, 1));
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.msg-changes-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.msg-changes-label svg {
+  flex: none;
+  opacity: 0.8;
+}
+
+.msg-changes.restored .msg-changes-label {
+  color: var(--faint);
+}
+
+.msg-changes-btn {
+  min-height: 22px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.msg-changes-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.msg-changes-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.msg-changes-btn.primary {
+  border-color: transparent;
+  background: var(--accent-grad);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.msg-changes-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.msg-changes-question {
+  color: var(--text);
+}
+
+.msg-changes.pending {
+  cursor: progress;
+}
+
+.msg-changes-note {
+  flex-basis: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.msg-changes-note.error {
+  color: var(--bad-text);
+}
+
 :root[data-usage='off'] .msg-usage,
 :root[data-usage='off'] .session-spent {
   display: none;

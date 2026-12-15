@@ -1,7 +1,8 @@
 import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, powerMonitor, protocol, screen, session, shell } from 'electron'
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { basename, extname, join, normalize } from 'node:path'
+import { basename, dirname, extname, join, normalize } from 'node:path'
+import { homedir } from 'node:os'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'deepe', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -30,6 +31,8 @@ import {
   listSessions,
   readSession,
   resolveConfirmation,
+  restoreChanges,
+  chatProjectOp,
   sendLocalAssistant,
   sendLocalExchange,
   sendMessage,
@@ -99,6 +102,9 @@ import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWat
 import { blocksWander, initKeepAway, onActiveWindow, stopKeepAway } from './keepAway'
 import { clearPending, maxFiles, stageAttachment, stageImage } from './attachments'
 import { cleanupOutFiles, outFilePath, saveOutFile, showOutFile } from './outFiles'
+import { flushCheckpoints } from './checkpoints'
+import { realPath, samePath } from './access'
+import { probeSandbox } from './runCode'
 import { exportChat, exportChatToDir } from './chatExport'
 import { bindIpc, callRoute, phoneRoute, PHONE_DENIED, routeInvoke, routeSend } from './apiRoutes'
 import { addDownload, downloadPath, inboxFile, remoteInboxDir } from './remoteFiles'
@@ -1387,6 +1393,26 @@ async function pickPinFiles(parent: BrowserWindow | null, sessionId: string): Pr
     pickingFiles = false
     if (parent === popup) openPopup()
   }
+}
+
+/**
+ * Диалог «Папка проекта». Корень диска, папка профиля и системные папки не подходят: Дипи получила
+ * бы доступ ко всему их содержимому.
+ */
+async function pickProjectDir(parent: BrowserWindow | null): Promise<string | null> {
+  const options: Electron.OpenDialogOptions = {
+    title: 'Папка проекта этого чата',
+    buttonLabel: 'Выбрать папку',
+    properties: ['openDirectory', 'createDirectory']
+  }
+  const res = parent && parent !== popup ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+  if (res.canceled || !res.filePaths[0]) return null
+  const dir = await realPath(res.filePaths[0])
+  const broad = [homedir(), process.env.SystemRoot ?? 'C:\\Windows', process.env.ProgramFiles ?? '', process.env['ProgramFiles(x86)'] ?? '']
+  if (dirname(dir) === dir || broad.some((b) => b && samePath(b, dir))) {
+    throw new Error(`Папка ${dir} слишком широкая для проекта: Дипи получила бы доступ ко всему внутри. Выберите папку самого проекта.`)
+  }
+  return dir
 }
 
 /** 📎: окно выбора файлов Windows. */
@@ -3358,6 +3384,10 @@ function registerIpc(): void {
   // карточка файла Дипи: «Сохранить» и «Показать в папке» — только по id, путь в окно не отдаётся
   routeInvoke('chat:saveFile', (ctx, id: string) => saveOutFile(ctx.win, String(id ?? '')))
   routeInvoke('chat:showFile', (_ctx, id: string) => showOutFile(String(id ?? '')))
+  // «Откатить» / «Вернуть» под ответом: точка текущего чата по id, путь из окна не приходит
+  routeInvoke('chat:restoreChanges', (_ctx, checkpoint: string) => restoreChanges(String(checkpoint ?? '')))
+  // «Папка проекта»: путь выбирает только диалог Windows, из окна приходит одно действие
+  routeInvoke('chat:project', (ctx, op: string) => chatProjectOp(String(op ?? ''), () => pickProjectDir(ctx.win)))
   routeInvoke('chat:export', (ctx, id: string) => exportChat(ctx.win, String(id ?? '')))
   routeInvoke('immersion:get', () => getImmersionConfig())
   routeInvoke('immersion:profile', (_ctx, raw: unknown) => {
@@ -3683,6 +3713,8 @@ if (!gotLock) {
     void cleanupOutFiles()
     // неотправленные вложения прошлого запуска (приёмная рабочих папок)
     void clearPending()
+    // run_code: есть ли песочница Node в этой сборке Electron (одна короткая проверка в фоне)
+    setTimeout(() => void probeSandbox(), 4000)
     // «Погружение»: движок живёт здесь, но активирует его только плагин deepe.immersion
     // (host.immersion.arm/recover — в адаптерах startPlugins); конфиг грузится лениво при первом обращении
     initImmerseMascot((op) => broadcast('chibi:immerse', op))
@@ -3823,6 +3855,8 @@ if (!gotLock) {
   })
 
   app.on('will-quit', () => {
+    // отложенные индексы точек отката: последняя правка перед выходом тоже откатывается
+    flushCheckpoints()
     if (cursorTimer) clearInterval(cursorTimer)
     if (topmostTimer) clearInterval(topmostTimer)
     stopCover()

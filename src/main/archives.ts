@@ -283,6 +283,8 @@ export interface ExtractOptions {
   limits?: ExtractLimits
   /** перед перезаписью существующего файла: снимок для отката */
   beforeOverwrite?: (path: string) => Promise<void>
+  /** перед созданием нового файла: пометка для отката (новый файл откат удалит) */
+  beforeCreate?: (path: string) => Promise<void>
   signal?: AbortSignal
 }
 
@@ -351,7 +353,7 @@ export async function extractArchive(path: string, kind: ArchiveKind, dest: stri
         return
       }
       await opts.beforeOverwrite?.(target)
-    }
+    } else await opts.beforeCreate?.(target)
     const body = await open()
     await pipeline(body ?? Readable.from([]), createWriteStream(target, { flags: 'w' }))
     if (info.mtime) await fs.utimes(target, new Date(), new Date(info.mtime)).catch(() => undefined)

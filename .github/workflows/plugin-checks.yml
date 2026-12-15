@@ -24,6 +24,7 @@ jobs:
       - run: pnpm test:welcome
       - run: pnpm test:files
       - run: pnpm test:archives
+      - run: pnpm test:checkpoints
       - run: pnpm test:tools
       - run: pnpm test:eval
       - run: pnpm build
@@ -36,6 +37,7 @@ jobs:
       - run: pnpm exec electron scripts/check-select-menu.cjs
       - run: pnpm exec electron scripts/check-screenshot-send.cjs
       - run: pnpm exec electron scripts/check-attachments.cjs
+      - run: pnpm exec electron scripts/check-agent-files.cjs
       - run: pnpm exec electron scripts/check-welcome.cjs
       - run: pnpm exec electron scripts/check-pilot.cjs
       - run: pnpm exec electron scripts/check-browser.cjs

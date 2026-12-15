@@ -1,0 +1,248 @@
+// Run after building: pnpm exec electron scripts/check-agent-files.cjs (под Linux через xvfb-run).
+// Файловые инструменты Дипи в настоящем Electron с заглушкой модели (scripts/mock-deepseek.js):
+// - write_file помечает ответ «Изменено: 1 файл», кнопка «Откатить» в большом окне возвращает файл,
+//   «Вернуть» ставит правку обратно, модель узнаёт об откате следующим сообщением;
+// - file_manage переименовывает, инструмент undo откатывает, пометка под ответом обновляется сама;
+// - archive создаёт zip из папки, показывает список, читает файл внутри и распаковывает;
+// - run_code: JavaScript в песочнице пишет в рабочую папку чата, а в чужую папку и запуск программ нет;
+// - project: папка проекта и её DEEPE.md в системной инструкции, кнопка «Папка проекта» в окне,
+//   выбор папки диалогом даёт доступ, корень диска не принимается.
+const assert = require('node:assert/strict')
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
+const { join, resolve, parse } = require('node:path')
+const electron = require('electron')
+const { app, BrowserWindow } = electron
+
+const root = resolve(__dirname, '..')
+const profile = mkdtempSync(join(app.getPath('temp'), 'deepe-files-'))
+const work = join(profile, 'work')
+const extra = join(profile, 'extra')
+const MOCK_PORT = 8812
+const journal = join(profile, 'mock.jsonl')
+app.setAppPath(root)
+app.setPath('userData', profile)
+mkdirSync(work, { recursive: true })
+mkdirSync(extra, { recursive: true })
+writeFileSync(join(profile, 'settings.json'), JSON.stringify({
+  version: 5,
+  values: {
+    'plugins.catalogUrl': '', 'presence.startAsleep': false, 'system.autostart': false, 'system.autoUpdate': false,
+    'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': '',
+    'walk.wander': false, 'walk.enabled': false, 'character.reactToMessages': false,
+    'ui.clickOpens': 'popup', 'model.baseUrl': `http://127.0.0.1:${MOCK_PORT}`,
+    'agent.confirmations': 'never', 'agent.allowedDirs': work, 'agent.runCode': 'sandbox'
+  }
+}))
+writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true, onboarded: true }))
+writeFileSync(join(profile, 'secrets.json'), JSON.stringify({ apiKey: 'plain:' + Buffer.from('sk-test').toString('base64') }))
+process.env.PORT = String(MOCK_PORT)
+process.env.MOCK_LOG = journal
+process.env.MOCK_LOG_FULL = '1'
+process.env.MOCK_TOOL_SLICE = '4000'
+require('./mock-deepseek.js')
+require(join(root, 'out/main/index.js'))
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+const byPage = (page) => BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.getURL().endsWith(`/${page}/index.html`))
+const js = (win, code) => win.webContents.executeJavaScript(code)
+const read = (p) => readFileSync(p, 'utf8')
+
+async function waitFor(fn, message, ms = 20000) {
+  const end = Date.now() + ms
+  for (;;) {
+    const v = await Promise.resolve().then(fn).catch(() => null)
+    if (v) return v
+    if (Date.now() > end) throw new Error(message)
+    await wait(60)
+  }
+}
+
+function requests() {
+  if (!existsSync(journal)) return []
+  return readFileSync(journal, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.role === 'chat')
+}
+
+let popup
+async function send(text) {
+  const before = requests().length
+  await js(popup, `(() => {
+    const input = document.getElementById('input')
+    input.value = ${JSON.stringify(text)}
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })()`)
+  await waitFor(() => requests().length > before, `сообщение не ушло модели: ${text.slice(0, 60)}`)
+  await waitFor(async () => !(await js(popup, 'window.deepe.chatCurrent()')).busy, `Дипи не закончила ход: ${text.slice(0, 60)}`)
+}
+
+/** Вызвать инструмент через заглушку и вернуть ответ инструмента из истории чата. */
+async function tool(name, args) {
+  await send(`инструмент ${name} ${JSON.stringify(args)}`)
+  const view = await js(popup, 'window.deepe.chatCurrent()')
+  const result = view.messages.filter((m) => m.role === 'tool').pop()
+  assert.ok(result, `нет ответа инструмента ${name}`)
+  return { text: String(result.content), view }
+}
+
+const lastAnswer = (view) => view.messages.filter((m) => m.role === 'assistant' && !m.notice && !m.tool_calls?.length).pop()
+const lines = (panel) => js(panel, `[...document.querySelectorAll('.msg-changes')].map((l) => ({ text: l.textContent, buttons: [...l.querySelectorAll('button')].map((b) => b.textContent), restored: l.classList.contains('restored') }))`)
+const clickIn = (panel, index, label) => js(panel, `(() => {
+  const line = document.querySelectorAll('.msg-changes')[${index}]
+  const button = [...line.querySelectorAll('button')].find((b) => b.textContent === ${JSON.stringify(label)})
+  if (!button) return false
+  button.click()
+  return true
+})()`)
+
+async function main() {
+  await app.whenReady()
+  const pet = await waitFor(() => byPage('chibi'), 'нет окна Дипи')
+  await wait(1200)
+  await js(pet, 'window.deepe.chibiClick()')
+  popup = await waitFor(() => byPage('popup'), 'нет маленького окна')
+  await waitFor(() => popup.isVisible(), 'маленькое окно не открылось')
+  await wait(400)
+
+  /* ---------------- write_file и кнопка «Откатить» ---------------- */
+  const notes = join(work, 'notes.txt')
+  writeFileSync(notes, 'v0')
+  const w = await tool('write_file', { path: notes, content: 'v1' })
+  assert.equal(read(notes), 'v1', w.text)
+  const answer = lastAnswer(w.view)
+  assert.equal(answer.changes?.files, 1, `нет пометки правок: ${JSON.stringify(answer)}`)
+  assert.equal(w.view.changes?.[answer.changes.checkpoint]?.restored, false)
+  console.log('ok: write_file пометил ответ точкой отката')
+
+  await js(popup, "window.deepe.openPanel('chat')")
+  const panel = await waitFor(() => byPage('panel'), 'нет большого окна')
+  await waitFor(async () => (await lines(panel)).length === 1, 'в большом окне нет строки «Изменено»')
+  let row = (await lines(panel))[0]
+  assert.match(row.text, /Изменено: 1 файл/)
+  assert.deepEqual(row.buttons, ['Откатить'])
+
+  assert.equal(await clickIn(panel, 0, 'Откатить'), true)
+  const question = await waitFor(() => js(panel, `document.querySelector('.msg-changes-question')?.textContent`), 'нет вопроса перед откатом')
+  assert.match(question, /Откатить 1 файл к виду до этого ответа\?/)
+  assert.equal(await clickIn(panel, 0, 'Отмена'), true)
+  await waitFor(async () => (await lines(panel))[0].buttons.join() === 'Откатить', '«Отмена» не вернула кнопку')
+  assert.equal(read(notes), 'v1', '«Отмена» не должна ничего менять')
+
+  await clickIn(panel, 0, 'Откатить')
+  await waitFor(() => js(panel, `!!document.querySelector('.msg-changes-btn.primary')`), 'нет кнопки подтверждения')
+  await js(panel, `document.querySelector('.msg-changes-btn.primary').click()`)
+  await waitFor(() => read(notes) === 'v0', 'файл не откатился')
+  row = await waitFor(async () => {
+    const r = (await lines(panel))[0]
+    return r.restored ? r : null
+  }, 'строка не показала откат')
+  assert.match(row.text, /Правки откачены/)
+  assert.deepEqual(row.buttons, ['Вернуть'])
+  await waitFor(() => js(panel, `[...document.querySelectorAll('.bubble-notice')].some((b) => b.textContent.includes('Правки файлов откачены кнопкой «Откатить»: 1 путь'))`), 'нет заметки об откате в ленте')
+  // маленькое окно получило то же событие
+  await waitFor(() => js(popup, `document.querySelector('.msg-changes')?.classList.contains('restored')`), 'маленькое окно не обновило строку')
+  console.log('ok: «Откатить» вернул файл, строка и заметка обновились в обоих окнах')
+
+  await clickIn(panel, 0, 'Вернуть')
+  await waitFor(() => js(panel, `!!document.querySelector('.msg-changes-btn.primary')`), 'нет подтверждения возврата')
+  assert.match(await js(panel, `document.querySelector('.msg-changes-question').textContent`), /Вернуть правки этого ответа\?/)
+  await js(panel, `document.querySelector('.msg-changes-btn.primary').click()`)
+  await waitFor(() => read(notes) === 'v1', '«Вернуть» не поставил правку обратно')
+  await waitFor(async () => (await lines(panel))[0].buttons.join() === 'Откатить', 'после возврата нет кнопки «Откатить»')
+  console.log('ok: «Вернуть» поставил правку обратно')
+
+  // модель узнаёт об откате и возврате со следующим сообщением
+  await send('Что с файлами?')
+  const asked = requests().filter((r) => r.messages.some((m) => m.role === 'user' && (m.full ?? '').includes('Что с файлами?')))
+  assert.ok(asked.length > 0, 'нет запроса с вопросом')
+  const sys = asked[0].messages.map((m) => m.full ?? '').join('\n')
+  assert.match(sys, /Пользователь откатил твои правки файлов \(1 путь\)/)
+  assert.match(sys, /Пользователь вернул откаченные правки файлов \(1 путь\)/)
+  console.log('ok: модель видит заметки об откате и возврате')
+
+  /* ---------------- file_manage и undo ---------------- */
+  const a = join(work, 'a.txt')
+  writeFileSync(a, 'A')
+  const r = await tool('file_manage', { action: 'rename', path: a, to: 'b.txt' })
+  assert.ok(existsSync(join(work, 'b.txt')) && !existsSync(a), r.text)
+  await waitFor(async () => (await lines(panel)).length === 2, 'нет строки под переименованием')
+  const u = await tool('undo', { action: 'restore' })
+  assert.match(u.text, /Откачено: 1 путь/, u.text)
+  assert.ok(existsSync(a) && !existsSync(join(work, 'b.txt')), 'undo не вернул имя')
+  await waitFor(async () => (await lines(panel))[1].restored, 'строка переименования не показала откат после undo')
+  console.log('ok: file_manage переименовал, undo вернул, строка обновилась')
+
+  /* ---------------- archive ---------------- */
+  const docs = join(work, 'docs')
+  mkdirSync(join(docs, 'sub'), { recursive: true })
+  writeFileSync(join(docs, 'readme.md'), '# Привет')
+  writeFileSync(join(docs, 'sub', 'data.csv'), 'a;b\n1;2\n')
+  const pack = join(work, 'pack.zip')
+  const c = await tool('archive', { action: 'create', path: pack, files: [docs] })
+  assert.ok(existsSync(pack), c.text)
+  const l = await tool('archive', { action: 'list', path: pack })
+  assert.match(l.text, /docs\/readme\.md/, l.text)
+  assert.match(l.text, /docs\/sub\/data\.csv/, l.text)
+  const rd = await tool('archive', { action: 'read', path: pack, name: 'docs/readme.md' })
+  assert.match(rd.text, /# Привет/, rd.text)
+  const out = join(work, 'unpacked')
+  const x = await tool('archive', { action: 'extract', path: pack, dest: out })
+  assert.equal(read(join(out, 'docs', 'sub', 'data.csv')), 'a;b\n1;2\n', x.text)
+  console.log('ok: archive создал zip, показал список, прочитал файл и распаковал')
+
+  /* ---------------- run_code ---------------- */
+  const ok = await tool('run_code', { code: "const fs = require('fs'); fs.writeFileSync('result.txt', String(6 * 7)); console.log('answer', 6 * 7)" })
+  assert.match(ok.text, /answer 42/, ok.text)
+  assert.match(ok.text, /result\.txt/, ok.text)
+  const sessionId = ok.view.meta.id
+  assert.equal(read(join(profile, 'workspaces', sessionId, 'result.txt')), '42')
+  const evil = join(work, 'evil.txt')
+  const denied = await tool('run_code', { code: `require('fs').writeFileSync(${JSON.stringify(evil)}, 'x')` })
+  assert.match(denied.text, /ERR_ACCESS_DENIED/, denied.text)
+  assert.equal(existsSync(evil), false, 'песочница пропустила запись в чужую папку')
+  const spawn = await tool('run_code', { code: "require('child_process').execSync('echo hi')" })
+  assert.match(spawn.text, /ERR_ACCESS_DENIED/, spawn.text)
+  const py = await tool('run_code', { language: 'python', code: 'print(1)' })
+  assert.match(py.text, /разрешён только JavaScript/, py.text)
+  console.log('ok: run_code в песочнице: пишет в рабочую папку, чужие папки и программы закрыты')
+
+  /* ---------------- project и DEEPE.md ---------------- */
+  writeFileSync(join(work, 'DEEPE.md'), 'ПРАВИЛО-123: отвечать списком.')
+  const p = await tool('project', { action: 'set', path: work })
+  assert.match(p.text, /Папка проекта: /, p.text)
+  assert.match(p.text, /DEEPE\.md/, p.text)
+  await waitFor(() => js(panel, `document.querySelector('.project-btn.set .project-name')?.textContent === 'work'`), 'кнопка не показала папку проекта')
+  await send('Какие правила проекта?')
+  const sys2 = requests().pop().system
+  assert.ok(sys2.includes(`Папка проекта этого чата: ${work}`), 'нет папки проекта в инструкции')
+  assert.match(sys2, /ПРАВИЛО-123/)
+  console.log('ok: папка проекта и DEEPE.md в системной инструкции, кнопка показала папку')
+
+  const cleared = await js(panel, `window.deepe.chatProject('clear')`)
+  assert.equal(cleared.project, null)
+  await waitFor(() => js(panel, `!document.querySelector('.project-btn.set')`), 'кнопка не сбросилась')
+
+  // выбор папки диалогом: папка становится разрешённой Дипи
+  writeFileSync(join(extra, 'secret.txt'), 'доступ есть')
+  const before = await tool('read_file', { path: join(extra, 'secret.txt') })
+  assert.doesNotMatch(before.text, /доступ есть/, 'папка вне разрешённых читалась до выбора')
+  let picked = extra
+  electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [picked] })
+  const chosen = await js(panel, `window.deepe.chatProject('pick')`)
+  assert.equal(chosen.ok, true, JSON.stringify(chosen))
+  assert.equal(chosen.project.byUser, true)
+  const after = await tool('read_file', { path: join(extra, 'secret.txt') })
+  assert.match(after.text, /доступ есть/, after.text)
+  picked = parse(profile).root
+  const wide = await js(panel, `window.deepe.chatProject('pick')`)
+  assert.equal(wide.ok, false)
+  assert.match(wide.error, /слишком широкая/)
+  assert.equal(wide.project.dir, chosen.project.dir, 'неудачный выбор не должен менять папку')
+  console.log('ok: выбранная папка разрешена Дипи, корень диска не принимается')
+
+  console.log('PASS check-agent-files')
+}
+
+main().then(() => app.exit(0), (err) => {
+  console.error('FAIL', err)
+  app.exit(1)
+})

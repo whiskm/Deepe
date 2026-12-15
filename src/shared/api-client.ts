@@ -9,6 +9,7 @@ import type {
   AppStatus,
   BalanceInfo,
   ChatEvent,
+  ChatProject,
   ChibiMenuEntry,
   ChatSessionMeta,
   ChatView,
@@ -19,6 +20,7 @@ import type {
   PilotStatus,
   PluginOpResult,
   PluginsView,
+  RestoreChangesResult,
   ShowcaseItem,
   Presence,
   WalkState,
@@ -124,6 +126,9 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     chatSaveFile: (id) =>
       t.invoke('chat:saveFile', id) as Promise<{ ok: boolean; canceled?: boolean; error?: string }>,
     chatShowFile: (id) => t.invoke('chat:showFile', id) as Promise<{ ok: boolean; error?: string }>,
+    chatRestoreChanges: (checkpoint) => t.invoke('chat:restoreChanges', checkpoint) as Promise<RestoreChangesResult>,
+    chatProject: (op) =>
+      t.invoke('chat:project', op) as Promise<{ ok: boolean; canceled?: boolean; project: ChatProject | null; error?: string }>,
     chatExport: (id) =>
       t.invoke('chat:export', id) as Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>,
     chatClearAttachment: () => t.send('chat:clearAttachment'),

@@ -275,6 +275,11 @@ export const SCHEMA: SectionDef[] = [
         { value: 'readonly', label: 'Только чтение' },
         { value: 'full', label: 'Полный доступ' }
       ], agent: 'guarded' },
+      { key: 'agent.runCode', label: 'Запуск кода', type: 'select', default: 'full', options: [
+        { value: 'off', label: 'Запрещён' },
+        { value: 'sandbox', label: 'Только JavaScript в песочнице' },
+        { value: 'full', label: 'JavaScript, Python и PowerShell' }
+      ], agent: 'guarded', help: 'Инструмент run_code: Дипи пишет и запускает короткие скрипты для расчётов, таблиц и пакетной обработки файлов. JavaScript идёт в песочнице Node: читает разрешённые папки, пишет только в рабочую папку чата и не запускает программы, поэтому без вопросов. Python и PowerShell работают как обычные программы на ПК: с подтверждением и только если командная строка не запрещена' },
       { key: 'agent.allowedDirs', label: 'Разрешённые папки', type: 'textarea', default: 'D:\\AI Work Region', help: 'По одной папке на строку', agent: 'guarded' },
       { key: 'agent.webSearch', label: 'Поиск в интернете', type: 'select', default: 'auto', options: [
         { value: 'auto', label: 'Авто' },

@@ -109,6 +109,10 @@ export interface ChatView {
   busy: boolean
   /** посреди задачи этого чата: её события с начала (messages — история до начала задачи) */
   live?: ChatEvent[]
+  /** точки отката чата по id: пометки «Изменено N файлов · Откатить» под ответами */
+  changes?: Record<string, ChangesState>
+  /** папка проекта чата */
+  project?: ChatProject
 }
 
 export type PanelView = 'chat' | 'settings' | 'stats' | 'plugins'
@@ -175,7 +179,36 @@ interface StoredChatMessageBase {
   origin?: 'phone'
   /** ответ прошёл самопроверку (плагин «Расширенные возможности»): ok или исправлен по замечаниям */
   check?: 'ok' | 'fixed'
+  /** у итогового ответа хода: Дипи меняла файлы, точка отката и число путей */
+  changes?: { checkpoint: string; files: number }
   ts: number
+}
+
+/** Точка отката под ответом Дипи: откачена ли, чем вернуть, сколько более поздних точек откатится с ней. */
+export interface ChangesState {
+  restored: boolean
+  /** точка «до отката», которой правки возвращаются (её нет, если копию уже убрали или ею уже вернули) */
+  undoId?: string
+  later: number
+}
+
+/** Папка проекта чата: команды и код идут в ней, её DEEPE.md в инструкции Дипи. */
+export interface ChatProject {
+  dir: string
+  /** имя папки для кнопки */
+  name: string
+  /** папку выбрал пользователь: она разрешена Дипи */
+  byUser: boolean
+  /** файл заметок проекта (DEEPE.md, AGENTS.md или CLAUDE.md), если есть */
+  notes?: string
+}
+
+/** Итог кнопки «Откатить» или «Вернуть» под ответом. */
+export interface RestoreChangesResult {
+  ok: boolean
+  /** что вернулось и что нет, для подсказки у кнопки */
+  text: string
+  error?: string
 }
 
 /**
@@ -329,6 +362,13 @@ export interface DeepeApi {
   chatSaveFile(id: string): Promise<{ ok: boolean; canceled?: boolean; error?: string; download?: RemoteDownloadRef }>
   /** «Показать в папке» на карточке файла Дипи */
   chatShowFile(id: string): Promise<{ ok: boolean; error?: string; download?: RemoteDownloadRef }>
+  /** «Откатить» под ответом Дипи (или «Вернуть» точкой «до отката»): файлы текущего чата к прежнему виду */
+  chatRestoreChanges(checkpoint: string): Promise<RestoreChangesResult>
+  /**
+   * Папка проекта текущего чата. pick: диалог выбора папки (папка становится разрешённой Дипи);
+   * show: открыть в Проводнике; clear: убрать. Ответ: папка после действия.
+   */
+  chatProject(op: 'pick' | 'show' | 'clear'): Promise<{ ok: boolean; canceled?: boolean; project: ChatProject | null; error?: string }>
   /** «Сохранить» у чата: разговор в файл Markdown через диалог «Сохранить как». Отмена — ok и canceled */
   chatExport(id: string): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string; download?: RemoteDownloadRef }>
   /** choice — для карточки настройки: навсегда или на время */

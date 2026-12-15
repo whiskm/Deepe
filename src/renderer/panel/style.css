@@ -343,6 +343,52 @@ body {
 }
 
 /* расход открытого чата: подробности во всплывающей подсказке */
+/* «Папка проекта»: значок, а у выбранной папки ещё и её имя */
+.project-btn {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 220px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: calc(11.5px * var(--font-scale, 1));
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.project-btn svg {
+  flex: none;
+}
+
+.project-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.project-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.project-btn.set {
+  border-color: var(--line);
+  background: rgba(var(--tint), 0.07);
+  color: var(--accent-text);
+}
+
+.project-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .session-spent {
   flex: 0 0 auto;
   padding: 2px 8px;

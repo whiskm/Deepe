@@ -1,4 +1,4 @@
-import type { ChatAttachmentInfo, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
+import type { ChatAttachmentInfo, ChatProject, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
 import { fieldVisible, type FieldDef, type SectionDef } from '../../shared/schema'
 import { ChatLog, costText } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
@@ -1007,6 +1007,9 @@ let attachmentBar: HTMLDivElement | null = null
 let historyOverlay: HTMLDivElement | null = null
 let sessionTitle: HTMLSpanElement | null = null
 let sessionSpent: HTMLSpanElement | null = null
+/** кнопка «Папка проекта» в строке чата и папка открытого чата */
+let projectBtn: HTMLButtonElement | null = null
+let currentProject: ChatProject | null = null
 /** Усилие размышления у поля ввода: одна на окно, каждый новый экран чата ставит её в свою строку кнопок. */
 const effortChip = new EffortChip()
 
@@ -1071,7 +1074,7 @@ async function loadSession(id?: string): Promise<void> {
   if (token !== renderToken || !log) return
   busy = Boolean(view.busy)
   currentSessionId = view.meta?.id ?? null
-  log.render(view.messages ?? [], busy, view.meta?.id ?? null)
+  log.render(view.messages ?? [], busy, view.meta?.id ?? null, view.changes)
   immersionBar?.setSession(view.meta?.id ?? null)
   extendedBar?.setSession(view.meta?.id ?? null)
   // посреди задачи: её шаги с начала, как их видело окно, открытое всё это время
@@ -1080,8 +1083,47 @@ async function loadSession(id?: string): Promise<void> {
     log.handle(e.type, e.payload)
   }
   if (sessionTitle) sessionTitle.textContent = view.meta?.title ?? ''
+  showProject(view.project ?? null)
   applyBusyUi()
   void historyColumn?.refresh()
+}
+
+/** Кнопка «Папка проекта»: значок папки и имя, если папка выбрана. */
+function showProject(project: ChatProject | null): void {
+  currentProject = project
+  const btn = projectBtn
+  if (!btn) return
+  btn.replaceChildren(icon('folder', 15))
+  btn.classList.toggle('set', Boolean(project))
+  if (project) {
+    const name = el('span', 'project-name')
+    name.textContent = project.name
+    btn.append(name)
+    btn.title = `Папка проекта: ${project.dir}${project.notes ? `\nЗаметки: ${project.notes}` : '\nЗаметок DEEPE.md пока нет'}`
+    btn.setAttribute('aria-label', `Папка проекта ${project.name}`)
+  } else {
+    btn.title = 'Папка проекта: команды и код Дипи идут в ней, правила из DEEPE.md всегда у неё перед глазами'
+    btn.setAttribute('aria-label', 'Выбрать папку проекта')
+  }
+}
+
+function openProjectMenu(anchor: HTMLButtonElement): void {
+  const run = (op: 'pick' | 'show' | 'clear'): void => {
+    void window.deepe.chatProject(op).then((res) => {
+      showProject(res.project)
+      if (!res.ok && res.error) log?.addNotice(res.error)
+    })
+  }
+  const project = currentProject
+  if (!project) {
+    run('pick')
+    return
+  }
+  openPopmenu(anchor, [
+    { label: 'Открыть в Проводнике', icon: 'external', onSelect: () => run('show') },
+    { label: 'Выбрать другую папку', icon: 'folder', onSelect: () => run('pick') },
+    { label: 'Убрать папку проекта', icon: 'x', onSelect: () => run('clear') }
+  ])
 }
 
 function renderChat(): void {
@@ -1144,7 +1186,16 @@ function renderChat(): void {
   tplBtn.setAttribute('aria-label', 'Новый чат по шаблону')
   tplBtn.append(icon('chevron-down', 14))
   newTemplateBtn = tplBtn
-  toolbar.append(historyBtn, el('span', 'spacer'), sessionSpent, saveBtn, newBtn, tplBtn)
+  // папку проекта выбирает диалог Windows на ПК: с телефона кнопки нет
+  projectBtn = onPhone() ? null : el('button', 'project-btn')
+  if (projectBtn) {
+    const btn = projectBtn
+    btn.type = 'button'
+    btn.setAttribute('aria-haspopup', 'menu')
+    btn.addEventListener('click', () => openProjectMenu(btn))
+    showProject(currentProject)
+  }
+  toolbar.append(historyBtn, ...(projectBtn ? [projectBtn] : []), el('span', 'spacer'), sessionSpent, saveBtn, newBtn, tplBtn)
 
   const msgs = el('div', 'messages')
   const msgsWrap = el('div', 'messages-wrap')
@@ -2060,6 +2111,10 @@ window.deepe.onChatEvent((event) => {
       items: Array.isArray(payload.items) ? (payload.items as ChatAttachmentInfo[]) : []
     }
     renderAttachment()
+    return
+  }
+  if (event.type === 'project') {
+    if (payload.sessionId === currentSessionId) showProject((payload.project as ChatProject | null | undefined) ?? null)
     return
   }
   if (event.type === 'start') busy = true
