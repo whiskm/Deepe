@@ -104,12 +104,21 @@ async function copyOne(ctx: ToolContext | undefined, src: string, target: string
 }
 
 async function moveOne(ctx: ToolContext | undefined, src: string, target: string, overwrite: boolean): Promise<string> {
-  if (samePath(normalize(src), normalize(target))) return `«${src}»: новое место совпадает со старым.`
-  if (insideOf(src, target)) return `«${src}»: нельзя переместить папку внутрь себя.`
+  const from = normalize(src), to = normalize(target)
+  // Смена регистра последнего компонента не переносит объект внутрь себя.
+  const caseOnly = dirname(from) === dirname(to) && from !== to && from.toLowerCase() === to.toLowerCase()
+  if (!caseOnly && samePath(from, to)) return `«${src}»: новое место совпадает со старым.`
+  if (!caseOnly && insideOf(src, target)) return `«${src}»: нельзя переместить папку внутрь себя.`
   if (await isRoot(src)) return `«${src}»: это разрешённая или рабочая папка целиком, её не перемещаю.`
-  // «Файл.txt» → «файл.txt» на Windows: тот же файл, меняется только регистр
-  const caseOnly = process.platform === 'win32' && normalize(src).toLowerCase() === normalize(target).toLowerCase()
-  if (!caseOnly && (await exists(target))) {
+  if (caseOnly && await exists(target)) {
+    // На Windows оба имени могут указывать на один файл. Удалять его перед rename нельзя.
+    // В папке с учётом регистра второе имя может быть занято другим файлом.
+    const a = await fs.lstat(src, { bigint: true })
+    const b = await fs.lstat(target, { bigint: true })
+    if (a.dev !== b.dev || a.ino !== b.ino || (await fs.readdir(dirname(to))).includes(basename(to))) {
+      return `«${target}» уже есть: укажи другое имя.`
+    }
+  } else if (!caseOnly && await exists(target)) {
     if (!overwrite) return `«${target}» уже есть: укажи другое имя или overwrite: true.`
     await beforeChange(ctx?.sessionId, target)
     await fs.rm(target, { recursive: true, force: true })
