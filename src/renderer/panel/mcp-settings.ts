@@ -135,7 +135,41 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
   const summary = el('span', 'pl-state grow')
   toolbar.append(summary, button('Импорт', () => void openImport()), button('+ Сервер', () => openForm(null)))
   const list = el('div', 'pl-grid')
-  root.append(toolbar, alert, list)
+  const catalog = el('div', 'pl-actions')
+  const presets = [
+    ['GitHub', 'https://api.githubcopilot.com/mcp/', 'Персональный токен GitHub с нужными правами'],
+    ['Notion', '', 'Токен интеграции Notion. Дайте интеграции доступ к нужным страницам.'],
+    ['Google Календарь', 'https://calendarmcp.googleapis.com/mcp/v1', 'Токен доступа OAuth для Google Календаря'],
+    ['Почта · Gmail', 'https://gmailmcp.googleapis.com/mcp/v1', 'Токен доступа OAuth для Gmail']
+  ]
+  for (const [label, url, help] of presets) {
+    catalog.append(button(label, () => {
+      const d = dialog(label)
+      const token = textInput('')
+      token.type = 'password'
+      token.autocomplete = 'off'
+      const command = 'npx -y @notionhq/notion-mcp-server'
+      d.body.append(el('div', 'pl-help', url || command), field('Ключ доступа', token, help),
+        el('div', 'pl-help', url.includes('googleapis')
+          ? 'Требуется включённый MCP в проекте Google. По истечении срока OAuth обновите токен в настройках сервера.'
+          : url ? 'Токен отправляется только этому серверу.' : 'При первом запуске npx скачает программу. Нужен Node.js.'))
+      const connect = button('Подключить', () => {
+        const secret = token.value.trim().replace(/^Bearer\s+/i, '')
+        if (!secret || /\s/.test(secret)) return d.error('Введите токен без пробелов')
+        connect.disabled = true
+        const draft: McpServerDraft = { name: label, enabled: true, trusted: false, ...(url
+          ? { transport: 'http', url, headers: { Authorization: 'Bearer ' + secret } }
+          : { transport: 'stdio', command: 'npx', args: ['-y', '@notionhq/notion-mcp-server'], env: { NOTION_TOKEN: secret } }) }
+        void run(window.deepe.mcpSave(draft)).then(ok => {
+          if (ok) { token.value = ''; d.close() }
+          else d.error('Проверьте ключ и параметры подключения')
+        }).finally(() => { connect.disabled = false })
+      }, 'tool-btn primary')
+      d.actions.append(button('Отмена', () => d.close()), el('span', 'grow'), connect)
+      token.focus()
+    }))
+  }
+  root.append(catalog, toolbar, alert, list)
   let view: McpView = { servers: [], visibleTools: 0, maxTools: 80 }
   const expanded = new Set<string>()
 

@@ -219,6 +219,8 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: 'читаю файл',
   send_file: 'файл пользователю',
   write_file: 'запись файла',
+  office_edit: 'правка Word и Excel',
+  load_tools: 'выбор инструментов',
   edit_file: 'правка файла',
   file_search: 'поиск файлов',
   file_manage: 'файлы',

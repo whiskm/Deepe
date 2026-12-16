@@ -28,6 +28,7 @@ jobs:
       - run: pnpm test:convert
       - run: pnpm test:mcp
       - run: pnpm test:schedule
+      - run: pnpm test:workflow
       - run: pnpm test:tools
       - run: pnpm test:eval
       - run: pnpm build
@@ -44,6 +45,7 @@ jobs:
       - run: pnpm exec electron scripts/check-convert-live.cjs
       - run: pnpm exec electron scripts/check-mcp-live.cjs
       - run: pnpm exec electron scripts/check-schedule-live.cjs
+      - run: pnpm exec electron scripts/check-resume-live.cjs
       - run: pnpm exec electron scripts/check-welcome.cjs
       - run: pnpm exec electron scripts/check-pilot.cjs
       - run: pnpm exec electron scripts/check-browser.cjs

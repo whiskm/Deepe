@@ -99,7 +99,24 @@ try {
   }
   if ($null -eq $engine) { [Console]::Out.Write('{"error":"nolang","available":' + (Langs) + '}'); exit 0 }
   $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:DEEPE_OCR_IMAGE)) ([Windows.Storage.StorageFile])
-  $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+  if ($env:DEEPE_OCR_PAGE) {
+    [void][Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType=WindowsRuntime]
+    [void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+    $pdf = Await ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
+    $page = $pdf.GetPage([uint32]([int]$env:DEEPE_OCR_PAGE - 1))
+    $stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
+    $opts = [Windows.Data.Pdf.PdfPageRenderOptions]::new()
+    $scale = 2400.0 / [Math]::Max([double]$page.Size.Width, [double]$page.Size.Height)
+    $opts.DestinationWidth = [uint32][Math]::Max(1.0, $page.Size.Width * $scale)
+    $opts.DestinationHeight = [uint32][Math]::Max(1.0, $page.Size.Height * $scale)
+    $action = $page.RenderToStreamAsync($stream, $opts)
+    $job = [System.WindowsRuntimeSystemExtensions]::AsTask([Windows.Foundation.IAsyncAction]$action)
+    if (-not $job.Wait(20000)) { throw 'PDF timeout' }
+    $page.Dispose()
+    $stream.Seek(0)
+  } else {
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+  }
   $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
   $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
   $max = [int][Windows.Media.Ocr.OcrEngine]::MaxImageDimension
@@ -189,12 +206,13 @@ export function parseOcrOutput(stdout: string): OcrOutcome {
  * Распознать картинку (JPEG или PNG). size: её размер в пикселях, его видит поддельный движок проверок.
  * lang: код языка или пусто (язык из профиля Windows). Картинка пишется во временный файл и удаляется.
  */
-export async function recognizeText(image: Buffer, size: { width: number; height: number }, lang: string, signal?: AbortSignal): Promise<OcrOutcome> {
+export async function recognizeText(image: Buffer, size: { width: number; height: number }, lang: string, signal?: AbortSignal, pdfPage?: number): Promise<OcrOutcome> {
   const fake = fakeOcr()
   if (process.platform !== 'win32' && !fake) return failure('platform')
-  const file = join(tmpdir(), `deepe-ocr-${randomUUID()}.jpg`)
+  const file = join(tmpdir(), `deepe-ocr-${randomUUID()}.${pdfPage ? 'pdf' : 'jpg'}`)
   await fs.writeFile(file, image)
   const env: NodeJS.ProcessEnv = { ...process.env, DEEPE_OCR_IMAGE: file, DEEPE_OCR_LANG: lang, DEEPE_OCR_SIZE: `${size.width}x${size.height}` }
+  env.DEEPE_OCR_PAGE = pdfPage ? String(pdfPage) : ''
   const [command, args]: [string, string[]] = fake
     ? [process.execPath, [fake]]
     : ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(OCR_SCRIPT, 'utf16le').toString('base64')]]

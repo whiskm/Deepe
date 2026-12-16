@@ -1,3 +1,4 @@
+import { produced } from './deliverables'
 import { app } from 'electron'
 import { execFile, spawn } from 'node:child_process'
 import { promises as fs } from 'node:fs'
@@ -321,6 +322,10 @@ const runCode: ToolDef = {
     }
     await fs.rm(script.file, { force: true }).catch(() => undefined)
     const after = await snapshot(cwd)
+    if (!run.aborted && run.code === 0) for (const [path, item] of after) {
+      const prev = before.get(path)
+      if (!prev || prev.size !== item.size || prev.mtime !== item.mtime) produced(path)
+    }
     const head = run.aborted
       ? 'Остановлено пользователем.'
       : run.timedOut

@@ -1,3 +1,4 @@
+import { produced } from './deliverables'
 import { BrowserWindow, net, session, type Session } from 'electron'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -510,6 +511,7 @@ async function writeOut(ctx: ToolContext | undefined, output: string, data: Buff
   await beforeChange(ctx?.sessionId, output)
   await fs.mkdir(dirname(output), { recursive: true })
   await fs.writeFile(output, data)
+  produced(output)
 }
 
 async function convertImage(ctx: ToolContext | undefined, input: string, from: string, output: string, o: Options, signal?: AbortSignal): Promise<Done> {
@@ -618,6 +620,7 @@ async function convertMedia(ctx: ToolContext | undefined, input: string, output:
     if (fresh) await fs.rm(output, { force: true }).catch(() => undefined)
     throw err
   }
+  produced(output)
   const cut = o.start !== null || o.end !== null ? ` Отрезок ${o.start ?? 0} с … ${o.end ?? 'конец'}.` : ''
   return { output, note: cut.trim() }
 }

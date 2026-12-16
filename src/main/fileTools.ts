@@ -1,3 +1,4 @@
+import { produced, movedOutput } from './deliverables'
 import { shell } from 'electron'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, parse } from 'node:path'
@@ -100,6 +101,7 @@ async function copyOne(ctx: ToolContext | undefined, src: string, target: string
   } else await beforeChange(ctx?.sessionId, target)
   await fs.mkdir(dirname(target), { recursive: true })
   await fs.cp(src, target, { recursive: true, preserveTimestamps: true, errorOnExist: false, force: true, filter: noLinks })
+  produced(target)
   return `Скопировано: ${src} → ${target}`
 }
 
@@ -133,6 +135,7 @@ async function moveOne(ctx: ToolContext | undefined, src: string, target: string
     await fs.cp(src, target, { recursive: true, preserveTimestamps: true, filter: noLinks })
     await fs.rm(src, { recursive: true, force: true })
   }
+  movedOutput(src, target)
   return `Перемещено: ${src} → ${target}`
 }
 
@@ -343,6 +346,7 @@ const archive: ToolDef = {
       await fs.mkdir(dirname(path), { recursive: true })
       const level = Number.isFinite(Number(args.level)) ? Number(args.level) : 6
       const made = await writeZip(path, items, { append: action === 'add', level, signal })
+      produced(path)
       const size = (await fs.stat(path)).size
       const skipped = packed.skipped.length > 0 ? `\nНе вошло: ${packed.skipped.slice(0, 10).join(', ')}${packed.skipped.length > 10 ? ' …' : ''}` : ''
       const verb = action === 'add' ? 'Дописано в' : 'Создан'

@@ -79,6 +79,10 @@ async function main() {
   assert.ok(byDefault.page.lines.length >= 3, JSON.stringify(byDefault.page))
 
   if (langs.some((l) => l.toLowerCase().startsWith('en'))) {
+    const pdf = await win.webContents.printToPDF({printBackground:true})
+    const scan = await ocr.recognizeText(pdf, size, 'en', undefined, 1)
+    assert.ok(scan.ok && scan.page.lines.length, JSON.stringify(scan))
+    console.log('ok: Windows.Data.Pdf и Windows.Media.Ocr')
     const en = await recognize(image, size, 'en')
     assert.equal(en.ok, true, JSON.stringify(en))
     assert.match(en.page.language, /^en/i)

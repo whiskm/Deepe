@@ -16,7 +16,7 @@ import {
   createSession,
   currentChatBusy,
   scheduledSession,
-  runScheduledTurn,
+  preserveRunningTurn, resumeAfterRestart, runScheduledTurn,
   currentView,
   loadView,
   deleteSession,
@@ -3894,6 +3894,7 @@ if (!gotLock) {
     if (shouldShowWelcome(getState(), hasApiKey())) openWelcome('setup')
     else startKeyOnboarding()
     scheduleWander()
+    resumeAfterRestart()
     startScheduler({
       busy: isBusy, run: runScheduledTurn, notify: notifyScheduled,
       changed: tasks => broadcast('schedule:changed', tasks)
@@ -3909,6 +3910,7 @@ if (!gotLock) {
   let stoppingPlugins: Promise<void> | undefined
   app.on('before-quit', event => {
     quitting = true
+    preserveRunningTurn()
     stopScheduler()
     if (scheduledSession()) stopGeneration()
     if (pluginsStopped) return

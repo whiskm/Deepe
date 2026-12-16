@@ -1261,7 +1261,7 @@ export class ChatLog {
           this.addNotice(message.content ?? '')
           break
         }
-        this.hideThinking()
+        if (!message.tool_calls?.length || message.content?.trim()) this.hideThinking()
         const row = this.finalize(message.content ?? '', Boolean(message.tool_calls?.length))
         if (row && message.content?.trim()) {
           this.stamp(row, message.ts)
@@ -1290,15 +1290,13 @@ export class ChatLog {
         break
       }
       case 'tool': {
-        this.hideThinking()
+        // Сохраняем высоту ленты между шагами. Чипы вставляются перед индикатором.
+        if (this.busy) this.showThinking()
         if (this.streamingBubble) this.finalize(this.streamingText, false)
         const raw = String(payload.status ?? 'start')
         const status: ChipStatus = raw === 'done' ? 'done' : raw === 'denied' ? 'denied' : 'start'
         const id = String(payload.id ?? '')
         this.chip(id, String(payload.name ?? ''), String(payload.args ?? ''), status, String(payload.output ?? ''))
-        // чтения одного ответа идут одновременно: точки «думает» только после последнего из них
-        const running = this.chips.get(id)?.closest('.steps')?.classList.contains('running') ?? false
-        if (status !== 'start' && this.busy && !running) this.showThinking()
         break
       }
       case 'confirm':

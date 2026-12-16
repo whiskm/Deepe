@@ -11,6 +11,7 @@
 //   EVAL_TIMEOUT      секунд на задачу, по умолчанию 300
 //   EVAL_OUT          папка отчётов, по умолчанию eval-results в корне репозитория
 //   EVAL_BASE_URL     адрес API, по умолчанию https://api.deepseek.com
+//   EVAL_HARD=1      два сценария по три раза с проверкой подтверждений
 //   EVAL_MOCK=1       прогон против заглушки mock-deepseek без ключа: проверка самого набора (CI)
 'use strict'
 
@@ -21,6 +22,7 @@ const { compare, grade, renderReport, validateTasks } = require('./grade.cjs')
 const { scheduleApprover, savedWeekdays } = require('./schedule.cjs')
 
 const root = resolve(__dirname, '..', '..')
+const hard = process.env.EVAL_HARD === '1' ? require('./hard.cjs') : null
 const mock = process.env.EVAL_MOCK === '1'
 const MOCK_PORT = 8797
 const apiKey = mock ? 'sk-mock' : String(process.env.DEEPSEEK_API_KEY ?? '').trim()
@@ -35,15 +37,16 @@ const maxUsd = Number(process.env.EVAL_MAX_USD || 1)
 const timeoutMs = Number(process.env.EVAL_TIMEOUT || 300) * 1000
 const baseUrl = mock ? `http://127.0.0.1:${MOCK_PORT}` : process.env.EVAL_BASE_URL || 'https://api.deepseek.com'
 
-const allTasks = JSON.parse(readFileSync(join(__dirname, 'tasks.json'), 'utf8'))
+const allTasks = hard ? hard.tasks : JSON.parse(readFileSync(join(__dirname, 'tasks.json'), 'utf8'))
 const problems = validateTasks(allTasks)
 if (problems.length > 0) {
   console.error(`Ошибки в tasks.json:\n${problems.join('\n')}`)
   process.exit(2)
 }
-const only = (process.env.EVAL_ONLY || (mock ? 'r-arith,f-create,f-csv-sum,t-schedule' : '')).split(',').map((s) => s.trim()).filter(Boolean)
-const tasks = allTasks.filter((t) => (only.length === 0 || only.includes(t.id)) && !(t.web && process.env.EVAL_SKIP_WEB === '1'))
+const only = (process.env.EVAL_ONLY || (mock && !hard ? 'r-arith,f-create,f-csv-sum,t-schedule' : '')).split(',').map((s) => s.trim()).filter(Boolean)
+const selected = allTasks.filter((t) => (only.length === 0 || only.includes(t.id)) && !(t.web && process.env.EVAL_SKIP_WEB === '1'))
 
+const tasks = hard ? selected.flatMap(t => [1,2,3].map(n=>({...t,base:t.id,id:t.id+'-'+n}))) : selected
 const profile = mkdtempSync(join(app.getPath('temp'), 'deepe-eval-'))
 const work = join(profile, 'work')
 mkdirSync(work, { recursive: true })
@@ -58,7 +61,7 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
     'hotkeys.toggle': '', 'hotkeys.pilot': '', 'hotkeys.screenshot': '', 'hotkeys.panic': '',
     'model.baseUrl': baseUrl, 'model.chatModel': model, 'model.thinking': effort !== 'off',
     'model.reasoningEffort': effort === 'off' ? 'high' : effort,
-    'agent.confirmations': 'never', 'agent.allowedDirs': work, 'character.reactToMessages': false,
+    'agent.confirmations': hard ? 'always' : 'never', 'agent.allowedDirs': work, 'character.reactToMessages': false,
     'schedule.enabled': false, 'memory.enabled': process.env.EVAL_MEMORY === '1'
   }
 }))
@@ -116,10 +119,12 @@ async function runTask(host, task, dir) {
   const answerCards = task.id === 't-schedule' ? scheduleApprover() : null
   await invoke('chat:new')
   const started = Date.now()
-  const sent = await invoke('chat:send', task.prompt.replaceAll('{dir}', dir))
+  const trial = hard?.trial(task, dir)
+  const sent = await invoke('chat:send', hard && mock ? hard.scriptedPrompt(task, dir) : task.prompt.replaceAll('{dir}', dir))
   if (!sent || sent.ok !== true) return { answer: '', tools: [], costUsd: 0, seconds: 0, error: `не отправлено: ${JSON.stringify(sent)}` }
   const done = await waitFor(async () => {
     const view = await invoke('chat:current')
+    if (trial && view.busy) await trial.answer(view.live ?? [], (id, yes) => host.remote.send('chat:confirm', [id,yes],phone))
     if (answerCards && view.busy) {
       await answerCards(view.live ?? [], (id, yes) => host.remote.send('chat:confirm', [id, yes], phone))
     }
@@ -146,6 +151,7 @@ async function runTask(host, task, dir) {
     error = 'не сохранена одна активная задача на 09:15 по будням'
   }
   return {
+    ...(trial ? {steps:assistants.filter(m=>m.tool_calls?.length).length,...trial.counts()} : {}),
     answer: final ? String(final.content) : '',
     tools,
     costUsd: Number(spent?.costUsd ?? 0),
@@ -163,14 +169,15 @@ async function main() {
   let total = 0
   for (const task of tasks) {
     if (total >= maxUsd) {
-      results.push({ id: task.id, category: task.category, pass: false, reasons: [`пропущена: расход достиг $${maxUsd}`], seconds: 0, costUsd: 0, tools: [], answer: '' })
+      results.push({base:task.base, id: task.id, category: task.category, pass: false, reasons: [`пропущена: расход достиг $${maxUsd}`], seconds: 0, costUsd: 0, tools: [], answer: '' })
       continue
     }
     const dir = sandbox(task)
     const run = await runTask(host, task, dir)
     total += run.costUsd
+    if (hard && !run.error && (!run.approved || run.denied || run.steps<10 || run.steps>20)) run.error = 'Проверь подтверждения и число шагов (10–20)'
     const verdict = grade(task, run, dir)
-    results.push({ id: task.id, category: task.category, pass: verdict.pass, reasons: verdict.reasons, seconds: run.seconds, costUsd: run.costUsd, tools: run.tools, answer: run.answer.slice(0, 2000) })
+    results.push({ ...(hard ? {base:task.base,steps:run.steps,approved:run.approved,denied:run.denied} : {}), id: task.id, category: task.category, pass: verdict.pass, reasons: verdict.reasons, seconds: run.seconds, costUsd: run.costUsd, tools: run.tools, answer: run.answer.slice(0, 2000) })
     console.log(`${verdict.pass ? 'ok  ' : 'FAIL'} ${task.id} ${Math.round(run.seconds)} с $${run.costUsd.toFixed(4)}${verdict.pass ? '' : `: ${verdict.reasons.join('; ')}`}`)
   }
 
@@ -179,7 +186,7 @@ async function main() {
   const previous = existsSync(latest) ? JSON.parse(readFileSync(latest, 'utf8')).results : []
   const diff = compare(previous, results)
   const meta = { date, model, effort, baseUrl: mock ? 'mock' : baseUrl }
-  const report = renderReport(meta, results, diff)
+  const report = renderReport(meta, results, diff) + (hard ? '\n\n'+hard.spread(results)+'\n' : '')
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   writeFileSync(join(outDir, `${stamp}.md`), report)
   writeFileSync(join(outDir, `${stamp}.json`), JSON.stringify({ meta, results }, null, 2))
@@ -190,6 +197,7 @@ async function main() {
     if (results.length !== tasks.length || !report.includes('| Задача | Итог |')) throw new Error('отчёт неполный')
     if (results.some((r) => r.reasons.some((x) => /не отправлено|не уложилась|нет итогового ответа/.test(x)))) throw new Error('ход задачи не завершился')
     if (results.some(r => r.id === 't-schedule' && !r.pass)) throw new Error('не пройдена проверка расписания')
+    if (hard && results.some(r=>!r.pass)) throw new Error('Не пройдены сложные испытания')
     console.log('eval mock: ok')
   } else {
     console.log(`Отчёт: ${join(outDir, `${stamp}.md`)}`)

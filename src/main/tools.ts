@@ -1,3 +1,4 @@
+import { produced, pendingOutput, outputPaths } from './deliverables'
 import { app, BrowserWindow, clipboard, desktopCapturer, nativeImage, screen, shell } from 'electron'
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
@@ -1381,7 +1382,10 @@ function searchInWorker(opts: SearchOptions, signal?: AbortSignal): Promise<Sear
   })
 }
 
+import { loadTools } from './toolCatalog'
+import { officeTool } from './office'
 export const TOOLS: ToolDef[] = [
+  loadTools, officeTool,
   {
     name: 'app_control',
     // действия, параметры и список настроек собираются из src/shared/abilities.ts
@@ -1582,6 +1586,7 @@ export const TOOLS: ToolDef[] = [
       if (outTurnCount() >= maxFiles()) {
         return `«${basename(path)}»: не больше ${maxFiles()} файлов в одном сообщении (Настройки → Файлы в чате).`
       }
+      if (pendingOutput(path)) return 'Файл будет приложен к итоговому ответу после всех правок.'
       const copied = await copyOutFile(real)
       if (!copied.ok) return copied.error
       const note = `«${copied.file.name}» (${formatBytes(copied.file.size)}) отправлен в чат`
@@ -1621,6 +1626,7 @@ export const TOOLS: ToolDef[] = [
       await fs.mkdir(dirname(path), { recursive: true })
       if (append) await fs.appendFile(path, content, 'utf8')
       else await fs.writeFile(path, content, 'utf8')
+      produced(path)
       return `${append ? 'Дописано в' : 'Записано в'} ${path} (${content.length} символов).`
     }
   },
@@ -1672,6 +1678,7 @@ export const TOOLS: ToolDef[] = [
       if (!Buffer.isBuffer(bytes)) return `Файл не изменён: ${bytes.error}.`
       await beforeChange(ctx?.sessionId, path)
       await fs.writeFile(path, bytes)
+      produced(path)
       const replaced = done.counts.reduce((a, b) => a + b, 0)
       const where = done.spans.map(([a, b]) => (a === b ? String(a) : `${a}-${b}`)).join(', ')
       const format = `${encodingLabel(decoded.encoding)}${decoded.eol === 'crlf' ? ', переводы строк CRLF' : ''}`
@@ -2579,11 +2586,25 @@ const SEARCH_OPERATORS =
   ' Операторы запроса: site:сайт (несколько через OR), -site:сайт, "точная фраза", -слово, lang:ru,en, after:2025-01-01, before:2026. ' +
   'У результатов дата, сайт и пометка «авторитетный источник».'
 
-export function toolsSchema(): unknown[] {
+export async function collectOutputs(): Promise<string[]> {
+  const skipped: string[] = []
+  for (const path of outputPaths().reverse()) {
+    try {
+      const real = await realPath(path)
+      const st = await fs.lstat(path)
+      if (!st.isFile() || st.nlink > 1 || !(await isAllowed(real))) continue
+      if (outTurnCount() >= maxFiles() || st.size > maxBytes() || !(await copyOutFile(real)).ok) skipped.push(basename(path))
+    } catch { /* временный файл уже убран */ }
+  }
+  return skipped
+}
+
+export function toolsSchema(include: (name: string) => boolean = () => true): unknown[] {
   const deepseekWeb = deepseekWebOrigin() !== null
   // выключенная память: модель и не видит инструмента; глубокий поиск есть только у DeepSeek
   // инструменты серверов MCP (src/main/mcp.ts) идут последними: mcp_<сервер>_<инструмент>
   return [...TOOLS, ...pluginTools(), ...mcpToolDefs()]
+    .filter(tool => include(tool.name))
     .filter((tool) => tool.name !== 'memory' || memoryEnabled())
     .filter((tool) => tool.name !== 'deep_research' || deepseekWeb)
     .map((tool) => {

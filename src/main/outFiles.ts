@@ -1,3 +1,4 @@
+import { clearOutputs } from './deliverables'
 import { app, dialog, shell, type BrowserWindow } from 'electron'
 import { promises as fs } from 'node:fs'
 import { randomBytes } from 'node:crypto'
@@ -102,6 +103,7 @@ let turnCount = 0
 
 /** Начать ход: счётчик и буфер исходящих файлов пустые. */
 export function resetOutTurn(): void {
+  clearOutputs()
   turnFiles = []
   turnCount = 0
 }

@@ -1,3 +1,4 @@
+import { recognizeText, ocrAvailable, formatLine } from './ocr'
 import { nativeImage, type NativeImage } from 'electron'
 import { existsSync, promises as fs, renameSync, rmSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
@@ -26,7 +27,7 @@ import { copyFolder, measureFolder, treeText, workspacesRoot } from './workspace
  */
 
 export type Attachment =
-  | { kind: 'image'; name: string; shot: Screenshot; thumb: string; staged?: string }
+  | { kind: 'image'; ocr?: string; name: string; shot: Screenshot; thumb: string; staged?: string }
   | { kind: 'text'; name: string; text: string; truncated: boolean; chars: number; staged?: string; format?: string }
   | { kind: 'file'; name: string; size: number; staged: string; note: string }
   | { kind: 'archive'; name: string; size: number; staged: string; extracted?: string; listing: string; note: string }
@@ -95,6 +96,20 @@ function decodeText(buf: Buffer): string {
 
 type PdfModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs')
 
+async function scan(buf: Buffer, size: {width: number; height: number}, page?: number): Promise<string> {
+  if (!ocrAvailable()) return ''
+  try {
+    const result = await recognizeText(buf, size, '', undefined, page)
+    if (result.ok) return result.page.lines.map(formatLine).join('\n').trim().slice(0, maxChars())
+  } catch { /* оставляем исходное вложение */ }
+  return ''
+}
+
+async function withOcr(img: ImageAttachment | string): Promise<ImageAttachment | string> {
+  if (typeof img !== 'string') img.ocr = await scan(img.shot.data, img.shot)
+  return img
+}
+
 export async function pdfText(buf: Buffer): Promise<string> {
   const pdfjs: PdfModule = await import('pdfjs-dist/legacy/build/pdf.mjs')
   // обработчик pdfjs в том же процессе: файл воркера не нужен, всё в бандле main
@@ -102,12 +117,16 @@ export async function pdfText(buf: Buffer): Promise<string> {
   if (!g.pdfjsWorker) g.pdfjsWorker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs')
   const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, disableFontFace: true, useSystemFonts: false, verbosity: 0 }).promise
   const pages: string[] = []
+  let scans = 0
   try {
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i)
       const content = await page.getTextContent()
       const line = content.items.map((item) => ('str' in item ? `${item.str}${item.hasEOL ? '\n' : ''}` : '')).join('')
-      pages.push(`[страница ${i}]\n${line.trim()}`)
+      const text = line.trim() || (++scans <= 20 ? await scan(buf, page.getViewport({ scale: 1 }), i) : '')
+      const note = text || (scans > 20 ? '[предел OCR — 20 страниц без текста]' : '[текст не распознан]')
+      pages.push('[страница ' + i + ']\n' + note)
+      page.cleanup()
     }
   } finally {
     await doc.destroy()
@@ -171,7 +190,7 @@ export async function readAttachment(path: string): Promise<ImageAttachment | Te
   const buf = await fs.readFile(path)
   const ext = extname(name).toLowerCase()
   try {
-    if (IMAGE_EXT.test(ext)) return imageAttachment(nativeImage.createFromBuffer(buf), name)
+    if (IMAGE_EXT.test(ext)) return withOcr(imageAttachment(nativeImage.createFromBuffer(buf), name))
     const reader = DOC_READERS[ext]
     if (reader) return textAttachment(name, await reader.read(buf), reader.label)
     if (buf.subarray(0, 8000).includes(0)) return `«${name}»: это не текстовый файл, такие пока не читаю (подходят картинки, текст, код, PDF, Word, Excel и PowerPoint).`
@@ -275,7 +294,7 @@ export async function stageAttachment(path: string): Promise<Attachment | string
 
 /** Картинка из буфера обмена → вложение с оригиналом в приёмной. */
 export async function stageImage(img: NativeImage, name: string): Promise<Attachment | string> {
-  const att = imageAttachment(img, name)
+  const att = await withOcr(imageAttachment(img, name))
   if (typeof att === 'string') return att
   const dir = await stagingDir()
   const staged = join(dir, name.replace(/\.(jpe?g|png)$/i, '') + '.png')
