@@ -263,6 +263,7 @@ export function toolRisk(name: string, args: Record<string, unknown>, exists = f
       return shellRisk(String(args.command ?? ''))
     case 'write_file':
       return ctx.scratch?.(path) ? SAFE : writeRisk(path, exists, Boolean(args.append))
+    case 'office_edit':
     case 'edit_file':
       return ctx.scratch?.(path) ? SAFE : editRisk(path)
     case 'file_manage':

@@ -12,7 +12,10 @@ import { codeSandboxReady } from './runCode'
 import { onProjectChange, projectInfo, projectPrompt, removeProject, setProjectDir } from './project'
 import { getApiKey } from './secrets'
 import { streamCompletion, incompleteReason, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
-import { controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
+import { readProgress, saveProgress, forgetProgress, resumePoint, type Progress } from './resume'
+import { outputPaths, produced } from './deliverables'
+import { selection } from './toolCatalog'
+import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
 import { REPO_URL } from './source'
 import { pluginToolAsk, TAKE_CONTROL, toolRisk, type RiskContext } from '../shared/risk'
@@ -329,7 +332,7 @@ export function filesBlock(files: StoredFile[] | undefined): string {
   // старые записи (до рабочей папки): только текст файлов, как раньше
   if (!list.some((f) => f.path)) {
     return list
-      .filter((f) => f.kind === 'text' && f.text)
+      .filter((f) => (f.kind === 'text' || f.kind === 'image') && f.text)
       .map((f) => wrapExternal(`файл ${f.name}`, `${f.text}${f.truncated ? '\n… дальше файл обрезан по пределу «Предел текста из файла»' : ''}`))
       .join('\n\n')
   }
@@ -338,7 +341,7 @@ export function filesBlock(files: StoredFile[] | undefined): string {
   const blocks: string[] = []
   for (const f of list) {
     const at = f.path ? `: ${f.path}` : ''
-    if (f.kind === 'text' && f.text) {
+    if ((f.kind === 'text' || f.kind === 'image') && f.text) {
       const room = Math.max(0, budget)
       const text = f.text.length <= room ? f.text : f.text.slice(0, room)
       budget -= text.length
@@ -409,7 +412,8 @@ function pluginConfirmation(name: string, policy: string, inPilot: boolean): str
  */
 function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): string | null {
   // исходящий файл в чат систему не меняет: подтверждение не нужно ни при какой политике
-  if (name === 'send_file') return null
+  if (name === 'send_file' || name === 'load_tools') return null
+  if (uncertain.has(name)) return 'Действие было прервано. Проверь результат перед повтором.'
   const policy = String(get<string>('agent.confirmations') ?? 'dangerous')
   if (isPluginTool(name)) return pluginConfirmation(name, policy, inPilot)
   // серверы MCP: «только чтение» и доверенный сервер без вопроса; новый сервер спрашивается всегда
@@ -486,6 +490,7 @@ const EXTERNAL_TOOLS: Record<string, (args: Record<string, unknown>) => string> 
   deep_research: (a) => `глубокий поиск «${String(a.question ?? '').slice(0, 40)}»`,
   read_file: (a) => `файл ${basename(String(a.path ?? '')) || '?'}`,
   // в ответе правки строки файла вокруг замены
+  office_edit: (a) => 'документ ' + basename(String(a.path ?? '')),
   edit_file: (a) => `файл ${basename(String(a.path ?? '')) || '?'}`,
   // в ответе поиска строки найденных файлов
   file_search: () => 'поиск по файлам',
@@ -554,7 +559,7 @@ export function externalSourcesOf(messages: StoredMessage[]): string[] {
   const out = new Set<string>()
   for (const m of messages) {
     if (m.role === 'user' && m.image) out.add('снимок экрана')
-    if (m.role === 'user') for (const f of m.files ?? []) if (f.kind === 'text') out.add(`файл ${f.name}`)
+    if (m.role === 'user') for (const f of m.files ?? []) if (f.kind === 'text' || f.text) out.add(`файл ${f.name}`)
     if (m.role !== 'tool') continue
     const head = m.content.startsWith(EXTERNAL_OPEN) ? /^\[ВНЕШНИЙ ТЕКСТ · ([^·\]]+)/.exec(m.content)?.[1]?.trim() : undefined
     if (head) out.add(head)
@@ -1352,6 +1357,7 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
   const language = String(get<string>('ui.language') ?? 'ru') === 'en' ? 'Отвечай по-английски.' : 'Отвечай по-русски, если пользователь не попросил иначе.'
   const parts = [
     base,
+    'Группы инструментов открываются по мере надобности. Если нужного инструмента не видно, вызови load_tools, затем используй появившуюся схему.',
     `Сегодня ${today}. Точное время узнавай инструментом get_time.`,
     dirs.length > 0
       ? `Разрешённые папки: ${dirs.join('; ')}.`
@@ -1365,7 +1371,8 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
       'меньше трёх чисел графиком не показывай. Окно чата рисует график и таблицу с теми же числами.',
     'Для доступа к файлам, интернету и времени используй инструменты, а не догадки. Для поиска в интернете используй web_search, для чтения страницы web_fetch. ' +
       'Если в инструментах есть deep_research, сложный вопрос, где нужны свежие данные из многих источников, отдай ему одним вызовом.',
-    'Несколько чтений, которые не зависят друг от друга (read_file, list_dir, file_search, web_search, web_fetch), проси одним ответом: Deepe выполняет их одновременно, до 4 сразу. ' +
+    'Если пользователь явно ограничил набор инструментов или попросил выполнять шаги по одному, соблюдай эти условия и при проверке результата. ' +
+      'Только если последовательность не задана, несколько чтений, которые не зависят друг от друга (read_file, list_dir, file_search, web_search, web_fetch), проси одним ответом: Deepe выполняет их одновременно, до 4 сразу. ' +
       'Например, три страницы из результатов поиска или файл и поиск по папке. Если следующий вызов зависит от ответа предыдущего, жди ответа. Действия, которые меняют файлы или экран, делай по одному.',
     'Файлы и код. Найти файл по имени или текст внутри файлов: file_search (не dir /s и не findstr). Большой файл читай частями: read_file с offset и limit, у строк будут номера. ' +
       'Поменять часть файла: edit_file с точным фрагментом old_text из файла и new_text; весь файл write_file переписывает только для нового файла или полной замены. ' +
@@ -1374,14 +1381,14 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     'Файлы целиком. Копировать, переместить, переименовать, удалить в Корзину и создать папку: file_manage (не shell_run с copy, move, del). ' +
       'Архивы zip и tar: archive (list, read файла внутри без распаковки, extract, create, add), 7z и rar только через установленный 7-Zip. ' +
       'Другой формат (Word, PDF, Excel, csv, картинки, значок ico, аудио, видео): convert, он же меняет размер картинок, вырезает отрезок аудио и собирает несколько файлов в один PDF (merge); ' +
-      'результат лежит в рабочей папке, пользователю его отдаёт send_file. ' +
+      'результат лежит в рабочей папке и прикрепляется автоматически. ' +
       'Прочитать много файлов или страниц и вернуть суть (изучить папку или код, сравнить источники, собрать факты по нескольким темам): delegate, до трёх помощников с чистым контекстом одновременно; ' +
       'в task пиши полную постановку с путями, а важное из отчётов проверь сама. ' +
       'Ты умеешь ставить задачи по расписанию инструментом schedule, каждая задача выполняется в новом чате. ' +
       'Инструменты mcp_<сервер>_<инструмент> дают серверы MCP, которые подключил пользователь (GitHub, Notion, базы данных и другие): для своих сервисов бери их, а не браузер; ' +
       'сервер не отвечает: mcp logs и mcp restart. Подключить новый сервер по просьбе пользователя: mcp add. ' +
-      'Расчёты, разбор таблиц и JSON, пакетная обработка файлов, проверка гипотез: run_code с javascript (песочница, без подтверждения), вывод печатай console.log; ' +
-      'считай кодом, а не в уме, если чисел больше десятка или нужна точность. ' +
+      'Если пользователь разрешает код, для расчётов, разбора таблиц и JSON, пакетной обработки файлов и проверки гипотез подходит run_code с javascript. Вывод печатай console.log. ' +
+      'При большом числе вычислений предпочтителен код, если он допустим. ' +
       'Каждая правка файлов запоминает прежние версии: если правка вышла неудачной или пользователь просит вернуть как было, undo list и undo restore.',
     'Проверка делом. Прежде чем сказать «готово», «работает» или «исправлено», проверь это действием, если есть чем: код собери, запусти или прогони тесты; ' +
       'вычисление пересчитай другим способом или подставь ответ в условие; созданный или изменённый файл прочитай; важный факт из поиска сверь со страницей источника через web_fetch. ' +
@@ -1441,7 +1448,7 @@ export function sessionPrompt(sessionId: string): string {
     projectPrompt(sessionId),
     `Рабочая папка этого чата: ${workspacePath(sessionId)}. Читать и писать в ней можно всегда, без разрешённых папок. ` +
       'В ней лежат приложенные пользователем файлы, распакованные архивы и копии папок (путь каждого вложения указан в сообщении). ' +
-      'Свои результаты (конвертированные файлы, архивы, скрипты, отчёты) клади туда же, если пользователь не назвал другое место, и отдавай файлом через send_file. ' +
+      'Свои результаты (конвертированные файлы, архивы, скрипты, отчёты) клади туда же, если пользователь не назвал другое место, и обязательно прикладывай к ответу. Запись, правка и конвертация автоматически прикрепляют последнюю версию. Для остальных результатов используй send_file сама. ' +
       'Приложенные файлы это копии: оригиналы пользователя на его диске не меняются.'
   ].join('\n')
 }
@@ -1662,6 +1669,7 @@ export interface TurnState {
   closed: boolean
   budgetApproved: boolean
   notices: Set<string>
+  resume?: Progress
   /** вызовы инструментов хода со сбоем или остановленные защитой от повторов: поднимают уровень «Авто» */
   troubles?: number
 }
@@ -2159,6 +2167,8 @@ async function runLoop(
   try {
     await runSteps(turn, model, apiKey, baseUrl, signal, images, maxSteps, visionModel)
   } finally {
+    if (!turn.origin && !leaving) forgetProgress(chatDir())
+    uncertain.clear()
     setTurnResultLimit(null)
   }
 }
@@ -2199,6 +2209,14 @@ async function runSteps(
   const turnOut: OutFileInfo[] = []
   // счётчик «файлов в одном сообщении» начинается заново с каждым ходом
   resetOutTurn()
+  const lastUser = [...readSession(sessionId)].reverse().find(m => m.role === 'user')
+  const progress: Progress | undefined = turn.origin || !lastUser ? undefined : turn.resume ??
+    {sessionId, userAt:lastUser.ts, step:0, attempts:0, outputs:[]}
+  if (progress) {
+    for (const path of progress.outputs) produced(path)
+    saveProgress(chatDir(),progress)
+  }
+  if (turn.resume) pendingNotices.push('Продолжи прерванный ход с первого незавершённого шага по плану и результатам в истории. Не повторяй выполненные действия. Если неизвестно, завершилась ли операция, сначала проверь результат.')
 
   try {
     await compactIfNeeded(sessionId, apiKey, baseUrl, model, signal, turn.budgetApproved === true)
@@ -2216,8 +2234,9 @@ async function runSteps(
   let draft = ''
   const ask = lastAsk(readSession(sessionId))
   const autoSignals = (): EffortSignals => ({ ...ask, troubles: turn.troubles ?? 0, fixing: review === 'fixing' })
-  for (let step = 0; step < maxSteps; step++) {
+  for (let step = progress?.step ?? 0; step < maxSteps; step++) {
     if (signal.aborted) return
+    if (progress) saveProgress(chatDir(), {...progress, step, outputs:outputPaths().slice(-100)})
     const all = readSession(sessionId)
     const hasImages = extra.some((m) => Array.isArray(m.content))
     const summary = readIndex().find((r) => r.id === sessionId)?.summary
@@ -2278,7 +2297,7 @@ async function runSteps(
           apiKey,
           model: usedModel,
           messages,
-          tools: extTools.length > 0 ? [...toolsSchema(), ...extTools] : toolsSchema(),
+          tools: [...toolsSchema(selection(all)), ...extTools],
           temperature: Number(chatSetting<number>(sessionId, 'model.temperature') ?? 0.7),
           maxTokens: maxTokensFor(effort, sessionId),
           thinking: thinkingEnabled(sessionId),
@@ -2383,6 +2402,14 @@ async function runSteps(
       reviewOk = verdict.verdict === 'ok'
     }
 
+    if (!result.toolCalls.length) {
+      const skipped = await collectOutputs()
+      if (skipped.length) noticeOnce(turn, 'Не удалось прикрепить файлы, проверь лимиты вложений — ' + skipped.slice(0, 8).join(', '))
+      for (const file of takeTurnFiles()) {
+        emit('chat:file', { sessionId, file })
+        turnOut.push(file)
+      }
+    }
     const assistant: StoredMessage = {
       role: 'assistant',
       content: parsed.text,
@@ -2421,7 +2448,10 @@ async function runSteps(
 
     for (const call of result.toolCalls) turnTools.push(call.function.name)
     const outcome = await executeToolCalls(turn, result.toolCalls, signal, extra, {
-      store: (message) => appendMessage(sessionId, message),
+      store: (message) => {
+        appendMessage(sessionId, message)
+        if (progress) saveProgress(chatDir(), {...progress, step, outputs:outputPaths().slice(-100)})
+      },
       sources: () => externalSources(sessionId),
       internal: extensionInternal(sessionId, extra, signal),
       onFiles: (file) => turnOut.push(file),
@@ -2470,6 +2500,7 @@ function storedFiles(sessionId: string, attached: Attachment[]): StoredFile[] {
     const moved = needsDir ? commitStaged(a, dir) : {}
     if (moved.path) info.path = moved.path
     if (moved.extracted) info.extracted = moved.extracted
+    if (a.kind === 'image' && a.ocr) info.text = a.ocr
     if (a.kind === 'text') {
       info.text = a.text
       info.truncated = a.truncated
@@ -2679,13 +2710,54 @@ export function runScheduledTurn(task: ScheduleTask, at: number): Promise<Schedu
   })
 }
 
+let leaving = false
+const uncertain = new Set<string>()
+export function preserveRunningTurn(): void { leaving = true }
+
+/** История — журнал выполнения. Старые вызовы не передаются исполнителю повторно. */
+export function resumeAfterRestart(): void {
+  const p = readProgress(chatDir())
+  if (!p || busy || !getApiKey()) return
+  const all = readSession(p.sessionId)
+  const point = resumePoint(p, all)
+  if (!point || !readIndex().some(s=>s.id === p.sessionId)) {
+    forgetProgress(chatDir())
+    return
+  }
+  const user = all[point.index]
+  if (user.origin || user.immersion) { forgetProgress(chatDir()); return }
+  const apiKey = getApiKey()
+  if (!apiKey) return
+  const state = {...p, attempts:p.attempts+1, step:Math.max(p.step,point.steps)}
+  saveProgress(chatDir(),state)
+  const messages = all.slice(point.index)
+  for (const call of messages.flatMap(m=>m.tool_calls ?? [])) {
+    if (point.missing.some(m=>m.id===call.id)) {
+      uncertain.add(call.function.name)
+      appendMessage(p.sessionId,toolMessage(call,'Приложение закрылось до получения результата. Не повторяй действие, пока не проверишь результат.'))
+    }
+  }
+  activeSessionId = p.sessionId
+  openCheckpointTurn(p.sessionId,user.ts,user.content)
+  const notice: StoredMessage = {
+    role:'assistant', notice:true, ts:Date.now(), out:null,
+    content:'Продолжаю после перезапуска. Сохранено шагов — ' + state.step +
+      (point.missing.length ? '. Есть действия без подтверждённого результата.' : '.') +
+      (user.image ? ' Снимок экрана из прошлого сеанса недоступен.' : '')
+  }
+  appendMessage(p.sessionId,notice)
+  emit('chat:session',{sessionId:p.sessionId})
+  startTurn(p.sessionId,apiKey,[],user.content,null,undefined,state)
+}
+
 function startTurn(
   sessionId: string,
   apiKey: string,
   images: Screenshot[],
   trimmed: string,
   delegated: DelegatedTurn | null,
-  origin?: 'phone' | 'schedule'
+  origin?: 'phone' | 'schedule',
+  resume?: Progress
 ): void {
   // новый ход: память «безрезультатных кликов» чистая (защита от циклов)
   resetInputMemory()
@@ -2702,6 +2774,7 @@ function startTurn(
   const turn: TurnState = {
     sessionId: session.id,
     origin,
+    resume,
     startedAt: Date.now(),
     closed: false,
     budgetApproved: false,
@@ -2752,6 +2825,7 @@ function startTurn(
 
 export function stopGeneration(): void {
   if (abortController) {
+    if (!leaving) forgetProgress(chatDir())
     abortController.abort()
     return
   }

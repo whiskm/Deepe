@@ -18,6 +18,7 @@ jobs:
           node-version: 24
       - run: npm install --global pnpm@10.34.9
       - run: pnpm install --frozen-lockfile
+      - run: pnpm exec electron scripts/check-ocr.cjs
       - run: pnpm typecheck
       - run: pnpm test:plugins
       - run: pnpm test:chat
@@ -28,6 +29,7 @@ jobs:
       - run: pnpm test:convert
       - run: pnpm test:mcp
       - run: pnpm test:schedule
+      - run: pnpm test:workflow
       - run: pnpm test:tools
       - run: pnpm test:eval
       - run: pnpm build
@@ -44,6 +46,7 @@ jobs:
       - run: pnpm exec electron scripts/check-convert-live.cjs
       - run: pnpm exec electron scripts/check-mcp-live.cjs
       - run: pnpm exec electron scripts/check-schedule-live.cjs
+      - run: pnpm exec electron scripts/check-resume-live.cjs
       - run: pnpm exec electron scripts/check-welcome.cjs
       - run: pnpm exec electron scripts/check-pilot.cjs
       - run: pnpm exec electron scripts/check-browser.cjs
@@ -51,7 +54,10 @@ jobs:
       - run: pnpm exec electron scripts/eval/run.cjs
         env:
           EVAL_MOCK: '1'
-      - run: pnpm exec electron scripts/check-ocr.cjs
+      - run: pnpm exec electron scripts/eval/run.cjs
+        env:
+          EVAL_MOCK: '1'
+          EVAL_HARD: '1'
       - run: .\build\helper\deepe-input.exe --diag
       - run: pnpm exec electron-builder --win --x64 --dir --publish never
       - run: pnpm exec electron scripts/check-taskbar.cjs

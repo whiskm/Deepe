@@ -110,6 +110,7 @@ async function main() {
   const w = await tool('write_file', { path: notes, content: 'v1' })
   assert.equal(read(notes), 'v1', w.text)
   const answer = lastAnswer(w.view)
+  assert.deepEqual(answer.out?.map(f => f.name), [require('node:path').basename(notes)])
   assert.equal(answer.changes?.files, 1, `нет пометки правок: ${JSON.stringify(answer)}`)
   assert.equal(w.view.changes?.[answer.changes.checkpoint]?.restored, false)
   console.log('ok: write_file пометил ответ точкой отката')
@@ -280,6 +281,39 @@ async function main() {
   assert.equal(wide.project.dir, chosen.project.dir, 'неудачный выбор не должен менять папку')
   console.log('ok: выбранная папка разрешена Дипи, корень диска не принимается')
 
+  await send('Привет')
+  const simple = requests().at(-1)
+  assert.ok(simple.tools.includes('load_tools') && !simple.tools.includes('archive'))
+  await send('инструмент load_tools {"groups":["archive"]}')
+  assert.ok(requests().at(-1).tools.includes('archive'))
+  const target = join(work, 'version.txt')
+  await js(popup, `(() => {
+    const feed = document.getElementById('messages')
+    window.stepRows = new Set()
+    window.stepPositions = []
+    window.watchSteps = new MutationObserver(() => {
+      const row = feed.querySelector('.thinking-row')
+      if (!row) return
+      window.stepRows.add(row)
+      if (row.previousElementSibling?.classList.contains('steps')) {
+        window.stepPositions.push(feed.scrollTop)
+      }
+    })
+    window.watchSteps.observe(feed, { childList:true, subtree:true, attributes:true })
+  })()`)
+  await send('цепочка write_file '+JSON.stringify([
+    {path:target,content:'draft'},
+    {$tool:'edit_file',path:target,old_text:'draft',new_text:'final'},
+    {$tool:'send_file',path:target}
+  ]))
+  const files = lastAnswer(await js(popup, 'window.deepe.chatCurrent()')).out
+  assert.equal(files?.length,1)
+  assert.equal(read(join(profile,'chat-files','out',files[0].id+'-'+files[0].name)),'final')
+  assert.equal(await js(popup,'window.watchSteps.disconnect(); window.stepRows.size'),1,'между шагами заменён индикатор')
+  const positions = await js(popup, 'window.stepPositions')
+  assert.ok(positions.length >= 3, 'не получены замеры прокрутки')
+  assert.ok(Math.max(...positions) - Math.min(...positions) <= 1, 'лента сдвинулась между шагами: ' + positions)
+  console.log('ok: схемы по запросу, стабильный индикатор, одна карточка последней версии')
   console.log('PASS check-agent-files')
 }
 

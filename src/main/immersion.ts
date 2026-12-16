@@ -47,7 +47,9 @@ import {
 import { streamCompletion, LlmError, incompleteReason as streamProblem, type ChatMessage, type CompletionResult, type ToolCall, type Usage } from './llm'
 import { runTool, toolsSchema, type Screenshot } from './tools'
 import { mapLimit } from './toolBatch'
-import { resetOutTurn } from './outFiles'
+import { resetOutTurn, takeTurnFiles } from './outFiles'
+import { selection } from './toolCatalog'
+import { collectOutputs } from './tools'
 import type { OutFileInfo } from '../shared/api'
 import { estimateCost } from './pricing'
 import { recordSpend, type SpendKind } from './ledger'
@@ -1176,7 +1178,7 @@ function consultAllowed(task: Task): boolean {
 }
 
 function deepeTools(task: Task): unknown[] {
-  return [...toolsSchema(), READ_ADVICE_TOOL, ASK_USER_TOOL, ...(consultAllowed(task) ? [CONSULT_TOOL] : []), ...(task.snap.cfg.helpers.enabled ? [SUMMON_HELPER_TOOL] : [])]
+  return [...toolsSchema(selection([{ role: 'user', content: task.record.question }, ...task.chain])), READ_ADVICE_TOOL, ASK_USER_TOOL, ...(consultAllowed(task) ? [CONSULT_TOOL] : []), ...(task.snap.cfg.helpers.enabled ? [SUMMON_HELPER_TOOL] : [])]
 }
 
 /** Сообщения запроса Дипи: инструкция, переписка до задачи, вопрос, цепочка шагов задачи, снимки. */
@@ -1529,6 +1531,12 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
     }
     const assistant: StoredMessage = { role: 'assistant', content: result.content, reasoning: result.reasoning, out: null, ts: Date.now() }
     if (result.toolCalls.length === 0) {
+      const skipped = await collectOutputs()
+      if (skipped.length) noticeOnce(turn, 'Не удалось прикрепить — ' + skipped.slice(0, 8).join(', '))
+      for (const file of takeTurnFiles()) {
+        task.out.push(file)
+        emitChat('chat:file', { sessionId, file })
+      }
       // итоговый ответ: один в истории, вместе с reasoning_content и отправленными в чат файлами
       const final: StoredMessage = {
         role: 'assistant',
