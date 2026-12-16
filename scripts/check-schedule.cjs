@@ -70,7 +70,9 @@ test('ночное окно начинается вчера, конец не в�
 
 for (const [zone, spring, autumn, hour] of [['Europe/Berlin', '03-29', '10-25', '02'], ['America/New_York', '03-08', '11-01', '01']]) {
   test(zone + ' — несуществующее время сдвигается, повторное встречается один раз', () => {
-    const original = process.env.TZ
+    // На Windows удаление TZ оставляет в Date последнюю заданную зону.
+    // Восстанавливаем зону явно, в том числе если TZ изначально не было.
+    const original = process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
     try {
       process.env.TZ = zone
       const r = { ...daily, time: '02:30' }
@@ -83,8 +85,8 @@ for (const [zone, spring, autumn, hour] of [['Europe/Berlin', '03-29', '10-25', 
       assert.equal(missedRuns(fall, date(autumn + 'T00:00'), date(autumn + 'T23:59')), 1)
       assert.equal(missedRuns(task({ ...interval, minutes: 30, from: '00:00', to: '04:00' }), date(autumn + 'T00:00'), date(autumn + 'T04:00')), 7)
     } finally {
-      if (original === undefined) delete process.env.TZ
-      else process.env.TZ = original
+      process.env.TZ = original
+      assert.equal(+date('01-01T00:00'), +start, 'исходная зона восстановлена')
     }
   })
 }
