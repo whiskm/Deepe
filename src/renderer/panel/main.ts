@@ -9,6 +9,7 @@ import { IMMERSION_SETTINGS_CSS } from './immersion-settings'
 import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, closePluginOverlays, renderPlugins } from './plugins-view'
 import { EXTENDED_SETTINGS_CSS } from './extended-settings'
+import { SCHEDULE_CSS, buildScheduleSettings } from './schedule-settings'
 import { MCP_SETTINGS_CSS, buildMcpSettings, type McpSettingsHandle } from './mcp-settings'
 import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
 import { PLUGIN_VIEWS_CSS, createPluginFrame, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
@@ -19,7 +20,7 @@ import { plural } from '../../shared/plural'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + MCP_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + MCP_SETTINGS_CSS + SCHEDULE_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName, recallLast } from '../shared/ui'
@@ -659,6 +660,7 @@ const SECTION_ICONS: Record<string, IconName> = {
   text: 'type',
   system: 'monitor',
   plugins: 'plugins',
+  schedule: 'clock',
   mcp: 'zap'
 }
 
@@ -702,6 +704,7 @@ function navRow(opts: { icon: IconName; title: string; sub?: string; onOpen?: ()
 /** Что внутри раздела: первые поля через точку («Имя · Облик · Скин»). */
 function sectionSummary(section: SectionDef): string {
   if (section.id === 'limits') return 'Обычный чат · Неделя · Пароль'
+  if (section.id === 'schedule') return 'Напоминания, повторяющиеся задачи и история запусков'
   if (section.id === 'mcp') return 'GitHub, Notion, базы данных · Импорт из Claude Desktop'
   const labels = section.fields.filter((f) => fieldVisible(f, values)).map((f) => f.label.replace(/,.*$/, ''))
   const unique = [...new Set(labels)]
@@ -754,12 +757,23 @@ function settingsNotice(text: string, ms = 3200): void {
 
 /** Открытая карточка «Серверы MCP»: событие mcp:changed обновляет её на месте. */
 let mcpCard: McpSettingsHandle | null = null
+let scheduleCard: ReturnType<typeof buildScheduleSettings> | undefined
+window.deepe.onScheduleChanged(tasks => {
+  if (scheduleCard?.root.isConnected) scheduleCard.update(tasks)
+})
 window.deepe.onMcpChanged((view) => {
   if (mcpCard?.root.isConnected) mcpCard.update(view)
 })
 
 /** Карточка раздела схемы. withHead: своё название сверху (результаты поиска); на странице раздела название в шапке страницы. */
 function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean, query: string): HTMLElement {
+  if (section.id === 'schedule' && !query) {
+    const wrap = el('div')
+    scheduleCard = buildScheduleSettings(() => values['schedule.catchUp'] === 'skip' ? 'skip' : 'once')
+    wrap.append(scheduleCard.root)
+    if (!onPhone()) wrap.append(fieldsCard(section, fields, withHead, query))
+    return wrap
+  }
   if (section.id === 'mcp' && !query) {
     // список серверов, форма и импорт; под ними обычные поля раздела (ожидание ответа)
     const wrap = el('div', 'mcp-page')
@@ -2128,6 +2142,7 @@ window.deepe.onPilot((state) => {
 })
 window.deepe.onChatEvent((event) => {
   const payload = event.payload
+  if (event.type === 'history') { void historyColumn?.refresh(); return }
   if (event.type === 'attachment') {
     attachmentInfo = {
       attached: Boolean(payload.attached),

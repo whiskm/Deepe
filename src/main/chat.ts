@@ -34,6 +34,9 @@ import { sameAnswer } from '../shared/facts'
 import { chatTitleFrom } from './chatMarkdown'
 import { LoopWatch } from './loops'
 import { mapLimit, PARALLEL_LIMIT, PARALLEL_READS, readBatchSize } from './toolBatch'
+import { scheduleConfirmation, schedulePreview, scheduleRead } from './scheduleTool'
+import { confirmationMs, scheduleTask } from './scheduler'
+import { formatTime, type ScheduleTask, type ScheduleRun } from '../shared/schedule'
 import { isMcpTool, mcpConfirmation, mcpControlConfirmation, mcpReadOnly, mcpServerOf } from './mcp'
 import { browserHost } from './browser'
 import type { ChangesState, ChatProject, ConfirmChoice, OutFileInfo, RestoreChangesResult, SettingDuration, SettingRequest, TurnSpent } from '../shared/api'
@@ -72,8 +75,8 @@ interface StoredMessageBase {
   notice?: boolean
   /** у итогового ответа хода: сколько стоили все запросы хода */
   spent?: TurnSpent
-  /** сообщение пользователя пришло с телефона (плагин «Удалённое подключение») */
-  origin?: 'phone'
+  /** Источник сообщения вне обычного чата на ПК. */
+  origin?: 'phone' | 'schedule'
   /** итоговый ответ прошёл самопроверку (плагин «Расширенные возможности»): ok или исправлен по замечаниям */
   check?: 'ok' | 'fixed'
   /** у итогового ответа хода: в ходе менялись файлы, их можно откатить (src/main/checkpoints.ts) */
@@ -256,8 +259,8 @@ const pendingNotices: string[] = []
  * Дипи не должна оставаться в неведении, когда её возможности изменились.
  */
 export function postSystemNotice(text: string): void {
-  pendingNotices.push(text)
-  const session = ensureSession()
+  if (!background) pendingNotices.push(text)
+  const session = background ? { id: background.sessionId } : ensureSession()
   const message: StoredMessage = { role: 'assistant', content: text, out: null, notice: true, ts: Date.now() }
   appendMessage(session.id, message)
   emit('chat:assistant', { sessionId: session.id, message })
@@ -412,6 +415,7 @@ function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): str
   // серверы MCP: «только чтение» и доверенный сервер без вопроса; новый сервер спрашивается всегда
   if (isMcpTool(name)) return mcpConfirmation(name, policy)
   if (name === 'mcp') return mcpControlConfirmation(toolArgs(rawArgs), policy)
+  if (name === 'schedule') return scheduleConfirmation(toolArgs(rawArgs), policy)
   if (name === 'app_control') {
     const tier = appControlTier(rawArgs)
     // защитные настройки спрашиваются всегда, даже при «Не спрашивать»
@@ -564,6 +568,7 @@ export function externalSourcesOf(messages: StoredMessage[]): string[] {
 function settingRequest(rawArgs: string, sources: string[]): { request?: SettingRequest; error?: string } {
   const { action, args } = parseToolArgs(rawArgs)
   if (action !== 'set_setting') return {}
+  if (background && String(args.key).startsWith('schedule.')) return { error: 'Задача не может менять настройки расписания' }
   const result = previewChange(args, sources)
   if ('error' in result) return { error: result.error }
   const { field, before, after, guarded } = result.preview
@@ -607,13 +612,22 @@ export interface ConfirmRequest {
 const CONFIRM_TIMEOUT_MS = 120_000
 const PHONE_CONFIRM_TIMEOUT_MS = 600_000
 
-/** Кто начал текущий ход: окна ПК или телефон. Между ходами pc. */
-let turnOrigin: 'pc' | 'phone' = 'pc'
+let turnOrigin: 'pc' | 'phone' | 'schedule' = 'pc'
+interface BackgroundTurn {
+  sessionId: string
+  model?: string
+  denied?: string
+  error?: string
+  finish(result: Omit<ScheduleRun, 'at'>): void
+}
+let background: BackgroundTurn | undefined
+export function scheduledSession(): string | undefined { return background?.sessionId }
+export function currentChatBusy(): boolean { return busy && (!background || background.sessionId === activeSessionId) }
 
 export function requestConfirmation(sessionId: string, request: ConfirmRequest, signal: AbortSignal): Promise<boolean> {
   // в режиме управления ПК мышь и клавиатура заблокированы: без этого кнопку карточки не нажать до автовозврата
   if (isPilotActive()) exitPilot('confirm')
-  const timeout = turnOrigin === 'phone' ? PHONE_CONFIRM_TIMEOUT_MS : CONFIRM_TIMEOUT_MS
+  const timeout = turnOrigin === 'schedule' ? confirmationMs() : turnOrigin === 'phone' ? PHONE_CONFIRM_TIMEOUT_MS : CONFIRM_TIMEOUT_MS
   return askUser(sessionId, request, signal, timeout).then((answer) => answer.approved)
 }
 
@@ -634,16 +648,21 @@ function askUser(sessionId: string, request: ConfirmRequest, signal: AbortSignal
       clearTimeout(timer)
       signal.removeEventListener('abort', onAbort)
       pendingConfirmations.delete(id)
+      if (!approved && reason !== 'aborted' && background?.sessionId === sessionId) {
+        background.denied = reason === 'timeout' ? 'Время ожидания истекло. Действие не выполнено.' : 'Действие отклонено.'
+        const message: StoredMessage = { role: 'assistant', content: background.denied, notice: true, out: null, ts: Date.now() }
+        appendMessage(sessionId, message)
+        emit('chat:assistant', { sessionId, message })
+      }
       // обе витрины (панель и диалог) убирают кнопки у этой карточки
       emit('chat:confirmResolved', { sessionId, id, approved, reason })
       resolvePromise({ approved, reason })
     }
-    const phone = turnOrigin === 'phone'
     const timer = setTimeout(() => settle(false, 'timeout'), timeoutMs)
     const onAbort = (): void => settle(false, 'aborted')
     pendingConfirmations.set(id, (approved) => settle(approved, 'user'))
     signal.addEventListener('abort', onAbort, { once: true })
-    if (process.env['DEEPE_AUTO_APPROVE']) {
+    if (turnOrigin !== 'schedule' && request.name !== 'schedule' && process.env['DEEPE_AUTO_APPROVE']) {
       setTimeout(() => resolveConfirmation(id, true), 900)
     }
     emit('chat:confirm', {
@@ -656,7 +675,7 @@ function askUser(sessionId: string, request: ConfirmRequest, signal: AbortSignal
       message: request.message,
       setting: request.setting,
       reason: request.reason,
-      ...(phone ? { origin: 'phone' } : {})
+      ...(turnOrigin !== 'pc' ? { origin: turnOrigin } : {})
     })
   })
 }
@@ -691,7 +710,7 @@ function openPause(): void {
   if (pause) return
   lastPause = null
   const turn = abortController
-  const sessionId = activeSessionId
+  const sessionId = background?.sessionId ?? activeSessionId
   if (!busy || !turn || !sessionId) {
     endPause(false, 'no-task')
     return
@@ -770,7 +789,7 @@ function viewOf(
   const changes = normalized.some((m) => m.role === 'assistant' && m.changes) ? changesStates(meta.id) : undefined
   const project = projectInfo(meta.id)
   const extra = { ...(changes ? { changes } : {}), ...(project ? { project } : {}) }
-  if (!live || live.sessionId !== meta.id) return { meta, messages: normalized, busy, ...extra }
+  if (!live || live.sessionId !== meta.id) return { meta, messages: normalized, busy: currentChatBusy(), ...extra }
   return {
     meta,
     messages: beforeTurn(normalized, live),
@@ -899,7 +918,7 @@ export function createSession(): SessionMeta {
 
 export function deleteSession(id: string): void {
   // чат, в котором идёт задача, не удаляется
-  if (busy && id === activeSessionId) return
+  if (busy && (id === activeSessionId || id === background?.sessionId)) return
   writeIndex(readIndex().filter((s) => s.id !== id))
   try {
     if (existsSync(sessionPath(id))) unlinkSync(sessionPath(id))
@@ -974,15 +993,15 @@ export function currentView(): ReturnType<typeof viewOf> {
   return viewOf(meta, readSession(meta.id))
 }
 
-/** Открыть чат из истории. Пока идёт задача, чат не меняется: окна остаются на нём. */
+/** Во время обычного хода окна остаются на его чате. */
 export function loadView(id: string): ReturnType<typeof viewOf> {
-  if (!busy) switchSession(id)
+  if (!busy || background) switchSession(id)
   return currentView()
 }
 
 export function switchSession(id: string): SessionMeta | null {
-  // пока идёт задача, оба окна держатся за её чат
-  if (busy && activeSessionId && id !== activeSessionId) return null
+  // Во время фонового хода разрешаем открыть его карточку из истории или уведомления.
+  if (busy && !background && activeSessionId && id !== activeSessionId) return null
   const found = readIndex().find((s) => s.id === id)
   if (found && activeSessionId !== found.id) {
     activeSessionId = found.id
@@ -1358,6 +1377,7 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
       'результат лежит в рабочей папке, пользователю его отдаёт send_file. ' +
       'Прочитать много файлов или страниц и вернуть суть (изучить папку или код, сравнить источники, собрать факты по нескольким темам): delegate, до трёх помощников с чистым контекстом одновременно; ' +
       'в task пиши полную постановку с путями, а важное из отчётов проверь сама. ' +
+      'Ты умеешь ставить задачи по расписанию инструментом schedule, каждая задача выполняется в новом чате. ' +
       'Инструменты mcp_<сервер>_<инструмент> дают серверы MCP, которые подключил пользователь (GitHub, Notion, базы данных и другие): для своих сервисов бери их, а не браузер; ' +
       'сервер не отвечает: mcp logs и mcp restart. Подключить новый сервер по просьбе пользователя: mcp add. ' +
       'Расчёты, разбор таблиц и JSON, пакетная обработка файлов, проверка гипотез: run_code с javascript (песочница, без подтверждения), вывод печатай console.log; ' +
@@ -1456,7 +1476,7 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
     }
   }
   const trimmed = ext ? historyFor(all, options, 'last-user', ext.fullStart) : historyFor(all, options, 'last-user')
-  const notices = pendingNotices.splice(0)
+  const notices = background && background.sessionId === sessionId ? [] : pendingNotices.splice(0)
   const noticeLine = notices.length > 0 ? `\n\nЧто изменилось в системе с твоего прошлого ответа:\n${notices.map((n) => `- ${n}`).join('\n')}` : ''
   const withReasoning = thinkingEnabled(sessionId)
   const withMood = moodsEnabled()
@@ -1628,8 +1648,8 @@ async function compactIfNeeded(
 
 export interface TurnState {
   sessionId: string
-  /** ход начат сообщением с телефона: события несут origin, подтверждение ждёт дольше */
-  origin?: 'phone'
+  /** Для телефона и расписания действуют свои сроки подтверждения. */
+  origin?: 'phone' | 'schedule'
   startedAt: number
   /** done или error уже отправлены: второй раз не шлём */
   closed: boolean
@@ -1657,6 +1677,7 @@ function lessonHint(first: boolean): string {
 export function closeTurn(turn: TurnState, channel: 'chat:done' | 'chat:error', payload: Record<string, unknown>): void {
   if (turn.closed) return
   turn.closed = true
+  if (background?.sessionId === turn.sessionId && channel === 'chat:error') background.error = String(payload.message || 'Ошибка ответа')
   emit(channel, { sessionId: turn.sessionId, ...payload, ...(turn.origin ? { origin: turn.origin } : {}) })
 }
 
@@ -1893,6 +1914,13 @@ export async function executeToolCalls(
     }
 
     let callArgs = call.function.arguments
+    const scheduleArgs = toolName === 'schedule' ? toolArgs(callArgs) : undefined
+    if (turn.origin === 'schedule' && scheduleArgs && !scheduleRead(scheduleArgs)) {
+      const output = 'Задача по расписанию может только читать список и историю задач. Действие не выполнено.'
+      opts.store(toolMessage(call, output))
+      emit('chat:tool', { sessionId, id: call.id, status: 'denied', name: toolName, args: callArgs, output })
+      continue
+    }
     // изменение настройки: проверка (защитные — не в чате с внешним текстом) и карточка «было → станет»
     let setting: SettingRequest | undefined
     if (toolName === 'app_control') {
@@ -1921,6 +1949,7 @@ export async function executeToolCalls(
     const askWhy = needsConfirmation(toolName, callArgs, isUiTool && (isPilotActive() || pilotLent))
     if (askWhy !== null) {
       // карточка отпускает мышь и клавиатуру (requestConfirmation): после «Разрешить» режим возвращается без второго вопроса
+      const before = scheduleArgs && scheduleTask(String(scheduleArgs.id))
       const lent = isPilotActive() || pilotLent
       const approved = await requestConfirmation(
         sessionId,
@@ -1931,7 +1960,7 @@ export async function executeToolCalls(
           pilot: isUiTool,
           kind: setting ? 'setting' : 'tool',
           setting,
-          message: toolName === 'app_control' ? appControlConfirmText(callArgs) : toolName === 'plugin_control' ? pluginControlConfirmText(callArgs) : undefined,
+          message: scheduleArgs ? schedulePreview(scheduleArgs) : toolName === 'app_control' ? appControlConfirmText(callArgs) : toolName === 'plugin_control' ? pluginControlConfirmText(callArgs) : undefined,
           reason: askWhy || undefined
         },
         signal
@@ -1941,8 +1970,12 @@ export async function executeToolCalls(
         return 'aborted'
       }
       pilotLent = lent && approved
+      if (approved && scheduleArgs && before !== scheduleTask(String(scheduleArgs.id))) {
+        opts.store(toolMessage(call, 'Задача изменилась во время подтверждения. Запроси список заново.'))
+        continue
+      }
       if (!approved) {
-        opts.store(toolMessage(call, 'Пользователь отклонил выполнение инструмента.'))
+        opts.store(toolMessage(call, background?.denied ?? 'Пользователь отклонил выполнение инструмента.'))
         emit('chat:tool', {
           sessionId,
           id: call.id,
@@ -2185,6 +2218,10 @@ async function runSteps(
 
     const budget = checkBudget()
     if (!budget.allowed) {
+      closeTurn(turn, 'chat:error', { message: budget.warning ?? 'Исчерпан лимит трат.', limit: true })
+      return
+    }
+    if (turn.origin === 'schedule' && budget.needsApproval) {
       closeTurn(turn, 'chat:error', { message: budget.warning ?? 'Исчерпан лимит трат.', limit: true })
       return
     }
@@ -2601,13 +2638,47 @@ export function answerLastPlainly(sessionId: string): void {
   startTurn(sessionId, apiKey, [], last.content, null)
 }
 
+/**
+ * Отдельная запись в истории без смены activeSessionId. Не забираем вложения,
+ * отложенные снимки и ожидающий ответа вопрос «Погружения» из открытого чата.
+ */
+export function runScheduledTurn(task: ScheduleTask, at: number): Promise<ScheduleRun> {
+  if (busy) throw new Error('Дипи ещё не закончила')
+  const apiKey = getApiKey()
+  if (!apiKey) throw new Error('Укажи ключ DeepSeek в настройках модели')
+  ensureSession()
+  const sessionId = newId()
+  const ts = Date.now()
+  const meta: SessionRecord = { id: sessionId, title: `⏰ ${task.title}`, createdAt: ts, updatedAt: ts,
+    count: 0, immersionProfileId: task.profileId ?? lastProfileId() }
+  writeFileSync(sessionPath(sessionId), '', 'utf8')
+  writeIndex([meta, ...readIndex()])
+  extensionCall('created', () => extension?.created(sessionId))
+  if (task.projectDir) setProjectDir(sessionId, task.projectDir, false)
+  const content = `Задача по расписанию «${task.title}», запуск ${formatTime(at)}\n${task.prompt}`
+  const message: StoredMessage = { role: 'user', origin: 'schedule', ts, content }
+  appendMessage(sessionId, message)
+  openCheckpointTurn(sessionId, ts, content)
+  return new Promise((resolve, reject) => {
+    background = { sessionId, model: task.profileId ? getProfile(task.profileId).deepe.model : undefined,
+      finish: result => resolve({ ...result, at, sessionId }) }
+    try {
+      emit('chat:user', { sessionId, message })
+      startTurn(sessionId, apiKey, [], content, null, 'schedule')
+    } catch (error) {
+      background = undefined
+      reject(error)
+    }
+  })
+}
+
 function startTurn(
   sessionId: string,
   apiKey: string,
   images: Screenshot[],
   trimmed: string,
   delegated: DelegatedTurn | null,
-  origin?: 'phone'
+  origin?: 'phone' | 'schedule'
 ): void {
   // новый ход: память «безрезультатных кликов» чистая (защита от циклов)
   resetInputMemory()
@@ -2631,8 +2702,8 @@ function startTurn(
   }
 
   const baseUrl = String(get<string>('model.baseUrl') ?? 'https://api.deepseek.com')
-  // модель из настроек этого чата (плагин «Расширенные возможности»), иначе общая
-  const model = String(chatSetting<string>(sessionId, 'model.chatModel') ?? 'deepseek-flash')
+  // Модель из указанного профиля задачи или обычных настроек этого чата.
+  const model = background?.model || String(chatSetting<string>(sessionId, 'model.chatModel') ?? 'deepseek-flash')
 
   let failure: string | undefined
   const running = delegated
@@ -2659,6 +2730,14 @@ function startTurn(
       }
       // при остановке цикл выходит молча: закрываем ход, чтобы окна сняли «думает» и кнопки
       closeTurn(turn, 'chat:done', { aborted: controller.signal.aborted })
+      if (background?.sessionId === sessionId) {
+        const result = background
+        background = undefined
+        const error = controller.signal.aborted ? 'Задача остановлена' : result.error
+        const answer = readSession(sessionId).reverse().find(m => m.role === 'assistant' && !m.notice && !m.tool_calls)
+        result.finish({ status: error ? 'error' : result.denied ? 'denied' : 'ok',
+          note: (error || result.denied || answer?.content || 'Задача выполнена').slice(0, 500) })
+      }
       turnOrigin = 'pc'
       onBusyChange(false)
     })

@@ -40,7 +40,7 @@ if (problems.length > 0) {
   console.error(`Ошибки в tasks.json:\n${problems.join('\n')}`)
   process.exit(2)
 }
-const only = (process.env.EVAL_ONLY || (mock ? 'r-arith,f-create,f-csv-sum' : '')).split(',').map((s) => s.trim()).filter(Boolean)
+const only = (process.env.EVAL_ONLY || (mock ? 'r-arith,f-create,f-csv-sum,t-schedule' : '')).split(',').map((s) => s.trim()).filter(Boolean)
 const tasks = allTasks.filter((t) => (only.length === 0 || only.includes(t.id)) && !(t.web && process.env.EVAL_SKIP_WEB === '1'))
 
 const profile = mkdtempSync(join(app.getPath('temp'), 'deepe-eval-'))
@@ -58,7 +58,7 @@ writeFileSync(join(profile, 'settings.json'), JSON.stringify({
     'model.baseUrl': baseUrl, 'model.chatModel': model, 'model.thinking': effort !== 'off',
     'model.reasoningEffort': effort === 'off' ? 'high' : effort,
     'agent.confirmations': 'never', 'agent.allowedDirs': work, 'character.reactToMessages': false,
-    'memory.enabled': process.env.EVAL_MEMORY === '1'
+    'schedule.enabled': false, 'memory.enabled': process.env.EVAL_MEMORY === '1'
   }
 }))
 writeFileSync(join(profile, 'state.json'), JSON.stringify({ keyGreeted: true }))
@@ -118,6 +118,14 @@ async function runTask(host, task, dir) {
   if (!sent || sent.ok !== true) return { answer: '', tools: [], costUsd: 0, seconds: 0, error: `не отправлено: ${JSON.stringify(sent)}` }
   const done = await waitFor(async () => {
     const view = await invoke('chat:current')
+    // Только испытание t-schedule в одноразовом профиле, только создание расписания.
+    if (task.id === 't-schedule' && view.busy) {
+      const card = view.live?.findLast(e => e.type === 'confirm')?.payload
+      if (card?.name === 'schedule' && JSON.parse(card.args).action === 'create' &&
+          !view.live.some(e => e.type === 'confirmResolved' && e.payload.id === card.id)) {
+        await host.remote.send('chat:confirm', [card.id, true], phone)
+      }
+    }
     const assistant = view.messages.some((m) => m.role === 'assistant')
     return !view.busy && assistant ? view : null
   }, timeoutMs)

@@ -228,6 +228,7 @@ const TOOL_LABELS: Record<string, string> = {
   undo: 'откат',
   project: 'проект',
   delegate: 'помощники',
+  schedule: 'задачи по расписанию',
   mcp: 'серверы MCP',
   shell_run: 'команда',
   shell_job: 'фоновая команда',
@@ -334,6 +335,9 @@ export function toolSummary(name: string, args: string, max = 56): string {
     const tasks = Array.isArray(obj.tasks) ? obj.tasks : []
     const titles = tasks.map((t, k) => (t && typeof t === 'object' && typeof (t as { title?: unknown }).title === 'string' ? String((t as { title: string }).title) : `${k + 1}`))
     detail = `${tasks.length}: ${titles.join(', ')}`
+  } else if (obj && name === 'schedule') {
+    const verbs: Record<string, string> = { list: 'список', create: 'создать', update: 'изменить', delete: 'удалить', enable: 'включить', disable: 'выключить', run_now: 'запустить', history: 'история' }
+    detail = [verbs[String(obj.action)], obj.title ?? obj.id].filter(Boolean).join(' ')
   } else if (obj && name === 'mcp') {
     // значения ключей (env, headers) в строку не попадают
     const verbs: Record<string, string> = { list: 'список', logs: 'вывод', restart: 'перезапуск', enable: 'включить', disable: 'выключить', add: 'подключить', remove: 'удалить' }
