@@ -85,6 +85,15 @@ function address(v: unknown) {
   check(col<=16384 && +m[2]<=1048576, 'Адрес за пределами листа')
   return {ref,col,row:+m[2]}
 }
+function sheetPath(sheet: Element, rels: Document): string {
+  const id = Array.from(sheet.attributes).find(a=>a.localName==='id')?.value
+  const rel = nodes(rels,'Relationship').find(r=>r.getAttribute('Id')===id)
+  const target = rel?.getAttribute('Target') ?? ''
+  const path = posix.normalize(target.startsWith('/') ? target.slice(1) : 'xl/'+target)
+  check(/^xl\/worksheets\/[^/]+\.xml$/.test(path), 'Неизвестный путь листа')
+  return path
+}
+
 async function editExcel(zip: JSZip, edits: Edit[]): Promise<void> {
   const book = await read(zip,'xl/workbook.xml')
   const rels = await read(zip,'xl/_rels/workbook.xml.rels')
@@ -92,11 +101,7 @@ async function editExcel(zip: JSZip, edits: Edit[]): Promise<void> {
   for (const e of edits) {
     const sheet = nodes(book,'sheet').find(s => e.sheet === undefined || s.getAttribute('name')===e.sheet)
     check(sheet, 'Лист не найден')
-    const id = Array.from(sheet.attributes).find(a=>a.localName==='id')?.value
-    const rel = nodes(rels,'Relationship').find(r=>r.getAttribute('Id')===id)
-    const target = rel?.getAttribute('Target') ?? ''
-    const path = posix.normalize(target.startsWith('/') ? target.slice(1) : 'xl/'+target)
-    check(/^xl\/worksheets\/[^/]+\.xml$/.test(path), 'Неизвестный путь листа')
+    const path = sheetPath(sheet,rels)
     const doc = opened.get(path) ?? await read(zip,path)
     opened.set(path,doc)
     const data = nodes(doc,'sheetData')[0]
@@ -161,14 +166,74 @@ async function editExcel(zip: JSZip, edits: Edit[]): Promise<void> {
     }
   }
 }
-export async function patchOffice(input: Buffer, kind: string, edits: Edit[]): Promise<Buffer> {
-  check(edits.length && edits.length <= 500 && edits.every(e=>e && typeof e==='object'), 'Нужно от 1 до 500 правок')
+async function openOffice(input: Buffer): Promise<JSZip> {
   const z = await JSZip.loadAsync(input)
   let total = 0
   for (const f of Object.values(z.files)) {
     total += (f as { _data?: {uncompressedSize:number} })._data?.uncompressedSize ?? 0
     check(total<128*1024*1024 && !f.name.startsWith('_xmlsignatures/'), 'Подписанный или слишком большой документ')
   }
+  return z
+}
+
+/** Тот же порядок абзацев и те же адреса ячеек, что и при office_edit. */
+export async function officeText(input: Buffer, kind: string): Promise<string> {
+  const zip = await openOffice(input)
+  const lines: string[] = []
+  let count = 0
+  function add(line: string): void {
+    count += line.length + 1
+    check(count <= 8 * 1024 * 1024 && lines.length < 200000, 'Слишком большой документ для чтения целиком')
+    lines.push(line)
+  }
+  const inline = (el: Element) => nodes(el,'t').map(t => t.textContent).join('')
+  if (kind === '.docx') {
+    const doc = await read(zip,'word/document.xml')
+    const paras = nodes(doc,'p').filter(p => p.namespaceURI === word)
+    for (const [i, p] of paras.entries()) {
+      const style = children(children(p,'pPr')[0] ?? p,'pStyle')[0]?.getAttributeNS(word,'val')
+      add('¶' + (i+1) + (style ? ' [' + style + ']' : '') + ' ' + inline(p))
+    }
+  } else {
+    check(kind === '.xlsx', 'Поддерживаются DOCX и XLSX')
+    const book = await read(zip,'xl/workbook.xml')
+    const rels = await read(zip,'xl/_rels/workbook.xml.rels')
+    const strings = zip.file('xl/sharedStrings.xml')
+      ? nodes(await read(zip,'xl/sharedStrings.xml'),'si').map(inline) : []
+    const seen = new Set<string>()
+    for (const sheet of nodes(book,'sheet')) {
+      const path = sheetPath(sheet,rels)
+      check(!seen.has(path),'Дублирующийся лист')
+      seen.add(path)
+      const doc = await read(zip,path)
+      add('Лист «' + sheet.getAttribute('name') + '»')
+      const data = nodes(doc,'sheetData')[0]
+      if (!data) continue
+      for (const c of nodes(data,'c')) {
+        const type = c.getAttribute('t')
+        const raw = children(c,'v')[0]?.textContent ?? ''
+        const formula = children(c,'f')[0]?.textContent
+        const style = c.getAttribute('s') || '0'
+        const value = formula ? '=' + formula
+          : type === 's' ? JSON.stringify(strings[Number(raw)] ?? '')
+          : type === 'inlineStr' ? JSON.stringify(inline(c))
+          : type === 'b' ? (raw === '1' ? 'TRUE' : 'FALSE') : raw
+        add(c.getAttribute('r') + ' [стиль ' + style + '] ' + value)
+      }
+    }
+  }
+  return lines.join('\n')
+}
+
+export async function readOfficeFile(path: string): Promise<string> {
+  const stat = await fs.stat(path)
+  check(stat.isFile() && stat.size < 48*1024*1024, 'Документ должен быть меньше 48 МБ')
+  return officeText(await fs.readFile(path),extname(path).toLowerCase())
+}
+
+export async function patchOffice(input: Buffer, kind: string, edits: Edit[]): Promise<Buffer> {
+  check(edits.length && edits.length <= 500 && edits.every(e=>e && typeof e==='object'), 'Нужно от 1 до 500 правок')
+  const z = await openOffice(input)
   if (kind==='.docx') await editWord(z,edits)
   else if (kind==='.xlsx') await editExcel(z,edits)
   else throw new Error('Поддерживаются DOCX и XLSX')

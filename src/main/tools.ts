@@ -1383,7 +1383,7 @@ function searchInWorker(opts: SearchOptions, signal?: AbortSignal): Promise<Sear
 }
 
 import { loadTools } from './toolCatalog'
-import { officeTool } from './office'
+import { officeTool, readOfficeFile } from './office'
 export const TOOLS: ToolDef[] = [
   loadTools, officeTool,
   {
@@ -1497,7 +1497,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'read_file',
     description:
-      'Прочитать текстовый файл. Без offset и limit: весь файл, у большого начало и конец. ' +
+      'Прочитать текстовый файл, абзацы DOCX или ячейки XLSX с формулами и номерами стилей. Без offset и limit: весь файл, у большого начало и конец. ' +
       'С offset (первая строка, с 1) и limit (сколько строк): только эти строки, каждая с номером и табуляцией перед текстом. ' +
       'Номер и табуляция в файл не входят: в edit_file текст копируй без них.',
     parameters: {
@@ -1516,9 +1516,14 @@ export const TOOLS: ToolDef[] = [
       const maxChars = Math.min(60000, Math.max(500, Number(args.maxChars ?? 12000) || 12000))
       if (!isAbsolute(path)) return 'Ошибка: нужен абсолютный путь.'
       if (!(await isReadable(path))) return `Доступ к файлу запрещён настройками: ${path}`
-      const loaded = await loadText(path)
-      if (typeof loaded === 'string') return loaded
-      const { text } = loaded.decoded
+      let text: string
+      if (/\.(docx|xlsx)$/i.test(path)) {
+        text = await readOfficeFile(path)
+      } else {
+        const loaded = await loadText(path)
+        if (typeof loaded === 'string') return loaded
+        text = loaded.decoded.text
+      }
       const offset = Number(args.offset)
       const limit = Number(args.limit)
       if (Number.isFinite(offset) || Number.isFinite(limit)) {
