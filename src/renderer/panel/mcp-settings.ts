@@ -7,6 +7,7 @@
  * Оформление: классы карточек и диалогов вкладки «Плагины» (pl-*).
  */
 import type { McpConfigSource, McpImportItem, McpServerDraft, McpServerView, McpView } from '../../shared/mcp'
+import { icon } from '../shared/icons'
 import { onPhone } from '../shared/remote'
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -54,9 +55,133 @@ export const MCP_SETTINGS_CSS = `
 .mcp-import-row { display:flex; gap:8px; align-items:flex-start; border:1px solid var(--pl-line); border-radius:10px; padding:8px 10px; }
 .mcp-import-row input { margin:3px 0 0; }
 .mcp-import-row .grow { flex:1; min-width:0; }
-.mcp-empty { padding:14px; text-align:center; color:var(--pl-dim); font-size:calc(12.5px * var(--font-scale, 1));
-  border:1px dashed var(--pl-line); border-radius:12px; }
+.mcp-page { container-type:inline-size; }
+:root .mcp-page .section.mcp-settings { border:0; background:none; overflow:visible; }
+.mcp-intro { margin:6px 2px 16px; }
+.mcp-intro h2 { margin:0 0 5px; font-size:1.45em; font-weight:650; letter-spacing:-.025em; color:var(--text); }
+.mcp-intro p { color:var(--text-2); margin:0; line-height:1.5; }
+.mcp-catalog { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.mcp-service { position:relative; display:grid; grid-template-columns:1fr auto; gap:12px 6px;
+  text-align:left; align-items:center; min-width:0; cursor:pointer; font:inherit; color:var(--text);
+  padding:14px; border-radius:15px; border:1px solid var(--line);
+  background:linear-gradient(125deg,rgba(var(--tint),.055),transparent 85%),var(--pl-card);
+  transition:background-color .16s,border-color .16s; }
+.mcp-service:hover { background-color:rgba(var(--tint),.14); border-color:var(--focus); }
+.mcp-service:focus-visible, .mcp-page summary:focus-visible, .mcp-connection summary:focus-visible {
+  outline:2px solid var(--pl-accent); outline-offset:2px; }
+.mcp-mark { width:36px; height:36px; flex:none; border-radius:11px; display:grid; place-items:center;
+  background:white; box-shadow:0 2px 6px #0001,inset 0 0 0 1px #0001; }
+.mcp-mark svg { width:75%; height:75%; }
+.mcp-mark.github { background:#24292f; box-shadow:inset 0 0 0 1px #ffffff24; }
+.mcp-service-copy { grid-column:1/-1; min-width:0; overflow-wrap:anywhere; }
+.mcp-service-copy strong { display:block; line-height:1.3; font-size:1.14em; font-weight:600; }
+.mcp-service-copy small { display:block; line-height:1.4; font-size:.96em; color:var(--text-2); margin-top:4px; }
+.mcp-service > .icon { color:var(--muted); }
+.mcp-service:hover > .icon { color:var(--pl-accent); }
+.mcp-settings .pl-toolbar { gap:10px; margin:12px 0 0; }
+.mcp-settings .pl-toolbar .tool-btn { flex:1 1 125px; min-height:38px; display:flex; align-items:center;
+  justify-content:center; gap:7px; border-radius:11px; font-size:1em; padding:7px; white-space:normal; }
+.mcp-settings .pl-toolbar .icon { color:var(--pl-accent); }
+.mcp-settings .pl-alert.show { margin:12px 0; }
+.mcp-settings .pl-state:not(:empty) { display:flex; align-items:center; gap:6px; justify-content:space-between; flex-wrap:wrap; margin:22px 0 10px; font-size:1.06em; font-weight:600; color:var(--text); }
+.mcp-settings .pl-grid:empty { display:none; }
+.mcp-card { min-width:0; overflow-wrap:anywhere; }
+.mcp-card .pl-head, .mcp-card .pl-switch { row-gap:8px; }
+.mcp-card .pl-flag { margin-top:12px; }
+.mcp-card .pl-actions .tool-btn { white-space:normal; height:auto; min-height:32px; }
+.mcp-more { border-top:1px solid var(--line); margin:16px 0; }
+.mcp-more summary, .mcp-connection summary, .mcp-card summary {
+  list-style:none; display:flex; align-items:center; gap:8px; line-height:1.45; cursor:pointer; color:var(--muted); }
+.mcp-more summary { padding:14px 2px; }
+.mcp-more summary:hover, .mcp-connection summary:hover, .mcp-card summary:hover { color:var(--text); }
+.mcp-more summary .icon:last-child { margin-left:auto; }
+.mcp-connection summary .icon, .mcp-card summary .icon { flex:none; }
+.mcp-more[open] > summary .icon:last-child, .mcp-connection details[open] .icon, .mcp-card details[open] .icon { transform:rotate(180deg); }
+.mcp-card details { margin-top:10px; font-size:.95em; }
+.pl-overlay.mcp-overlay { --font-scale:var(--fs-settings, 1); }
+.mcp-overlay .pl-dialog-head .pl-name { overflow-wrap:anywhere; min-width:0; }
+.mcp-overlay .pl-field { grid-template-columns:minmax(0,1fr); }
+.mcp-overlay .pl-dialog-body { overflow-wrap:anywhere; grid-auto-rows:max-content; }
+.mcp-overlay .pl-dialog-actions { flex-shrink:0; }
+.mcp-connection.pl-dialog { width:min(416px,calc(100vw - 32px)); border-radius:20px; }
+.mcp-connection .pl-dialog-head { padding:20px 20px 0; gap:12px; border:0; }
+.mcp-connection .pl-name { font-size:1.35em; line-height:1.25; overflow-wrap:anywhere; }
+.mcp-connection .pl-dialog-body { padding:18px 20px; gap:14px; line-height:1.5; }
+.mcp-connection .pl-field { gap:7px; min-width:0; }
+.mcp-connection .pl-field label { color:var(--text); font-size:1.04em; font-weight:600; }
+.mcp-connection .pl-field input[type=password] { min-width:0; padding:11px; border-radius:10px; }
+.mcp-connection .pl-help { font-size:.96em; color:var(--text-2); opacity:1; }
+.mcp-connection .pl-alert { margin:0; }
+.mcp-connection .pl-dialog-actions { padding:14px 20px 18px; }
+.mcp-connection .tool-btn { min-height:36px; height:auto; padding:8px 14px; font-size:1.02em; }
+.mcp-hint { display:flex; gap:8px; color:var(--muted); align-items:flex-start; font-size:.96em; }
+.mcp-hint .icon { flex:none; color:var(--pl-accent); margin-top:2px; }
+@container (max-width:29em) {
+  .mcp-catalog { grid-template-columns:minmax(0,1fr); }
+}
+@container (max-width:29em) or (min-width:550px) {
+  .mcp-service { grid-template-columns:auto minmax(0,1fr) auto; gap:12px; padding:14px; }
+  .mcp-service-copy { grid-column:2; grid-row:1; }
+  .mcp-service > .icon { grid-column:3; grid-row:1; }
+}
+@container (max-width:29em) {
+  .mcp-intro { margin:0 2px 10px; }
+  .mcp-intro h2 { font-size:1.28em; overflow-wrap:anywhere; }
+  .mcp-service { gap:10px; padding:9px 12px; border-radius:12px; }
+  .mcp-service-copy small { margin-top:1px; }
+  .mcp-service-copy strong { font-size:1.06em; }
+  .mcp-catalog { gap:7px; }
+}
+@container (min-width:550px) and (width > 29em) {
+  .mcp-intro { margin:20px 0 24px; }
+  .mcp-intro h2 { font-size:1.85em; margin-bottom:8px; }
+  .mcp-intro p { font-size:1.1em; }
+  .mcp-catalog { gap:16px; }
+  .mcp-service { padding:22px 20px; gap:16px; }
+  .mcp-mark { width:46px; height:46px; border-radius:14px; }
+  .mcp-service-copy strong { font-size:1.25em; }
+  .mcp-service-copy small { font-size:1.04em; }
+  .mcp-settings .pl-toolbar { margin-top:20px; }
+  .mcp-settings .pl-toolbar .tool-btn { flex:0 1 auto; padding:8px 15px; }
+  .mcp-more { margin-top:24px; }
+}
 `
+
+const services = [
+  {
+    id: 'github', name: 'GitHub', use: 'Код и задачи',
+    url: 'https://api.githubcopilot.com/mcp/',
+    help: 'В настройках GitHub создайте персональный токен. Дайте ему доступ только к нужным репозиториям.',
+    mark: '<g fill="none" stroke="white" stroke-width="2.2"><circle cx="7" cy="6" r="2.5"/><circle cx="7" cy="22" r="2.5"/><circle cx="21" cy="6" r="2.5"/><path d="M7 8v11m14-11c0 9-14 3-14 11"/></g>'
+  },
+  {
+    id: 'notion', name: 'Notion', use: 'Заметки и базы данных',
+    url: '', help: 'Создайте интеграцию в Notion и откройте ей доступ к нужным страницам.',
+    mark: '<path d="M3 4 20 2l5 4v18L8 26l-5-4Z" fill="#171717"/><path d="m6 5 14-1 3 2L9 7Zm3 4 14-1v14L9 24Z" fill="white"/><path d="m11 11 4-.4 4 6V11h-1V10l4-.4v1l-1 .3v10l-2 .2-5-7v6l1 .1v1l-4 .4v-1l1-.4v-8l-1-.2Z"/>'
+  },
+  {
+    id: 'calendar', name: 'Google Календарь', use: 'Встречи и события',
+    url: 'https://calendarmcp.googleapis.com/mcp/v1',
+    help: 'Включите MCP для Календаря в проекте Google и получите токен OAuth с доступом к календарю.',
+    mark: '<path fill="#4285f4" d="M2 3h19v5H7v13H2Z"/><path fill="#34a853" d="M2 21h19v5H2Z"/><path fill="#fbbc04" d="M21 8h5v13h-5Z"/><path fill="#ea4335" d="M21 3h5v5h-5Zm0 18h5l-5 5Z"/><text x="14" y="18" fill="#1967d2" font-family="Arial,sans-serif" font-size="10" font-weight="bold" text-anchor="middle">31</text>'
+  },
+  {
+    id: 'gmail', name: 'Gmail', use: 'Письма и черновики',
+    url: 'https://gmailmcp.googleapis.com/mcp/v1',
+    help: 'Включите MCP для Gmail в проекте Google и получите токен OAuth с доступом к почте.',
+    mark: '<path fill="#4285f4" d="M1 8h5v15H3a2 2 0 0 1-2-2Z"/><path fill="#34a853" d="M22 8h5v13a2 2 0 0 1-2 2h-3Z"/><path fill="#ea4335" d="m1 6 5 1 8 6 8-6 5-1v4L14 19 1 10Z"/><path fill="#c5221f" d="M1 10V8Q1 3 6 7v6.5Z"/><path fill="#fbbc04" d="M22 7q5-4 5 1v2l-5 3.5Z"/>'
+  }
+] as const
+
+type Service = typeof services[number]
+
+function serviceMark(service: Service): HTMLElement {
+  const mark = el('span', 'mcp-mark ' + service.id)
+  mark.setAttribute('aria-hidden', 'true')
+  // Разметка берётся из локального каталога.
+  mark.innerHTML = `<svg viewBox="0 0 28 28">${service.mark}</svg>`
+  return mark
+}
 
 const STATUS_TEXT: Record<string, string> = { off: 'выключен', connecting: 'запускается…', ready: 'готов', error: 'ошибка' }
 
@@ -122,54 +247,96 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
     head.append(el('div', 'section-title', 'Серверы MCP'))
     root.append(head)
   }
-  root.append(
-    el(
-      'div',
-      'section-desc',
-      'Сервер MCP даёт Дипи инструменты другой программы или сервиса: GitHub, Notion, базы данных, браузер, файлы. ' +
-        'Обычно это команда npx или uvx (нужны Node.js или uv) либо адрес https://…/mcp. Готовые серверы: github.com/modelcontextprotocol/servers.'
-    )
-  )
   const alert = el('div', 'pl-alert')
-  const toolbar = el('div', 'pl-toolbar')
-  const summary = el('span', 'pl-state grow')
-  toolbar.append(summary, button('Импорт', () => void openImport()), button('+ Сервер', () => openForm(null)))
   const list = el('div', 'pl-grid')
-  const catalog = el('div', 'pl-actions')
-  const presets = [
-    ['GitHub', 'https://api.githubcopilot.com/mcp/', 'Персональный токен GitHub с нужными правами'],
-    ['Notion', '', 'Токен интеграции Notion. Дайте интеграции доступ к нужным страницам.'],
-    ['Google Календарь', 'https://calendarmcp.googleapis.com/mcp/v1', 'Токен доступа OAuth для Google Календаря'],
-    ['Почта · Gmail', 'https://gmailmcp.googleapis.com/mcp/v1', 'Токен доступа OAuth для Gmail']
-  ]
-  for (const [label, url, help] of presets) {
-    catalog.append(button(label, () => {
-      const d = dialog(label)
-      const token = textInput('')
-      token.type = 'password'
-      token.autocomplete = 'off'
-      const command = 'npx -y @notionhq/notion-mcp-server'
-      d.body.append(el('div', 'pl-help', url || command), field('Ключ доступа', token, help),
-        el('div', 'pl-help', url.includes('googleapis')
-          ? 'Требуется включённый MCP в проекте Google. По истечении срока OAuth обновите токен в настройках сервера.'
-          : url ? 'Токен отправляется только этому серверу.' : 'При первом запуске npx скачает программу. Нужен Node.js.'))
-      const connect = button('Подключить', () => {
-        const secret = token.value.trim().replace(/^Bearer\s+/i, '')
-        if (!secret || /\s/.test(secret)) return d.error('Введите токен без пробелов')
-        connect.disabled = true
-        const draft: McpServerDraft = { name: label, enabled: true, trusted: false, ...(url
-          ? { transport: 'http', url, headers: { Authorization: 'Bearer ' + secret } }
-          : { transport: 'stdio', command: 'npx', args: ['-y', '@notionhq/notion-mcp-server'], env: { NOTION_TOKEN: secret } }) }
-        void run(window.deepe.mcpSave(draft)).then(ok => {
-          if (ok) { token.value = ''; d.close() }
-          else d.error('Проверьте ключ и параметры подключения')
-        }).finally(() => { connect.disabled = false })
-      }, 'tool-btn primary')
-      d.actions.append(button('Отмена', () => d.close()), el('span', 'grow'), connect)
-      token.focus()
-    }))
+  const summary = el('div', 'pl-state')
+  const intro = el('div', 'mcp-intro')
+  if (onPhone()) {
+    intro.append(el('p', '', 'Добавлять сервисы и управлять доступом можно на компьютере.'))
+    root.append(intro)
+  } else {
+    intro.append(el('h2', '', 'Подключить сервис'),
+      el('p', '', 'Выберите сервис, чтобы работать с ним прямо в чате.'))
+    const catalog = el('div', 'mcp-catalog')
+    for (const service of services) {
+      const card = button('', () => connectService(service), 'mcp-service')
+      card.dataset.service = service.id
+      card.setAttribute('aria-haspopup', 'dialog')
+      const copy = el('span', 'mcp-service-copy')
+      copy.append(el('strong', '', service.name), el('small', '', service.use))
+      card.append(serviceMark(service), icon('chevron-right', 17), copy)
+      catalog.append(card)
+    }
+    const toolbar = el('div', 'pl-toolbar')
+    const custom = button('Свой сервер', () => openForm(null))
+    custom.dataset.action = 'add-server'
+    custom.prepend(icon('plus'))
+    const load = button('Импорт', () => void openImport())
+    load.prepend(icon('download'))
+    load.title = 'Перенести серверы из других приложений или JSON'
+    toolbar.append(custom, load)
+    root.append(intro, catalog, toolbar)
   }
-  root.append(catalog, toolbar, alert, list)
+  root.append(alert, summary, list)
+
+  function connectService(service: Service): void {
+    const { name, url, help } = service
+    const d = dialog(name, service)
+    const token = textInput('', 'Вставьте токен')
+    token.id = 'mcp-service-token'
+    token.type = 'password'
+    token.autocomplete = 'off'
+    const input = field('Токен доступа', token, help)
+    input.querySelector('label')!.htmlFor = token.id
+    const hint = el('div', 'mcp-hint')
+    hint.append(icon(url ? 'lock' : 'info'), el('span', '', !url
+      ? 'Нужен Node.js. При первом подключении npx скачает сервер Notion.'
+      : service.id === 'github' ? 'Токен будет отправлен только в GitHub.'
+      : 'Когда срок действия токена истечёт, замените его в настройках сервера.'))
+    const details = el('details')
+    const toggle = el('summary', '', url ? 'Адрес сервера' : 'Команда запуска')
+    toggle.prepend(icon('chevron-down', 14))
+    details.append(toggle, el('div', 'mcp-launch', url || 'npx -y @notionhq/notion-mcp-server'))
+    d.body.append(input, hint, details)
+    const connect = button('Подключить', async () => {
+      const secret = token.value.trim().replace(/^Bearer\s+/i, '')
+      if (!secret || /\s/.test(secret)) {
+        d.error(secret ? 'В токене не должно быть пробелов.' : 'Вставьте токен доступа.')
+        token.setAttribute('aria-invalid', 'true')
+        token.focus()
+        return
+      }
+      connect.disabled = true
+      connect.textContent = 'Подключаю…'
+      const draft: McpServerDraft = { name, enabled: true, trusted: false, ...(url
+        ? { transport: 'http', url, headers: { Authorization: 'Bearer ' + secret } }
+        : { transport: 'stdio', command: 'npx', args: ['-y', '@notionhq/notion-mcp-server'], env: { NOTION_TOKEN: secret } }) }
+      try {
+        const r = await window.deepe.mcpSave(draft)
+        update(r.view)
+        if (!r.ok) return d.error(r.error || 'Проверьте токен и повторите попытку.')
+        token.value = ''
+        d.close()
+        const added = Array.from(list.children).find(c => (c as HTMLElement).dataset.server === r.id)
+        added?.scrollIntoView({ block: 'nearest' })
+      } catch {
+        d.error('Не удалось сохранить подключение. Попробуйте ещё раз.')
+      } finally {
+        connect.disabled = false
+        connect.textContent = 'Подключить'
+      }
+    }, 'tool-btn primary')
+    token.addEventListener('input', () => {
+      token.removeAttribute('aria-invalid')
+      d.error()
+    })
+    token.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.isComposing) connect.click()
+    })
+    d.actions.append(button('Отмена', d.close), el('span', 'grow'), connect)
+    token.focus()
+  }
+
   let view: McpView = { servers: [], visibleTools: 0, maxTools: 80 }
   const expanded = new Set<string>()
 
@@ -207,7 +374,16 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
     chk.addEventListener('change', () => void run(window.deepe.mcpSet(s.id, { enabled: chk.checked })))
     toggle.append(chk, document.createTextNode('Включён'))
     head.append(status, toggle)
-    card.append(head, el('div', 'mcp-launch', launchText(s)))
+    const info = el('details')
+    const caption = el('summary', '', s.transport === 'http' ? 'Адрес сервера' : 'Команда запуска')
+    caption.prepend(icon('chevron-down', 14))
+    info.append(caption, el('div', 'mcp-launch', launchText(s)))
+    info.open = expanded.has(s.id + ':info')
+    info.ontoggle = () => {
+      if (info.open) expanded.add(s.id + ':info')
+      else expanded.delete(s.id + ':info')
+    }
+    card.append(head, info)
     if (s.enabled && s.status === 'error' && s.error) card.append(el('div', 'mcp-error', s.error))
     if (s.log && (s.status === 'error' || expanded.has(`${s.id}:log`))) card.append(el('div', 'mcp-log', s.log))
 
@@ -218,7 +394,8 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
     trustChk.addEventListener('change', () => void run(window.deepe.mcpSet(s.id, { trusted: trustChk.checked })))
     trust.append(trustChk, document.createTextNode('Доверять: вызывать инструменты без вопроса'))
     trust.title = 'Без этого Дипи спрашивает перед каждым вызовом, который может изменить данные (при «Подтверждения: только для опасных»)'
-    card.append(trust)
+    if (!onPhone()) card.append(trust)
+    else toggle.remove()
 
     if (expanded.has(s.id) && s.tools.length > 0) {
       const tools = el('div', 'mcp-tools')
@@ -227,6 +404,7 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
         const c = el('input')
         c.type = 'checkbox'
         c.checked = t.enabled
+        c.disabled = onPhone()
         c.addEventListener('change', () => void run(window.deepe.mcpSet(s.id, { tool: t.name, toolEnabled: c.checked })))
         const text = el('span')
         const name = el('b', undefined, t.title && t.title !== t.name ? `${t.title} (${t.name})` : t.name)
@@ -247,6 +425,10 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
         else expanded.add(s.id)
         render()
       }))
+    }
+    if (onPhone()) {
+      card.append(actions)
+      return card
     }
     const check = button('Проверить', () => {
       check.disabled = true
@@ -277,10 +459,10 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
   function render(): void {
     list.innerHTML = ''
     const n = view.servers.length
-    summary.textContent = n === 0 ? 'Серверов нет' : `Серверов: ${n} · Дипи видит инструментов: ${view.visibleTools}${view.visibleTools >= view.maxTools ? ` (предел ${view.maxTools}, выключи лишние)` : ''}`
-    if (n === 0) {
-      list.append(el('div', 'mcp-empty', 'Добавь сервер кнопкой «+ Сервер» или перенеси готовые из Claude Desktop, Cursor и VS Code кнопкой «Импорт».'))
-      return
+    summary.textContent = n ? `Мои подключения · ${n}` : ''
+    if (n) summary.append(el('span', 'pl-meta', `Доступно инструментов: ${view.visibleTools}`))
+    if (n && view.visibleTools >= view.maxTools) {
+      list.append(el('div', 'pl-help', `Достигнут предел инструментов (${view.maxTools}). Отключите ненужные.`))
     }
     for (const s of view.servers) list.append(serverCard(s))
   }
@@ -293,21 +475,41 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
 
   /* ---------- диалог ---------- */
 
-  function dialog(title: string): { body: HTMLElement; actions: HTMLElement; close(): void; error(text?: string): void } {
-    const overlay = el('div', 'pl-overlay')
+  function dialog(title: string, service?: Service): { body: HTMLElement; actions: HTMLElement; close(): void; error(text?: string): void } {
+    const overlay = el('div', 'pl-overlay mcp-overlay')
     const box = el('div', 'pl-dialog pl-wide')
+    const opener = document.activeElement
+    box.setAttribute('role', 'dialog')
+    box.setAttribute('aria-modal', 'true')
+    box.setAttribute('aria-label', title)
     const head = el('div', 'pl-dialog-head')
+    if (service) {
+      box.classList.add('mcp-connection')
+      head.append(serviceMark(service))
+    }
     head.append(el('span', 'pl-name', title))
     const x = button('✕', () => close(), 'icon-btn')
     x.title = 'Закрыть'
+    x.setAttribute('aria-label', x.title)
     head.append(x)
     const body = el('div', 'pl-dialog-body')
     const err = el('div', 'pl-alert')
+    err.setAttribute('role', 'alert')
     body.append(err)
     const actions = el('div', 'pl-dialog-actions')
     box.append(head, body, actions)
     overlay.append(box)
     const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Tab') {
+        const focusable = Array.from(box.querySelectorAll<HTMLElement>('button:enabled, input:enabled, textarea:enabled, select:enabled, summary'))
+          .filter(node => node.getClientRects().length)
+        const first = focusable[0], last = focusable[focusable.length - 1]
+        if (!box.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
+          e.preventDefault()
+          const target = e.shiftKey ? last : first
+          target?.focus()
+        }
+      }
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
@@ -316,7 +518,9 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
     }
     const close = (): void => {
       document.removeEventListener('keydown', onKey, true)
+      if (!overlay.isConnected) return
       overlay.remove()
+      if (opener instanceof HTMLElement) opener.focus({ preventScroll: true })
     }
     overlay.addEventListener('mousedown', (e) => {
       if (e.target === overlay) close()
@@ -423,7 +627,7 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
 
   async function openImport(): Promise<void> {
     const d = dialog('Импорт серверов MCP')
-    d.body.append(el('div', 'pl-desc', 'Найденные конфиги других программ или JSON с ключом mcpServers (Claude Desktop, Cursor) либо servers (VS Code). Ключи из конфига сохранятся зашифрованными.'))
+    d.body.append(el('div', 'pl-desc', 'Выберите настройки другого приложения или вставьте JSON. Перед импортом можно выбрать нужные серверы.'))
     const sources = el('div', 'pl-actions')
     const text = el('textarea')
     text.placeholder = '{\n  "mcpServers": {\n    "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"] }\n  }\n}'
@@ -496,10 +700,6 @@ export function buildMcpSettings(withHead: boolean): McpSettingsHandle {
     if (found.length === 1) (sources.querySelector('.tool-btn') as HTMLButtonElement | null)?.click()
   }
 
-  if (onPhone()) {
-    // на телефоне только смотреть: запуск программ и ключи меняются на ПК
-    toolbar.querySelectorAll('button').forEach((b) => b.remove())
-  }
   void window.deepe.mcpList().then(update)
   return { root, update }
 }

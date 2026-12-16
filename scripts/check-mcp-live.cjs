@@ -102,6 +102,35 @@ async function tool(name, args) {
 
 const cards = () => js(popup, 'window.__cards || []')
 
+/** Проверяем каталог в обеих оболочках без входа в сторонние аккаунты. */
+async function checkCatalog(win) {
+  const result = await js(win, `(() => {
+    const names = []
+    const services = document.querySelectorAll('.mcp-service')
+    if (document.querySelector('.mcp-more').open) throw Error('Настройки тайм-аута открыты по умолчанию')
+    for (const service of services) {
+      if (service.scrollWidth > service.clientWidth + 1) throw Error('Карточка не помещается')
+      service.focus()
+      service.click()
+      const dialog = document.querySelector('.mcp-connection')
+      const token = dialog.querySelector('input[type=password]')
+      if (token !== document.activeElement || dialog.querySelector('details').open) throw Error('Фокус или подробности')
+      names.push(service.dataset.service)
+      token.value = 'неверный токен'
+      token.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      if (token.getAttribute('aria-invalid') !== 'true') throw Error('Принят неверный токен')
+      token.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      if (dialog.isConnected || document.activeElement !== service) throw Error('Фокус после закрытия')
+    }
+    const summary = document.querySelector('.mcp-more summary')
+    summary.click()
+    if (!document.querySelector('.mcp-more input').getClientRects().length) throw Error('Тайм-аут скрыт')
+    summary.click()
+    return names
+  })()`)
+  assert.deepEqual(result, ['github', 'notion', 'calendar', 'gmail'])
+}
+
 async function main() {
   await app.whenReady()
   const pet = await waitFor(() => byPage('chibi'), 'нет окна Дипи')
@@ -206,14 +235,23 @@ async function main() {
   await js(popup, "window.deepe.openPanel('settings')")
   const panel = await waitFor(() => byPage('panel'), 'нет большого окна')
   await waitFor(() => js(panel, "Boolean(document.querySelector('.nav-row[data-section=\"mcp\"], [data-section=\"mcp\"]'))"), 'нет строки «Серверы MCP»')
-  await js(panel, "document.querySelector('[data-section=\"mcp\"]').click()")
+  await js(panel, `(() => {
+    const input = document.querySelector('input.search')
+    for (const query of ['GitHub', 'Notion', 'календарь', 'почта', 'Gmail']) {
+      input.value = query
+      input.dispatchEvent(new Event('input'))
+      if (!document.querySelector('.settings-results .nav-row[data-section=mcp]')) throw Error(query)
+    }
+    document.querySelector('.settings-results .nav-row[data-section=mcp]').click()
+  })()`)
   await waitFor(() => js(panel, "document.querySelectorAll('.mcp-card').length === 2"), 'нет двух карточек серверов')
+  await checkCatalog(panel)
   const cardsText = await js(panel, "[...document.querySelectorAll('.mcp-card')].map((c) => c.textContent)")
   assert.match(cardsText[0], /Mock.*готов · 11 из 11/)
   assert.match(cardsText[1], /Web.*HTTP/)
   assert.ok(await js(panel, "Boolean(document.querySelector('[data-section=\"mcp\"] [data-key=\"mcp.timeoutSec\"], input[data-key=\"mcp.timeoutSec\"]')) || document.body.textContent.includes('Ожидание ответа инструмента')"), 'нет поля ожидания')
   // новый сервер формой: программа не найдена, ошибка видна на карточке
-  await js(panel, "[...document.querySelectorAll('.pl-toolbar .tool-btn')].find((b) => b.textContent === '+ Сервер').click()")
+  await js(panel, "document.querySelector('.mcp-settings [data-action=add-server]').click()")
   await waitFor(() => js(panel, "Boolean(document.querySelector('.pl-overlay .pl-dialog'))"), 'форма не открылась')
   await js(panel, `(() => {
     const inputs = document.querySelectorAll('.pl-overlay input[type=text]')
@@ -259,6 +297,14 @@ async function main() {
   /* ---------------- выход закрывает программы ---------------- */
   const pids = await js(popup, 'window.deepe.mcpList()')
   assert.ok(pids.servers.length === 4)
+  await js(panel, "document.getElementById('appBtn').click()")
+  const full = await waitFor(() => BrowserWindow.getAllWindows().find(w =>
+    !w.isDestroyed() && w.isVisible() && w.webContents.getURL().endsWith('/panel/index.html?shell=app')
+  ), 'нет окна приложения')
+  // При смене оболочки открытый раздел настроек должен сохраниться.
+  await waitFor(() => js(full, "document.querySelectorAll('.mcp-card').length === 4"), 'пропали подключения')
+  await checkCatalog(full)
+  console.log('ok: каталог и формы четырёх сервисов в обычном и развёрнутом окне')
   http.kill()
   console.log('PASS')
   app.exit(0)

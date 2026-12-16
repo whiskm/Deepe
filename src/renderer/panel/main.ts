@@ -705,7 +705,7 @@ function navRow(opts: { icon: IconName; title: string; sub?: string; onOpen?: ()
 function sectionSummary(section: SectionDef): string {
   if (section.id === 'limits') return 'Обычный чат · Неделя · Пароль'
   if (section.id === 'schedule') return 'Напоминания, повторяющиеся задачи и история запусков'
-  if (section.id === 'mcp') return 'GitHub, Notion, базы данных · Импорт из Claude Desktop'
+  if (section.id === 'mcp') return 'GitHub, Notion, Google Календарь и Gmail'
   const labels = section.fields.filter((f) => fieldVisible(f, values)).map((f) => f.label.replace(/,.*$/, ''))
   const unique = [...new Set(labels)]
   return unique.slice(0, 3).join(' · ') + (unique.length > 3 ? ' …' : '')
@@ -779,8 +779,12 @@ function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean
     const wrap = el('div', 'mcp-page')
     mcpCard = buildMcpSettings(withHead)
     const rest = fieldsCard({ ...section, description: undefined }, fields, false, query)
-    rest.style.marginTop = '12px'
-    wrap.append(mcpCard.root, rest)
+    const more = el('details', 'mcp-more')
+    const summary = el('summary', '', 'Дополнительные настройки')
+    summary.prepend(icon('settings'))
+    summary.append(icon('chevron-down'))
+    more.append(summary, rest)
+    wrap.append(mcpCard.root, more)
     return wrap
   }
   if (section.id === 'limits') {
@@ -923,7 +927,7 @@ function renderSettings(): void {
   for (const section of sections) {
     const row = navRow({
       icon: SECTION_ICONS[section.id] ?? 'settings',
-      title: section.title,
+      title: section.id === 'mcp' ? 'Подключения MCP' : section.title,
       sub: sectionSummary(section),
       onOpen: () => openSettingsPage(section.id)
     })
@@ -1014,6 +1018,19 @@ function renderSettings(): void {
     let shown = 0
     for (const section of sections) {
       const sectionMatches = section.title.toLowerCase().includes(q) || (section.description ?? '').toLowerCase().includes(q)
+      if (section.id === 'mcp' && (sectionMatches ||
+        (sectionSummary(section) + ' почта подключения сервисы гитхаб ноушен').toLowerCase().includes(q))) {
+        const group = el('div', 'nav-list')
+        const link = navRow({
+          icon: SECTION_ICONS.mcp, title: 'Подключения MCP', sub: sectionSummary(section),
+          onOpen: () => openSettingsPage('mcp')
+        })
+        link.root.dataset.section = 'mcp'
+        group.append(link.root)
+        results.append(group)
+        shown++
+        continue
+      }
       const fields = sectionMatches
         ? section.fields
         : section.fields.filter((f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q) || (f.help ?? '').toLowerCase().includes(q))
