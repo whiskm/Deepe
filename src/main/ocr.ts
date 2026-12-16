@@ -110,9 +110,13 @@ try {
     $opts.DestinationWidth = [uint32][Math]::Max(1.0, $page.Size.Width * $scale)
     $opts.DestinationHeight = [uint32][Math]::Max(1.0, $page.Size.Height * $scale)
     $action = $page.RenderToStreamAsync($stream, $opts)
-    $job = [System.WindowsRuntimeSystemExtensions]::AsTask([Windows.Foundation.IAsyncAction]$action)
+    # PowerShell 5.1 возвращает __ComObject. Передаём его нужной перегрузке без явного приведения.
+    $asAction = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+      $_.Name -eq 'AsTask' -and -not $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.FullName -eq 'Windows.Foundation.IAsyncAction'
+    } | Select-Object -First 1
+    $job = $asAction.Invoke($null, @($action))
     if (-not $job.Wait(20000)) { throw 'PDF timeout' }
-    $page.Dispose()
+    if ($page -is [System.IDisposable]) { $page.Dispose() }
     $stream.Seek(0)
   } else {
     $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])

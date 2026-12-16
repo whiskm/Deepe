@@ -18,6 +18,7 @@ jobs:
           node-version: 24
       - run: npm install --global pnpm@10.34.9
       - run: pnpm install --frozen-lockfile
+      - run: pnpm exec electron scripts/check-ocr.cjs
       - run: pnpm typecheck
       - run: pnpm test:plugins
       - run: pnpm test:chat
@@ -53,7 +54,10 @@ jobs:
       - run: pnpm exec electron scripts/eval/run.cjs
         env:
           EVAL_MOCK: '1'
-      - run: pnpm exec electron scripts/check-ocr.cjs
+      - run: pnpm exec electron scripts/eval/run.cjs
+        env:
+          EVAL_MOCK: '1'
+          EVAL_HARD: '1'
       - run: .\build\helper\deepe-input.exe --diag
       - run: pnpm exec electron-builder --win --x64 --dir --publish never
       - run: pnpm exec electron scripts/check-taskbar.cjs
