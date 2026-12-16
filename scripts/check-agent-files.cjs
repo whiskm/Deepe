@@ -287,7 +287,20 @@ async function main() {
   await send('инструмент load_tools {"groups":["archive"]}')
   assert.ok(requests().at(-1).tools.includes('archive'))
   const target = join(work, 'version.txt')
-  await js(popup, 'window.stepRows = new Set(); window.watchSteps = new MutationObserver(() => { const e = document.querySelector(".thinking-row"); if(e) window.stepRows.add(e) }); window.watchSteps.observe(document.body, {childList:true, subtree:true}); true')
+  await js(popup, `(() => {
+    const feed = document.getElementById('messages')
+    window.stepRows = new Set()
+    window.stepPositions = []
+    window.watchSteps = new MutationObserver(() => {
+      const row = feed.querySelector('.thinking-row')
+      if (!row) return
+      window.stepRows.add(row)
+      if (row.previousElementSibling?.classList.contains('steps')) {
+        window.stepPositions.push(feed.scrollTop)
+      }
+    })
+    window.watchSteps.observe(feed, { childList:true, subtree:true, attributes:true })
+  })()`)
   await send('цепочка write_file '+JSON.stringify([
     {path:target,content:'draft'},
     {$tool:'edit_file',path:target,old_text:'draft',new_text:'final'},
@@ -297,6 +310,9 @@ async function main() {
   assert.equal(files?.length,1)
   assert.equal(read(join(profile,'chat-files','out',files[0].id+'-'+files[0].name)),'final')
   assert.equal(await js(popup,'window.watchSteps.disconnect(); window.stepRows.size'),1,'между шагами заменён индикатор')
+  const positions = await js(popup, 'window.stepPositions')
+  assert.ok(positions.length >= 3, 'не получены замеры прокрутки')
+  assert.ok(Math.max(...positions) - Math.min(...positions) <= 1, 'лента сдвинулась между шагами: ' + positions)
   console.log('ok: схемы по запросу, стабильный индикатор, одна карточка последней версии')
   console.log('PASS check-agent-files')
 }

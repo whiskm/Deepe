@@ -310,7 +310,9 @@ test('Streamable HTTP: session, protocol header, JSON and SSE replies, auth, exp
     const started = Date.now()
     assert.deepEqual(mcp.formatToolResult(await c.callTool('echo', { text: 'http' }, { timeoutMs: 5000 })).text, 'эхо: http')
     assert.ok(Date.now() - started < 2000, `ответ из потока сразу (${Date.now() - started} мс)`)
-    assert.equal(mcp.formatToolResult(await c.callTool('slow', { ms: 900 }, { timeoutMs: 600 })).text, 'готово за 900 мс')
+    // На загруженном Windows runner первый пакет SSE иногда идёт дольше 600 мс.
+    // Вызов всё ещё дольше тайм-аута, без продления по progress тест упадёт.
+    assert.equal(mcp.formatToolResult(await c.callTool('slow', { ms: 2400 }, { timeoutMs: 1600 })).text, 'готово за 2400 мс')
     await c.callTool('add_tool', {}, { timeoutMs: 5000 })
     assert.ok(notes.includes('notifications/tools/list_changed'), 'уведомление из потока ответа')
     const pic = mcp.formatToolResult(await c.callTool('picture', {}, { timeoutMs: 5000 }))
