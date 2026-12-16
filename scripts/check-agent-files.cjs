@@ -172,6 +172,22 @@ async function main() {
   await waitFor(async () => (await lines(panel))[1].restored, 'строка переименования не показала откат после undo')
   console.log('ok: file_manage переименовал, undo вернул, строка обновилась')
 
+  const photo = join(work, 'photo.JPG')
+  writeFileSync(photo, 'image')
+  const lower = await tool('file_manage', { action: 'rename', path: photo, to: 'photo.jpg' })
+  assert.ok(readdirSync(work).includes('photo.jpg') && !readdirSync(work).includes('photo.JPG'), lower.text)
+  assert.equal(readFileSync(join(work, 'photo.jpg'), 'utf8'), 'image')
+  await tool('undo', { action: 'restore' })
+  assert.ok(readdirSync(work).includes('photo.JPG') && !readdirSync(work).includes('photo.jpg'))
+  assert.equal(readFileSync(photo, 'utf8'), 'image')
+  if (!existsSync(join(work, 'photo.jpg'))) {
+    writeFileSync(join(work, 'photo.jpg'), 'other')
+    await tool('file_manage', { action: 'rename', path: photo, to: 'photo.jpg' })
+    assert.equal(readFileSync(photo, 'utf8'), 'image')
+    assert.equal(readFileSync(join(work, 'photo.jpg'), 'utf8'), 'other')
+  }
+  console.log('ok: смена регистра расширения и откат')
+
   /* ---------------- archive ---------------- */
   const docs = join(work, 'docs')
   mkdirSync(join(docs, 'sub'), { recursive: true })

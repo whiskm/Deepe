@@ -35,6 +35,7 @@ const ICONS = {
   chart: '<path d="M4 20h16"/><path d="M7 16.5V12M12 16.5V7.5M17 16.5v-6"/>',
   plugins: '<rect x="4" y="4" width="7" height="7" rx="1.8"/><rect x="4" y="13" width="7" height="7" rx="1.8"/><rect x="13" y="13" width="7" height="7" rx="1.8"/><path d="M16.5 4v7M13 7.5h7"/>',
   chat: '<path d="M20 15a2.5 2.5 0 0 1-2.5 2.5H9.5L5 21V6.5A2.5 2.5 0 0 1 7.5 4h10A2.5 2.5 0 0 1 20 6.5Z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
   history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 4v4.5H8"/><path d="M12 7.5V12l3 2"/>',
   download: '<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>',
   upload: '<path d="M12 15.5v-11M7 9l5-5 5 5M5 20h14"/>',

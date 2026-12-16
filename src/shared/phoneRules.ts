@@ -107,6 +107,13 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'plugins:menu-run': 'allow',
   'plugins:openFolder': 'deny',
 
+  // С телефона можно посмотреть расписание и историю.
+  'schedule:list': 'allow',
+  'schedule:save': 'deny',
+  'schedule:remove': 'deny',
+  'schedule:set': 'deny',
+  'schedule:run': 'deny',
+
   // серверы MCP запускают программы на ПК и хранят ключи: с телефона только смотреть
   'mcp:list': 'allow',
   'mcp:save': 'deny',

@@ -33,6 +33,7 @@ import { FILE_TOOLS } from './fileTools'
 import { CODE_TOOLS } from './runCode'
 import { CONVERT_TOOLS } from './convert'
 import { DELEGATE_TOOLS } from './delegate'
+import { scheduleTool } from './scheduleTool'
 import { MCP_TOOLS, isMcpTool, mcpToolDefs, runMcpTool } from './mcp'
 import { projectDir } from './project'
 import createSearchWorker from './fileSearchWorker?nodeWorker'
@@ -1683,6 +1684,7 @@ export const TOOLS: ToolDef[] = [
   ...CONVERT_TOOLS,
   ...DELEGATE_TOOLS,
   ...MCP_TOOLS,
+  scheduleTool,
   {
     name: 'file_search',
     description:

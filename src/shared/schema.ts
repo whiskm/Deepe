@@ -438,6 +438,18 @@ export const SCHEMA: SectionDef[] = [
     ]
   },
   {
+    id: 'schedule',
+    title: 'Задачи по расписанию',
+    description: 'Дипи открывает отдельный чат для каждого запуска. Время берёт с часов компьютера.',
+    fields: [
+      { key: 'schedule.enabled', label: 'Выполнять задачи по расписанию', type: 'boolean', default: true, agent: 'guarded' },
+      { key: 'schedule.confirmTimeoutMin', label: 'Сколько минут ждать разрешения', type: 'number', min: 1, max: 120, step: 1, default: 10, agent: 'guarded', help: 'Если не ответишь, Дипи отклонит действие и продолжит задачу' },
+      { key: 'schedule.catchUp', label: 'Пропуски для новых задач', type: 'select', default: 'once', agent: 'ask', options: [
+        { value: 'once', label: 'Выполнить один раз за последние сутки' }, { value: 'skip', label: 'Пропустить' }
+      ] }
+    ]
+  },
+  {
     id: 'mcp',
     title: 'Серверы MCP',
     description:

@@ -63,6 +63,14 @@ test('full table has no problems', () => {
   assert.deepEqual(routes.routeProblems(), [])
 })
 
+test('phone can read the schedule but cannot change it or start a task', async () => {
+  registerAll(clientChannels())
+  assert.equal((await routes.callRoute('schedule:list', [], device, 'deepe.remote')).by, 'pc')
+  for (const action of ['save', 'remove', 'set', 'run']) {
+    await assert.rejects(routes.callRoute('schedule:' + action, [], device, 'deepe.remote'), { message: routes.PHONE_DENIED })
+  }
+})
+
 test('phone cannot touch PC windows, quit, clipboard or PC file paths', async () => {
   registerAll(clientChannels())
   for (const channel of ['app:quit', 'panel:open', 'chibi:click', 'window:dragStart', 'menu:pick', 'clipboard:write',

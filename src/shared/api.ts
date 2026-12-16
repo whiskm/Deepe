@@ -3,6 +3,7 @@ import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
 import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult, RoleOp, RoleResult } from './immersion'
 import type { PluginOpResult, PluginUiView, PluginsView, PluginValue } from './plugins'
+import type { ScheduleDraft, SchedulePatch, ScheduleResult, ScheduleTask } from './schedule'
 import type { McpConfigSource, McpImportInput, McpImportItem, McpImportResult, McpOpResult, McpPatch, McpServerDraft, McpView } from './mcp'
 import type { ChatOp, ExtendedReply, ExtendedState, TemplateCall } from './extended'
 import type { JsonValue } from './plugin-api'
@@ -176,8 +177,8 @@ interface StoredChatMessageBase {
   notice?: boolean
   /** у итогового ответа хода: сколько он стоил */
   spent?: TurnSpent
-  /** сообщение пользователя пришло с телефона */
-  origin?: 'phone'
+  /** Источник сообщения вне обычного чата на ПК. */
+  origin?: 'phone' | 'schedule'
   /** ответ прошёл самопроверку (плагин «Расширенные возможности»): ok или исправлен по замечаниям */
   check?: 'ok' | 'fixed'
   /** у итогового ответа хода: Дипи меняла файлы, точка отката и число путей */
@@ -523,6 +524,14 @@ export interface DeepeApi {
   pluginsRefresh(): Promise<PluginsView>
   /** любое изменение в плагинах: установка, обновление, настройки, каталог */
   onPluginsChanged(cb: (view: PluginsView) => void): void
+  /** Расписание и история запусков. На телефоне доступен только просмотр. */
+  scheduleList(): Promise<ScheduleTask[]>
+  scheduleSave(draft: ScheduleDraft & { id?: string }): Promise<ScheduleResult>
+  scheduleRemove(id: string): Promise<ScheduleResult>
+  scheduleSet(id: string, patch: SchedulePatch): Promise<ScheduleResult>
+  scheduleRun(id: string): Promise<ScheduleResult>
+  onScheduleChanged(cb: (tasks: ScheduleTask[]) => void): void
+
   /** Серверы MCP: список, изменения, проверка, импорт конфигов Claude Desktop, Cursor, VS Code. */
   mcpList(): Promise<McpView>
   mcpSave(draft: McpServerDraft): Promise<McpOpResult>

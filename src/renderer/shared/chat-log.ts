@@ -123,13 +123,13 @@ function markCheck(bubble: HTMLElement, check: 'ok' | 'fixed' | undefined): void
   bubble.append(mark)
 }
 
-/** Подпись «📱 с телефона» внизу пузыря сообщения, отправленного с телефона. */
-function markPhone(bubble: HTMLElement): void {
+/** Источник сообщения под текстом в ленте. */
+function markOrigin(bubble: HTMLElement, origin: 'phone' | 'schedule'): void {
   if (bubble.querySelector('.msg-origin')) return
   const mark = document.createElement('span')
   mark.className = 'msg-origin'
-  mark.textContent = '📱 с телефона'
-  mark.title = 'Сообщение отправлено с телефона через удалённое подключение'
+  mark.textContent = origin === 'schedule' ? '⏰ по расписанию' : '📱 с телефона'
+  mark.title = origin === 'schedule' ? 'Автоматический запуск задачи' : 'Сообщение отправлено с телефона через удалённое подключение'
   bubble.append(mark)
 }
 
@@ -249,14 +249,14 @@ export class ChatLog {
   /** Расход открытого чата: сумма строк расхода под ответами, включая ранние, ещё не показанные. */
   spent: TurnSpent = NO_SPENT
 
-  addUser(text: string, image = false, force = true, files: ChatAttachmentInfo[] = [], origin?: 'phone', ts = 0): HTMLDivElement {
+  addUser(text: string, image = false, force = true, files: ChatAttachmentInfo[] = [], origin?: 'phone' | 'schedule', ts = 0): HTMLDivElement {
     if (text.trim()) this.lastUserText = text
     const row = document.createElement('div')
     row.className = 'msg msg-user'
     const bubble = document.createElement('div')
     bubble.className = 'bubble-user'
     this.fillUser(bubble, text, image, files)
-    if (origin === 'phone') markPhone(bubble)
+    if (origin) markOrigin(bubble, origin)
     row.append(bubble)
     this.stamp(row, ts)
     this.append(row, force)
@@ -996,7 +996,11 @@ export class ChatLog {
       card.append(why)
     }
 
-    const details = confirmDetails(name, args)
+    if (name === 'schedule') {
+      title.style.whiteSpace = 'pre-wrap'
+      title.style.overflowWrap = 'anywhere'
+    }
+    const details = name === 'schedule' ? [] : confirmDetails(name, args)
     if (details.length > 0) {
       const body = document.createElement('div')
       body.className = 'confirm-body'
@@ -1232,7 +1236,7 @@ export class ChatLog {
           // своё сообщение уже в ленте: дорисовываем подписи вложений, которые знает только main
           const bubble = echo.row.querySelector<HTMLElement>('.bubble-user')
           if (bubble && (message.files?.length || message.image)) this.fillUser(bubble, echo.text, Boolean(message.image), message.files ?? [])
-          if (bubble && message.origin === 'phone') markPhone(bubble)
+          if (bubble && message.origin) markOrigin(bubble, message.origin)
           this.stamp(echo.row, message.ts)
           this.localEcho = null
         } else this.addUser(message.content, Boolean(message.image), true, message.files ?? [], message.origin, message.ts)

@@ -62,6 +62,7 @@ function lastUserText(messages) {
       return textOf(m)
         .replace(/^\[Состояние чата[\s\S]*?\[Конец состояния чата\]\s*/, '')
         .replace(/^\[с телефона\]\s*/, '')
+        .replace(/^Задача по расписанию «[^\n]*», запуск [^\n]*\n/, '')
     }
   }
   return ''
@@ -558,6 +559,11 @@ const server = http.createServer((req, res) => {
       const results = messages.slice(lastUser).filter((m) => m.role === 'tool')
       if (results.length === 0) toolCalls(res, JSON.parse(set[1]).map(({ $tool, ...args }) => [$tool, JSON.stringify(args)]), thinking)
       else reply(['Ответы:\n', results.map((m) => String(m.content)).join('\n---\n').slice(0, 8000)], 'none')
+      return
+    }
+    if (userText.trim() === 'Каждый будний день в 9:15 присылай мне три главные новости про ИИ') {
+      if (last?.role === 'tool') reply([String(last.content)], 'none')
+      else toolCalls(res, [['schedule', JSON.stringify({ action: 'create', title: 'Новости ИИ', prompt: 'Собери три главные новости про ИИ', rule: { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:15' } })]], thinking)
       return
     }
     // «инструмент NAME {json}»: вызвать любой инструмент, потом вернуть его ответ текстом (сквозные проверки)

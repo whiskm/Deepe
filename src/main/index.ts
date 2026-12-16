@@ -9,10 +9,14 @@ protocol.registerSchemesAsPrivileged([
   // файлы плагинов: HTML-окна, скины и страница песочницы (src/main/plugins/protocol.ts)
   { scheme: 'deepe-plugin', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ])
+import { refreshScheduler, removeSchedule, runSchedule, saveSchedule, scheduleAfterTurn, scheduleList, setSchedule, startScheduler, stopScheduler } from './scheduler'
 import { get, getValues, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
 import { getState, loadState, saveState } from './state'
 import {
   createSession,
+  currentChatBusy,
+  scheduledSession,
+  runScheduledTurn,
   currentView,
   loadView,
   deleteSession,
@@ -307,6 +311,22 @@ function anyChatWindowVisible(): boolean {
   )
 }
 
+function notifyScheduled(title: string, body: string, sessionId?: string): void {
+  if (!get('ui.toasts') || quitting) return
+  try {
+    const toast = new Notification({ title, body, silent: !get('ui.sound') })
+    toast.on('click', () => {
+      if (!sessionId) { openSettingsSection('schedule'); return }
+      const open = (): void => {
+        if (switchSession(sessionId)) openPanel('chat')
+      }
+      if (isBusy() && !scheduledSession()) afterTurn.push(open)
+      else open()
+    })
+    toast.show()
+  } catch (err) { console.error('[schedule] Уведомление не показано', err) }
+}
+
 function notifyDone(): void {
   if (!Boolean(get('ui.toasts')) || anyChatWindowVisible()) return
   try {
@@ -336,7 +356,10 @@ function sendChatEvent(channel: string, payload: unknown): void {
   }
   const event = { type, payload }
   const data = (payload ?? {}) as Record<string, unknown>
-  if (type === 'confirm') pendingConfirm = event
+  const background = scheduledSession()
+  const hidden = background && data.sessionId === background && activeSession() !== background && type !== 'session'
+  if (type === 'confirm' && data.origin === 'schedule') notifyScheduled('Дипи ждёт разрешения', String(data.message || data.name), background)
+  if (type === 'confirm' && !hidden) pendingConfirm = event
   if (type === 'confirmResolved') {
     const current = pendingConfirm?.payload as Record<string, unknown> | undefined
     if (!current || current.id === data.id) pendingConfirm = null
@@ -347,10 +370,16 @@ function sendChatEvent(channel: string, payload: unknown): void {
   if (type === 'start' && data.origin === 'phone') wake()
   if (type === 'start') setChibiBadge(data.origin === 'phone' ? '📱 Задача с телефона' : '')
   if (type === 'done' || type === 'error') setChibiBadge('')
-  for (const win of [panel, popup, mini]) {
-    if (win && !win.isDestroyed()) win.webContents.send('chat:event', event)
+  // Чужая лента не должна сбросить ввод или перехватить фокус. При открытии
+  // задачи chat:current вернёт весь журнал, включая ожидающую карточку.
+  if (!hidden) {
+    for (const win of [panel, popup, mini]) {
+      if (win && !win.isDestroyed()) win.webContents.send('chat:event', event)
+    }
+    emitRemoteEvent('chat:event', [event])
+  } else if (type === 'user' || type === 'done' || type === 'error') {
+    broadcast('chat:event', { type: 'history', payload: {} })
   }
-  emitRemoteEvent('chat:event', [event])
   // плагины слышат события чата: chat:event (общее) и chat:<тип>
   emitPluginEvent('chat:event', event)
   if (type) emitPluginEvent(`chat:${type}`, payload)
@@ -382,7 +411,7 @@ function sendChatEvent(channel: string, payload: unknown): void {
     }
     // без радостного прыжка после каждого ответа: эмоцию выбрала модель (событие mood) или быстрая реакция на сообщение
     chibiMode('done')
-    notifyDone()
+    if (data.origin !== 'schedule') notifyDone()
   } else if (type === 'error') {
     // «Погружение» без вариантов ждёт выбора: слой китов остаётся, грусть покажет immerseEnd
     if (data.immersionPlain) return
@@ -2399,6 +2428,11 @@ function rebuildTray(): void {
     { type: 'separator' },
     { label: presence === 'awake' ? 'Открыть диалог' : 'Разбудить', click: () => (presence === 'awake' ? openPopup() : wake()) },
     { label: 'Показать панель', click: () => openPanel('chat') },
+    { label: 'Пауза задач по расписанию', type: 'checkbox', checked: !get('schedule.enabled'), click: item => {
+      setValue('schedule.enabled', !item.checked)
+      applySettings()
+      emitSettingChange('schedule.enabled', !item.checked)
+    } },
     { label: 'Плагины', click: () => openPanel('plugins') },
     { label: 'Настройки', click: () => openPanel('settings') },
     { label: 'Статистика', click: () => openPanel('stats') },
@@ -2801,6 +2835,7 @@ function startPlugins(): Promise<void> {
 }
 
 function applySettings(): void {
+  refreshScheduler()
   if (chibi && !chibi.isDestroyed()) {
     restack()
     const b = chibi.getBounds()
@@ -3310,7 +3345,7 @@ function registerIpc(): void {
       presence,
       version: app.getVersion(),
       display: { width: d.bounds.width, height: d.bounds.height },
-      busy: isBusy(),
+      busy: currentChatBusy(),
       pilot: isPilotActive(),
       pilotPaused: isPilotPaused()
     }
@@ -3566,6 +3601,13 @@ function registerIpc(): void {
   routeSend('plugins:openFolder', (_ctx, id: string) => openPluginFolder(String(id ?? '')))
   routeInvoke('plugins:refresh', () => refreshPluginCatalog())
 
+  /* ---------- задачи по расписанию ---------- */
+  routeInvoke('schedule:list', () => scheduleList())
+  routeInvoke('schedule:save', (_ctx, raw: unknown) => saveSchedule(raw))
+  routeInvoke('schedule:remove', (_ctx, id: string) => removeSchedule(String(id)))
+  routeInvoke('schedule:set', (_ctx, id: string, raw: unknown) => setSchedule(String(id), raw))
+  routeInvoke('schedule:run', (_ctx, id: string) => runSchedule(String(id)))
+
   /* ---------- серверы MCP ---------- */
   routeInvoke('mcp:list', () => mcpView())
   routeInvoke('mcp:save', (_ctx, raw: unknown) => {
@@ -3717,7 +3759,10 @@ if (!gotLock) {
     loadSettings()
     initLimits()
     loadState()
-    initChat(sendChatEvent, (busy) => setWorking(busy))
+    initChat(sendChatEvent, busy => {
+      setWorking(busy)
+      if (!busy) scheduleAfterTurn()
+    })
     // «Расширенные возможности»: движок подключён всегда, работает только пока включён плагин
     setChatExtension(extendedEngine)
     setExtendedListeners(
@@ -3849,6 +3894,10 @@ if (!gotLock) {
     if (shouldShowWelcome(getState(), hasApiKey())) openWelcome('setup')
     else startKeyOnboarding()
     scheduleWander()
+    startScheduler({
+      busy: isBusy, run: runScheduledTurn, notify: notifyScheduled,
+      changed: tasks => broadcast('schedule:changed', tasks)
+    })
     runDevHooks()
   })
 
@@ -3860,6 +3909,8 @@ if (!gotLock) {
   let stoppingPlugins: Promise<void> | undefined
   app.on('before-quit', event => {
     quitting = true
+    stopScheduler()
+    if (scheduledSession()) stopGeneration()
     if (pluginsStopped) return
     event.preventDefault()
     // браузер Дипи закрывается вместе с Deepe, если она его запустила

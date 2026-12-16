@@ -3,7 +3,7 @@
 // Run: node --test scripts/check-checkpoints.cjs
 const { test, after, beforeEach } = require('node:test')
 const assert = require('node:assert/strict')
-const { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs')
+const { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const ts = require('typescript')
@@ -108,6 +108,23 @@ test('a move onto an existing file restores both files', async () => {
   assert.equal(report.ok, true, JSON.stringify(report.failed))
   assert.equal(read(from), 'draft')
   assert.equal(read(to), 'final')
+})
+
+test('откат и возврат смены регистра расширения сохраняют имя и содержимое', async () => {
+  const from = join(files, 'photo.JPG')
+  const to = join(files, 'photo.jpg')
+  writeFileSync(from, 'original')
+  turn('смени регистр расширения')
+  await cp.beforeMove(sid, from, to)
+  renameSync(from, to)
+  const report = await cp.restoreCheckpoint(sid, cp.listCheckpoints(sid)[0].id)
+  assert.equal(report.ok, true, JSON.stringify(report.failed))
+  assert.deepEqual(readdirSync(files), ['photo.JPG'])
+  assert.equal(read(from), 'original')
+  const redo = await cp.restoreCheckpoint(sid, report.undoId)
+  assert.equal(redo.ok, true, JSON.stringify(redo.failed))
+  assert.deepEqual(readdirSync(files), ['photo.jpg'])
+  assert.equal(read(to), 'original')
 })
 
 test('restoring an older point also rewinds the later ones, newest first', async () => {

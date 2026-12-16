@@ -371,9 +371,12 @@ async function applyBefore(sessionId: string, change: Change): Promise<string | 
     case 'big':
       return `прежней копии нет: было ${Math.round(before.size / 1024 / 1024)} МБ`
     case 'moved': {
-      const there = await fs.lstat(before.to).catch(() => null)
+      const there = await fs.lstat(before.to, { bigint: true }).catch(() => null)
       if (!there) return `нет на новом месте ${before.to}`
-      if (await fs.lstat(path).catch(() => null)) return 'на старом месте уже есть файл с этим именем'
+      const old = await fs.lstat(path, { bigint: true }).catch(() => null)
+      if (old && (norm(before.to) !== norm(path) || old.dev !== there.dev || old.ino !== there.ino)) {
+        return 'на старом месте уже есть файл с этим именем'
+      }
       await fs.mkdir(dirname(path), { recursive: true })
       await fs.rename(before.to, path)
       return null
@@ -401,6 +404,15 @@ export async function restoreCheckpoint(sessionId: string, id: string): Promise<
     const seen = new Set<string>()
     for (const p of points) {
       for (const c of p.changes) {
+        // Windows считает оба написания одним путём. Копия содержимого не
+        // восстановит регистр имени при возврате, сохраняем обратный rename.
+        if (c.before.kind === 'moved' && norm(c.path) === norm(c.before.to)) {
+          if (!seen.has(norm(c.path))) {
+            seen.add(norm(c.path))
+            undo.changes.push({ path: c.before.to, before: { kind: 'moved', to: c.path } })
+          }
+          continue
+        }
         for (const path of c.before.kind === 'moved' ? [c.path, c.before.to] : [c.path]) {
           if (seen.has(norm(path))) continue
           seen.add(norm(path))

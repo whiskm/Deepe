@@ -31,6 +31,7 @@ import type {
 } from './api'
 import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult, RoleResult } from './immersion'
 import type { PluginUiView } from './plugins'
+import type { ScheduleResult, ScheduleTask } from './schedule'
 import type { McpConfigSource, McpImportItem, McpImportResult, McpOpResult, McpView } from './mcp'
 import type { ExtendedReply, ExtendedState } from './extended'
 import type { JsonValue } from './plugin-api'
@@ -280,6 +281,13 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     onPluginsChanged: (cb) => {
       t.on('plugins:changed', (view: PluginsView) => cb(view))
     },
+    scheduleList: () => t.invoke('schedule:list') as Promise<ScheduleTask[]>,
+    scheduleSave: draft => t.invoke('schedule:save', draft) as Promise<ScheduleResult>,
+    scheduleRemove: id => t.invoke('schedule:remove', String(id)) as Promise<ScheduleResult>,
+    scheduleSet: (id, patch) => t.invoke('schedule:set', String(id), patch) as Promise<ScheduleResult>,
+    scheduleRun: id => t.invoke('schedule:run', String(id)) as Promise<ScheduleResult>,
+    onScheduleChanged: cb => { t.on('schedule:changed', (tasks: ScheduleTask[]) => cb(tasks)) },
+
     mcpList: () => t.invoke('mcp:list') as Promise<McpView>,
     mcpSave: (draft) => t.invoke('mcp:save', draft) as Promise<McpOpResult>,
     mcpRemove: (id) => t.invoke('mcp:remove', String(id)) as Promise<McpOpResult>,
