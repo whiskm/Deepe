@@ -105,3 +105,24 @@ test('сравнение с прошлым прогоном и отчёт', () =
   // «|» в причине экранирован: таблица не разъезжается
   assert.match(md, /\| a \| нет \| 3 с \| \$0\.0012 \| read_file \| ответ не совпал с \/1\\\|2\/ \|/)
 })
+
+test('Длинные задачи допускают точную замену строки или фрагмента только в нужном файле', async () => {
+  const hard = require('./eval/hard.cjs')
+  const task = hard.tasks.find(t => t.id === 'h-migrate')
+  const session = hard.trial(task, tmpdir())
+  const edit = (file, old_text, new_text, extra = {}) => ({
+    path: join(tmpdir(), file), old_text, new_text, ...extra
+  })
+  const calls = [
+    edit('a.txt','old','new'),
+    edit('d.txt','blue:old','blue:new'),
+    edit('c.txt','old','new'),
+    edit('a.txt','blue:old','red:new'),
+    edit('b.txt','old','new',{edits:[{old_text:'blue',new_text:'red'}]}),
+    edit('../a.txt','old','new')
+  ]
+  const events = calls.map((args,i) => ({type:'confirm', payload:{id:String(i),name:'edit_file',args:JSON.stringify(args)}}))
+  const decisions = []
+  for (let i=0;i<2;i++) await session.answer(events, (id,ok) => decisions.push(ok))
+  assert.deepEqual(decisions, [true,true,false,false,false,false])
+})
