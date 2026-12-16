@@ -1480,7 +1480,14 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
   const noticeLine = notices.length > 0 ? `\n\nЧто изменилось в системе с твоего прошлого ответа:\n${notices.map((n) => `- ${n}`).join('\n')}` : ''
   const withReasoning = thinkingEnabled(sessionId)
   const withMood = moodsEnabled()
-  const session = sessionId ? sessionPrompt(sessionId) : ''
+  // Режим относится к текущему ходу. В чате завершённой задачи пользователь
+  // может сам попросить изменить расписание или удалить задачу.
+  const session = sessionId ? [
+    sessionPrompt(sessionId),
+    background?.sessionId === sessionId
+      ? 'Сейчас идёт автоматический запуск по расписанию. Для schedule разрешены только list и history.'
+      : 'Сейчас обычный запрос пользователя. Можно управлять расписанием через schedule, даже если в истории есть автоматические запуски.'
+  ].join('\n') : ''
   if (!ext) {
     const head = [systemPrompt(), session].filter(Boolean).join('\n\n')
     const system = `${summary ? `${head}\n\nКраткое содержание предыдущего разговора:\n${summary}` : head}${noticeLine}`

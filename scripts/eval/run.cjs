@@ -18,6 +18,7 @@ const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 const { dirname, join, resolve } = require('node:path')
 const { app } = require('electron')
 const { compare, grade, renderReport, validateTasks } = require('./grade.cjs')
+const { scheduleApprover, savedWeekdays } = require('./schedule.cjs')
 
 const root = resolve(__dirname, '..', '..')
 const mock = process.env.EVAL_MOCK === '1'
@@ -112,19 +113,15 @@ function sandbox(task) {
 /** Ход задачи в новом чате: ответ, инструменты, расход. */
 async function runTask(host, task, dir) {
   const invoke = (channel, ...args) => host.remote.invoke(channel, args, phone)
+  const answerCards = task.id === 't-schedule' ? scheduleApprover() : null
   await invoke('chat:new')
   const started = Date.now()
   const sent = await invoke('chat:send', task.prompt.replaceAll('{dir}', dir))
   if (!sent || sent.ok !== true) return { answer: '', tools: [], costUsd: 0, seconds: 0, error: `не отправлено: ${JSON.stringify(sent)}` }
   const done = await waitFor(async () => {
     const view = await invoke('chat:current')
-    // Только испытание t-schedule в одноразовом профиле, только создание расписания.
-    if (task.id === 't-schedule' && view.busy) {
-      const card = view.live?.findLast(e => e.type === 'confirm')?.payload
-      if (card?.name === 'schedule' && JSON.parse(card.args).action === 'create' &&
-          !view.live.some(e => e.type === 'confirmResolved' && e.payload.id === card.id)) {
-        await host.remote.send('chat:confirm', [card.id, true], phone)
-      }
+    if (answerCards && view.busy) {
+      await answerCards(view.live ?? [], (id, yes) => host.remote.send('chat:confirm', [id, yes], phone))
     }
     const assistant = view.messages.some((m) => m.role === 'assistant')
     return !view.busy && assistant ? view : null
@@ -145,6 +142,9 @@ async function runTask(host, task, dir) {
   const final = [...assistants].reverse().find((m) => m.content && (!m.tool_calls || m.tool_calls.length === 0))
   const spent = [...assistants].reverse().find((m) => m.spent)?.spent
   if (!final && !error) error = 'нет итогового ответа'
+  if (answerCards && !error && !savedWeekdays(await invoke('schedule:list'))) {
+    error = 'не сохранена одна активная задача на 09:15 по будням'
+  }
   return {
     answer: final ? String(final.content) : '',
     tools,
@@ -189,6 +189,7 @@ async function main() {
     // заглушка не решает задачи: проверяется сам набор (ход, песочница, оценка, отчёт)
     if (results.length !== tasks.length || !report.includes('| Задача | Итог |')) throw new Error('отчёт неполный')
     if (results.some((r) => r.reasons.some((x) => /не отправлено|не уложилась|нет итогового ответа/.test(x)))) throw new Error('ход задачи не завершился')
+    if (results.some(r => r.id === 't-schedule' && !r.pass)) throw new Error('не пройдена проверка расписания')
     console.log('eval mock: ok')
   } else {
     console.log(`Отчёт: ${join(outDir, `${stamp}.md`)}`)

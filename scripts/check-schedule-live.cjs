@@ -51,6 +51,8 @@ let popup
 const api = (method, ...args) => js(popup, `window.deepe.${method}(...${JSON.stringify(args)})`)
 const list = () => api('scheduleList')
 const current = () => api('chatCurrent')
+const lastSystem = () => readFileSync(process.env.MOCK_LOG, 'utf8').trim().split('\n')
+  .map(line => JSON.parse(line)).findLast(r => r.role === 'chat').messages[0].full
 const item = async id => (await list()).find(t => t.id === id)
 const history = (id, n = 1) => until(async () => {
   const task = await item(id)
@@ -121,6 +123,11 @@ async function main() {
   assert.equal(view.messages[0].origin, 'schedule')
   assert.match(view.messages[0].content, /^Задача по расписанию «Новости», запуск .+\nинструмент get_time \{\}$/)
   assert.ok(view.messages.some(m => m.role === 'tool' && m.name === 'get_time'))
+  assert.match(lastSystem(), /Сейчас идёт автоматический запуск/)
+  const followUp = await ask({ action: 'update', id: first.id, title: 'Новое название' })
+  assert.match(lastSystem(), /Сейчас обычный запрос пользователя/)
+  await respond(followUp, false)
+  assert.equal((await item(first.id)).title, 'Новости')
   await api('chatLoad', active)
   console.log('ok: очередь без дублей, фоновый чат, черновик и клик по уведомлению')
 
@@ -206,6 +213,14 @@ async function main() {
 
   await api('setSetting', 'schedule.enabled', false)
   assert.equal((await api('scheduleRun', sleeper)).ok, false)
+  const paused = await ask(create)
+  assert.match(paused.message, /Общая пауза.*не запустится/)
+  await respond(paused, true)
+  const pausedTask = (await list()).at(-1)
+  assert.equal(pausedTask.createdBy, 'agent')
+  assert.equal((await api('scheduleRun', pausedTask.id)).ok, false)
+  assert.ok((await current()).messages.some(m => m.role === 'tool' && m.content.includes('Общая пауза')))
+  await api('scheduleRemove', pausedTask.id)
   await api('setSetting', 'schedule.enabled', true)
   // Временный журнал Дипи, без обращения к платному API.
   const stamp = new Date()

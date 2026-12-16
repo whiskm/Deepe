@@ -1,4 +1,5 @@
 import type { ToolDef } from './tools'
+import { get } from './settings'
 import { describeRule, formatTime, nextRunAt, patchFromUnknown, type ScheduleTask } from '../shared/schedule'
 import { removeSchedule, runSchedule, saveSchedule, scheduleDraft, scheduleList, scheduleNow, scheduleTask, setSchedule } from './scheduler'
 
@@ -27,7 +28,10 @@ function proposal(args: Args) {
 
 function summary(task: Pick<ScheduleTask, 'title' | 'prompt' | 'rule' | 'enabled' | 'projectDir' | 'profileId'>, createdAt: number): string {
   const next = nextRunAt({ ...task, createdAt }, new Date(scheduleNow()))
-  return [`«${task.title}» · ${describeRule(task.rule)}`, `Ближайший запуск — ${next ? formatTime(next) : task.enabled ? 'дата прошла' : 'выключено'}`,
+  const when = next && !get('schedule.enabled')
+    ? `Общая пауза. Задача не запустится до снятия паузы. Ближайшее время по расписанию — ${formatTime(next)}`
+    : `Ближайший запуск — ${next ? formatTime(next) : task.enabled ? 'дата прошла' : 'выключено'}`
+  return [`«${task.title}» · ${describeRule(task.rule)}`, when,
     task.profileId && `Профиль — ${task.profileId}`, task.projectDir && `Папка — ${task.projectDir}`, task.prompt].filter(Boolean).join('\n')
 }
 
@@ -61,7 +65,7 @@ async function control(args: Args): Promise<string> {
 const clock = { type: 'string', description: 'Местное время ЧЧ:ММ' }
 export const scheduleTool: ToolDef = {
   name: 'schedule',
-  description: 'Задачи по расписанию и напоминания. Для create передай title, prompt и rule, для остальных действий над задачей — id из list. Переводи слова пользователя в местное время ПК. После сохранения назови расписание и ближайший запуск своими словами. Внутри задачи допускаются только list и history.',
+  description: 'Задачи по расписанию и напоминания. Для create передай title, prompt и rule, для остальных действий над задачей — id из list. Переводи слова пользователя в местное время ПК. После сохранения назови расписание и ближайший запуск по результату инструмента. При общей паузе сообщи о ней и не снимай её без отдельной просьбы. Внутри задачи допускаются только list и history.',
   dangerous: true,
   parameters: {
     type: 'object', required: ['action'],
@@ -75,10 +79,11 @@ export const scheduleTool: ToolDef = {
           kind: { type: 'string', enum: ['once', 'daily', 'weekly', 'monthly', 'interval'] },
           at: { type: 'string', description: 'Местная дата и время YYYY-MM-DDTHH:MM без часового пояса' },
           time: clock, days: { type: 'array', items: { type: 'integer', minimum: 1, maximum: 7 }, description: 'Пн = 1, вс = 7. Будни [1,2,3,4,5]' },
-          day: { type: 'integer', minimum: 1, maximum: 31 }, minutes: { type: 'integer', minimum: 15, maximum: 10080 }, from: clock, to: clock
+          day: { type: 'integer', minimum: 1, maximum: 31, description: 'Число месяца. Если такого числа нет, задача автоматически выполнится в последний день месяца.' },
+          minutes: { type: 'integer', minimum: 15, maximum: 10080 }, from: clock, to: clock
         }
       },
-      catchUp: { type: 'string', enum: ['once', 'skip'], description: 'После сна выполнить один раз или пропустить' },
+      catchUp: { type: 'string', enum: ['once', 'skip'], description: 'После сна выполнить один раз или пропустить. Если пользователь не уточнил, не передавай поле, чтобы сохранить его настройку.' },
       enabled: { type: 'boolean' }, profileId: { type: 'string' }, projectDir: { type: 'string', description: 'Полный путь к уже разрешённой папке' }
     }
   },

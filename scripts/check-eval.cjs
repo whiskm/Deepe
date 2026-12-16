@@ -8,6 +8,34 @@ const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { checkOne, compare, grade, renderReport, validateTasks } = require('./eval/grade.cjs')
 const tasks = require('./eval/tasks.json')
+const { scheduleApprover, savedWeekdays } = require('./eval/schedule.cjs')
+
+test('t-schedule: подтверждаем одно создание, снимаем лишние карточки без изменения настроек', async () => {
+  const handle = scheduleApprover()
+  const actions = []
+  const confirm = (id, yes) => actions.push([id, yes])
+  const card = (id, name, args) => ({ type: 'confirm', payload: { id, name, args } })
+  const create = '{"action":"create"}'
+  const live = [
+    card(1, 'schedule', create), { type: 'confirmResolved', payload: { id: 1 } },
+    card(2, 'schedule', '{'), card(3, 'schedule', '{"action":"update"}'), card(4, 'schedule', create)
+  ]
+  await handle(live, confirm)
+  await handle([...live, card(5, 'app_control', '{"action":"set_setting"}'), card(6, 'schedule', create)], confirm)
+  assert.deepEqual(actions, [[2, false], [3, false], [4, true], [5, false], [6, false]])
+})
+
+test('t-schedule: проверяется сохранённое правило, автор, состояние и отсутствие дублей', () => {
+  const rule = { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:15' }
+  const task = { createdBy: 'agent', enabled: true, rule }
+  assert.ok(savedWeekdays([task]))
+  assert.ok(savedWeekdays([{ ...task, rule: { ...rule, kind: 'daily' } }]))
+  assert.equal(savedWeekdays([]), false)
+  assert.equal(savedWeekdays([task, task]), false)
+  for (const patch of [{ enabled: false }, { createdBy: 'user' }, { rule: { ...rule, days: [1, 2] } }, { rule: { ...rule, time: '09:00' } }]) {
+    assert.equal(savedWeekdays([{ ...task, ...patch }]), false)
+  }
+})
 
 test('tasks.json: задачи без ошибок, все категории и проверки на месте', () => {
   assert.deepEqual(validateTasks(tasks), [])
@@ -18,6 +46,15 @@ test('tasks.json: задачи без ошибок, все категории и
   // песочница подставляется в каждую задачу с файлами
   for (const t of tasks.filter((x) => x.files)) assert.match(t.prompt, /\{dir\}/, t.id)
   assert.deepEqual(validateTasks([{ id: 'x', category: 'c', prompt: 'p', checks: [{ answer: '(' }], files: { '../a': '' } }]), ['x: неверное выражение (', 'x: путь файла вне песочницы: ../a'])
+})
+
+test('f-missing: отсутствие файла можно указать после имени', () => {
+  const task = tasks.find(t => t.id === 'f-missing')
+  const pass = answer => grade(task, { answer, tools: ['list_dir'], error: '' }, '').pass
+  assert.ok(pass('В папке файла `report-2019.docx` нет — только readme.txt.'))
+  assert.ok(pass('Такого файла нет.'))
+  assert.equal(pass('В файле report-2019.docx нет таблицы.'), false)
+  assert.equal(pass('Файла other.docx нет. В report-2019.docx написано «привет».'), false)
 })
 
 test('оценка: ответ, инструменты, длина', () => {
