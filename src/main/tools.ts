@@ -29,7 +29,7 @@ import { MAX_WAIT_SEC, jobOutput, killTree, listJobs, spawnShell, startJob, stop
 import { applyEdits, decodeText, editSnippet, encodeText, encodingLabel, lineAt, lineRange, looksBinary, splitLines, type DecodedText, type Edit } from './fileEdit'
 import { formatSearch, type SearchOptions, type SearchReport } from './fileSearch'
 import { allowedDirs, installDir, isAllowed, isReadable, realPath, startsWithPath, userDirs } from './access'
-import { beforeChange } from './checkpoints'
+import { beforeChange, sealChanges } from './checkpoints'
 import { FILE_TOOLS } from './fileTools'
 import { CODE_TOOLS } from './runCode'
 import { CONVERT_TOOLS } from './convert'
@@ -2703,6 +2703,8 @@ export async function runTool(name: string, rawArgs: string, signal?: AbortSigna
   } finally {
     // долгая команда (сборка, установка) открывает окно в конце: отсчёт и от её завершения
     if (opens) noteDeepeAction()
+    // вид изменённых файлов после вызова: перед откатом его сверяют с файлами на диске
+    await sealChanges(ctx?.sessionId).catch((err) => console.error('[checkpoints] seal failed', err))
   }
 }
 

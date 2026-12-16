@@ -1,7 +1,8 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ChangesState } from '../shared/api'
 import { plural } from '../shared/plural'
@@ -15,6 +16,10 @@ import { plural } from '../shared/plural'
  * файла, копия папки, «файла не было» или «переименован в …». Откат точки возвращает её файлы и файлы
  * всех более поздних точек этого чата (новые сначала), а перед этим сохраняет текущее состояние
  * точкой «до отката»: откат можно отменить.
+ *
+ * Перед откатом каждый путь сверяется с видом, который оставила последняя правка Дипи (after: размер
+ * и SHA-256 файла, снимается после каждого вызова инструмента). Файл поменяли вручную или его вид
+ * после правки неизвестен: откат останавливается целиком до первой записи и называет файл.
  *
  * Хранение: userData/checkpoints/<id чата>/index.json и копии файлов рядом. Пределы: файл до 25 МБ,
  * папка до 100 МБ, 40 последних точек и 1 ГБ копий на чат. Удаление чата удаляет его точки.
@@ -30,9 +35,22 @@ export type Before =
   /** путь переименован или перемещён в to */
   | { kind: 'moved'; to: string }
 
+/** Вид пути после правки Дипи. Содержимое сверяется только у обычных файлов. */
+export type After =
+  | { kind: 'file'; size: number; sha256: string }
+  | { kind: 'absent' }
+  | { kind: 'dir' }
+  | { kind: 'link'; target: string }
+  | { kind: 'other' }
+
 export interface Change {
   path: string
   before: Before
+  /**
+   * Вид путей этой правки (path, у перемещения ещё before.to) после последнего вызова инструмента,
+   * который их менял. Нет поля: правка ещё идёт или вид не сохранён (точки старых версий).
+   */
+  after?: Array<{ path: string; state: After }>
 }
 
 export interface Checkpoint {
@@ -247,6 +265,7 @@ export async function beforeChange(sessionId: string | undefined, path: string):
   if (!sessionId) return ''
   return serial(sessionId, async () => {
     const point = currentPoint(sessionId)
+    markPending(point, [path])
     if (recorded(point, path)) return ''
     const before = await capture(sessionId, path)
     point.changes.push({ path, before })
@@ -260,6 +279,7 @@ export async function beforeMove(sessionId: string | undefined, from: string, to
   if (!sessionId) return
   await serial(sessionId, async () => {
     const point = currentPoint(sessionId)
+    markPending(point, [from, to])
     if (recorded(point, from)) {
       // путь уже меняли в этом ходе: перемещение откатится через копию, новое место удалится
       if (!recorded(point, to)) point.changes.push({ path: to, before: { kind: 'absent' } })
@@ -268,6 +288,84 @@ export async function beforeMove(sessionId: string | undefined, from: string, to
     }
     save(sessionId)
   })
+}
+
+/* ------------------------------ вид после правки ------------------------------ */
+
+function watched(change: Change): string[] {
+  return change.before.kind === 'moved' ? [change.path, change.before.to] : [change.path]
+}
+
+/** Путь снова меняется: прежний вид после правки устарел, его снимет следующий sealChanges. */
+function markPending(point: Checkpoint, paths: string[]): void {
+  const keys = new Set(paths.map(norm))
+  for (const c of point.changes) if (watched(c).some((p) => keys.has(norm(p)))) delete c.after
+}
+
+async function sha256(path: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer)
+  return hash.digest('hex')
+}
+
+async function stateOf(path: string): Promise<After> {
+  const st = await fs.lstat(path).catch(() => null)
+  if (!st) return { kind: 'absent' }
+  if (st.isSymbolicLink()) return { kind: 'link', target: await fs.readlink(path) }
+  if (st.isDirectory()) return { kind: 'dir' }
+  if (st.isFile()) return { kind: 'file', size: st.size, sha256: await sha256(path) }
+  return { kind: 'other' }
+}
+
+function sameState(a: After, b: After): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'file' && b.kind === 'file') return a.size === b.size && a.sha256 === b.sha256
+  if (a.kind === 'link' && b.kind === 'link') return a.target === b.target
+  return true
+}
+
+async function seal(change: Change): Promise<void> {
+  const after: Array<{ path: string; state: After }> = []
+  for (const path of watched(change)) after.push({ path, state: await stateOf(path) })
+  change.after = after
+}
+
+/**
+ * После вызова инструмента: запомнить вид путей текущей точки, которые он поменял. Правки прошлых
+ * ходов не трогает: их вид снят их инструментами, ручные правки после хода сюда не попадут.
+ */
+export async function sealChanges(sessionId: string | undefined): Promise<void> {
+  if (!sessionId) return
+  const turn = turns.get(sessionId)
+  if (!turn) return
+  await serial(sessionId, async () => {
+    const point = [...load(sessionId)].reverse().find((p) => p.turn === turn.ts && !p.undoOf && !p.restoredAt)
+    const pending = point?.changes.filter((c) => !c.after) ?? []
+    if (pending.length === 0) return
+    for (const c of pending) await seal(c)
+    save(sessionId)
+  })
+}
+
+/**
+ * Сверка до отката: каждый путь, который откат перезапишет, должен быть в том виде, в каком его
+ * оставила последняя правка Дипи среди откатываемых точек. Ответ: первая проблема или null.
+ */
+async function checkUntouched(points: Checkpoint[]): Promise<{ path: string; why: string } | null> {
+  const expected = new Map<string, { path: string; state: After | null }>()
+  for (const p of points) {
+    for (const c of p.changes) {
+      for (const path of watched(c)) {
+        const known = c.after?.find((a) => norm(a.path) === norm(path))
+        expected.set(norm(path), { path, state: known?.state ?? null })
+      }
+    }
+  }
+  for (const { path, state } of expected.values()) {
+    if (!state) return { path, why: 'неизвестно, каким его оставила Дипи' }
+    if (!sameState(state, await stateOf(path))) return { path, why: 'изменён после правки Дипи' }
+  }
+  return null
 }
 
 /* ------------------------------ просмотр ------------------------------ */
@@ -399,6 +497,16 @@ export async function restoreCheckpoint(sessionId: string, id: string): Promise<
     // точки «до отката» после цели тоже идут в ход: перемотка по порядку отменяет и откаты между ними
     const points = list.slice(index).filter((p) => !p.restoredAt && p.changes.length > 0)
     if (points.length === 0) return { ok: false, restored: [], failed: [], error: 'В этой точке нет правок.' }
+    // ручная правка после Дипи или неизвестный вид: откат не пишет ни одного файла
+    const conflict = await checkUntouched(points)
+    if (conflict) {
+      return {
+        ok: false,
+        restored: [],
+        failed: [conflict],
+        error: `Откат остановлен, файлы не тронуты: ${conflict.path} ${conflict.why}.`
+      }
+    }
     // точка «до отката»: текущее состояние каждого пути, который сейчас поменяется
     const undo: Checkpoint = { id: `u${Date.now()}`, turn: Date.now(), label: `до отката «${target.label}»`, createdAt: Date.now(), changes: [], undoOf: target.id }
     const seen = new Set<string>()
@@ -435,6 +543,8 @@ export async function restoreCheckpoint(sessionId: string, id: string): Promise<
       p.restoredAt = Date.now()
       p.restoredBy = undo.id
     }
+    // вид после отката: точку «до отката» потом сверяют с ним
+    for (const c of undo.changes) await seal(c)
     // откат точки «до отката» отменяет тот откат: его точки снова не откачены, а точки, которые
     // тот откат сам вернул (он был возвратом), снова откачены
     if (target.undoOf) {

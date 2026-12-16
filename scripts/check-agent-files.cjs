@@ -7,7 +7,9 @@
 // - run_code: JavaScript в песочнице пишет в рабочую папку чата, а в чужую папку и запуск программ нет;
 // - delegate: помощники читают параллельно с чистым контекстом, писать не могут, расход записан;
 // - project: папка проекта и её DEEPE.md в системной инструкции, кнопка «Папка проекта» в окне,
-//   выбор папки диалогом даёт доступ, корень диска не принимается.
+//   выбор папки диалогом даёт доступ, корень диска не принимается;
+// - кнопка «Откатить» сверяет файлы с видом после правки Дипи: без ручной правки откат проходит,
+//   с ручной правкой останавливается до записи и называет файл.
 const assert = require('node:assert/strict')
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } = require('node:fs')
 const { join, resolve, parse } = require('node:path')
@@ -314,6 +316,48 @@ async function main() {
   assert.ok(positions.length >= 3, 'не получены замеры прокрутки')
   assert.ok(Math.max(...positions) - Math.min(...positions) <= 1, 'лента сдвинулась между шагами: ' + positions)
   console.log('ok: схемы по запросу, стабильный индикатор, одна карточка последней версии')
+  /* ---------------- откат сверяет файлы с видом после правки Дипи ---------------- */
+  await js(popup, "window.deepe.openPanel('chat')")
+  const chatPanel = await waitFor(() => byPage('panel'), 'нет большого окна для отката')
+  const confirmRestore = async (index) => {
+    assert.equal(await clickIn(chatPanel, index, 'Откатить'), true, 'нет кнопки «Откатить»')
+    await waitFor(() => js(chatPanel, `!!document.querySelectorAll('.msg-changes')[${index}].querySelector('.msg-changes-btn.primary')`), 'нет подтверждения отката')
+    await js(chatPanel, `document.querySelectorAll('.msg-changes')[${index}].querySelector('.msg-changes-btn.primary').click()`)
+  }
+  const writeTurn = async (path, content) => {
+    const count = (await lines(chatPanel)).length
+    await tool('write_file', { path, content })
+    await waitFor(async () => (await lines(chatPanel)).length === count + 1, `нет строки «Изменено» для ${path}`)
+    return count
+  }
+  // без ручной правки: кнопка откатывает файл
+  const plain = join(work, 'plain.txt')
+  writeFileSync(plain, 'до')
+  const plainRow = await writeTurn(plain, 'после')
+  await confirmRestore(plainRow)
+  await waitFor(() => read(plain) === 'до', 'откат без ручной правки не вернул файл')
+  await waitFor(async () => (await lines(chatPanel))[plainRow].restored, 'строка не показала откат')
+  console.log('ok: без ручной правки кнопка «Откатить» вернула файл')
+
+  // ручная правка второго файла: откат первой точки (с ней и второй) не пишет ничего
+  const first = join(work, 'first.txt')
+  const second = join(work, 'second.txt')
+  writeFileSync(first, 'f0')
+  writeFileSync(second, 's0')
+  const firstRow = await writeTurn(first, 'f1')
+  await writeTurn(second, 's1')
+  writeFileSync(second, 's1 и ручная правка')
+  const notices = (await js(popup, 'window.deepe.chatCurrent()')).messages.filter((m) => m.notice).length
+  await confirmRestore(firstRow)
+  const refused = await waitFor(() => js(chatPanel, `document.querySelectorAll('.msg-changes')[${firstRow}].textContent.includes('Откат остановлен') && document.querySelectorAll('.msg-changes')[${firstRow}].textContent`), 'нет сообщения об остановке отката')
+  assert.ok(refused.includes(second), `в сообщении нет имени файла: ${refused}`)
+  assert.equal(read(first), 'f1', 'остановленный откат переписал первый файл')
+  assert.equal(read(second), 's1 и ручная правка', 'остановленный откат переписал ручную правку')
+  const view2 = await js(popup, 'window.deepe.chatCurrent()')
+  assert.equal(view2.messages.filter((m) => m.notice).length, notices, 'остановленный откат добавил заметку об откате')
+  assert.equal((await lines(chatPanel))[firstRow].restored, false, 'точка помечена откаченной')
+  console.log('ok: ручная правка: откат остановлен до записи, назван файл', second)
+
   console.log('PASS check-agent-files')
 }
 

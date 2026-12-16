@@ -35,16 +35,22 @@ beforeEach(() => {
 })
 
 const read = (p) => readFileSync(p, 'utf8')
-const turn = (text) => {
+// вызов инструмента кончается sealChanges: новый ход и откат идут после него
+const turn = async (text) => {
+  await cp.sealChanges(sid)
   ts0 += 1000
   cp.openTurn(sid, ts0, text)
   return ts0
+}
+const restore = async (id) => {
+  await cp.sealChanges(sid)
+  return cp.restoreCheckpoint(sid, id)
 }
 
 test('one point per turn: the first version of a file is kept, repeated edits add no copies', async () => {
   const f = join(files, 'a.txt')
   writeFileSync(f, 'v0')
-  turn('поправь a.txt')
+  await turn('поправь a.txt')
   assert.equal(await cp.beforeChange(sid, f), '')
   writeFileSync(f, 'v1')
   await cp.beforeChange(sid, f)
@@ -54,7 +60,7 @@ test('one point per turn: the first version of a file is kept, repeated edits ad
   assert.equal(list[0].files, 1)
   assert.deepEqual(cp.currentTurnChanges(sid), { checkpoint: list[0].id, files: 1 })
 
-  const report = await cp.restoreCheckpoint(sid, list[0].id)
+  const report = await restore(list[0].id)
   assert.equal(report.ok, true)
   assert.deepEqual(report.restored, [f])
   assert.equal(read(f), 'v0')
@@ -75,7 +81,7 @@ test('created files are deleted, moved files return, deleted folders come back',
   writeFileSync(from, 'moved')
   mkdirSync(join(folder, 'sub'), { recursive: true })
   writeFileSync(join(folder, 'sub', 'deep.txt'), 'deep')
-  turn('разбери папку')
+  await turn('разбери папку')
 
   await cp.beforeChange(sid, created)
   writeFileSync(created, 'hi')
@@ -86,7 +92,7 @@ test('created files are deleted, moved files return, deleted folders come back',
 
   const [point] = cp.listCheckpoints(sid)
   assert.equal(point.files, 3)
-  const report = await cp.restoreCheckpoint(sid, point.id)
+  const report = await restore(point.id)
   assert.equal(report.ok, true, JSON.stringify(report.failed))
   assert.equal(existsSync(created), false)
   assert.equal(read(from), 'moved')
@@ -99,12 +105,12 @@ test('a move onto an existing file restores both files', async () => {
   const to = join(files, 'final.txt')
   writeFileSync(from, 'draft')
   writeFileSync(to, 'final')
-  turn('замени final черновиком')
+  await turn('замени final черновиком')
   await cp.beforeChange(sid, to)
   await cp.beforeMove(sid, from, to)
   rmSync(to)
   renameSync(from, to)
-  const report = await cp.restoreCheckpoint(sid, cp.listCheckpoints(sid)[0].id)
+  const report = await restore(cp.listCheckpoints(sid)[0].id)
   assert.equal(report.ok, true, JSON.stringify(report.failed))
   assert.equal(read(from), 'draft')
   assert.equal(read(to), 'final')
@@ -114,14 +120,14 @@ test('откат и возврат смены регистра расширен�
   const from = join(files, 'photo.JPG')
   const to = join(files, 'photo.jpg')
   writeFileSync(from, 'original')
-  turn('смени регистр расширения')
+  await turn('смени регистр расширения')
   await cp.beforeMove(sid, from, to)
   renameSync(from, to)
-  const report = await cp.restoreCheckpoint(sid, cp.listCheckpoints(sid)[0].id)
+  const report = await restore(cp.listCheckpoints(sid)[0].id)
   assert.equal(report.ok, true, JSON.stringify(report.failed))
   assert.deepEqual(readdirSync(files), ['photo.JPG'])
   assert.equal(read(from), 'original')
-  const redo = await cp.restoreCheckpoint(sid, report.undoId)
+  const redo = await restore(report.undoId)
   assert.equal(redo.ok, true, JSON.stringify(redo.failed))
   assert.deepEqual(readdirSync(files), ['photo.jpg'])
   assert.equal(read(to), 'original')
@@ -130,10 +136,10 @@ test('откат и возврат смены регистра расширен�
 test('restoring an older point also rewinds the later ones, newest first', async () => {
   const f = join(files, 'story.txt')
   writeFileSync(f, 'v0')
-  turn('первая правка')
+  await turn('первая правка')
   await cp.beforeChange(sid, f)
   writeFileSync(f, 'v1')
-  turn('вторая правка')
+  await turn('вторая правка')
   await cp.beforeChange(sid, f)
   writeFileSync(f, 'v2')
   const [first, second] = cp.listCheckpoints(sid)
@@ -141,7 +147,7 @@ test('restoring an older point also rewinds the later ones, newest first', async
   assert.deepEqual(states[first.id], { restored: false, later: 1 })
   assert.deepEqual(states[second.id], { restored: false, later: 0 })
 
-  const report = await cp.restoreCheckpoint(sid, first.id)
+  const report = await restore(first.id)
   assert.equal(read(f), 'v0')
   const after = cp.changesStates(sid)
   assert.equal(after[first.id].restored, true)
@@ -149,10 +155,10 @@ test('restoring an older point also rewinds the later ones, newest first', async
   assert.equal(after[first.id].undoId, report.undoId)
   assert.equal(after[second.id].undoId, report.undoId)
 
-  const again = await cp.restoreCheckpoint(sid, first.id)
+  const again = await restore(first.id)
   assert.equal(again.ok, false)
   assert.match(again.error, /уже откачена/)
-  assert.match((await cp.restoreCheckpoint(sid, 'nope')).error, /Нет точки отката/)
+  assert.match((await restore('nope')).error, /Нет точки отката/)
 })
 
 test('the undo point brings the edits back and the marks follow the files', async () => {
@@ -160,22 +166,22 @@ test('the undo point brings the edits back and the marks follow the files', asyn
   const g = join(files, 'g.txt')
   writeFileSync(f, 'f0')
   writeFileSync(g, 'g0')
-  turn('ответ A меняет f')
+  await turn('ответ A меняет f')
   await cp.beforeChange(sid, f)
   writeFileSync(f, 'fA')
   const a = cp.listCheckpoints(sid)[0].id
 
   // откат A, потом ответ B меняет g
-  const r1 = await cp.restoreCheckpoint(sid, a)
+  const r1 = await restore(a)
   assert.equal(read(f), 'f0')
-  turn('ответ B меняет g')
+  await turn('ответ B меняет g')
   await cp.beforeChange(sid, g)
   writeFileSync(g, 'gB')
   const b = cp.currentTurnChanges(sid).checkpoint
   assert.equal(cp.changesStates(sid)[r1.undoId].later, 1, 'возврат A откатит и B')
 
   // «Вернуть» у A: правки A на месте, B откачен
-  const r2 = await cp.restoreCheckpoint(sid, r1.undoId)
+  const r2 = await restore(r1.undoId)
   assert.equal(read(f), 'fA')
   assert.equal(read(g), 'g0')
   let s = cp.changesStates(sid)
@@ -184,7 +190,7 @@ test('the undo point brings the edits back and the marks follow the files', asyn
   assert.equal(s[b].undoId, r2.undoId)
 
   // «Вернуть» у B: g снова gB, а f снова откачен, как было до возврата A, и пометка A это показывает
-  await cp.restoreCheckpoint(sid, r2.undoId)
+  await restore(r2.undoId)
   assert.equal(read(g), 'gB')
   assert.equal(read(f), 'f0')
   s = cp.changesStates(sid)
@@ -196,15 +202,15 @@ test('the undo point brings the edits back and the marks follow the files', asyn
 test('a point restored mid-turn does not swallow later edits of the same turn', async () => {
   const f = join(files, 'mid.txt')
   writeFileSync(f, 'm0')
-  const t = turn('правь и откатывай')
+  const t = await turn('правь и откатывай')
   await cp.beforeChange(sid, f)
   writeFileSync(f, 'm1')
-  await cp.restoreCheckpoint(sid, cp.listCheckpoints(sid)[0].id)
+  await restore(cp.listCheckpoints(sid)[0].id)
   await cp.beforeChange(sid, f)
   writeFileSync(f, 'm2')
   const current = cp.currentTurnChanges(sid)
   assert.match(current.checkpoint, new RegExp(`^${t}b\\d+$`))
-  const report = await cp.restoreCheckpoint(sid, current.checkpoint)
+  const report = await restore(current.checkpoint)
   assert.equal(report.ok, true)
   assert.equal(read(f), 'm0')
 })
@@ -215,13 +221,13 @@ test('files over the limit are listed but cannot be restored', async () => {
   const saved = cp.LIMITS.file
   cp.LIMITS.file = 16
   try {
-    turn('большой файл')
+    await turn('большой файл')
     assert.match(await cp.beforeChange(sid, f), /не сохранить для отката/)
   } finally {
     cp.LIMITS.file = saved
   }
   writeFileSync(f, 'small')
-  const report = await cp.restoreCheckpoint(sid, cp.listCheckpoints(sid)[0].id)
+  const report = await restore(cp.listCheckpoints(sid)[0].id)
   assert.equal(report.ok, false)
   assert.match(report.failed[0].why, /прежней копии нет/)
   assert.equal(read(f), 'small')
@@ -230,7 +236,7 @@ test('files over the limit are listed but cannot be restored', async () => {
 test('the index survives a restart and the chat removal deletes everything', async () => {
   const f = join(files, 'keep.txt')
   writeFileSync(f, 'k0')
-  turn('запомни')
+  await turn('запомни')
   await cp.beforeChange(sid, f)
   writeFileSync(f, 'k1')
   cp.flushCheckpoints()
@@ -239,7 +245,7 @@ test('the index survives a restart and the chat removal deletes everything', asy
   const list = cp.listCheckpoints(sid)
   assert.equal(list.length, 1)
   assert.match(cp.checkpointsText(sid), /keep\.txt \(изменён\)/)
-  await cp.restoreCheckpoint(sid, list[0].id)
+  await restore(list[0].id)
   assert.equal(read(f), 'k0')
 
   await cp.removeCheckpoints(sid)
@@ -253,15 +259,55 @@ test('listeners hear every restore', async () => {
   cp.onCheckpointsRestored((id) => heard.push(id))
   const f = join(files, 'l.txt')
   writeFileSync(f, 'l0')
-  turn('слушатель')
+  await turn('слушатель')
   await cp.beforeChange(sid, f)
-  await cp.restoreCheckpoint(sid, cp.listCheckpoints(sid)[0].id)
+  await restore(cp.listCheckpoints(sid)[0].id)
   assert.deepEqual(heard, [sid])
 })
 
 /* ------------------------------ риск ------------------------------ */
 
 const scratchCtx = { scratch: (p) => p.startsWith('W:\\ws'), exists: (p) => p.endsWith('exists.zip') || p.endsWith('exists.pdf') }
+
+test('a manual edit after Дипи stops the whole restore before any write', async () => {
+  const f = join(files, 'f.txt')
+  const g = join(files, 'g.txt')
+  writeFileSync(f, 'f0')
+  writeFileSync(g, 'g0')
+  await turn('правь f')
+  await cp.beforeChange(sid, f)
+  writeFileSync(f, 'f1')
+  await turn('правь g')
+  await cp.beforeChange(sid, g)
+  writeFileSync(g, 'g1')
+  await cp.sealChanges(sid)
+  writeFileSync(g, 'g1 вручную')
+  const first = cp.listCheckpoints(sid)[0]
+  const report = await cp.restoreCheckpoint(sid, first.id)
+  assert.equal(report.ok, false)
+  assert.deepEqual(report.restored, [])
+  assert.equal(report.failed[0].path, g)
+  assert.match(report.error, /Откат остановлен, файлы не тронуты: .*g\.txt изменён после правки Дипи/)
+  assert.equal(read(f), 'f1')
+  assert.equal(read(g), 'g1 вручную')
+  assert.equal(cp.listCheckpoints(sid).length, 2, 'остановленный откат не создаёт точку «до отката»')
+  assert.ok(cp.listCheckpoints(sid).every((p) => !p.restoredAt))
+})
+
+test('an unknown state after the edit stops the restore and names the file', async () => {
+  const f = join(files, 'f.txt')
+  writeFileSync(f, 'f0')
+  await turn('правь f')
+  await cp.beforeChange(sid, f)
+  writeFileSync(f, 'f1')
+  // ход сменился до конца вызова инструмента: вида после правки нет
+  ts0 += 1000
+  cp.openTurn(sid, ts0, 'следующий ход')
+  const report = await cp.restoreCheckpoint(sid, cp.listCheckpoints(sid)[0].id)
+  assert.equal(report.ok, false)
+  assert.match(report.error, /f\.txt неизвестно, каким его оставила Дипи/)
+  assert.equal(read(f), 'f1')
+})
 
 test('risk: changes inside the chat workspace never ask', () => {
   assert.equal(risk.toolRisk('write_file', { path: 'W:\\ws\\a.txt' }, true, scratchCtx).risky, false)
