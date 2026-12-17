@@ -309,6 +309,52 @@ test('an unknown state after the edit stops the restore and names the file', asy
   assert.equal(read(f), 'f1')
 })
 
+function denyStat(t, f) {
+  const fs = require('node:fs').promises
+  const lstat = fs.lstat
+  return t.mock.method(fs, 'lstat', async (path, ...args) => {
+    if (path === f) throw Object.assign(new Error('locked'), { code: 'EACCES' })
+    return lstat(path, ...args)
+  })
+}
+
+test('a failed snapshot cannot adopt a manual deletion on the next tool call', async (t) => {
+  const f = join(files, 'locked.txt')
+  writeFileSync(f, 'old')
+  await turn('измени файл')
+  await cp.beforeChange(sid, f)
+  writeFileSync(f, 'new')
+  const lock = denyStat(t, f)
+  await cp.sealChanges(sid)
+  lock.mock.restore()
+  rmSync(f)
+  await cp.sealChanges(sid) // другой инструмент в том же ходе
+  const report = await cp.restoreCheckpoint(sid, cp.listCheckpoints(sid)[0].id)
+  assert.equal(report.ok, false)
+  assert.match(report.error, /locked\.txt неизвестно/)
+  assert.equal(existsSync(f), false)
+})
+
+test('access denied during restore is not proof of deletion and blocks all writes', async (t) => {
+  const f = join(files, 'removed.txt')
+  const g = join(files, 'other.txt')
+  writeFileSync(f, 'old')
+  await turn('удали файл и создай другой')
+  await cp.beforeChange(sid, f)
+  rmSync(f)
+  await cp.beforeChange(sid, g)
+  writeFileSync(g, 'new')
+  await cp.sealChanges(sid)
+  writeFileSync(f, 'manual')
+  denyStat(t, f)
+  const report = await cp.restoreCheckpoint(sid, cp.listCheckpoints(sid)[0].id)
+  assert.equal(report.ok, false)
+  assert.equal(report.failed[0].path, f)
+  assert.deepEqual(report.restored, [])
+  assert.equal(read(f), 'manual')
+  assert.equal(read(g), 'new')
+})
+
 test('folders: an added or changed file inside stops the restore, tracked later edits do not', async () => {
   const dir = join(files, 'made')
   await turn('создай папку')

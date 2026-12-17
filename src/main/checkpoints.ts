@@ -224,14 +224,20 @@ async function treeSize(dir: string): Promise<{ bytes: number; files: number }> 
   return { bytes, files }
 }
 
+/** Отказ в доступе и ошибки диска не означают, что файла нет. */
+async function statIfPresent(path: string): Promise<import('node:fs').Stats | null> {
+  try {
+    return await fs.lstat(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    return null
+  }
+}
+
 /** Снимок пути как он есть сейчас. */
 async function capture(sessionId: string, path: string): Promise<Before> {
-  let stat
-  try {
-    stat = await fs.lstat(path)
-  } catch {
-    return { kind: 'absent' }
-  }
+  const stat = await statIfPresent(path)
+  if (!stat) return { kind: 'absent' }
   if (stat.isDirectory()) {
     const size = await treeSize(path)
     if (size.bytes > LIMITS.tree || size.files > LIMITS.treeFiles) return { kind: 'big', size: size.bytes }
@@ -318,7 +324,7 @@ async function sha256(path: string): Promise<string> {
 
 /** Вид одного пути: у папки только «папка», содержимое снимает manifest. */
 async function leafOf(path: string): Promise<Leaf> {
-  const st = await fs.lstat(path).catch(() => null)
+  const st = await statIfPresent(path)
   if (!st) return { kind: 'absent' }
   if (st.isSymbolicLink()) return { kind: 'link', target: await fs.readlink(path) }
   if (st.isDirectory()) return { kind: 'dir' }
@@ -364,8 +370,15 @@ function sameLeaf(a: Leaf, b: Leaf): boolean {
 
 async function seal(change: Change): Promise<void> {
   const after: Array<{ path: string; state: After }> = []
-  for (const path of watched(change)) after.push({ path, state: await stateOf(path) })
-  change.after = after
+  try {
+    for (const path of watched(change)) after.push({ path, state: await stateOf(path) })
+    change.after = after
+  } catch (err) {
+    // Пустой список означает неизвестный вид. Следующий вызов без правки не должен
+    // принять за результат Дипи то, что пользователь успел поменять после сбоя.
+    change.after = []
+    console.error('[checkpoints] cannot snapshot', change.path, err)
+  }
 }
 
 /**
@@ -423,10 +436,19 @@ async function checkUntouched(points: Checkpoint[]): Promise<{ path: string; why
   }
   for (const { path, leaf, why } of flat.values()) {
     if (!leaf) return { path, why: why ?? 'неизвестно, каким его оставила Дипи' }
-    if (!sameLeaf(leaf, await leafOf(path))) return { path, why: 'изменён после правки Дипи' }
+    try {
+      if (!sameLeaf(leaf, await leafOf(path))) return { path, why: 'изменён после правки Дипи' }
+    } catch {
+      return { path, why: 'не удалось проверить перед откатом' }
+    }
   }
   for (const dir of listed.values()) {
-    const now = await manifest(dir)
+    let now
+    try {
+      now = await manifest(dir)
+    } catch {
+      return { path: dir, why: 'не удалось проверить перед откатом' }
+    }
     if (!now) return { path: dir, why: 'в папке появились файлы после правки Дипи, их больше пределов сверки' }
     const extra = now.find((e) => !flat.has(norm(join(dir, e.rel))))
     if (extra) return { path: join(dir, extra.rel), why: 'появился после правки Дипи' }
