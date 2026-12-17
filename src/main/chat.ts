@@ -2169,7 +2169,9 @@ async function runLoop(
   images: Screenshot[]
 ): Promise<void> {
   const { sessionId } = turn
-  const maxSteps = Math.max(1, Number(chatSetting<number>(sessionId, 'agent.maxSteps') ?? 20))
+  // 0 — без ограничения: шагам нет предела, задача идёт до её завершения
+  const configuredSteps = Number(chatSetting<number>(sessionId, 'agent.maxSteps') ?? 20)
+  const maxSteps = configuredSteps <= 0 ? Number.POSITIVE_INFINITY : Math.max(1, configuredSteps)
   const visionModel = String(get<string>('model.visionModel') ?? 'deepseek-flash')
   // предел ответа инструмента из настроек этого чата действует до конца хода
   const ownResult = chatSetting<number>(sessionId, 'tokens.toolResultChars')

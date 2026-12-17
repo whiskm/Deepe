@@ -107,7 +107,9 @@ test('настройки чата: пределы совпадают с общи
 })
 
 test('значение настройки чата проверяется: тип, пределы, шаг', () => {
-  assert.equal(cleanChatSetting('agent.maxSteps', 500), 60)
+  assert.equal(cleanChatSetting('agent.maxSteps', 500), 500)
+  assert.equal(cleanChatSetting('agent.maxSteps', 0), 0)
+  assert.equal(cleanChatSetting('agent.maxSteps', 200000), 100000)
   assert.equal(cleanChatSetting('agent.maxSteps', '12'), 12)
   assert.equal(cleanChatSetting('model.temperature', 0.333), 0.35)
   assert.equal(cleanChatSetting('model.thinking', 'true'), null)
