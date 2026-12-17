@@ -1,3 +1,4 @@
+import type { VoiceSettings, VoiceStatus } from './voice'
 /**
  * Клиент `window.deepe`: какой метод в какой канал главного процесса идёт.
  *
@@ -48,6 +49,16 @@ export interface ApiTransport {
 
 export function createDeepeApi(t: ApiTransport): DeepeApi {
   return {
+    voiceStatus: () => t.invoke('voice:status') as Promise<VoiceStatus>,
+    voiceManage: action => t.invoke('voice:manage', action) as Promise<void>,
+    voiceBegin: () => t.invoke('voice:begin') as Promise<VoiceSettings | null>,
+    voiceListening: level => t.send('voice:listening', level),
+    voiceTranscribe: wav => t.invoke('voice:transcribe', wav) as Promise<string>,
+    voiceCancel: () => t.send('voice:cancel'),
+    onVoiceStatus: cb => t.on('voice:statusChanged', cb),
+    onVoiceToggle: cb => t.on('voice:toggle', cb),
+    onVoiceCancel: cb => t.on('voice:cancelled', cb),
+    onVoicePhase: cb => t.on('voice:active', cb),
     getSettings: () => t.invoke('settings:get') as Promise<SettingsBundle>,
     setSetting: (key, value) => t.invoke('settings:set', key, value) as Promise<SettingsBundle>,
     resetSettings: () => t.invoke('settings:reset') as Promise<SettingsBundle>,

@@ -292,8 +292,41 @@ function playerStates(): Record<string, MascotStateDef> | undefined {
   return loadedForm === 'orb' ? OrbMascot.STATES : window.DeepeMascot?.STATES
 }
 
+// От микрофона сюда приходит только уровень сигнала, без звука и расшифровки.
+const voiceBubble = document.createElement('div')
+voiceBubble.className = 'voice-bubble'
+voiceBubble.setAttribute('aria-hidden', 'true')
+const voiceBars = Array.from({ length: 5 }, () => document.createElement('i'))
+voiceBubble.append(...voiceBars)
+root.append(voiceBubble)
+let voiceTimeout = 0
+
+window.deepe.onVoicePhase((phase, level) => {
+  if (phase !== root.dataset.voice) {
+    clearTimeout(voiceTimeout)
+    root.dataset.voice = phase
+    if (!immersed) showBase()
+    if (phase === 'ready') {
+      if (!immersed && base === 'idle' && !matchMedia('(prefers-reduced-motion: reduce)').matches) react('happy')
+      voiceTimeout = window.setTimeout(() => { root.dataset.voice = 'idle' }, 1300)
+    }
+  }
+  root.style.setProperty('--sound', String(level))
+  if (phase === 'listening') {
+    const t = performance.now() / 150
+    voiceBars.forEach((bar, i) => {
+      const envelope = 1 - 0.14 * Math.abs(i - 2)
+      bar.style.transform = 'scaleY(' + (0.15 + level * envelope * (0.68 + 0.3 * Math.sin(t + i * 2))) + ')'
+    })
+  }
+})
+
 /** Поза, которую надо показывать в покое с учётом низкого лимита. */
 function effectiveBase(): string {
+  if (!immersed && (base === 'idle' || base === 'listening')) {
+    if (root.dataset.voice === 'listening') return 'listening'
+    if (root.dataset.voice === 'recognizing') return 'thinking'
+  }
   if (base === 'idle') {
     if (lowLimit) return 'low-limit'
     if (afterglow && Date.now() < afterglow.until) return afterglow.pose

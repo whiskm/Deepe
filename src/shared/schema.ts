@@ -155,7 +155,25 @@ export const SCHEMA: SectionDef[] = [
       { key: 'hotkeys.toggle', label: 'Разбудить / усыпить', type: 'text', default: 'Control+Alt+D', agent: 'guarded' },
       { key: 'hotkeys.pilot', label: 'Вкл / выкл управление ПК', type: 'text', default: 'Control+Alt+P', agent: 'guarded' },
       { key: 'hotkeys.screenshot', label: 'Снимок экрана для Deepe', type: 'text', default: 'Alt+Shift+S', help: 'Снимает экран и прикладывает к следующему сообщению в диалоге', agent: 'guarded' },
+      { key: 'voice.hotkey', label: 'Голосовой ввод', type: 'text', default: 'Alt+V', help: 'Начать или остановить запись' },
       { key: 'hotkeys.panic', label: 'Аварийный возврат управления', type: 'text', default: 'Control+Alt+Q', help: 'Останавливает задачу и снимает блокировку ввода, работает и во время управления ПК', agent: 'guarded' }
+    ]
+  },
+  {
+    id: 'voice',
+    title: 'Голосовой ввод',
+    description: 'Whisper распознаёт речь на этом ПК. При включении скачаются движок и выбранная модель. Запись до 5 минут. Нажмите микрофон для старта, ещё раз для остановки. Можно удерживать его во время речи. Esc отменяет запись.',
+    fields: [
+      { key: 'voice.enabled', label: 'Включить голосовой ввод', type: 'boolean', default: false },
+      { key: 'voice.model', label: 'Модель Whisper', type: 'select', default: 'base', options: [
+        { value: 'base', label: 'Base · 148 МБ' }, { value: 'small', label: 'Small · 488 МБ' }
+      ] },
+      { key: 'voice.language', label: 'Язык речи', type: 'select', default: 'auto', options: [
+        { value: 'auto', label: 'Определять автоматически' }, { value: 'ru', label: 'Русский' }, { value: 'en', label: 'Английский' }
+      ] },
+      { key: 'voice.silenceStop', label: 'Останавливать после паузы', type: 'boolean', default: true, help: 'При удержании кнопки запись идёт до отпускания' },
+      { key: 'voice.silenceMs', label: 'Длительность паузы', type: 'range', min: 1500, max: 2000, step: 100, unit: 'мс', default: 1800, showIf: [{ key: 'voice.silenceStop', values: [true] }] },
+      { key: 'voice.autoSend', label: 'Отправлять автоматически', type: 'boolean', default: false, help: 'По умолчанию текст остаётся в поле для проверки. Если включить, через 3 секунды отправится весь текст поля. Esc или правка отменит отправку.' }
     ]
   },
   {

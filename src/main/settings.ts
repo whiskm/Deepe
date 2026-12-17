@@ -1,3 +1,4 @@
+import type { VoiceSettings } from '../shared/voice'
 import { clampSpan, pickSeconds, readSpan, writeSpan, type Span } from '../shared/duration'
 import { app } from 'electron'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -247,3 +248,12 @@ export function bundle(): SettingsBundle {
   return { sections: SCHEMA, values: current, version: app.getVersion() }
 }
 
+
+export function voiceSettings(): VoiceSettings {
+  return {
+    enabled: get('voice.enabled'), hotkey: get('voice.hotkey'),
+    model: get('voice.model'), language: get('voice.language'),
+    silenceStop: get('voice.silenceStop'), silenceMs: get('voice.silenceMs'),
+    autoSend: get('voice.autoSend')
+  }
+}

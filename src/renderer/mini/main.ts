@@ -1,3 +1,4 @@
+import { VoiceComposer } from '../shared/voice'
 import type { ChatAttachmentInfo, ChatEvent, SettingRequest, SettingsBundle, StoredChatMessage } from '../../shared/api'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
 import { icon, mountIcons } from '../shared/icons'
@@ -302,7 +303,11 @@ function setTyping(value: boolean): void {
   window.deepe.typing(value)
 }
 
+const voiceInput = new VoiceComposer()
+voiceInput.attach(input, sendBtn, send)
+
 async function send(): Promise<void> {
+  if (!voiceInput.canSend()) return
   if (busy) return
   const text = input.value.trim()
   if (!text && !attached) return

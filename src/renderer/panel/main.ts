@@ -1,3 +1,5 @@
+import { voiceInstall } from './voice-settings'
+import { VoiceComposer } from '../shared/voice'
 import type { ChatAttachmentInfo, ChatProject, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
 import { fieldVisible, type FieldDef, type SectionDef } from '../../shared/schema'
 import { ChatLog, costText } from '../shared/chat-log'
@@ -48,6 +50,12 @@ const appBtn = document.getElementById('appBtn') as HTMLButtonElement
 const appShell = new URLSearchParams(window.location.search).get('shell') === 'app'
 
 let sections: SectionDef[] = []
+
+function panelSections(schema: SectionDef[]): SectionDef[] {
+  if (!onPhone()) return schema
+  return schema.filter(section => section.id !== 'voice').map(section =>
+    section.id === 'hotkeys' ? { ...section, fields: section.fields.filter(field => field.key !== 'voice.hotkey') } : section)
+}
 let values: Record<string, string | number | boolean> = {}
 /** Поиск по настройкам не пуст: видны все найденные поля, даже скрытые условием showIf. */
 let settingsSearching = false
@@ -228,6 +236,7 @@ function commit(key: string, value: string | number | boolean, delay = 110, save
   if (sections.some((s) => s.fields.some((f) => f.showIf?.some((c) => c.key === key)))) {
     syncFieldVisibility({ ...values, [key]: value })
   }
+  if (key === 'voice.model' || key === 'voice.enabled') delay = 0
   const prev = timers.get(key)
   if (prev) window.clearTimeout(prev)
   timers.set(
@@ -237,7 +246,7 @@ function commit(key: string, value: string | number | boolean, delay = 110, save
       void window.deepe.setSetting(key, value).then((bundle) => {
         values = bundle.values
         syncFieldVisibility()
-        if (key.startsWith('hotkeys.')) void showHotkeyErrors()
+        if (key === 'voice.hotkey' || key.startsWith('hotkeys.')) void showHotkeyErrors()
         saved?.()
       })
     }, delay)
@@ -535,7 +544,7 @@ function makeControl(field: FieldDef, value: string | number | boolean): HTMLEle
       input.dataset.key = field.key
       input.value = String(value ?? '')
       // хоткей применяем, когда ввод закончен: «Control+Alt+» на полпути — не ошибка
-      if (!field.key.startsWith('hotkeys.')) input.addEventListener('input', () => commit(field.key, input.value, 700))
+      if (field.key !== 'voice.hotkey' && !field.key.startsWith('hotkeys.')) input.addEventListener('input', () => commit(field.key, input.value, 700))
       input.addEventListener('change', () => commit(field.key, input.value.trim(), 0))
       wrap.append(input)
     }
@@ -628,7 +637,7 @@ window.deepe.onSettingsChanges((list) => {
   if (currentView === 'settings' && !typing) {
     void window.deepe.getSettings().then((bundle) => {
       values = bundle.values
-      sections = bundle.sections
+      sections = panelSections(bundle.sections)
       renderSettings()
     })
   }
@@ -649,6 +658,7 @@ const SECTION_ICONS: Record<string, IconName> = {
   presence: 'moon',
   walk: 'walk',
   hotkeys: 'keyboard',
+  voice: 'mic',
   model: 'cpu',
   tokens: 'coins',
   memory: 'bookmark',
@@ -820,6 +830,7 @@ function fieldsCard(section: SectionDef, fields: FieldDef[], withHead: boolean, 
     card.append(errors)
   }
   for (const field of fields) card.append(makeField(field))
+  if (section.id === 'voice' && !onPhone()) card.append(voiceInstall())
   return card
 }
 
@@ -850,6 +861,7 @@ function renderSettingsPage(page: string): void {
     content.append(list)
     return
   }
+  if (!sections.length) return
   const section = sections.find((s) => s.id === page)
   if (!section) {
     settingsPage = null
@@ -894,7 +906,7 @@ function renderSettings(): void {
     button.addEventListener('click', () => {
       void window.deepe.applyPreset(id).then((bundle) => {
         values = bundle.values
-        sections = bundle.sections
+        sections = panelSections(bundle.sections)
         renderSettings()
         settingsNotice(`Применён пресет «${label}»: ${hint.toLowerCase()}`)
       })
@@ -973,7 +985,7 @@ function renderSettings(): void {
         return
       }
       values = res.bundle.values
-      sections = res.bundle.sections
+      sections = panelSections(res.bundle.sections)
       renderSettings()
       settingsNotice(`Импортировано настроек: ${res.count ?? 0}`, 3000)
     })
@@ -998,7 +1010,7 @@ function renderSettings(): void {
     disarm()
     void window.deepe.resetSettings().then((bundle) => {
       values = bundle.values
-      sections = bundle.sections
+      sections = panelSections(bundle.sections)
       renderSettings()
       settingsNotice('Настройки сброшены к значениям по умолчанию')
     })
@@ -1052,6 +1064,7 @@ let immersionBar: ImmersionBar | null = null
 let extendedBar: ExtendedBar | null = null
 /** ▾ рядом с «＋ Новый»: новый чат по шаблону (видна, когда шаблоны есть) */
 let newTemplateBtn: HTMLButtonElement | null = null
+const voiceInput = new VoiceComposer(() => setView('chat'))
 let composerInput: HTMLTextAreaElement | null = null
 let sendBtn: HTMLButtonElement | null = null
 /** «＋ Новый»: пока идёт задача, неактивна */
@@ -1323,6 +1336,7 @@ function renderChat(): void {
   stopBtn = stop
   bar.append(attachButton('icon-btn'), eye, effortChip.root, el('span', 'composer-spacer'), stop, send)
   composer.append(input, bar)
+  voiceInput.attach(input, send, doSend)
   wireFileInput(view, input)
   // «Расширенные возможности»: строка над полем ввода, только когда плагин включён
   if (extendedPluginOn(pluginsViewData)) extendedBar = makeExtendedBar(msgs, msgsWrap)
@@ -1526,6 +1540,7 @@ function saveDraft(text: string): void {
 }
 
 async function doSend(): Promise<void> {
+  if (!voiceInput.canSend()) return
   if (!composerInput || !log || busy) return
   const text = composerInput.value.trim()
   if (!text && !attachmentInfo.attached) return
@@ -1785,6 +1800,7 @@ async function renderStats(): Promise<void> {
 /* ------------------------------ каркас ------------------------------ */
 
 function render(): void {
+  voiceInput.cancel()
   renderToken += 1
   closeHistory?.()
   if (currentView !== 'chat') {
@@ -2134,7 +2150,7 @@ async function renderPluginViewTab(view: string): Promise<void> {
  * «Погружения») прокрутка к ней и подсветка. Настройки рисуются асинхронно, поэтому ждём карточку.
  */
 window.deepe.onPanelSection((id) => {
-  if (sections.some((s) => s.id === id)) {
+  if (id === 'voice' || sections.some((s) => s.id === id)) {
     settingsPage = id
     if (currentView === 'settings') renderSettings()
   }
@@ -2189,7 +2205,7 @@ window.deepe.onChatEvent((event) => {
 
 function applyBundle(bundle: SettingsBundle): void {
   values = bundle.values
-  sections = bundle.sections
+  sections = panelSections(bundle.sections)
   applyTheme(values)
   applyWallpaper()
   const name = characterName(values)
