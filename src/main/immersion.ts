@@ -308,6 +308,10 @@ function snapshot(profile: ImmersionProfile, limits: ImmersionLimits, roles: rea
   const deepe = deepeModelFor(cfg)
   const chatThinking = Boolean(get<boolean>('model.thinking'))
   const configured = Number(get<number>('model.maxTokens') ?? 8192)
+  const deepeEffort = deepe.effort ?? 'max'
+  // на высшей ступени размышления лимит как у участников (64К), иначе как у думающего участника (32К):
+  // на 32К размышление над итогом съедало весь лимит, и ведущая отдавала пустой ответ
+  const deepeFloor = deepeEffort === maxLevel(modelInfo(deepe.model)) ? ADVISOR_TOKENS.max : ADVISOR_TOKENS.thinking
   return {
     cfg: JSON.parse(JSON.stringify(cfg)) as ImmersionParams,
     limits: JSON.parse(JSON.stringify(limits)) as ImmersionLimits,
@@ -316,9 +320,9 @@ function snapshot(profile: ImmersionProfile, limits: ImmersionLimits, roles: rea
     // роли копируются в снимок: правка роли в библиотеке идущую задачу не меняет
     participants: JSON.parse(JSON.stringify(participantsOf(cfg, roles))) as Participant[],
     deepeModel: deepe.model,
-    deepeEffort: deepe.effort ?? 'max',
-    // авто: максимум размышления быстро съедает 8К, поэтому не меньше 32К
-    deepeMaxTokens: cfg.deepe.maxTokens ?? Math.max(configured, 32768),
+    deepeEffort,
+    // авто: максимум размышления быстро съедает 8К, поэтому не меньше 32К, а на максимуме — 64К
+    deepeMaxTokens: cfg.deepe.maxTokens ?? Math.max(configured, deepeFloor),
     chatModel: String(get<string>('model.chatModel') ?? 'deepseek-flash'),
     chatThinking,
     chatEffort: String(get<string>('model.reasoningEffort') ?? 'high')
@@ -484,6 +488,8 @@ function language(): string {
 
 /** Лимит ответа участника: без размышления, с размышлением, на максимуме. Повтор после обрыва — вдвое больше, не выше cap. */
 const ADVISOR_TOKENS = { none: 16384, thinking: 32768, max: 65536, cap: 131072 }
+/** Попыток у шага ведущей: вторая — после неполного ответа, при обрыве по лимиту токенов вдвое больше. */
+const LEAD_ATTEMPTS = 2
 
 function advisorParams(task: Task, p: Participant): { model: string; thinking?: boolean; effort?: string; effortLabel: string; maxTokens: number } {
   const model = p.model || task.snap.chatModel
@@ -773,6 +779,11 @@ function incompleteReason(result: CompletionResult, maxTokens: number): string |
   if (result.finishReason !== 'stop') return `finish_reason=${result.finishReason}`
   if (result.brokenChunks) return 'в потоке был повреждённый фрагмент'
   return null
+}
+
+/** Чем плох ответ ведущей: обрыв по лимиту с подробностями, остальное как у потока (tool_calls — не поломка). */
+function leadProblem(result: CompletionResult, maxTokens: number): string | null {
+  return result.finishReason === 'length' ? incompleteReason(result, maxTokens) : streamProblem(result)
 }
 
 /** Модель и уровень участника для оценки резерва. */
@@ -1487,48 +1498,65 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
     immerseMascot.stage('think')
     emitStatus(task, { line: `Шаг ${task.record.steps + 1} · думаю`, phase: 'work' })
 
+    // ответ ведущей принимается, только если он закончен; обрыв по лимиту — повтор с вдвое большим лимитом, как у участников
     let streamed = false
-    let result: CompletionResult
-    try {
-      result = await call(
-        task,
-        {
-          model: task.snap.deepeModel,
-          messages: deepeMessages(task),
-          tools: deepeTools(task),
-          // ведущая Дипи всегда на максимуме своей модели: с первого шага до итогового ответа
-          thinking: true,
-          effort: task.snap.deepeEffort,
-          maxTokens: task.snap.deepeMaxTokens,
-          participant: 'Дипи',
-          kind: task.shots.length > 0 && task.record.steps === 0 && modelInfo(task.snap.deepeModel).vision ? 'vision' : 'chat'
-        },
-        signal,
-        {
-          onDelta: (text) => {
-            if (!streamed) {
-              streamed = true
-              immerseMascot.stage('answer')
-              emitStatus(task, { line: 'Собираю ответ', phase: 'answer' })
-            }
-            emitChat('chat:delta', { sessionId, text })
+    let result: CompletionResult | null = null
+    let problem: string | null = null
+    let maxTokens = task.snap.deepeMaxTokens
+    for (let attempt = 1; ; attempt++) {
+      streamed = false
+      try {
+        result = await call(
+          task,
+          {
+            model: task.snap.deepeModel,
+            messages: deepeMessages(task),
+            tools: deepeTools(task),
+            // ведущая Дипи всегда на максимуме своей модели: с первого шага до итогового ответа
+            thinking: true,
+            effort: task.snap.deepeEffort,
+            maxTokens,
+            participant: 'Дипи',
+            kind: task.shots.length > 0 && task.record.steps === 0 && modelInfo(task.snap.deepeModel).vision ? 'vision' : 'chat'
           },
-          onReasoning: () => emitChat('chat:reasoning', { sessionId })
-        }
-      )
-    } catch (err) {
-      const rejected = maxRejected(err, task)
-      throw rejected ?? err
+          signal,
+          {
+            onDelta: (text) => {
+              if (!streamed) {
+                streamed = true
+                immerseMascot.stage('answer')
+                emitStatus(task, { line: 'Собираю ответ', phase: 'answer' })
+              }
+              emitChat('chat:delta', { sessionId, text })
+            },
+            onReasoning: () => emitChat('chat:reasoning', { sessionId })
+          }
+        )
+      } catch (err) {
+        const rejected = maxRejected(err, task)
+        throw rejected ?? err
+      }
+      const text = result.content.trim()
+      problem = leadProblem(result, maxTokens) ?? (text || result.toolCalls.length > 0 ? null : 'модель вернула пустой текст (finish_reason=stop)')
+      if (!problem || signal.aborted || attempt >= LEAD_ATTEMPTS) break
+      // черновик в ленте не остаётся: повтор пишет ответ заново
+      if (streamed) emitChat('chat:discard', { sessionId })
+      immerseMascot.stage('think')
+      emitStatus(task, { line: `Шаг ${task.record.steps + 1} · думаю`, phase: 'work' })
+      const next = result.finishReason === 'length' ? Math.min(ADVISOR_TOKENS.cap, maxTokens * 2) : maxTokens
+      noticeOnce(turn, `Ответ не закончен: ${problem}. Пробую ещё раз${next > maxTokens ? ` с лимитом ${next} токенов` : ''}.`)
+      maxTokens = next
     }
+    if (!result || signal.aborted) return
     task.record.steps += 1
     emitStatus(task, {})
 
     // неполный ответ ведущей: вызовы не выполняются (аргументы могли оборваться), итог помечается
-    const problem = streamProblem(result)
     if (problem && result.toolCalls.length > 0) {
       noticeOnce(turn, `Вызов ${result.toolCalls.map((c) => c.function.name).join(', ')} не выполнен: ${problem}.`)
       result = { ...result, toolCalls: [] }
     }
+    const answer = result.content.trim()
     const assistant: StoredMessage = { role: 'assistant', content: result.content, reasoning: result.reasoning, out: null, ts: Date.now() }
     if (result.toolCalls.length === 0) {
       const skipped = await collectOutputs()
@@ -1537,10 +1565,15 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
         task.out.push(file)
         emitChat('chat:file', { sessionId, file })
       }
+      // пустой итог в историю не пишем: вместо «(пустой ответ)» — ошибка с причиной (повторы уже были)
+      if (!answer) {
+        task.record.incomplete = problem ?? 'пустой ответ'
+        throw new Error(`Дипи не смогла закончить ответ: ${task.record.incomplete}. Попробуй ещё раз или выбери модель полегче в Настройки → Погружение.`)
+      }
       // итоговый ответ: один в истории, вместе с reasoning_content и отправленными в чат файлами
       const final: StoredMessage = {
         role: 'assistant',
-        content: result.content.trim() || '(пустой ответ)',
+        content: answer,
         reasoning: result.reasoning || undefined,
         out: task.out.length > 0 ? [...task.out] : null,
         immersion: { taskId: task.record.id, number: task.record.number, kind: 'final' },
