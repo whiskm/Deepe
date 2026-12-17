@@ -164,6 +164,7 @@ export const SCHEMA: SectionDef[] = [
     title: 'Голосовой ввод',
     description: 'Whisper распознаёт речь на этом ПК. При включении скачаются движок и выбранная модель. Запись до 5 минут. Нажмите микрофон для старта, ещё раз для остановки. Можно удерживать его во время речи. Esc отменяет запись.',
     fields: [
+      { key: 'voice.hotkey', label: 'Горячая клавиша голосового ввода', type: 'text', default: 'Alt+V', help: 'Та же настройка, что в разделе «Горячие клавиши». Начать или остановить запись. Пустое поле — без хоткея' },
       { key: 'voice.enabled', label: 'Включить голосовой ввод', type: 'boolean', default: false },
       { key: 'voice.model', label: 'Модель Whisper', type: 'select', default: 'base', options: [
         { value: 'base', label: 'Base · 148 МБ' }, { value: 'small', label: 'Small · 488 МБ' }

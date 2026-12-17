@@ -151,6 +151,8 @@ let updateRenderer: ((state: UpdateState) => void) | null = null
 window.deepe.onUpdate((state) => updateRenderer?.(state))
 
 const timers = new Map<string, number>()
+/** Значение, которое ждёт таймера: при закрытии окна сохраняем именно его, а не первое поле с тем же ключом. */
+const pendingValues = new Map<string, string | number | boolean>()
 
 /* ----------------------------- общее ----------------------------- */
 
@@ -214,8 +216,9 @@ function syncFieldVisibility(next: Record<string, string | number | boolean> = v
 }
 
 /**
- * Числа, поменявшиеся не из этого поля (большое окно растянули мышью, Дипи поменяла по просьбе), видны
- * в открытых настройках сразу. Поле, в котором сейчас курсор или ждёт сохранение, не трогается.
+ * Значения, поменявшиеся не из этого поля (большое окно растянули мышью, Дипи поменяла по просьбе,
+ * то же поле есть в другом разделе), видны в открытых настройках сразу. Поле, в котором сейчас курсор
+ * или ждёт сохранение, не трогается.
  */
 function syncFieldValues(): void {
   const byKey = new Map(sections.flatMap((s) => s.fields).map((f) => [f.key, f]))
@@ -223,11 +226,33 @@ function syncFieldValues(): void {
     const key = input.dataset.key ?? ''
     const value = values[key]
     const field = byKey.get(key)
-    if (!field || typeof value !== 'number' || (input.type !== 'number' && input.type !== 'range')) continue
-    if (input === document.activeElement || timers.has(key) || Number(input.value) === value) continue
-    input.value = String(value)
-    const out = input.parentElement?.querySelector('.val')
-    if (out) out.textContent = formatValue(field, value)
+    if (!field || value === undefined) continue
+    if (input === document.activeElement || timers.has(key)) continue
+    if (input.type === 'checkbox') {
+      if (input.checked !== Boolean(value)) input.checked = Boolean(value)
+      continue
+    }
+    if (typeof value === 'number' && (input.type === 'number' || input.type === 'range')) {
+      if (Number(input.value) === value) continue
+      input.value = String(value)
+      const out = input.parentElement?.querySelector('.val')
+      if (out) out.textContent = formatValue(field, value)
+      continue
+    }
+    if (input.type === 'text' && input.value !== String(value)) input.value = String(value)
+  }
+}
+
+/**
+ * Одна настройка может стоять в двух разделах (voice.hotkey — «Горячие клавиши» и «Голосовой ввод»).
+ * После сохранения все её поля, кроме того, где сейчас курсор, показывают одно значение.
+ */
+function syncSiblingFields(key: string): void {
+  const value = values[key]
+  for (const input of content.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`[data-key="${key}"]`)) {
+    if (input === document.activeElement) continue
+    if (input instanceof HTMLInputElement && input.type === 'checkbox') input.checked = Boolean(value)
+    else if (input.value !== String(value ?? '')) input.value = String(value ?? '')
   }
 }
 
@@ -237,15 +262,18 @@ function commit(key: string, value: string | number | boolean, delay = 110, save
     syncFieldVisibility({ ...values, [key]: value })
   }
   if (key === 'voice.model' || key === 'voice.enabled') delay = 0
+  pendingValues.set(key, value)
   const prev = timers.get(key)
   if (prev) window.clearTimeout(prev)
   timers.set(
     key,
     window.setTimeout(() => {
       timers.delete(key)
+      pendingValues.delete(key)
       void window.deepe.setSetting(key, value).then((bundle) => {
         values = bundle.values
         syncFieldVisibility()
+        syncSiblingFields(key)
         if (key === 'voice.hotkey' || key.startsWith('hotkeys.')) void showHotkeyErrors()
         saved?.()
       })
@@ -258,9 +286,9 @@ function flushCommits(): void {
   for (const [key, timer] of timers) {
     window.clearTimeout(timer)
     timers.delete(key)
-    const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`[data-key="${key}"]`)
-    if (!input) continue
-    const value = input instanceof HTMLInputElement && input.type === 'checkbox' ? input.checked : input.value
+    const value = pendingValues.get(key)
+    pendingValues.delete(key)
+    if (value === undefined) continue
     void window.deepe.setSetting(key, value)
   }
 }
@@ -574,11 +602,14 @@ function makeField(field: FieldDef, compact = false): HTMLElement {
 }
 
 async function showHotkeyErrors(): Promise<void> {
-  const box = document.getElementById('hotkeyErrors')
-  if (!box) return
+  // хоткеи есть в двух разделах (voice.hotkey): сообщение об ошибке показываем в каждом
+  const boxes = document.querySelectorAll<HTMLElement>('.hotkey-errors')
+  if (boxes.length === 0) return
   const errors = await window.deepe.hotkeyErrors()
-  box.textContent = errors.join('\n')
-  box.hidden = errors.length === 0
+  for (const box of boxes) {
+    box.textContent = errors.join('\n')
+    box.hidden = errors.length === 0
+  }
 }
 
 /* ---------------------------- настройки ---------------------------- */
@@ -823,9 +854,8 @@ function fieldsCard(section: SectionDef, fields: FieldDef[], withHead: boolean, 
   }
   if (section.description) card.append(el('div', 'section-desc', section.description))
   if (section.presets && !query) card.append(sectionPresets(section))
-  if (section.id === 'hotkeys') {
+  if (section.id === 'hotkeys' || section.id === 'voice') {
     const errors = el('div', 'hotkey-errors')
-    errors.id = 'hotkeyErrors'
     errors.hidden = true
     card.append(errors)
   }

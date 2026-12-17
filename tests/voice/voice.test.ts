@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cleanTranscript, download, transcribe, validateWav, VoiceEngine } from '../../src/main/voice.ts'
 import { encodeWav, insertSpeech, meterLevel, rms, SpeechPause, voiceGain } from '../../src/renderer/shared/voice-audio.ts'
-import { defaultsFromSchema } from '../../src/shared/schema.ts'
+import { defaultsFromSchema, SCHEMA } from '../../src/shared/schema.ts'
 
 async function temporary(run: (dir: string) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'deepe-test-voice-'))
@@ -22,6 +22,13 @@ test('voice defaults require preview and use the multilingual base model', () =>
   assert.equal(values['voice.model'], 'base')
   assert.equal(values['voice.hotkey'], 'Alt+V')
   assert.equal(values['voice.language'], 'auto')
+})
+
+test('voice hotkey field is in both sections: «Горячие клавиши» and the top of «Голосовой ввод»', () => {
+  const withHotkey = SCHEMA.filter(section => section.fields.some(field => field.key === 'voice.hotkey')).map(section => section.id)
+  assert.deepEqual(withHotkey, ['hotkeys', 'voice'])
+  const voice = SCHEMA.find(section => section.id === 'voice')!
+  assert.equal(voice.fields[0].key, 'voice.hotkey')
 })
 
 test('WAV is signed PCM16 LE mono, 16 kHz, with saturated peaks', () => {
