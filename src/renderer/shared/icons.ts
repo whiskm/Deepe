@@ -18,7 +18,7 @@ const ICONS = {
   'arrow-up': '<path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/>',
   'arrow-down': '<path d="M12 5v14M18.5 12.5 12 19l-6.5-6.5"/>',
   'arrow-left': '<path d="M19 12H5M11.5 5.5 5 12l6.5 6.5"/>',
-  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2.4" fill="currentColor" stroke="none"/>',
+  stop: '<rect x="4.5" y="4.5" width="15" height="15" rx="3.2" fill="currentColor" stroke="none"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
   'eye-off': '<path d="m3 3 18 18"/><path d="M10.6 5.6A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16.7 16.7 0 0 1-2.7 3.4M6.6 6.6C4 8.3 2.5 12 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4.4-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
   paperclip: '<path d="M20 11.5 12.3 19.2a5.2 5.2 0 0 1-7.4-7.4l7.9-7.9a3.5 3.5 0 0 1 4.9 4.9l-7.9 7.9a1.75 1.75 0 0 1-2.5-2.5l7.3-7.3"/>',

@@ -1360,7 +1360,7 @@ function renderChat(): void {
   stop.type = 'button'
   stop.title = 'Остановить'
   stop.setAttribute('aria-label', 'Остановить')
-  stop.append(icon('stop', 13))
+  stop.append(icon('stop', 16))
   stop.hidden = true
   stop.addEventListener('click', () => window.deepe.chatStop())
   stopBtn = stop
