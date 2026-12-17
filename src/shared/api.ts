@@ -1,3 +1,4 @@
+import type { VoiceAction, VoiceSettings, VoiceStatus } from './voice'
 import type { LimitId, LimitInfo } from './limits'
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
@@ -301,6 +302,16 @@ export interface UpdateState {
 }
 
 export interface DeepeApi {
+  voiceStatus(): Promise<VoiceStatus>
+  voiceManage(action: VoiceAction): Promise<void>
+  voiceBegin(): Promise<VoiceSettings | null>
+  voiceListening(): void
+  voiceTranscribe(wav: ArrayBuffer): Promise<string>
+  voiceCancel(): void
+  onVoiceStatus(cb: (status: VoiceStatus) => void): void
+  onVoiceToggle(cb: () => void): void
+  onVoiceCancel(cb: () => void): void
+  onVoiceListening(cb: (active: boolean) => void): void
   getSettings(): Promise<SettingsBundle>
   setSetting(key: string, value: string | number | boolean): Promise<SettingsBundle>
   resetSettings(): Promise<SettingsBundle>

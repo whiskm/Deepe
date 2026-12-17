@@ -1,0 +1,33 @@
+.voice-mic { touch-action: none; flex: 0 0 auto; }
+.voice-mic[aria-pressed=true] {
+  color: var(--bad-text);
+  background: rgba(var(--bad), .13);
+}
+.voice-strip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 6px 8px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-1);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  -webkit-app-region: no-drag;
+}
+.voice-strip span { flex: 1; }
+.voice-strip progress { width: 64px; height: 6px; accent-color: var(--accent); }
+.voice-strip button {
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  width: 24px;
+  height: 24px;
+  cursor: pointer;
+}
+.voice-strip button:hover { background: var(--surface-hover); }
+.voice-strip[hidden], .voice-strip progress[hidden] { display: none; }

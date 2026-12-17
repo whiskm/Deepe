@@ -1800,3 +1800,16 @@ input.search {
   width: 44px;
   height: 44px;
 }
+
+.voice-install {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding: 14px 0 4px;
+  color: var(--text-2);
+  line-height: 1.6;
+  font-size: 13px;
+}
+.voice-install span { white-space: pre-line; }
+.voice-install progress { width: 100%; height: 7px; accent-color: var(--accent); }
+.voice-install button { margin: 10px 8px 0 0; }
+.voice-install output { color: var(--bad-text); overflow-wrap: anywhere; }

@@ -1,3 +1,4 @@
+import { VoiceComposer } from '../shared/voice'
 import type { ChatAttachmentInfo, Presence, SettingsBundle } from '../../shared/api'
 import type { PluginsView } from '../../shared/plugins'
 import { ChatLog } from '../shared/chat-log'
@@ -230,7 +231,11 @@ function setTyping(value: boolean): void {
   window.deepe.typing(value)
 }
 
+const voiceInput = new VoiceComposer()
+voiceInput.attach(input, sendBtn, send)
+
 async function send(): Promise<void> {
+  if (!voiceInput.canSend()) return
   if (log.busy) return
   const text = input.value.trim()
   if (!text && !attached) return

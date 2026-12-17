@@ -278,3 +278,14 @@ body {
   text-shadow: 0 calc(1px * var(--ui-scale)) calc(4px * var(--ui-scale)) rgba(20, 8, 40, 0.65);
   letter-spacing: calc(0.2px * var(--ui-scale));
 }
+
+.deepe.listening .aura {
+  display: block;
+  opacity: 1;
+  box-shadow: 0 0 16px var(--accent), inset 0 0 12px var(--accent);
+  animation: listenPulse 1.3s ease-in-out infinite alternate;
+}
+@keyframes listenPulse {
+  from { transform: scale(.89); opacity: .4; }
+  to { transform: scale(1.09); opacity: .95; }
+}

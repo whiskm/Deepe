@@ -10,7 +10,9 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'deepe-plugin', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ])
 import { refreshScheduler, removeSchedule, runSchedule, saveSchedule, scheduleAfterTurn, scheduleList, setSchedule, startScheduler, stopScheduler } from './scheduler'
-import { get, getValues, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
+import { VoiceEngine } from './voice'
+import type { VoiceAction } from '../shared/voice'
+import { voiceSettings, get, getValues, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
 import { getState, loadState, saveState } from './state'
 import {
   createSession,
@@ -760,6 +762,7 @@ function createPanel(shell: PanelShell = panelShell()): BrowserWindow {
     loadPage(win, 'panel')
   }
   const own = win
+  watchVoiceWindow(win)
   let sizeTimer: NodeJS.Timeout | null = null
   const remember = (): void => {
     if (sizeTimer) clearTimeout(sizeTimer)
@@ -840,6 +843,7 @@ function createPopup(): BrowserWindow {
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   chatSizedByApp.set(popup, size)
   const win = popup
+  watchVoiceWindow(win)
   win.on('will-move', () => chatPlacement.set(win, 'manual'))
   loadPage(popup, 'popup')
   popup.on('blur', () => {
@@ -1048,6 +1052,7 @@ function createMini(): BrowserWindow {
     webPreferences: chatWebPrefs
   })
   mini = win
+  watchVoiceWindow(win)
   win.setAlwaysOnTop(true, 'screen-saver')
   loadPage(win, 'mini')
   win.on('blur', () => {
@@ -1103,7 +1108,7 @@ function placeMini(): void {
   }
 }
 
-function openMini(): void {
+function openMini(startVoice = false): void {
   if (capturing) return
   touchActivity()
   const fresh = !mini || mini.isDestroyed()
@@ -1118,6 +1123,7 @@ function openMini(): void {
     win.moveTop()
     win.focus()
     win.webContents.send('mini:open')
+    if (startVoice) win.webContents.send('voice:toggle')
     if (pendingConfirm) win.webContents.send('chat:event', pendingConfirm)
   }
   if (fresh) win.once('ready-to-show', show)
@@ -1172,7 +1178,7 @@ function resetSleepTimer(): void {
   const remaining = lastActivity + timeout - Date.now()
   const check = (): void => {
     // перетаскивание, снимок, мастер или обучение на экране: не засыпать
-    if (dragOffset || capturing || welcomeActive()) touchActivity()
+    if (recording || dragOffset || capturing || welcomeActive()) touchActivity()
     // идёт (прогулка, «Не мешать работе»): засыпает, когда дойдёт, а не посреди пути
     if (isWalking()) {
       sleepTimer = setTimeout(check, 1000)
@@ -1272,6 +1278,7 @@ function openPanel(view: PanelView = 'chat'): BrowserWindow {
 
 /** Аварийный возврат: остановить задачу и снять блокировку ввода. */
 function panic(): void {
+  cancelVoice()
   const wasPilot = isPilotActive()
   stopGeneration()
   exitPilot('panic')
@@ -2470,6 +2477,70 @@ function applyAutostart(): void {
   }
 }
 
+let voice: VoiceEngine
+let voiceDownload: Promise<void> | undefined
+let voiceRecognition: Promise<string> | undefined
+let recording: {
+  win: BrowserWindow
+  settings: ReturnType<typeof voiceSettings>
+  session: ReturnType<typeof activeSession>
+  abort: AbortController
+} | undefined
+
+function showListening(active: boolean): void {
+  if (chibi && !chibi.isDestroyed()) chibi.webContents.send('voice:active', active)
+}
+
+function cancelVoice(notify = true): void {
+  if (!recording) return
+  const { win, abort } = recording
+  recording = undefined
+  abort.abort()
+  showListening(false)
+  if (notify && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('voice:cancelled')
+}
+
+function watchVoiceWindow(win: BrowserWindow): void {
+  const release = (): void => { if (recording?.win === win) cancelVoice() }
+  win.on('hide', release)
+  win.on('minimize', release)
+  win.on('closed', release)
+  win.webContents.on('render-process-gone', release)
+  win.webContents.on('did-start-loading', release)
+}
+
+function voiceHotkey(): void {
+  if (capturing || quitting) return
+  const visible = (w: BrowserWindow | null): w is BrowserWindow => !!w && !w.isDestroyed() && w.isVisible() && !w.isMinimized()
+  const chats = [panel, popup].filter(visible)
+  const target = recording?.win ?? chats.find(w => w.isFocused()) ?? chats[0] ?? (visible(mini) ? mini : null)
+  if (!target) {
+    if (presence !== 'awake') wake()
+    openMini(true)
+    return
+  }
+  target.focus()
+  target.webContents.send('voice:toggle')
+}
+
+function notifyVoiceStatus(): void {
+  if (panel && !panel.isDestroyed()) panel.webContents.send('voice:statusChanged', voice.status(voiceSettings().model))
+}
+
+async function manageVoice(action: VoiceAction): Promise<void> {
+  const { model } = voiceSettings()
+  if (action === 'cancel') return voice.cancel()
+  if (recording || voiceRecognition) throw Error('Сначала завершите голосовой ввод')
+  if (action === 'remove') {
+    await voice.remove(model)
+    notifyVoiceStatus()
+  } else if (action === 'install') {
+    if (voiceDownload) return voiceDownload
+    voiceDownload = voice.install(model, notifyVoiceStatus).finally(() => { voiceDownload = undefined })
+    await voiceDownload
+  }
+}
+
 let registeredHotkeys = ''
 const hotkeyErrors: string[] = []
 
@@ -2478,7 +2549,8 @@ function registerHotkeys(): void {
     ['hotkeys.toggle', 'Разбудить / усыпить', () => (presence === 'awake' ? goSleep() : wake())],
     ['hotkeys.pilot', 'Управление ПК', () => togglePilot()],
     ['hotkeys.screenshot', 'Снимок экрана', () => void attachScreenshot('hotkey')],
-    ['hotkeys.panic', 'Аварийный возврат', () => panic()]
+    ['hotkeys.panic', 'Аварийный возврат', () => panic()],
+    ['voice.hotkey', 'Голосовой ввод', voiceHotkey]
   ]
   const signature = wanted.map(([key]) => String(get(key) || '')).join('|')
   if (signature === registeredHotkeys) return
@@ -2835,6 +2907,7 @@ function startPlugins(): Promise<void> {
 }
 
 function applySettings(): void {
+  if (recording && !get('voice.enabled')) cancelVoice()
   refreshScheduler()
   if (chibi && !chibi.isDestroyed()) {
     restack()
@@ -3306,13 +3379,59 @@ async function stagePluginResult(file: string): Promise<PluginOpResult> {
 }
 
 function registerIpc(): void {
+  voice = new VoiceEngine(join(app.getPath('userData'), 'voice'))
+  routeInvoke('voice:status', () => voice.status(voiceSettings().model))
+  routeInvoke('voice:manage', (ctx, action: VoiceAction) => {
+    if (!ctx.win || ctx.win !== panel) throw Error('Откройте настройки голосового ввода')
+    return manageVoice(action)
+  })
+  routeInvoke('voice:begin', ({ win }) => {
+    if (!win || ![panel, popup, mini].includes(win) || !win.isVisible() || win.isMinimized() || quitting) return null
+    if (recording || voiceRecognition) throw Error('Голосовой ввод уже занят')
+    const settings = voiceSettings()
+    const state = voice.status(settings.model)
+    if (!settings.enabled || !state.engineReady || !state.modelReady || state.progress !== null) {
+      openSettingsSection('voice')
+      return null
+    }
+    touchActivity()
+    recording = { win, settings, session: activeSession(), abort: new AbortController() }
+    return settings
+  })
+  routeSend('voice:listening', ({ win }) => {
+    if (recording?.win === win && !voiceRecognition) showListening(true)
+  })
+  routeSend('voice:cancel', ({ win }) => {
+    if (recording?.win === win) cancelVoice(false)
+  })
+  routeInvoke('voice:transcribe', async ({ win }, wav: ArrayBuffer) => {
+    const owner = recording
+    if (!owner || owner.win !== win || voiceRecognition) throw Error('Запись не активна')
+    showListening(false)
+    try {
+      voiceRecognition = voice.recognize(wav, owner.settings, owner.abort.signal)
+      const text = await voiceRecognition
+      if (recording !== owner || owner.session !== activeSession()) throw Error('Чат сменился. Повторите запись.')
+      return text
+    } finally {
+      if (owner === recording) recording = undefined
+      voiceRecognition = undefined
+      notifyVoiceStatus()
+    }
+  })
   routeInvoke('settings:get', () => bundle())
-  routeInvoke('settings:set', (_ctx, key: string, value: string | number | boolean) => {
+  routeInvoke('settings:set', (ctx, key: string, value: string | number | boolean) => {
+    if (String(key).startsWith('voice.') && ctx.origin !== 'pc') throw Error(PHONE_DENIED)
     // лимиты под паролем: без разблокировки значение не меняется, окно получает прежнее
     if (isLimitKey(String(key)) && !limitsEditable()) return bundle()
     setValue(key, value)
     applySettings()
     emitSettingChange(key, value)
+    if (key === 'voice.enabled' && !value) voice.cancel()
+    if (key === 'voice.enabled' && value === true) {
+      void manageVoice('install').catch(err => console.error('[voice]', err))
+    }
+    if (key === 'voice.model') notifyVoiceStatus()
     if (isLimitKey(String(key))) broadcastLimits(computeState())
     return bundle()
   })
@@ -3910,6 +4029,8 @@ if (!gotLock) {
   let stoppingPlugins: Promise<void> | undefined
   app.on('before-quit', event => {
     quitting = true
+    cancelVoice()
+    voice?.cancel()
     preserveRunningTurn()
     stopScheduler()
     if (scheduledSession()) stopGeneration()
@@ -3917,6 +4038,8 @@ if (!gotLock) {
     event.preventDefault()
     // браузер Дипи закрывается вместе с Deepe, если она его запустила
     stoppingPlugins ??= Promise.all([
+      voiceRecognition?.catch(() => {}),
+      voiceDownload?.catch(() => {}),
       stopPlugins().catch(err => console.error('[plugins] shutdown failed', err)),
       closeBrowser().catch(err => console.error('[browser] shutdown failed', err)),
       stopMcp().catch(err => console.error('[mcp] shutdown failed', err))

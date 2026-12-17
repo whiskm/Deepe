@@ -18,6 +18,7 @@ declare global {
 type DeepeMascotInstance = MascotPlayer
 
 const root = document.getElementById('deepe') as HTMLDivElement
+window.deepe.onVoiceListening(active => root.classList.toggle('listening', active))
 const mascotEl = document.getElementById('mascot') as HTMLDivElement
 const fallbackEl = document.getElementById('fallback') as HTMLDivElement
 const assetBase = window.location.protocol === 'file:' ? 'deepe://mascot/' : '../mascot/'
