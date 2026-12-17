@@ -319,7 +319,7 @@ async function send(): Promise<void> {
   following = true
   step = ''
   render()
-  const result = await window.deepe.chatSend(text)
+  const result = await window.deepe.chatSend(text, voiceInput.consumeVoice())
   if (!result.ok) {
     errorText = result.error ?? 'Не удалось отправить'
     doneAt = Date.now()

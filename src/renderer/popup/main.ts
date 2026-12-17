@@ -243,7 +243,7 @@ async function send(): Promise<void> {
   input.style.height = 'auto'
   setTyping(false)
   if (text) log.echoUser(text, attached)
-  const result = await window.deepe.chatSend(text)
+  const result = await window.deepe.chatSend(text, voiceInput.consumeVoice())
   if (!result.ok) {
     log.cancelEcho()
     log.addError(result.error ?? 'Не удалось отправить')

@@ -366,8 +366,8 @@ export interface DeepeApi {
   chatList(): Promise<ChatSessionMeta[]>
   chatNew(): Promise<ChatSessionMeta>
   chatLoad(id: string): Promise<ChatView>
-  /** local: быстрая команда, ответ уже в ленте; quiet: снимок без текста лёг в ленту, модель его увидит со следующим вопросом */
-  chatSend(text: string): Promise<{ ok: boolean; error?: string; local?: boolean; quiet?: boolean }>
+  /** local: быстрая команда, ответ уже в ленте; quiet: снимок без текста лёг в ленту, модель его увидит со следующим вопросом; voice: текст надиктован голосом */
+  chatSend(text: string, voice?: boolean): Promise<{ ok: boolean; error?: string; local?: boolean; quiet?: boolean }>
   chatStop(): void
   chatDelete(id: string): Promise<void>
   chatCurrent(): Promise<ChatView>

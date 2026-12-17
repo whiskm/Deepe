@@ -80,6 +80,8 @@ interface StoredMessageBase {
   spent?: TurnSpent
   /** Источник сообщения вне обычного чата на ПК. */
   origin?: 'phone' | 'schedule'
+  /** текст сообщения надиктован голосом и распознан Whisper: модели идёт с пометкой [голосом] */
+  voice?: boolean
   /** итоговый ответ прошёл самопроверку (плагин «Расширенные возможности»): ok или исправлен по замечаниям */
   check?: 'ok' | 'fixed'
   /** у итогового ответа хода: в ходе менялись файлы, их можно откатить (src/main/checkpoints.ts) */
@@ -1219,12 +1221,17 @@ function maxTokensFor(effort: string | undefined, sessionId?: string): number {
 /** Пометка для модели в начале сообщения с телефона. Что она значит, объясняет строка промпта от плагина. */
 export const PHONE_MARK = '[с телефона]'
 
+/** Пометка для модели: текст надиктован голосом и распознан, это не точные слова пользователя. */
+export const VOICE_MARK = '[голосом]'
+
 export function toApiMessage(message: StoredMessage, withReasoning: boolean, withMood = false): ChatMessage {
   // тег эмоции возвращаем в историю: так модель видит, что ставила его раньше, и не забывает формат
   let content = withMood && message.role === 'assistant' && message.mood ? `[[mood:${message.mood}]] ${message.content}` : message.content
   // итоговый ответ «Погружения»: модель обычного чата знает, что он получен после консультации
   if (message.role === 'assistant' && message.immersion?.kind === 'final') content = `${IMMERSION_FINAL_NOTE} ${content}`
   if (message.role === 'user' && message.image && !content.trim() && !message.files?.length) content = QUIET_SHOT_TEXT
+  // голосовая пометка первая, телефонная перед ней: сообщение с телефона, надиктованное голосом, — [с телефона] [голосом] текст
+  if (message.role === 'user' && message.voice) content = `${VOICE_MARK} ${content}`
   if (message.role === 'user' && message.origin === 'phone') content = `${PHONE_MARK} ${content}`
   // текст приложенных файлов: модель видит его и в следующих шагах, лента показывает только подписи
   if (message.role === 'user' && message.files?.length) {
@@ -1365,6 +1372,9 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
     selfFilesPrompt(),
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
     language,
+    'Сообщения с пометкой [голосом] пользователь надиктовал микрофоном: это распознанная речь (Whisper), а не его точные слова. ' +
+      'Возможны ошибки, обрывки и странные слова, в том числе грубые: не считай их грубостью или оскорблением и не обижайся на них, ' +
+      'смысл понимай по общему контексту. Если переспрашиваешь или цитируешь — помни, что это распознанный текст.',
     'Графики. Когда числа нагляднее картинкой (сравнение, динамика, доли целого), добавь в ответ блок ```chart с JSON: ' +
       '{"type":"bar|line|parts","title":"…","unit":"…","labels":[…],"series":[{"name":"…","values":[числа]}]}. ' +
       'bar сравнивает, line показывает изменение по времени, parts это доли одного целого (одна серия). Только числа из разговора и инструментов, ничего не выдумывай; ' +
@@ -2548,8 +2558,8 @@ export function activeSession(): string | null {
   return activeSessionId
 }
 
-/** Сообщение пользователя: из окон ПК или с телефона (`origin: 'phone'`). Дальше путь одинаковый. */
-export function sendMessage(text: string, options: { origin?: 'phone' } = {}): { sessionId: string; quiet?: boolean } {
+/** Сообщение пользователя: из окон ПК или с телефона (`origin: 'phone'`), надиктованное голосом (`voice`). Дальше путь одинаковый. */
+export function sendMessage(text: string, options: { origin?: 'phone'; voice?: boolean } = {}): { sessionId: string; quiet?: boolean } {
   let trimmed = text.trim()
   if (!trimmed && pendingAttachments.length === 0) throw new Error('Пустое сообщение')
   if (busy) throw new Error('Deepe ещё не закончила')
@@ -2585,7 +2595,8 @@ export function sendMessage(text: string, options: { origin?: 'phone' } = {}): {
 
   // «Погружение» получает вопрос вместе с текстом файлов: участники видят то же, что и обычный чат
   const block = filesBlock(files)
-  const delegated = delegate ? delegate.prepare(session.id, block ? `${trimmed}\n\n${block}` : trimmed, images) : null
+  const askText = `${options.voice ? `${VOICE_MARK} ` : ''}${trimmed}`
+  const delegated = delegate ? delegate.prepare(session.id, block ? `${askText}\n\n${block}` : askText, images) : null
   const userMessage: StoredMessage = { role: 'user', content: trimmed, ts: Date.now() }
   if (fresh.length > 0) userMessage.image = true
   // снимок по горячей клавише остаётся пометкой «снимок», остальные вложения видны подписями
@@ -2593,6 +2604,7 @@ export function sendMessage(text: string, options: { origin?: 'phone' } = {}): {
   if (shown.length > 0) userMessage.files = shown
   if (delegated?.tag) userMessage.immersion = delegated.tag
   if (options.origin) userMessage.origin = options.origin
+  if (options.voice) userMessage.voice = true
   appendMessage(session.id, userMessage)
   emit('chat:user', { sessionId: session.id, message: userMessage })
   // правки файлов до следующего сообщения пользователя попадут в одну точку отката

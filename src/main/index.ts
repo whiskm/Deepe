@@ -3495,9 +3495,11 @@ function registerIpc(): void {
   routeInvoke('extended:popupPin', (_ctx, pinned: boolean) => setPopupPinned(Boolean(pinned)))
   routeInvoke('chat:load', (_ctx, id: string) => loadView(String(id)))
   routeInvoke('chat:delete', (_ctx, id: string) => deleteSession(String(id)))
-  routeInvoke('chat:send', async (ctx, text: string) => {
+  routeInvoke('chat:send', async (ctx, text: string, voice?: boolean) => {
     const value = String(text ?? '')
     const origin = ctx.origin === 'phone' ? ('phone' as const) : undefined
+    // надиктованный голосом текст: модели уходит с пометкой [голосом] (метка ставится только окнами ПК)
+    const dictation = !origin && voice === true
     touchActivity()
     // ключ, вставленный прямо в чат, сохраняем и в историю/модель не отправляем
     const pastedKey = findApiKey(value, hasApiKey())
@@ -3537,7 +3539,7 @@ function registerIpc(): void {
       chibiMode(turnReaction)
     }
     try {
-      const result = sendMessage(value, { origin })
+      const result = sendMessage(value, { origin, voice: dictation })
       return result.quiet ? { ok: true, sessionId: result.sessionId, quiet: true } : { ok: true, sessionId: result.sessionId }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
