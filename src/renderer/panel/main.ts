@@ -1549,7 +1549,7 @@ async function doSend(): Promise<void> {
   composerInput.style.height = 'auto'
   saveDraft('')
   if (text) log.echoUser(text, attachmentInfo.attached)
-  const result = await window.deepe.chatSend(text)
+  const result = await window.deepe.chatSend(text, voiceInput.consumeVoice())
   if (!result.ok) {
     log.cancelEcho()
     log.addError(result.error ?? 'Не удалось отправить сообщение')

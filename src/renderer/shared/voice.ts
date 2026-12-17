@@ -35,6 +35,8 @@ export class VoiceComposer {
   private send?: () => Promise<void>
   private pointer?: { id: number; at: number }
   private pendingSend?: number
+  /** в поле есть надиктованный текст: сообщение уйдёт модели с пометкой [голосом] */
+  private voiced = false
 
   constructor(showChat?: () => void) {
     if (onPhone()) return
@@ -105,7 +107,19 @@ export class VoiceComposer {
     before.before(this.button)
     if (input instanceof HTMLTextAreaElement) input.after(this.strip)
     else input.parentElement!.before(this.strip)
-    input.addEventListener('input', () => this.cancelPreview())
+    input.addEventListener('input', (e) => {
+      this.cancelPreview()
+      // пользователь стёр надиктованное и набирает своё: это уже не голос
+      if (e.isTrusted && !input.value.trim()) this.voiced = false
+    })
+    this.voiced = false
+  }
+
+  /** Забрать метку голосового ввода для этого сообщения (после отправки метка сбрасывается). */
+  consumeVoice(): boolean {
+    const voiced = this.voiced
+    this.voiced = false
+    return voiced
   }
 
   canSend(): boolean {
@@ -209,6 +223,7 @@ export class VoiceComposer {
     const unchanged = input.value === take.draft
     const { value, caret } = insertSpeech(input.value, input.selectionEnd, text)
     input.value = value
+    this.voiced = true
     input.focus()
     input.setSelectionRange(caret, caret)
     input.dispatchEvent(new Event('input', { bubbles: true }))
