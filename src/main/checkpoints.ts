@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { promises as fs } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import type { ChangesState } from '../shared/api'
 import { plural } from '../shared/plural'
 
@@ -18,7 +18,7 @@ import { plural } from '../shared/plural'
  * точкой «до отката»: откат можно отменить.
  *
  * Перед откатом каждый путь сверяется с видом, который оставила последняя правка Дипи (after: размер
- * и SHA-256 файла, снимается после каждого вызова инструмента). Файл поменяли вручную или его вид
+ * и SHA-256 файла, у папки то же для каждого файла внутри; снимается после каждого вызова инструмента). Файл поменяли вручную или его вид
  * после правки неизвестен: откат останавливается целиком до первой записи и называет файл.
  *
  * Хранение: userData/checkpoints/<id чата>/index.json и копии файлов рядом. Пределы: файл до 25 МБ,
@@ -35,13 +35,21 @@ export type Before =
   /** путь переименован или перемещён в to */
   | { kind: 'moved'; to: string }
 
-/** Вид пути после правки Дипи. Содержимое сверяется только у обычных файлов. */
-export type After =
+/** Один путь без содержимого папки: файл с хешем, ссылка, папка, «нет». */
+export type Leaf =
   | { kind: 'file'; size: number; sha256: string }
   | { kind: 'absent' }
   | { kind: 'dir' }
   | { kind: 'link'; target: string }
   | { kind: 'other' }
+
+/**
+ * Вид пути после правки Дипи. У папки entries: все вложенные пути (rel от папки) с их видом;
+ * нет entries: папка больше LIMITS.treeFiles или LIMITS.tree, её содержимое не сверить.
+ */
+export type After =
+  | Exclude<Leaf, { kind: 'dir' }>
+  | { kind: 'dir'; entries?: Array<{ rel: string; state: Leaf }> }
 
 export interface Change {
   path: string
@@ -308,7 +316,8 @@ async function sha256(path: string): Promise<string> {
   return hash.digest('hex')
 }
 
-async function stateOf(path: string): Promise<After> {
+/** Вид одного пути: у папки только «папка», содержимое снимает manifest. */
+async function leafOf(path: string): Promise<Leaf> {
   const st = await fs.lstat(path).catch(() => null)
   if (!st) return { kind: 'absent' }
   if (st.isSymbolicLink()) return { kind: 'link', target: await fs.readlink(path) }
@@ -317,7 +326,36 @@ async function stateOf(path: string): Promise<After> {
   return { kind: 'other' }
 }
 
-function sameState(a: After, b: After): boolean {
+/** Все пути внутри папки (без перехода по ссылкам). Больше пределов копии папки: undefined. */
+async function manifest(dir: string): Promise<Array<{ rel: string; state: Leaf }> | undefined> {
+  const out: Array<{ rel: string; state: Leaf }> = []
+  let files = 0
+  let bytes = 0
+  const walk = async (abs: string, rel: string): Promise<boolean> => {
+    for (const entry of await fs.readdir(abs, { withFileTypes: true })) {
+      const childAbs = join(abs, entry.name)
+      const childRel = rel ? join(rel, entry.name) : entry.name
+      const state = await leafOf(childAbs)
+      if (state.kind === 'file') {
+        files += 1
+        bytes += state.size
+        if (files > LIMITS.treeFiles || bytes > LIMITS.tree) return false
+      }
+      out.push({ rel: childRel, state })
+      if (state.kind === 'dir' && !(await walk(childAbs, childRel))) return false
+    }
+    return true
+  }
+  return (await walk(dir, '')) ? out : undefined
+}
+
+async function stateOf(path: string): Promise<After> {
+  const leaf = await leafOf(path)
+  if (leaf.kind !== 'dir') return leaf
+  return { kind: 'dir', entries: await manifest(path) }
+}
+
+function sameLeaf(a: Leaf, b: Leaf): boolean {
   if (a.kind !== b.kind) return false
   if (a.kind === 'file' && b.kind === 'file') return a.size === b.size && a.sha256 === b.sha256
   if (a.kind === 'link' && b.kind === 'link') return a.target === b.target
@@ -352,18 +390,46 @@ export async function sealChanges(sessionId: string | undefined): Promise<void> 
  * оставила последняя правка Дипи среди откатываемых точек. Ответ: первая проблема или null.
  */
 async function checkUntouched(points: Checkpoint[]): Promise<{ path: string; why: string } | null> {
-  const expected = new Map<string, { path: string; state: After | null }>()
+  // плоский список: каждый путь и каждый файл внутри папок; поздняя правка пути заменяет его вид,
+  // а у папки и всё, что в ней было записано раньше
+  const flat = new Map<string, { path: string; leaf: Leaf | null; why?: string }>()
+  /** папки, полный список которых известен: лишний файл в них тоже расхождение */
+  const listed = new Map<string, string>()
+  const put = (path: string, state: After | null): void => {
+    const key = norm(path)
+    const inside = key.endsWith(sep) ? key : key + sep
+    for (const k of [...flat.keys()]) if (k.startsWith(inside)) flat.delete(k)
+    for (const k of [...listed.keys()]) if (k === key || k.startsWith(inside)) listed.delete(k)
+    if (!state) {
+      flat.set(key, { path, leaf: null, why: 'неизвестно, каким его оставила Дипи' })
+      return
+    }
+    if (state.kind !== 'dir') {
+      flat.set(key, { path, leaf: state })
+      return
+    }
+    if (!state.entries) {
+      flat.set(key, { path, leaf: null, why: `папка больше ${LIMITS.treeFiles} файлов или ${LIMITS.tree / 1024 / 1024} МБ, её содержимое не сверить` })
+      return
+    }
+    flat.set(key, { path, leaf: { kind: 'dir' } })
+    listed.set(key, path)
+    for (const e of state.entries) flat.set(norm(join(path, e.rel)), { path: join(path, e.rel), leaf: e.state })
+  }
   for (const p of points) {
     for (const c of p.changes) {
-      for (const path of watched(c)) {
-        const known = c.after?.find((a) => norm(a.path) === norm(path))
-        expected.set(norm(path), { path, state: known?.state ?? null })
-      }
+      for (const path of watched(c)) put(path, c.after?.find((a) => norm(a.path) === norm(path))?.state ?? null)
     }
   }
-  for (const { path, state } of expected.values()) {
-    if (!state) return { path, why: 'неизвестно, каким его оставила Дипи' }
-    if (!sameState(state, await stateOf(path))) return { path, why: 'изменён после правки Дипи' }
+  for (const { path, leaf, why } of flat.values()) {
+    if (!leaf) return { path, why: why ?? 'неизвестно, каким его оставила Дипи' }
+    if (!sameLeaf(leaf, await leafOf(path))) return { path, why: 'изменён после правки Дипи' }
+  }
+  for (const dir of listed.values()) {
+    const now = await manifest(dir)
+    if (!now) return { path: dir, why: 'в папке появились файлы после правки Дипи, их больше пределов сверки' }
+    const extra = now.find((e) => !flat.has(norm(join(dir, e.rel))))
+    if (extra) return { path: join(dir, extra.rel), why: 'появился после правки Дипи' }
   }
   return null
 }

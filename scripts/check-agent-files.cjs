@@ -9,7 +9,8 @@
 // - project: папка проекта и её DEEPE.md в системной инструкции, кнопка «Папка проекта» в окне,
 //   выбор папки диалогом даёт доступ, корень диска не принимается;
 // - кнопка «Откатить» сверяет файлы с видом после правки Дипи: без ручной правки откат проходит,
-//   с ручной правкой останавливается до записи и называет файл.
+//   с ручной правкой останавливается до записи и называет файл; так же для папки после распаковки,
+//   в которую добавлен свой файл.
 const assert = require('node:assert/strict')
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } = require('node:fs')
 const { join, resolve, parse } = require('node:path')
@@ -357,6 +358,36 @@ async function main() {
   assert.equal(view2.messages.filter((m) => m.notice).length, notices, 'остановленный откат добавил заметку об откате')
   assert.equal((await lines(chatPanel))[firstRow].restored, false, 'точка помечена откаченной')
   console.log('ok: ручная правка: откат остановлен до записи, назван файл', second)
+
+  // папка: распаковка в новую папку, откат без правок удаляет её целиком
+  const writeRow = async (run) => {
+    const count = (await lines(chatPanel)).length
+    await run()
+    await waitFor(async () => (await lines(chatPanel)).length === count + 1, 'нет строки «Изменено» после распаковки')
+    return count
+  }
+  const clean = join(work, 'clean-unpack')
+  const cleanRow = await writeRow(() => tool('archive', { action: 'extract', path: pack, dest: clean }))
+  assert.equal(read(join(clean, 'docs', 'readme.md')), '# Привет')
+  await confirmRestore(cleanRow)
+  await waitFor(() => !existsSync(clean), 'откат без ручной правки не убрал распакованную папку')
+  console.log('ok: папка без ручной правки откатилась целиком')
+
+  // в папку Дипи добавлен свой файл: откат остановлен, папка и файл на месте
+  const kept = join(work, 'kept-unpack')
+  const keptRow = await writeRow(() => tool('archive', { action: 'extract', path: pack, dest: kept }))
+  const mine = join(kept, 'docs', 'мой файл.txt')
+  writeFileSync(mine, 'моё')
+  const keptNotices = (await js(popup, 'window.deepe.chatCurrent()')).messages.filter((m) => m.notice).length
+  await confirmRestore(keptRow)
+  const stopped = await waitFor(() => js(chatPanel, `document.querySelectorAll('.msg-changes')[${keptRow}].textContent.includes('Откат остановлен') && document.querySelectorAll('.msg-changes')[${keptRow}].textContent`), 'нет сообщения об остановке отката папки')
+  assert.ok(stopped.includes(mine), `в сообщении нет имени файла: ${stopped}`)
+  assert.equal(read(mine), 'моё')
+  assert.equal(read(join(kept, 'docs', 'readme.md')), '# Привет')
+  const keptView = await js(popup, 'window.deepe.chatCurrent()')
+  assert.equal(keptView.messages.filter((m) => m.notice).length, keptNotices, 'остановленный откат добавил заметку')
+  assert.equal((await lines(chatPanel))[keptRow].restored, false)
+  console.log('ok: свой файл в папке Дипи: откат остановлен, назван', mine)
 
   console.log('PASS check-agent-files')
 }

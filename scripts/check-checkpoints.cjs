@@ -309,6 +309,66 @@ test('an unknown state after the edit stops the restore and names the file', asy
   assert.equal(read(f), 'f1')
 })
 
+test('folders: an added or changed file inside stops the restore, tracked later edits do not', async () => {
+  const dir = join(files, 'made')
+  await turn('создай папку')
+  await cp.beforeChange(sid, dir)
+  mkdirSync(join(dir, 'sub'), { recursive: true })
+  writeFileSync(join(dir, 'a.txt'), 'a1')
+  writeFileSync(join(dir, 'sub', 'b.txt'), 'b1')
+  await turn('поправь b')
+  await cp.beforeChange(sid, join(dir, 'sub', 'b.txt'))
+  writeFileSync(join(dir, 'sub', 'b.txt'), 'b2')
+  await turn('добавь c')
+  await cp.beforeChange(sid, join(dir, 'c.txt'))
+  writeFileSync(join(dir, 'c.txt'), 'c1')
+  await cp.sealChanges(sid)
+  const first = cp.listCheckpoints(sid)[0].id
+
+  // свой файл внутри папки Дипи
+  const mine = join(dir, 'sub', 'mine.txt')
+  writeFileSync(mine, 'моё')
+  let report = await cp.restoreCheckpoint(sid, first)
+  assert.equal(report.ok, false)
+  assert.equal(report.failed[0].path, mine)
+  assert.match(report.error, /mine\.txt появился после правки Дипи/)
+  assert.equal(read(mine), 'моё')
+  assert.equal(read(join(dir, 'a.txt')), 'a1')
+  rmSync(mine)
+
+  // изменённый файл внутри папки
+  writeFileSync(join(dir, 'a.txt'), 'a1 вручную')
+  report = await cp.restoreCheckpoint(sid, first)
+  assert.equal(report.failed[0].path, join(dir, 'a.txt'))
+  assert.match(report.error, /a\.txt изменён после правки Дипи/)
+  assert.equal(read(join(dir, 'c.txt')), 'c1')
+  writeFileSync(join(dir, 'a.txt'), 'a1')
+
+  // правки Дипи в более поздних точках не мешают: папка удаляется целиком
+  report = await cp.restoreCheckpoint(sid, first)
+  assert.equal(report.ok, true, JSON.stringify(report))
+  assert.equal(existsSync(dir), false)
+})
+
+test('folders over the check limits stop the restore', async () => {
+  const dir = join(files, 'many')
+  await turn('много файлов')
+  await cp.beforeChange(sid, dir)
+  mkdirSync(dir)
+  for (let i = 0; i < 4; i += 1) writeFileSync(join(dir, `${i}.txt`), String(i))
+  const saved = cp.LIMITS.treeFiles
+  cp.LIMITS.treeFiles = 3
+  try {
+    await cp.sealChanges(sid)
+    const report = await cp.restoreCheckpoint(sid, cp.listCheckpoints(sid)[0].id)
+    assert.equal(report.ok, false)
+    assert.match(report.error, /many папка больше 3 файлов/)
+    assert.equal(readdirSync(dir).length, 4)
+  } finally {
+    cp.LIMITS.treeFiles = saved
+  }
+})
+
 test('risk: changes inside the chat workspace never ask', () => {
   assert.equal(risk.toolRisk('write_file', { path: 'W:\\ws\\a.txt' }, true, scratchCtx).risky, false)
   assert.equal(risk.toolRisk('edit_file', { path: 'W:\\ws\\run.bat' }, true, scratchCtx).risky, false)
