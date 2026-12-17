@@ -1,5 +1,5 @@
 import processor from './voice-worklet.js?raw'
-import { encodeWav, rms, SpeechPause } from './voice-audio'
+import { encodeWav, meterLevel, rms, SpeechPause, voiceGain } from './voice-audio'
 
 export class Microphone {
   private stream?: MediaStream
@@ -10,7 +10,7 @@ export class Microphone {
   private samples = 0
   private vad = new SpeechPause()
 
-  async start(pause: number, onLevel: (level: number) => void, onPause: () => void, onLimit: () => void, onLost: () => void): Promise<void> {
+  async start(pause: number, onLevel: (level: number, seconds: number, silence: number) => void, onPause: () => void, onLimit: () => void, onLost: () => void): Promise<void> {
     if (!navigator.mediaDevices?.getUserMedia) throw Error('Микрофон недоступен. Проверьте настройки Windows.')
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, noiseSuppression: true, echoCancellation: true }, video: false
@@ -32,11 +32,12 @@ export class Microphone {
     const meter = (): void => {
       if (this.stopped) return
       analyser.getFloatTimeDomainData(buffer)
-      onLevel(Math.min(1, rms(buffer) * 7))
+      onLevel(meterLevel(rms(buffer)), this.samples / 16000, this.vad.progress(pause))
       this.frame = requestAnimationFrame(meter)
     }
     const capture = (chunk: Float32Array): void => {
       if (this.stopped) return
+      if (this.samples + chunk.length > 16000 * 300) chunk = chunk.subarray(0, 16000 * 300 - this.samples)
       this.chunks.push(chunk)
       this.samples += chunk.length
       if (this.samples >= 16000 * 300) onLimit()
@@ -76,6 +77,10 @@ export class Microphone {
 
   wav(): ArrayBuffer {
     if (!this.samples || !this.chunks.some(chunk => rms(chunk) > 0.002)) throw Error('Речь не слышна. Проверьте микрофон.')
-    return encodeWav(this.chunks)
+    let peak = 0
+    for (const chunk of this.chunks) {
+      for (const sample of chunk) peak = Math.max(peak, Math.abs(sample))
+    }
+    return encodeWav(this.chunks, voiceGain(peak))
   }
 }

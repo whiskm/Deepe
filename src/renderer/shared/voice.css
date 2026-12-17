@@ -1,33 +1,102 @@
-.voice-mic { touch-action: none; flex: 0 0 auto; }
+.voice-mic {
+  position: relative;
+  flex: 0 0 auto;
+  touch-action: none;
+  transition: color .2s, background .2s, transform .18s;
+}
+.voice-mic:hover { transform: translateY(-1px); }
+.voice-mic:active { transform: scale(.9); }
 .voice-mic[aria-pressed=true] {
   color: var(--bad-text);
-  background: rgba(var(--bad), .13);
+  background: rgba(var(--bad), .14);
 }
 .voice-strip {
   display: flex;
+  position: relative;
   align-items: center;
-  gap: 9px;
+  gap: 12px;
   margin: 6px 8px;
-  padding: 4px 6px 4px 10px;
-  border-radius: 10px;
-  background: var(--surface-2);
+  padding: 10px 8px 10px 13px;
+  border-radius: 14px;
+  background: linear-gradient(108deg,rgba(var(--tint-strong), .19), rgba(var(--tint), .055));
+  border: 1px solid rgba(var(--tint), .2);
   color: var(--text-1);
   font-size: 12px;
   overflow-wrap: anywhere;
   -webkit-app-region: no-drag;
+  animation: voice-in .24s ease-out;
 }
-.voice-strip span { flex: 1; }
-.voice-strip progress { width: 64px; height: 6px; accent-color: var(--accent); }
+.voice-strip[hidden], .voice-strip [hidden] { display: none; }
+.voice-strip .voice-copy { flex: 1; }
+.voice-strip:is([data-phase=listening],[data-phase=recognizing]) .voice-copy { flex: 0 0 auto; }
+.voice-strip [role=status] { font-weight: 600; line-height: 1.35; }
+.voice-strip time {
+  display: block;
+  margin-top: 1px;
+  color: var(--accent-text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .07em;
+}
+.voice-strip canvas { height: 33px; flex: 1 1 0; min-width: 0; width: 0; }
 .voice-strip button {
   display: grid;
   place-items: center;
-  color: var(--text);
-  background: transparent;
+  color: var(--text-2);
+  background: var(--surface);
   border: none;
-  border-radius: 7px;
+  border-radius: 50%;
   width: 24px;
   height: 24px;
+  flex: none;
   cursor: pointer;
 }
-.voice-strip button:hover { background: var(--surface-hover); }
-.voice-strip[hidden], .voice-strip progress[hidden] { display: none; }
+.voice-strip button:hover { background: var(--surface-hover); color: var(--text); }
+.voice-disc {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: #fff;
+  background: linear-gradient(145deg, #5ad6ef, #376cee 82%);
+  transition: background .25s;
+}
+.voice-disc::before, .voice-disc::after {
+  content: '';
+  position: absolute;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.voice-disc::before {
+  inset: -4px;
+  background: conic-gradient(var(--accent) var(--pause), rgba(var(--tint),.15) 0);
+  mask: radial-gradient(closest-side, transparent 88%, black 91%);
+}
+[data-phase=listening] .voice-disc::after {
+  inset: -1px;
+  border: 1px solid #57dfff;
+  transform: scale(calc(1 + .37 * var(--volume)));
+  opacity: calc(.18 + .62 * var(--volume));
+  box-shadow: 0 0 12px rgba(63, 173, 255, .6);
+  transition: transform .09s, opacity .09s;
+}
+[data-phase=recognizing] .voice-disc { background: linear-gradient(140deg,#ae97ff,#4d6ce7); }
+.voice-strip:is([data-phase=recognizing],[data-phase=opening]) svg.icon-loader { animation: voice-spin 1.1s linear infinite; }
+.voice-strip[data-phase=ready] { color: var(--ok-text); background: rgba(var(--ok),.075); border-color: rgba(var(--ok),.22); }
+[data-phase=ready] .voice-disc { background: linear-gradient(140deg,#28cdb2,#13857b); animation: voice-check .38s ease-out; }
+[data-phase=ready] .voice-disc svg { stroke-dasharray: 24; animation: voice-tick .42s ease-out; }
+.voice-strip[data-phase=error] { color: var(--bad-text); }
+@keyframes voice-in { from { opacity: 0; transform: translateY(4px); } }
+@keyframes voice-spin { to { transform: rotate(360deg); } }
+@keyframes voice-check { 0% { transform: scale(.72); } 60% { transform: scale(1.12); } }
+@keyframes voice-tick { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .voice-strip, .voice-strip *, .voice-disc::after, .voice-mic {
+    animation: none !important;
+    transform: none !important;
+    transition: none !important;
+  }
+}

@@ -11,7 +11,7 @@ protocol.registerSchemesAsPrivileged([
 ])
 import { refreshScheduler, removeSchedule, runSchedule, saveSchedule, scheduleAfterTurn, scheduleList, setSchedule, startScheduler, stopScheduler } from './scheduler'
 import { VoiceEngine } from './voice'
-import type { VoiceAction } from '../shared/voice'
+import type { VoiceAction, VoicePhase } from '../shared/voice'
 import { voiceSettings, get, getValues, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
 import { getState, loadState, saveState } from './state'
 import {
@@ -2487,8 +2487,8 @@ let recording: {
   abort: AbortController
 } | undefined
 
-function showListening(active: boolean): void {
-  if (chibi && !chibi.isDestroyed()) chibi.webContents.send('voice:active', active)
+function showVoicePhase(phase: VoicePhase, level = 0): void {
+  if (chibi && !chibi.isDestroyed()) chibi.webContents.send('voice:active', phase, level)
 }
 
 function cancelVoice(notify = true): void {
@@ -2496,7 +2496,7 @@ function cancelVoice(notify = true): void {
   const { win, abort } = recording
   recording = undefined
   abort.abort()
-  showListening(false)
+  showVoicePhase('idle')
   if (notify && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('voice:cancelled')
 }
 
@@ -3398,8 +3398,10 @@ function registerIpc(): void {
     recording = { win, settings, session: activeSession(), abort: new AbortController() }
     return settings
   })
-  routeSend('voice:listening', ({ win }) => {
-    if (recording?.win === win && !voiceRecognition) showListening(true)
+  routeSend('voice:listening', ({ win }, level: number) => {
+    if (recording?.win === win && !voiceRecognition && Number.isFinite(level)) {
+      showVoicePhase('listening', Math.max(0, Math.min(1, level)))
+    }
   })
   routeSend('voice:cancel', ({ win }) => {
     if (recording?.win === win) cancelVoice(false)
@@ -3407,14 +3409,19 @@ function registerIpc(): void {
   routeInvoke('voice:transcribe', async ({ win }, wav: ArrayBuffer) => {
     const owner = recording
     if (!owner || owner.win !== win || voiceRecognition) throw Error('Запись не активна')
-    showListening(false)
+    showVoicePhase('recognizing')
+    let recognized = false
     try {
       voiceRecognition = voice.recognize(wav, owner.settings, owner.abort.signal)
       const text = await voiceRecognition
       if (recording !== owner || owner.session !== activeSession()) throw Error('Чат сменился. Повторите запись.')
+      recognized = true
       return text
     } finally {
-      if (owner === recording) recording = undefined
+      if (owner === recording) {
+        recording = undefined
+        showVoicePhase(recognized ? 'ready' : 'idle')
+      }
       voiceRecognition = undefined
       notifyVoiceStatus()
     }

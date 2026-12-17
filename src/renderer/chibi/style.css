@@ -279,13 +279,74 @@ body {
   letter-spacing: calc(0.2px * var(--ui-scale));
 }
 
-.deepe.listening .aura {
+.deepe[data-voice='listening'] .aura {
   display: block;
-  opacity: 1;
-  box-shadow: 0 0 16px var(--accent), inset 0 0 12px var(--accent);
-  animation: listenPulse 1.3s ease-in-out infinite alternate;
+  opacity: calc(.36 + var(--sound, 0) * .58);
+  box-shadow: 0 0 14px #64ceff80, inset 0 0 16px #5aaaff70;
+  transform: scale(calc(.9 + var(--sound, 0) * .24));
+  transition: opacity .14s, transform .13s;
 }
-@keyframes listenPulse {
-  from { transform: scale(.89); opacity: .4; }
-  to { transform: scale(1.09); opacity: .95; }
+.deepe.orb[data-voice='listening'] .aura {
+  inset: 5%;
+  border: 2px solid #7cdfff;
+}
+.voice-bubble {
+  position: absolute;
+  top: 14%;
+  right: 6%;
+  width: 22%;
+  aspect-ratio: 1.38;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6%;
+  opacity: 0;
+  transform: scale(.2);
+  transform-origin: bottom left;
+  transition: transform .32s cubic-bezier(.2,1.6,.45,1), opacity .16s;
+  border: 1px solid #b4e8ff;
+  border-radius: 50% 50% 50% 18%;
+  background: linear-gradient(140deg, #214884, #182756);
+  box-shadow: 0 3px 10px #08284944;
+  color: #8beeff;
+}
+.deepe:not(.orb) .voice-bubble { top: 26%; right: 3%; }
+.deepe[data-voice]:not([data-voice='idle']) .voice-bubble { opacity: 1; transform: scale(1); }
+.voice-bubble i {
+  width: 7%;
+  height: 60%;
+  background: currentColor;
+  border-radius: 100px;
+  transition: transform .1s;
+}
+[data-voice='recognizing'] .voice-bubble i {
+  height: auto;
+  width: 11%;
+  aspect-ratio: 1;
+  color: #e7d6ff;
+  animation: thought-bob .86s ease-in-out infinite alternate;
+}
+[data-voice='recognizing'] .voice-bubble i:nth-child(3) { animation-delay: -.27s; }
+[data-voice='recognizing'] .voice-bubble i:nth-child(4) { animation-delay: -.54s; }
+[data-voice='recognizing'] .voice-bubble i:is(:first-child,:last-child),
+[data-voice='ready'] .voice-bubble i { display: none; }
+[data-voice='ready'] .voice-bubble { background: #18586a; border-color: #86ffe1; }
+[data-voice='ready'] .voice-bubble::before {
+  content: '';
+  width: 32%;
+  height: 20%;
+  border: solid #a8ffe7;
+  border-width: 0 0 3px 3px;
+  transform: translateY(-22%) rotate(-45deg);
+}
+@keyframes thought-bob {
+  from { transform: translateY(45%); opacity: .55; }
+  to { transform: translateY(-45%); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-bubble, .voice-bubble i, .deepe[data-voice] .aura {
+    animation: none !important;
+    transform: none !important;
+    transition: none !important;
+  }
 }

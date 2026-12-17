@@ -1,3 +1,5 @@
+export type VoicePhase = 'idle' | 'listening' | 'recognizing' | 'ready'
+
 export interface VoiceSettings {
   enabled: boolean
   hotkey: string

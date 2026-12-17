@@ -5,7 +5,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cleanTranscript, download, transcribe, validateWav, VoiceEngine } from '../../src/main/voice.ts'
-import { encodeWav, insertSpeech, rms, SpeechPause } from '../../src/renderer/shared/voice-audio.ts'
+import { encodeWav, insertSpeech, meterLevel, rms, SpeechPause, voiceGain } from '../../src/renderer/shared/voice-audio.ts'
 import { defaultsFromSchema } from '../../src/shared/schema.ts'
 
 async function temporary(run: (dir: string) => Promise<void>): Promise<void> {
@@ -126,3 +126,40 @@ test('cancelled and corrupted installation removes staging, does not publish inc
   assert.equal(state.engineReady || state.modelReady, false)
   assert.deepEqual(await readdir(dir), [])
 }))
+
+test('quiet speech below the old threshold starts the pause timer, sub-threshold noise does not', () => {
+  const vad = new SpeechPause()
+  const noise = new Float32Array(128).fill(.001)
+  const quiet = new Float32Array(128).fill(.005)
+  for (let i = 0; i < 300; i++) assert.equal(vad.update(noise, 1600), false)
+  assert.equal(vad.heard, false)
+  for (let i = 0; i < 12; i++) vad.update(quiet, 1600)
+  assert.equal(vad.heard, true)
+  for (let i = 0; i < 100; i++) vad.update(noise, 1600)
+  assert.equal(vad.progress(1600), .5)
+  vad.update(quiet, 1600)
+  assert.equal(vad.progress(1600), 0)
+  for (let i = 0; i < 199; i++) assert.equal(vad.update(noise, 1600), false)
+  assert.equal(vad.update(noise, 1600), true)
+})
+
+test('a steady background after loud speech does not keep the microphone on', () => {
+  const vad = new SpeechPause()
+  const voice = new Float32Array(160).fill(.35)
+  const hum = new Float32Array(160).fill(.012)
+  for (let i = 0; i < 50; i++) vad.update(voice, 1800)
+  for (let i = 0; i < 179; i++) assert.equal(vad.update(hum, 1800), false)
+  assert.equal(vad.update(hum, 1800), true)
+})
+
+test('gain raises quiet PCM without clipping and the meter responds to whispers', () => {
+  assert.equal(voiceGain(.9), 1)
+  assert.equal(voiceGain(0), 1)
+  assert.equal(voiceGain(.015), 6)
+  const data = encodeWav([new Float32Array([.1, -.1])], voiceGain(.1))
+  validateWav(data)
+  assert.ok(Math.abs(new DataView(data).getInt16(44, true) / 32767 - .35) < .001)
+  assert.equal(meterLevel(0), 0)
+  assert.ok(meterLevel(.005) > 0 && meterLevel(.005) < meterLevel(.25))
+  assert.equal(meterLevel(1), 1)
+})
