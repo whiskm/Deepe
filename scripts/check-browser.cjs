@@ -231,11 +231,12 @@ async function main() {
     return out
   }
 
-  // 1. адрес: только http(s); первый вызов запускает браузер со своим профилем
+  // 1. Только первый допустимый адрес запускает браузер со своим профилем.
   let out = await browser({ action: 'open', url: 'file:///etc/passwd' })
   assert.match(out, /Нужен адрес сайта/)
   out = await browser({ action: 'open', url: 'javascript:alert(1)' })
   assert.match(out, /Нужен адрес сайта/)
+  assert.equal(existsSync(browserDir), false, 'запрещённые адреса не должны запускать браузер')
   out = await browser({ action: 'open', url: `127.0.0.1:${SITE_PORT}/` })
   assert.match(out, /ВНЕШНИЙ ТЕКСТ · страница 127\.0\.0\.1 ·/)
   assert.match(out, /Страница «Главная»/)
