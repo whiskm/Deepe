@@ -859,6 +859,8 @@ function say(res, role, text, reasoning, delay = 120, reason = 'stop') {
 
 /** Сколько раз участник с этой меткой уже ответил по вопросу: «обрежь»/«пусто» срабатывают на первой попытке. */
 const brokenSeq = new Map()
+/** Сколько раз ведущая по вопросу отвечала пустым итогом: «впритык» ломает только первый итог, повтор целый. */
+const leadLimitSeq = new Map()
 
 let immCall = 0
 function callTools(res, role, calls, reasoning) {
@@ -1012,6 +1014,16 @@ function immersion(payload, res) {
   const hasConsult = (payload.tools || []).some((x) => x.function && x.function.name === 'consult')
   const lastTool = [...chain].reverse().find((m) => m.role === 'tool') || null
   const reasoning = `шаг ${steps + 1}: думаю на максимуме`
+
+  // «впритык» — размышление съело лимит на итоговом ответе (finish_reason=length, текста нет), повтор с большим лимитом целый;
+  // «впритык всегда» — так на каждой попытке: ведущая так и не смогла закончить ответ
+  if (/впритык/i.test(q)) {
+    const n = (leadLimitSeq.get(q) || 0) + 1
+    leadLimitSeq.set(q, n)
+    if (/впритык всегда/i.test(q) || n === 1) say(res, role, '', reasoning, 120, 'length')
+    else say(res, role, `Итог: при повторе уложилась в лимит ${payload.max_tokens} токенов.`, reasoning)
+    return true
+  }
 
   if (/65 шагов/i.test(q)) {
     // «медленно»: шаг Дипи по 0,4 с — успеть нажать «Остановить» посреди длинной задачи

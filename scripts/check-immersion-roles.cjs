@@ -283,6 +283,31 @@ async function main() {
   const greedyAdvice = tasks2.at(-1).advice.filter((a) => a.consult === 0 && a.role === 'analyst')
   assert.ok(greedyAdvice.every((a) => a.ok && /прочитано 5 раз/.test(a.text)), JSON.stringify(greedyAdvice.map((a) => a.text)))
 
+  // 3г. ведущая упёрлась в лимит токенов: оборванный без текста итог не попадает в ленту, повтор с вдвое большим лимитом даёт целый ответ
+  ;({ answer } = await ask('Проверка лимита: впритык'))
+  log = journal()
+  const leadCalls = log.filter((e) => e.role === 'deepe')
+  assert.equal(leadCalls.length, 2, `ведущая: оборванный итог и повтор, а не ${leadCalls.length} вызовов`)
+  assert.equal(leadCalls[0].max_tokens, 65536, 'ведущая на максимуме размышления просит не меньше 64К токенов')
+  assert.equal(leadCalls[1].max_tokens, 131072, 'повтор после обрыва по лимиту — вдвое больше')
+  assert.equal(answer, 'Итог: при повторе уложилась в лимит 131072 токенов.')
+  let leadTasks = JSON.parse(readFileSync(join(profile, 'immersion', `tasks-${sessionId}.json`), 'utf8'))
+  assert.equal(leadTasks.at(-1).status, 'done')
+  assert.equal(leadTasks.at(-1).final, 'Итог: при повторе уложилась в лимит 131072 токенов.')
+  assert.equal(leadTasks.at(-1).incomplete, undefined, 'целый итог после повтора не помечается неполным')
+
+  // 3д. ведущая так и не смогла закончить ответ: в историю не пишется «(пустой ответ)», задача закрывается ошибкой
+  const beforeFail = (await invoke('chat:current')).messages.length
+  assert.equal((await invoke('chat:send', 'Проверка лимита: впритык всегда')).ok, true)
+  await waitFor(async () => !(await invoke('chat:current')).busy, 'ход с ошибкой не закончился', 90000)
+  const failed = await invoke('chat:current')
+  assert.equal(failed.messages.length, beforeFail + 1, 'в историю добавлен только вопрос пользователя')
+  assert.ok(!failed.messages.some((m) => /\(пустой ответ\)/.test(String(m.content || ''))), 'пустой ответ не остаётся в истории')
+  leadTasks = JSON.parse(readFileSync(join(profile, 'immersion', `tasks-${sessionId}.json`), 'utf8'))
+  assert.equal(leadTasks.at(-1).status, 'error')
+  assert.equal(leadTasks.at(-1).final, undefined)
+  assert.match(leadTasks.at(-1).incomplete, /^finish_reason=length: лимит 131072 токенов/)
+
   // 4. библиотека ролей через IPC
   let res = await invoke('immersion:role', { op: 'create', name: 'факты и ЛОГИКА', base: 'free', prompt: 'x' })
   assert.deepEqual(res, { ok: false, error: 'Роль с таким именем уже есть' })
