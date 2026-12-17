@@ -315,7 +315,7 @@ export const CHAT_SETTINGS: ChatSettingDef[] = [
   },
   { key: 'model.temperature', label: 'Температура', type: 'number', group: 'model', min: 0, max: 2, step: 0.05, help: 'Ниже: точнее и однообразнее, выше: живее и разнообразнее' },
   { key: 'model.maxTokens', label: 'Максимум токенов ответа', type: 'number', group: 'model', min: 256, max: 65536, step: 256, help: 'Длина одного ответа модели' },
-  { key: 'agent.maxSteps', label: 'Шагов на задачу', type: 'number', group: 'work', min: 1, max: 60, step: 1, help: 'Сколько раз подряд Дипи может вызвать инструменты в одной задаче' },
+  { key: 'agent.maxSteps', label: 'Шагов на задачу', type: 'number', group: 'work', min: 0, max: 100000, step: 1, help: 'Сколько раз подряд Дипи может вызвать инструменты в одной задаче. 0 — без ограничения' },
   {
     key: 'ext.selfCheck',
     label: 'Самопроверка ответа',
