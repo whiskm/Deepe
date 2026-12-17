@@ -252,15 +252,20 @@ async function launch(): Promise<Cdp> {
     exited = true
   })
   proc = child
-  for (let waited = 0; waited < 20000; waited += 100) {
+  // На свежем Windows-раннере первый запуск Chrome с чистым профилем бывает дольше 20 с.
+  const timeoutSec = process.env.GITHUB_ACTIONS === 'true' && process.env.DEEPE_BROWSER_HEADLESS === '1' ? 60 : 20
+  const deadline = Date.now() + timeoutSec * 1000
+  let lastError: unknown
+  while (Date.now() < deadline) {
     const url = await readPort()
-    if (url) {
+    const remaining = deadline - Date.now()
+    if (url && remaining > 0) {
       try {
-        return await Cdp.connect(url)
+        return await Cdp.connect(url, Math.min(5000, remaining))
       } catch (err) {
-        // без связи браузер Дипи бесполезен: не оставлять его висеть
-        child.kill()
-        throw err
+        // DevToolsActivePort может появиться до готовности WebSocket.
+        // Повторяем только подключение к этому процессу, до отправки любых команд.
+        lastError = err
       }
     }
     if (exited) {
@@ -269,10 +274,11 @@ async function launch(): Promise<Cdp> {
         'браузер закрылся сразу после запуска. Если окно браузера Дипи уже открыто без управления, закрой его и повтори' + (why ? ` (${why.slice(0, 200)})` : '')
       )
     }
-    await sleep(100)
+    await sleep(Math.min(lastError ? 500 : 100, Math.max(0, deadline - Date.now())))
   }
   child.kill()
-  throw new Error('браузер не открыл порт управления за 20 с (возможно, отладку запрещает политика организации)')
+  if (lastError) throw lastError
+  throw new Error(`браузер не открыл порт управления за ${timeoutSec} с (возможно, отладку запрещает политика организации)`)
 }
 
 async function connection(): Promise<Cdp> {
@@ -833,9 +839,10 @@ const intArg = (v: unknown): number | null => {
   return Number.isInteger(n) && n > 0 ? n : null
 }
 
-async function openAction(c: Cdp, args: Json, signal?: AbortSignal): Promise<string> {
+async function openAction(args: Json, signal?: AbortSignal): Promise<string> {
   const url = siteUrl(str(args.url))
   if (!url) return 'Нужен адрес сайта: https://… или домен вроде example.com. Файлы и другие схемы этот браузер не открывает.'
+  const c = await connection()
   let t = await currentTab(c)
   if (args.new_tab === true) {
     const created = await c.send('Target.createTarget', { url: 'about:blank' })
@@ -1209,8 +1216,8 @@ async function dialogAction(c: Cdp, t: Tab, args: Json, signal?: AbortSignal): P
 async function run(args: Json, signal?: AbortSignal): Promise<BrowserResult> {
   const action = str(args.action)
   if (!(BROWSER_ACTIONS as readonly string[]).includes(action)) return { text: `action: ${BROWSER_ACTIONS.join(', ')}.` }
+  if (action === 'open') return { text: await openAction(args, signal) }
   const c = await connection()
-  if (action === 'open') return { text: await openAction(c, args, signal) }
   if (action === 'tabs') return { text: await tabsAction(c) }
   if (action === 'switch') return { text: await switchAction(c, args) }
   if (action === 'close') return { text: await closeAction(c, args) }

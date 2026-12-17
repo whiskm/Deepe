@@ -1,8 +1,9 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
-import { randomBytes } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { dirname, join, sep } from 'node:path'
 import type { ChangesState } from '../shared/api'
 import { plural } from '../shared/plural'
 
@@ -15,6 +16,10 @@ import { plural } from '../shared/plural'
  * файла, копия папки, «файла не было» или «переименован в …». Откат точки возвращает её файлы и файлы
  * всех более поздних точек этого чата (новые сначала), а перед этим сохраняет текущее состояние
  * точкой «до отката»: откат можно отменить.
+ *
+ * Перед откатом каждый путь сверяется с видом, который оставила последняя правка Дипи (after: размер
+ * и SHA-256 файла, у папки то же для каждого файла внутри; снимается после каждого вызова инструмента). Файл поменяли вручную или его вид
+ * после правки неизвестен: откат останавливается целиком до первой записи и называет файл.
  *
  * Хранение: userData/checkpoints/<id чата>/index.json и копии файлов рядом. Пределы: файл до 25 МБ,
  * папка до 100 МБ, 40 последних точек и 1 ГБ копий на чат. Удаление чата удаляет его точки.
@@ -30,9 +35,30 @@ export type Before =
   /** путь переименован или перемещён в to */
   | { kind: 'moved'; to: string }
 
+/** Один путь без содержимого папки: файл с хешем, ссылка, папка, «нет». */
+export type Leaf =
+  | { kind: 'file'; size: number; sha256: string }
+  | { kind: 'absent' }
+  | { kind: 'dir' }
+  | { kind: 'link'; target: string }
+  | { kind: 'other' }
+
+/**
+ * Вид пути после правки Дипи. У папки entries: все вложенные пути (rel от папки) с их видом;
+ * нет entries: папка больше LIMITS.treeFiles или LIMITS.tree, её содержимое не сверить.
+ */
+export type After =
+  | Exclude<Leaf, { kind: 'dir' }>
+  | { kind: 'dir'; entries?: Array<{ rel: string; state: Leaf }> }
+
 export interface Change {
   path: string
   before: Before
+  /**
+   * Вид путей этой правки (path, у перемещения ещё before.to) после последнего вызова инструмента,
+   * который их менял. Нет поля: правка ещё идёт или вид не сохранён (точки старых версий).
+   */
+  after?: Array<{ path: string; state: After }>
 }
 
 export interface Checkpoint {
@@ -198,14 +224,20 @@ async function treeSize(dir: string): Promise<{ bytes: number; files: number }> 
   return { bytes, files }
 }
 
+/** Отказ в доступе и ошибки диска не означают, что файла нет. */
+async function statIfPresent(path: string): Promise<import('node:fs').Stats | null> {
+  try {
+    return await fs.lstat(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    return null
+  }
+}
+
 /** Снимок пути как он есть сейчас. */
 async function capture(sessionId: string, path: string): Promise<Before> {
-  let stat
-  try {
-    stat = await fs.lstat(path)
-  } catch {
-    return { kind: 'absent' }
-  }
+  const stat = await statIfPresent(path)
+  if (!stat) return { kind: 'absent' }
   if (stat.isDirectory()) {
     const size = await treeSize(path)
     if (size.bytes > LIMITS.tree || size.files > LIMITS.treeFiles) return { kind: 'big', size: size.bytes }
@@ -247,6 +279,7 @@ export async function beforeChange(sessionId: string | undefined, path: string):
   if (!sessionId) return ''
   return serial(sessionId, async () => {
     const point = currentPoint(sessionId)
+    markPending(point, [path])
     if (recorded(point, path)) return ''
     const before = await capture(sessionId, path)
     point.changes.push({ path, before })
@@ -260,6 +293,7 @@ export async function beforeMove(sessionId: string | undefined, from: string, to
   if (!sessionId) return
   await serial(sessionId, async () => {
     const point = currentPoint(sessionId)
+    markPending(point, [from, to])
     if (recorded(point, from)) {
       // путь уже меняли в этом ходе: перемещение откатится через копию, новое место удалится
       if (!recorded(point, to)) point.changes.push({ path: to, before: { kind: 'absent' } })
@@ -268,6 +302,158 @@ export async function beforeMove(sessionId: string | undefined, from: string, to
     }
     save(sessionId)
   })
+}
+
+/* ------------------------------ вид после правки ------------------------------ */
+
+function watched(change: Change): string[] {
+  return change.before.kind === 'moved' ? [change.path, change.before.to] : [change.path]
+}
+
+/** Путь снова меняется: прежний вид после правки устарел, его снимет следующий sealChanges. */
+function markPending(point: Checkpoint, paths: string[]): void {
+  const keys = new Set(paths.map(norm))
+  for (const c of point.changes) if (watched(c).some((p) => keys.has(norm(p)))) delete c.after
+}
+
+async function sha256(path: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer)
+  return hash.digest('hex')
+}
+
+/** Вид одного пути: у папки только «папка», содержимое снимает manifest. */
+async function leafOf(path: string): Promise<Leaf> {
+  const st = await statIfPresent(path)
+  if (!st) return { kind: 'absent' }
+  if (st.isSymbolicLink()) return { kind: 'link', target: await fs.readlink(path) }
+  if (st.isDirectory()) return { kind: 'dir' }
+  if (st.isFile()) return { kind: 'file', size: st.size, sha256: await sha256(path) }
+  return { kind: 'other' }
+}
+
+/** Все пути внутри папки (без перехода по ссылкам). Больше пределов копии папки: undefined. */
+async function manifest(dir: string): Promise<Array<{ rel: string; state: Leaf }> | undefined> {
+  const out: Array<{ rel: string; state: Leaf }> = []
+  let files = 0
+  let bytes = 0
+  const walk = async (abs: string, rel: string): Promise<boolean> => {
+    for (const entry of await fs.readdir(abs, { withFileTypes: true })) {
+      const childAbs = join(abs, entry.name)
+      const childRel = rel ? join(rel, entry.name) : entry.name
+      const state = await leafOf(childAbs)
+      if (state.kind === 'file') {
+        files += 1
+        bytes += state.size
+        if (files > LIMITS.treeFiles || bytes > LIMITS.tree) return false
+      }
+      out.push({ rel: childRel, state })
+      if (state.kind === 'dir' && !(await walk(childAbs, childRel))) return false
+    }
+    return true
+  }
+  return (await walk(dir, '')) ? out : undefined
+}
+
+async function stateOf(path: string): Promise<After> {
+  const leaf = await leafOf(path)
+  if (leaf.kind !== 'dir') return leaf
+  return { kind: 'dir', entries: await manifest(path) }
+}
+
+function sameLeaf(a: Leaf, b: Leaf): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'file' && b.kind === 'file') return a.size === b.size && a.sha256 === b.sha256
+  if (a.kind === 'link' && b.kind === 'link') return a.target === b.target
+  return true
+}
+
+async function seal(change: Change): Promise<void> {
+  const after: Array<{ path: string; state: After }> = []
+  try {
+    for (const path of watched(change)) after.push({ path, state: await stateOf(path) })
+    change.after = after
+  } catch (err) {
+    // Пустой список означает неизвестный вид. Следующий вызов без правки не должен
+    // принять за результат Дипи то, что пользователь успел поменять после сбоя.
+    change.after = []
+    console.error('[checkpoints] cannot snapshot', change.path, err)
+  }
+}
+
+/**
+ * После вызова инструмента: запомнить вид путей текущей точки, которые он поменял. Правки прошлых
+ * ходов не трогает: их вид снят их инструментами, ручные правки после хода сюда не попадут.
+ */
+export async function sealChanges(sessionId: string | undefined): Promise<void> {
+  if (!sessionId) return
+  const turn = turns.get(sessionId)
+  if (!turn) return
+  await serial(sessionId, async () => {
+    const point = [...load(sessionId)].reverse().find((p) => p.turn === turn.ts && !p.undoOf && !p.restoredAt)
+    const pending = point?.changes.filter((c) => !c.after) ?? []
+    if (pending.length === 0) return
+    for (const c of pending) await seal(c)
+    save(sessionId)
+  })
+}
+
+/**
+ * Сверка до отката: каждый путь, который откат перезапишет, должен быть в том виде, в каком его
+ * оставила последняя правка Дипи среди откатываемых точек. Ответ: первая проблема или null.
+ */
+async function checkUntouched(points: Checkpoint[]): Promise<{ path: string; why: string } | null> {
+  // плоский список: каждый путь и каждый файл внутри папок; поздняя правка пути заменяет его вид,
+  // а у папки и всё, что в ней было записано раньше
+  const flat = new Map<string, { path: string; leaf: Leaf | null; why?: string }>()
+  /** папки, полный список которых известен: лишний файл в них тоже расхождение */
+  const listed = new Map<string, string>()
+  const put = (path: string, state: After | null): void => {
+    const key = norm(path)
+    const inside = key.endsWith(sep) ? key : key + sep
+    for (const k of [...flat.keys()]) if (k.startsWith(inside)) flat.delete(k)
+    for (const k of [...listed.keys()]) if (k === key || k.startsWith(inside)) listed.delete(k)
+    if (!state) {
+      flat.set(key, { path, leaf: null, why: 'неизвестно, каким его оставила Дипи' })
+      return
+    }
+    if (state.kind !== 'dir') {
+      flat.set(key, { path, leaf: state })
+      return
+    }
+    if (!state.entries) {
+      flat.set(key, { path, leaf: null, why: `папка больше ${LIMITS.treeFiles} файлов или ${LIMITS.tree / 1024 / 1024} МБ, её содержимое не сверить` })
+      return
+    }
+    flat.set(key, { path, leaf: { kind: 'dir' } })
+    listed.set(key, path)
+    for (const e of state.entries) flat.set(norm(join(path, e.rel)), { path: join(path, e.rel), leaf: e.state })
+  }
+  for (const p of points) {
+    for (const c of p.changes) {
+      for (const path of watched(c)) put(path, c.after?.find((a) => norm(a.path) === norm(path))?.state ?? null)
+    }
+  }
+  for (const { path, leaf, why } of flat.values()) {
+    if (!leaf) return { path, why: why ?? 'неизвестно, каким его оставила Дипи' }
+    try {
+      if (!sameLeaf(leaf, await leafOf(path))) return { path, why: 'изменён после правки Дипи' }
+    } catch {
+      return { path, why: 'не удалось проверить перед откатом' }
+    }
+  }
+  for (const dir of listed.values()) {
+    let now
+    try {
+      now = await manifest(dir)
+    } catch {
+      return { path: dir, why: 'не удалось проверить перед откатом' }
+    }
+    if (!now) return { path: dir, why: 'в папке появились файлы после правки Дипи, их больше пределов сверки' }
+    const extra = now.find((e) => !flat.has(norm(join(dir, e.rel))))
+    if (extra) return { path: join(dir, extra.rel), why: 'появился после правки Дипи' }
+  }
+  return null
 }
 
 /* ------------------------------ просмотр ------------------------------ */
@@ -399,6 +585,16 @@ export async function restoreCheckpoint(sessionId: string, id: string): Promise<
     // точки «до отката» после цели тоже идут в ход: перемотка по порядку отменяет и откаты между ними
     const points = list.slice(index).filter((p) => !p.restoredAt && p.changes.length > 0)
     if (points.length === 0) return { ok: false, restored: [], failed: [], error: 'В этой точке нет правок.' }
+    // ручная правка после Дипи или неизвестный вид: откат не пишет ни одного файла
+    const conflict = await checkUntouched(points)
+    if (conflict) {
+      return {
+        ok: false,
+        restored: [],
+        failed: [conflict],
+        error: `Откат остановлен, файлы не тронуты: ${conflict.path} ${conflict.why}.`
+      }
+    }
     // точка «до отката»: текущее состояние каждого пути, который сейчас поменяется
     const undo: Checkpoint = { id: `u${Date.now()}`, turn: Date.now(), label: `до отката «${target.label}»`, createdAt: Date.now(), changes: [], undoOf: target.id }
     const seen = new Set<string>()
@@ -435,6 +631,8 @@ export async function restoreCheckpoint(sessionId: string, id: string): Promise<
       p.restoredAt = Date.now()
       p.restoredBy = undo.id
     }
+    // вид после отката: точку «до отката» потом сверяют с ним
+    for (const c of undo.changes) await seal(c)
     // откат точки «до отката» отменяет тот откат: его точки снова не откачены, а точки, которые
     // тот откат сам вернул (он был возвратом), снова откачены
     if (target.undoOf) {
