@@ -255,15 +255,17 @@ async function launch(): Promise<Cdp> {
   // На свежем Windows-раннере первый запуск Chrome с чистым профилем бывает дольше 20 с.
   const timeoutSec = process.env.GITHUB_ACTIONS === 'true' && process.env.DEEPE_BROWSER_HEADLESS === '1' ? 60 : 20
   const deadline = Date.now() + timeoutSec * 1000
+  let lastError: unknown
   while (Date.now() < deadline) {
     const url = await readPort()
-    if (url) {
+    const remaining = deadline - Date.now()
+    if (url && remaining > 0) {
       try {
-        return await Cdp.connect(url)
+        return await Cdp.connect(url, Math.min(5000, remaining))
       } catch (err) {
-        // без связи браузер Дипи бесполезен: не оставлять его висеть
-        child.kill()
-        throw err
+        // DevToolsActivePort может появиться до готовности WebSocket.
+        // Повторяем только подключение к этому процессу, до отправки любых команд.
+        lastError = err
       }
     }
     if (exited) {
@@ -272,9 +274,10 @@ async function launch(): Promise<Cdp> {
         'браузер закрылся сразу после запуска. Если окно браузера Дипи уже открыто без управления, закрой его и повтори' + (why ? ` (${why.slice(0, 200)})` : '')
       )
     }
-    await sleep(100)
+    await sleep(Math.min(lastError ? 500 : 100, Math.max(0, deadline - Date.now())))
   }
   child.kill()
+  if (lastError) throw lastError
   throw new Error(`браузер не открыл порт управления за ${timeoutSec} с (возможно, отладку запрещает политика организации)`)
 }
 
