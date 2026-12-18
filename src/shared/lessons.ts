@@ -19,6 +19,11 @@ const SECRET = /\bsk-[A-Za-z0-9_-]{16,}|\b(?:\d[ -]?){13,19}\b|парол[ья]\
 /** Адрес со схемой или почта: урок о том, куда что отправлять, легко подсунуть со страницы. */
 const LINK = /\b(?:https?|ftp|file):\/\/|\b[\w.+-]+@[\w-]+\.[\w.-]+/i
 
+export function lessonRisk(text: string): 'secret' | 'link' | undefined {
+  if (SECRET.test(text)) return 'secret'
+  if (LINK.test(text)) return 'link'
+}
+
 function normalize(text: string): string {
   return text.toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
 }
@@ -58,8 +63,8 @@ function trim(list: string[]): string[] {
 export function addLesson(list: string[], raw: string): { list: string[]; result: LessonResult; lesson: string } {
   const lesson = raw.replace(/\s+/g, ' ').trim().replace(/^[-•*]\s*/, '').slice(0, LESSON_MAX)
   if (!lesson) return { list, result: 'empty', lesson }
-  if (SECRET.test(lesson)) return { list, result: 'secret', lesson }
-  if (LINK.test(lesson)) return { list, result: 'link', lesson }
+  const risk = lessonRisk(lesson)
+  if (risk) return { list, result: risk, lesson }
   const dup = duplicateOf(list, lesson)
   if (dup >= 0) {
     const kept = lesson.length > list[dup].length ? lesson : list[dup]
