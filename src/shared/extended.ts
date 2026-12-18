@@ -48,6 +48,8 @@ export interface ExtendedSettings {
   searchOther: boolean
   /** правила работы в системной инструкции */
   workRules: boolean
+  /** перечисления, варианты и ТЗ — нумерованными пунктами, а не сплошным текстом */
+  numberedSpec: boolean
   selfCheck: SelfCheckMode
   /** модель самопроверки; пусто: модель чата */
   selfCheckModel: string
@@ -76,6 +78,7 @@ export function defaultExtendedSettings(): ExtendedSettings {
     search: true,
     searchOther: true,
     workRules: true,
+    numberedSpec: true,
     selfCheck: 'off',
     selfCheckModel: '',
     chatSettings: true,
@@ -120,6 +123,7 @@ export function normalizeExtendedSettings(raw: unknown): ExtendedSettings {
     search: bool(r.search, d.search),
     searchOther: bool(r.searchOther, d.searchOther),
     workRules: bool(r.workRules, d.workRules),
+    numberedSpec: bool(r.numberedSpec, d.numberedSpec),
     selfCheck: isSelfCheckMode(r.selfCheck) ? r.selfCheck : d.selfCheck,
     selfCheckModel: cleanModelId(r.selfCheckModel),
     chatSettings: bool(r.chatSettings, d.chatSettings),
