@@ -52,12 +52,25 @@ async function until(fn, what, timeout = 15000) {
 const page = id => until(() => BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && w.webContents.getURL().endsWith(`/${id}/index.html`) && !w.webContents.isLoading()), `Нет окна ${id}`)
 const js = (win, script) => win.webContents.executeJavaScript(script)
 const pet = () => page('chibi')
-const panel = () => BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && w.webContents.getURL().endsWith('/panel/index.html'))
+const panel = () => BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && w.webContents.getURL().includes('/panel/index.html'))
 const panelVisible = () => until(() => { const p = panel(); return p && p.isVisible() ? p : null }, 'Большое окно не открылось')
 const panelHidden = p => until(() => !p.isVisible(), 'Большое окно не скрылось')
 const activeTab = p => js(p, `document.querySelector('.tab.active')?.dataset.view ?? ''`)
 const click = async (mods = {}) => js(await pet(), `window.deepe.chibiClick(${JSON.stringify({ ctrl: false, alt: false, shift: false, ...mods })})`)
 const counter = async () => js(await pet(), `(() => { const c = document.getElementById('clickCounter'); return { hidden: c.hidden, count: document.getElementById('clickCount').textContent, target: document.getElementById('clickTarget').textContent, mods: document.getElementById('clickMods').hidden ? '' : document.getElementById('clickMods').textContent } })()`)
+const winPage = id => BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && w.webContents.getURL().includes(`/${id}/index.html`))
+const shown = id => { const w = winPage(id); return Boolean(w && w.isVisible()) }
+const panelApp = () => { const p = panel(); return Boolean(p && p.isVisible() && p.webContents.getURL().includes('shell=app')) }
+const setRules = async list => {
+  await js(await pet(), `window.deepe.setSetting('clicks.rules', ${JSON.stringify(JSON.stringify(list))})`)
+  await wait(120)
+}
+/** Правило «1 клик → действие» и один клик; ждём паузу серии и выполнение цепочки. */
+const ruleAction = async name => {
+  await setRules([{ id: 'wx', enabled: true, trigger: { kind: 'clicks', count: 1, mods: [] }, actions: [{ type: 'ability', name }] }])
+  await click()
+  await wait(700)
+}
 const rules = [
   { id: 'r1', enabled: true, trigger: { kind: 'clicks', count: 2, mods: [] }, actions: [{ type: 'ability', name: 'open_stats' }] },
   { id: 'r2', enabled: true, trigger: { kind: 'clicks', count: 1, mods: ['ctrl'] }, actions: [{ type: 'ability', name: 'open_chat' }] },
@@ -168,6 +181,84 @@ async function main() {
     return n === 6
   }, 'кнопка «＋ Правило на клики» не добавила правило в настройку')
   console.log('ok: добавление правила с карточки сохраняется в настройку')
+
+  // 10. Четыре окна чата в действиях правил: открыть, закрыть, переключить
+  await ruleAction('open_mini')
+  await until(() => shown('mini'), 'open_mini не открыла строку быстрого вопроса')
+  await ruleAction('open_dialog')
+  await until(() => shown('popup'), 'open_dialog не открыла маленькое окно')
+  await ruleAction('open_chat')
+  await until(() => shown('panel') && !panelApp(), 'open_chat открыла не окно у Дипи')
+  console.log('ok: open_mini, open_dialog, open_chat')
+
+  await ruleAction('open_mini')
+  await until(() => shown('mini'), 'open_mini не открыла строку перед close_mini')
+  await ruleAction('close_mini')
+  await until(() => !shown('mini'), 'close_mini не закрыла строку')
+  await ruleAction('toggle_mini')
+  await until(() => shown('mini'), 'toggle_mini не открыла строку')
+  await ruleAction('toggle_mini')
+  await until(() => !shown('mini'), 'toggle_mini не закрыла строку')
+  await ruleAction('open_dialog')
+  await until(() => shown('popup'), 'open_dialog не открыла маленькое окно перед close_dialog')
+  await ruleAction('close_dialog')
+  await until(() => !shown('popup'), 'close_dialog не закрыла маленькое окно')
+  await ruleAction('toggle_dialog')
+  await until(() => shown('popup'), 'toggle_dialog не открыла маленькое окно')
+  await ruleAction('toggle_dialog')
+  await until(() => !shown('popup'), 'toggle_dialog не закрыла маленькое окно')
+  console.log('ok: close_mini, toggle_mini, close_dialog, toggle_dialog')
+
+  await ruleAction('open_app')
+  await until(() => panelApp(), 'open_app не открыла окно приложения')
+  await ruleAction('close_app')
+  await until(() => !shown('panel'), 'close_app не закрыла окно приложения')
+  await ruleAction('toggle_app')
+  await until(() => panelApp(), 'toggle_app не открыла окно приложения')
+  await ruleAction('toggle_app')
+  await until(() => !shown('panel'), 'toggle_app не закрыла окно приложения')
+  await ruleAction('toggle_chat')
+  await until(() => shown('panel') && !panelApp(), 'toggle_chat не открыла окно у Дипи')
+  await ruleAction('toggle_chat')
+  await until(() => !shown('panel'), 'toggle_chat не закрыла большое окно')
+  await ruleAction('open_app')
+  await until(() => panelApp(), 'open_app не открыла окно приложения перед close_chat')
+  await ruleAction('close_chat')
+  await until(() => !shown('panel'), 'close_chat не закрыла окно приложения')
+  await ruleAction('open_chat')
+  await until(() => shown('panel') && !panelApp(), 'open_chat не открыла окно у Дипи')
+  await ruleAction('close_chat')
+  await until(() => !shown('panel'), 'close_chat не закрыла окно у Дипи')
+  console.log('ok: open_app, close_app, toggle_app, toggle_chat, close_chat, open_chat')
+
+  // 11. Частые клики: с правилами кликов «ой» и злости нет, клик считается; без правил злость остаётся
+  await js(petWin, `window.deepe.setSetting('character.form', 'orb')`)
+  await js(petWin, `window.deepe.setSetting('character.reactToClicks', true)`)
+  await js(petWin, `window.deepe.setSetting('character.emotionIntensity', 80)`)
+  await until(() => js(petWin, `document.getElementById('deepe').classList.contains('orb') && Boolean(window.__deepeMascot) && typeof window.__deepeMascot.poke === 'function'`), 'персонаж не готов к проверке тычков')
+  await js(petWin, `(() => { const m = window.__deepeMascot; window.__pokeN = 0; const orig = m.poke.bind(m); m.poke = () => { window.__pokeN++; return orig() } })()`)
+  const pointerClick = () => js(petWin, `(() => {
+    const el = document.getElementById('mascot')
+    const o = { bubbles: true, cancelable: true, pointerId: 7, isPrimary: true, button: 0, clientX: 120, clientY: 120, screenX: 120, screenY: 120 }
+    el.dispatchEvent(new PointerEvent('pointerdown', { ...o, buttons: 1 }))
+    el.dispatchEvent(new PointerEvent('pointerup', { ...o, buttons: 0 }))
+  })()`)
+  await setRules(rules)
+  await click()
+  await wait(100)
+  assert.equal((await counter()).hidden, false, 'с правилами кликов клик не пошёл в счётчик серии')
+  await wait(600)
+  await js(petWin, 'window.__pokeN = 0')
+  for (let i = 0; i < 4; i++) { await pointerClick(); await wait(120) }
+  assert.equal(await js(petWin, 'window.__pokeN'), 0, 'с правилами кликов частые клики вызвали тычок')
+  await wait(700)
+  await setRules([])
+  await wait(1100)
+  await js(petWin, 'window.__pokeN = 0')
+  for (let i = 0; i < 4; i++) { await pointerClick(); await wait(120) }
+  const pokesNoRules = await js(petWin, 'window.__pokeN')
+  assert.ok(pokesNoRules > 0, 'без правил кликов частые клики не дают тычок')
+  console.log(`ok: частые клики без тычков при правилах (0), без правил тычков: ${pokesNoRules}`)
 
   console.log('check-clicks-live: OK')
   try { rmSync(dir, { recursive: true, force: true }) } catch {}

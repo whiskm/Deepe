@@ -933,7 +933,9 @@ function finishPointer(e: PointerEvent | null): void {
     const now = Date.now()
     const rapid = now - lastClick < POKE_MS
     lastClick = now
-    if (rapid && mascot && !walking && flag('character.reactToClicks', true) && num('character.emotionIntensity', 80) > 0) {
+    const rulesOn = clickRulesOn()
+    // с правилами кликов серия — это команды, а не тычки: «ой» и злости нет, клик всё равно считается
+    if (rapid && !rulesOn && mascot && !walking && flag('character.reactToClicks', true) && num('character.emotionIntensity', 80) > 0) {
       // часто тыкают: «ой!», а с четвёртого клика злится (angry). Диалог на тычки не мигает
       if (showcasing) stopShowcase()
       try {
@@ -943,15 +945,13 @@ function finishPointer(e: PointerEvent | null): void {
         console.warn('[chibi] poke failed', err)
       }
       lastPoke = now
-      // с правилами кликов частые клики тоже считаются: двойной клик — это уже серия
-      if (clickRulesOn()) window.deepe.chibiClick(mods)
       return
     }
     if (now - lastPoke > 400 && flag('character.reactToClicks', true)) {
       lastPoke = now
       react('greet')
     }
-    window.deepe.chibiClick(clickRulesOn() ? mods : undefined)
+    window.deepe.chibiClick(rulesOn ? mods : undefined)
   }
 }
 
