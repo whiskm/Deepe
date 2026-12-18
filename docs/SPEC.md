@@ -195,8 +195,9 @@ Deepe — это мини-копия AI-агента, которая живёт 
 
 Модель умеет управлять самим приложением тем же способом, что и пользователь:
 
-`app_control({ action })`, где `action` — одно из: `open_settings`, `open_stats`, `open_chat`,
-`open_dialog`, `sleep`, `wake`, `hide_dot`, `show_dot`, `pilot_start`, `pilot_stop`, `version`.
+`app_control({ action })`, где `action` — одно из: `open_settings`, `open_stats`, `open_mini`, `close_mini`,
+`toggle_mini`, `open_dialog`, `close_dialog`, `toggle_dialog`, `open_chat`, `close_chat`, `toggle_chat`,
+`open_app`, `close_app`, `toggle_app`, `sleep`, `wake`, `hide_dot`, `show_dot`, `pilot_start`, `pilot_stop`, `version`.
 
 - Инструмент безопасный (без подтверждений): меняет только состояние самого виджета.
 - Системный промпт требует использовать именно его, а не `shell_run`, для управления Deepe.

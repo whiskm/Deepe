@@ -1001,17 +1001,17 @@ function switchChatWindow(to: 'popup' | 'panel'): void {
  * Кнопки «На весь экран» и «Вернуть в окно»: большое окно меняет оболочку на той же вкладке и том же
  * разделе настроек. Новое окно встаёт на место старого, старое закрывается, когда новое показалось.
  */
-function switchPanelShell(shell: PanelShell, view: PanelView, section: string | null): void {
-  saveState({ panelShell: shell })
+function switchPanelShell(shell: PanelShell, view: PanelView, section: string | null, opts: { keepDialog?: boolean; remember?: boolean } = {}): void {
+  if (opts.remember !== false) saveState({ panelShell: shell })
   const old = panel && !panel.isDestroyed() ? panel : null
   if (old && panelShells.get(old) === shell) {
     openPanel(view)
     return
   }
-  hidePopup()
+  if (!opts.keepDialog) hidePopup()
   panel = null
   pendingPanelSection = section
-  const next = openPanel(view)
+  const next = openPanel(view, shell)
   if (!old) return
   const drop = (): void => {
     if (!old.isDestroyed()) old.destroy()
@@ -1146,6 +1146,50 @@ function hideMini(): void {
 function toggleMini(): void {
   if (mini && !mini.isDestroyed() && mini.isVisible()) hideMini()
   else openMini()
+}
+
+/* ------------------------- окна чата: действия из правил и app_control ------------------------- */
+
+function miniIsVisible(): boolean {
+  return Boolean(mini && !mini.isDestroyed() && mini.isVisible())
+}
+
+function popupIsVisible(): boolean {
+  return Boolean(popup && !popup.isDestroyed() && popup.isVisible())
+}
+
+function bigIsVisible(): boolean {
+  return Boolean(panel && !panel.isDestroyed() && panel.isVisible())
+}
+
+/** Открыть большое окно в нужной оболочке: у Дипи (float) или окно приложения (app). Диалог не закрывается. */
+function openBigWindow(shell: PanelShell): void {
+  if (presence !== 'awake') wake()
+  const current = panel && !panel.isDestroyed() ? panel : null
+  if (current && panelShells.get(current) === shell) {
+    openPanel('chat')
+    return
+  }
+  // выбор оболочки действием не меняет сохранённый выбор кнопок «На весь экран» / «Вернуть в окно»
+  switchPanelShell(shell, 'chat', null, { keepDialog: true, remember: false })
+}
+
+function closeChatWindow(kind: 'mini' | 'dialog' | 'big', source: Source): string {
+  const wasOpen = kind === 'mini' ? miniIsVisible() : kind === 'dialog' ? popupIsVisible() : bigIsVisible()
+  const name = kind === 'mini' ? 'Строка быстрого вопроса' : kind === 'dialog' ? 'Маленькое окно чата' : 'Большое окно'
+  if (!wasOpen) return `${name} и так ${kind === 'mini' ? 'закрыта' : 'закрыто'}.`
+  if (kind === 'mini') hideMini()
+  else if (kind === 'dialog') hidePopup()
+  else panel?.hide()
+  // окно мешало задаче: после ответа оно возвращается, чтобы пользователь его увидел
+  if (source === 'agent' && working) {
+    afterTurn.push(() => {
+      if (kind === 'mini' && mini && !mini.isDestroyed() && !mini.isVisible()) openMini()
+      if (kind === 'dialog' && popup && !popup.isDestroyed() && !popup.isVisible()) openPopup()
+      if (kind === 'big' && panel && !panel.isDestroyed() && !panel.isVisible()) panel.showInactive()
+    })
+  }
+  return `Закрыла ${kind === 'mini' ? 'строку быстрого вопроса' : kind === 'dialog' ? 'маленькое окно чата' : 'большое окно'}.${source === 'agent' && working ? ' Открою снова, когда закончу задачу.' : ''}`
 }
 
 /**
@@ -1348,13 +1392,13 @@ function setChatProfile(sessionId: string, profileId: string): { ok: boolean; pr
   return { ok: true, profileId: resolved }
 }
 
-function openPanel(view: PanelView = 'chat'): BrowserWindow {
+function openPanel(view: PanelView = 'chat', shell: PanelShell = panelShell()): BrowserWindow {
   pendingPanelView = view
   // панель создаётся при первом открытии и показывается после первой отрисовки: без пустой рамки.
   // Вкладку новое окно берёт из pendingPanelView при загрузке. Повтор вкладки в ready-to-show под
   // нагрузкой приходил после переключения на другую вкладку и возвращал окно на прежнюю.
   const fresh = !panel || panel.isDestroyed()
-  const win = fresh ? createPanel() : panel!
+  const win = fresh ? createPanel(shell) : panel!
   // окно у Дипи встаёт рядом с ней; окно приложения открывается там, где его оставили
   if (!isAppWindow(win)) positionChatForOpen(win, 14)
   if (fresh) {
@@ -2040,15 +2084,49 @@ function registerAbilityHandlers(): void {
       later(source, () => openWelcome(tour))
       return tour === 'setup' ? 'Открываю быструю настройку.' : tour === 'full' ? 'Начинаем полное обучение: карточка с заданием появится рядом.' : 'Начинаем обучение: карточка с подсказкой появится рядом.'
     },
-    open_chat: () => {
-      hidePopup()
-      openPanel('chat')
-      return 'Открыла панель чата.'
+    open_mini: () => {
+      if (presence !== 'awake') wake()
+      openMini()
+      return 'Открыла строку быстрого вопроса.'
+    },
+    close_mini: (_args, source) => closeChatWindow('mini', source),
+    toggle_mini: () => {
+      if (miniIsVisible()) return closeChatWindow('mini', 'user')
+      if (presence !== 'awake') wake()
+      openMini()
+      return 'Открыла строку быстрого вопроса.'
     },
     open_dialog: () => {
       if (presence !== 'awake') wake()
       openPopup()
-      return 'Открыла диалог.'
+      return 'Открыла маленькое окно чата.'
+    },
+    close_dialog: (_args, source) => closeChatWindow('dialog', source),
+    toggle_dialog: () => {
+      if (popupIsVisible()) return closeChatWindow('dialog', 'user')
+      if (presence !== 'awake') wake()
+      openPopup()
+      return 'Открыла маленькое окно чата.'
+    },
+    open_chat: () => {
+      openBigWindow('float')
+      return 'Открыла большое окно у Дипи.'
+    },
+    close_chat: (_args, source) => closeChatWindow('big', source),
+    toggle_chat: () => {
+      if (bigIsVisible()) return closeChatWindow('big', 'user')
+      openBigWindow('float')
+      return 'Открыла большое окно у Дипи.'
+    },
+    open_app: () => {
+      openBigWindow('app')
+      return 'Открыла окно приложения.'
+    },
+    close_app: (_args, source) => closeChatWindow('big', source),
+    toggle_app: () => {
+      if (isAppWindow(panel) && bigIsVisible()) return closeChatWindow('big', 'user')
+      openBigWindow('app')
+      return 'Открыла окно приложения.'
     },
     close_windows: (args, source) => {
       const which = args.which === 'dialog' || args.which === 'panel' ? args.which : 'all'
