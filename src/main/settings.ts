@@ -76,6 +76,25 @@ function migrate(stored: Values, fromVersion: number): Values {
 }
 
 let values: Values = {}
+const changeListeners: Array<(key: string | null) => void> = []
+
+export function onSettingsChange(cb: (key: string | null) => void): () => void {
+  changeListeners.push(cb)
+  return () => {
+    const idx = changeListeners.indexOf(cb)
+    if (idx >= 0) changeListeners.splice(idx, 1)
+  }
+}
+
+function notifySettingsChange(key: string | null): void {
+  for (const cb of [...changeListeners]) {
+    try {
+      cb(key)
+    } catch (err) {
+      console.error('[settings] listener failed', err)
+    }
+  }
+}
 
 /** Время из настройки-«времени» (секунды, src/shared/duration.ts): точное или диапазон. */
 export function getSpan(key: string): Span {
@@ -184,6 +203,7 @@ export function importValues(raw: unknown, skip?: (key: string) => boolean): num
   }
   if (applied === 0) throw new Error('\u0412 \u0444\u0430\u0439\u043B\u0435 \u043D\u0435\u0442 \u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u0445 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A Deepe')
   saveSettings()
+  notifySettingsChange(null)
   return applied
 }
 
@@ -228,17 +248,22 @@ export function setValue(key: string, raw: unknown): Values {
   if (!fieldByKey(key)) return getValues()
   if (key === 'model.apiKey') {
     const value = String(raw ?? '')
-    if (value !== API_KEY_MASK) saveApiKey(value)
+    if (value !== API_KEY_MASK) {
+      saveApiKey(value)
+      notifySettingsChange(key)
+    }
     return getValues()
   }
   values[key] = coerce(key, raw)
   saveSettings()
+  notifySettingsChange(key)
   return getValues()
 }
 
 export function resetAll(): Values {
   values = defaultsFromSchema()
   saveSettings()
+  notifySettingsChange(null)
   return getValues()
 }
 

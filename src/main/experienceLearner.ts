@@ -1,0 +1,414 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { duplicateExperience, ExperienceError, type Experience } from '../shared/experience'
+import {
+  buildLearningPrompt,
+  evaluateLearningWorthiness,
+  learningSearchQuery,
+  parseLearningResponse,
+  type LearningMode,
+  type LearningTurnInput
+} from '../shared/experienceLearn'
+import { duplicateOf } from '../shared/facts'
+import type { ExperienceStore } from './experienceStore'
+import type { SpendEntry } from './ledger'
+import { incompleteReason, streamCompletion, type CompletionResult, type StreamOptions } from './llm'
+import { estimateCost, PRICES } from './pricing'
+
+export interface LearningRunResult {
+  status: 'saved' | 'updated' | 'skipped' | 'aborted' | 'error'
+  reason: string
+  sessionId: string
+  mode: LearningMode
+  savedIds: string[]
+  updatedIds: string[]
+  rejected: string[]
+  costUsd: number
+  tokensIn: number
+  tokensOut: number
+}
+
+export interface ExperienceLearnerOptions {
+  store: ExperienceStore
+  enabled: () => boolean
+  apiConfig: () => { apiKey: string; baseUrl: string } | null
+  lessons: () => string[]
+  checkMainBudget: (scope: LearningMode, reserveUsd: number) => { allowed: boolean; needsApproval?: boolean }
+  dailyBudgetUsd: () => number
+  spentTodayUsd: () => number
+  recordSpend: (entry: SpendEntry) => void
+  onLimitsUpdated?: () => void
+  complete?: (opts: StreamOptions) => Promise<CompletionResult>
+  model?: () => string
+  timeoutMs?: number
+}
+
+interface ActiveJob {
+  id: string
+  sessionId: string
+  epoch: number
+  controller: AbortController
+  promise: Promise<LearningRunResult>
+}
+
+const DEFAULT_MODEL = 'deepseek-flash'
+const DEFAULT_TIMEOUT_MS = 25_000
+const RECENT_LIMIT = 64
+const MAX_TOKENS = 900
+
+function turnFingerprint(input: LearningTurnInput): string {
+  const h = createHash('sha256')
+  h.update(input.sessionId)
+  h.update('\0')
+  h.update(input.mode)
+  h.update('\0')
+  h.update(input.question.trim())
+  h.update('\0')
+  h.update(input.answer.trim().slice(0, 400))
+  h.update('\0')
+  for (const t of input.tools.slice(-6)) {
+    h.update(t.name)
+    h.update(t.failed ? ':1:' : ':0:')
+    h.update(t.output.slice(0, 120))
+    h.update('\0')
+  }
+  return h.digest('hex').slice(0, 24)
+}
+
+function emptyResult(
+  input: LearningTurnInput,
+  status: LearningRunResult['status'],
+  reason: string
+): LearningRunResult {
+  return {
+    status,
+    reason,
+    sessionId: input.sessionId,
+    mode: input.mode,
+    savedIds: [],
+    updatedIds: [],
+    rejected: [],
+    costUsd: 0,
+    tokensIn: 0,
+    tokensOut: 0
+  }
+}
+
+/**
+ * Фоновый движок автоматического обучения на завершённых ходах обычного чата и «Погружения».
+ *
+ * Работает полностью вне основного хода: не задерживает ответ, сериализует фоновые запросы,
+ * учитывает общие и отдельные лимиты расходов, останавливается при выключении обучения или очистке памяти.
+ */
+export class ExperienceLearner {
+  private epoch = 0
+  private stopped = false
+  private queue: Promise<void> = Promise.resolve()
+  private readonly active = new Map<string, ActiveJob>()
+  private readonly recent = new Set<string>()
+  private readonly listeners = new Set<(result: LearningRunResult) => void>()
+
+  constructor(private readonly options: ExperienceLearnerOptions) {}
+
+  onResult(listener: (result: LearningRunResult) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private notify(result: LearningRunResult): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(result)
+      } catch (err) {
+        console.error('[experience-learn] listener failed', err)
+      }
+    }
+  }
+
+  get generation(): number {
+    return this.epoch
+  }
+
+  pendingCount(): number {
+    return this.active.size
+  }
+
+  /** Отменить фоновый анализ конкретного чата (например, при удалении сессии). */
+  cancelSession(sessionId: string): void {
+    for (const job of this.active.values()) {
+      if (job.sessionId === sessionId) job.controller.abort()
+    }
+  }
+
+  /** Отменить все текущие и ожидающие фоновые операции (при выключении памяти/обучения). */
+  cancelAll(): void {
+    for (const job of this.active.values()) {
+      job.controller.abort()
+    }
+  }
+
+  /**
+   * Инвалидировать все операции, запущенные до очистки памяти:
+   * отложенные и уже выполняющиеся задачи не смогут восстановить удалённые записи.
+   */
+  invalidate(): void {
+    this.epoch++
+    this.recent.clear()
+    this.cancelAll()
+  }
+
+  /** Корректная остановка при завершении приложения. */
+  async shutdown(): Promise<void> {
+    this.stopped = true
+    this.cancelAll()
+    await this.idle()
+  }
+
+  /** Дождаться завершения всех поставленных в очередь фоновых задач (удобно для тестов и выхода). */
+  async idle(): Promise<void> {
+    const promises = [...this.active.values()].map((job) => job.promise)
+    await Promise.allSettled(promises)
+    await this.queue
+  }
+
+  /**
+   * Поставить завершённый ход на фоновый разбор.
+   * Синхронно отсеивает неподходящие ходы до постановки в очередь.
+   */
+  schedule(input: LearningTurnInput): Promise<LearningRunResult> {
+    if (this.stopped) return Promise.resolve(emptyResult(input, 'aborted', 'shutdown'))
+    if (!this.options.enabled()) return Promise.resolve(emptyResult(input, 'skipped', 'disabled'))
+
+    if (this.active.size >= 8) return Promise.resolve(emptyResult(input, 'skipped', 'queue_full'))
+    const worth = evaluateLearningWorthiness(input)
+    if (!worth.worth) return Promise.resolve(emptyResult(input, 'skipped', worth.reason))
+
+    const fp = turnFingerprint(input)
+    if (this.recent.has(fp)) return Promise.resolve(emptyResult(input, 'skipped', 'duplicate_turn'))
+    this.recent.add(fp)
+    if (this.recent.size > RECENT_LIMIT) {
+      const first = this.recent.values().next().value
+      if (first !== undefined) this.recent.delete(first)
+    }
+
+    const id = randomUUID()
+    const jobEpoch = this.epoch
+    const controller = new AbortController()
+    const snapshot: LearningTurnInput = {
+      ...input,
+      tools: input.tools.map(({ name, output, failed }) => ({ name, output, failed })),
+      sources: [...input.sources],
+      reviewProblems: input.reviewProblems ? [...input.reviewProblems] : undefined
+    }
+
+    const promise = this.queue
+      .then(() => this.runJob(snapshot, worth.triggers, jobEpoch, controller))
+      .catch(() => emptyResult(snapshot, 'error', 'analysis_failed'))
+    this.queue = promise.then(
+      () => {},
+      () => {}
+    )
+    this.active.set(id, { id, sessionId: input.sessionId, epoch: jobEpoch, controller, promise })
+
+    return promise
+      .then((res) => {
+        this.notify(res)
+        return res
+      })
+      .finally(() => {
+        this.active.delete(id)
+      })
+  }
+
+  private alive(jobEpoch: number, signal: AbortSignal): string | null {
+    if (this.stopped) return 'shutdown'
+    if (jobEpoch !== this.epoch) return 'invalidated'
+    if (signal.aborted) return 'aborted'
+    if (!this.options.enabled()) return 'disabled'
+    return null
+  }
+
+  private async runJob(
+    input: LearningTurnInput,
+    triggers: ReturnType<typeof evaluateLearningWorthiness>['triggers'],
+    jobEpoch: number,
+    controller: AbortController
+  ): Promise<LearningRunResult> {
+    const stopReason = this.alive(jobEpoch, controller.signal)
+    if (stopReason) return emptyResult(input, stopReason === 'disabled' ? 'skipped' : 'aborted', stopReason)
+
+    // Подбираем похожие записи для защиты от дублей и обнаружения противоречий.
+    let candidates: Experience[] = []
+    try {
+      if (!await this.options.store.canEncrypt()) return emptyResult(input, 'skipped', 'encryption')
+      const found = await this.options.store.search({
+        query: learningSearchQuery(input),
+        limit: 5,
+        lessons: this.options.lessons()
+      })
+      candidates = found.items
+    } catch (err) {
+      return emptyResult(input, 'skipped', err instanceof ExperienceError ? err.code : 'storage')
+    }
+
+    const afterSearchStop = this.alive(jobEpoch, controller.signal)
+    if (afterSearchStop) return emptyResult(input, afterSearchStop === 'disabled' ? 'skipped' : 'aborted', afterSearchStop)
+
+    // Фоновый запрос к DeepSeek без инструментов и без режима размышления.
+    const model = this.options.model?.() || DEFAULT_MODEL
+    const timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    const messages = buildLearningPrompt(input, triggers, candidates)
+    // Оценка с запасом после асинхронного поиска. Считаем байты UTF-8 вместо токенов,
+    // полный ответ и пиковый тариф без кэша.
+    const price = PRICES[model] ?? PRICES[DEFAULT_MODEL]
+    const bytes = Buffer.byteLength(JSON.stringify(messages)) + 128
+    const reserve = (bytes * price.inputMiss + MAX_TOKENS * price.output) / 1_000_000
+    const mainBudget = this.options.checkMainBudget(input.mode, reserve)
+    if (!mainBudget.allowed || mainBudget.needsApproval) return emptyResult(input, 'skipped', 'main_budget')
+    const cap = this.options.dailyBudgetUsd()
+    if (cap !== 0 && !(this.options.spentTodayUsd() + reserve <= cap)) {
+      return emptyResult(input, 'skipped', 'learn_budget')
+    }
+    const api = this.options.apiConfig()
+    if (!api?.apiKey) return emptyResult(input, 'skipped', 'no_api_key')
+
+    const complete = this.options.complete ?? streamCompletion
+
+    let completion: CompletionResult
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      completion = await complete({
+        baseUrl: api.baseUrl,
+        apiKey: api.apiKey,
+        model,
+        messages,
+        temperature: 0.1,
+        maxTokens: MAX_TOKENS,
+        thinking: false,
+        jsonOutput: true,
+        signal: controller.signal
+      })
+    } catch {
+      if (controller.signal.aborted || this.stopped || jobEpoch !== this.epoch) {
+        return emptyResult(input, 'aborted', jobEpoch !== this.epoch ? 'invalidated' : 'aborted')
+      }
+      return emptyResult(input, 'error', 'request_failed')
+    } finally {
+      clearTimeout(timer)
+    }
+
+    // Всегда фиксируем фактический расход токенов и стоимости, если запрос состоялся.
+    const tokensIn = Number(completion.usage?.prompt_tokens ?? 0)
+    const tokensOut = Number(completion.usage?.completion_tokens ?? 0)
+    const cacheHit = Number(completion.usage?.prompt_cache_hit_tokens ?? 0)
+    const costUsd = estimateCost(model, completion.usage ?? {})
+    if (costUsd > 0 || tokensIn > 0 || tokensOut > 0) {
+      try {
+        this.options.recordSpend({
+          ts: Date.now(),
+          model,
+          kind: 'chat',
+          tokensIn,
+          tokensOut,
+          cacheHit,
+          costUsd,
+          sessionId: input.sessionId,
+          mode: input.mode,
+          label: 'experience'
+        })
+        this.options.onLimitsUpdated?.()
+      } catch (err) {
+        console.error('[experience-learn] recordSpend failed', err)
+      }
+    }
+
+    const baseResult: LearningRunResult = {
+      status: 'skipped',
+      reason: '',
+      sessionId: input.sessionId,
+      mode: input.mode,
+      savedIds: [],
+      updatedIds: [],
+      rejected: [],
+      costUsd,
+      tokensIn,
+      tokensOut
+    }
+
+    const afterLlmStop = this.alive(jobEpoch, controller.signal)
+    if (afterLlmStop) {
+      return { ...baseResult, status: afterLlmStop === 'disabled' ? 'skipped' : 'aborted', reason: afterLlmStop }
+    }
+
+    if (incompleteReason(completion)) {
+      return { ...baseResult, status: 'skipped', reason: 'incomplete_llm' }
+    }
+
+    // Разбор и строгая проверка ответа модели.
+    const candidateIds = new Set(candidates.map((c) => c.id))
+    const parsed = parseLearningResponse(completion.content, input, candidateIds)
+    baseResult.rejected.push(...parsed.rejected)
+    if (parsed.decision !== 'save' || parsed.items.length === 0) {
+      return { ...baseResult, status: 'skipped', reason: parsed.reason }
+    }
+
+    // Запись в хранилище опыта с повторной проверкой эпохи, настроек и доверенных источников.
+    const currentLessons = this.options.lessons()
+    // Хранилище вызывает sources повторно после асинхронного шифрования, до COMMIT.
+    const ctx = { sources: () => {
+      if (this.alive(jobEpoch, controller.signal)) throw new ExperienceError('untrusted')
+      return [...input.sources]
+    } }
+
+    for (const item of parsed.items) {
+      const preWriteStop = this.alive(jobEpoch, controller.signal)
+      if (preWriteStop) {
+        return {
+          ...baseResult,
+          status: preWriteStop === 'disabled' ? 'skipped' : 'aborted',
+          reason: preWriteStop
+        }
+      }
+
+      // Не дублируем уже записанные короткие уроки.
+      if (currentLessons.length > 0 && duplicateOf(currentLessons, item.draft.fix) >= 0) {
+        baseResult.rejected.push('duplicate_lesson')
+        continue
+      }
+
+      try {
+        if (item.supersedesId) {
+          // Используем ревизию, которую видела модель. Чужую тему или карточку
+          // с подтверждёнными применениями автоматически не заменяем.
+          const existing = candidates.find(c => c.id === item.supersedesId)
+          if (!existing || existing.archivedAt !== null || existing.successes > 0 ||
+              !duplicateExperience([existing], item.draft) || existing.fix === item.draft.fix) {
+            baseResult.rejected.push('unsafe_update')
+            continue
+          }
+          const updated = await this.options.store.update(ctx, existing.id, existing.revision, item.draft)
+          baseResult.updatedIds.push(updated.id)
+        } else {
+          const added = await this.options.store.add(ctx, item.draft)
+          baseResult.savedIds.push(added.id)
+        }
+      } catch (err) {
+        const stop = this.alive(jobEpoch, controller.signal)
+        if (stop) return { ...baseResult, status: 'aborted', reason: stop }
+        if (err instanceof ExperienceError) {
+          baseResult.rejected.push(err.code)
+          if (err.code === 'disabled' || err.code === 'untrusted' || err.code === 'encryption' || err.code === 'full') break
+          continue
+        }
+        baseResult.rejected.push('storage')
+      }
+    }
+
+    if (baseResult.savedIds.length > 0) {
+      return { ...baseResult, status: 'saved', reason: 'ok' }
+    }
+    if (baseResult.updatedIds.length > 0) {
+      return { ...baseResult, status: 'updated', reason: 'superseded' }
+    }
+    return { ...baseResult, status: 'skipped', reason: baseResult.rejected[0] || 'nothing_saved' }
+  }
+}

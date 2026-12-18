@@ -49,15 +49,19 @@ function object(raw: unknown): Record<string, unknown> {
 const credential = /(?:api[_ -]?key|token|токен|парол[ья]|secret|passw(?:or)?d)["']?\s*[:=]|\bbearer\s+\S+|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\b(?:gh[pousr]_|github_pat_|xox[baprs]-)[\w-]+|-----BEGIN [\w ]*PRIVATE KEY-----/iu
 const address = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.|[^\s@]+@[^\s@]+\.[^\s@]+|(?:[\p{L}\d-]+\.)+(?:com|ru|рф|net|org|io|dev|ai|app|edu|gov|xyz|me|co)(?![\p{L}\d]))/iu
 
+export function experienceRisk(clean: string): 'secret' | 'link' | undefined {
+  if (credential.test(clean)) return 'secret'
+  if (address.test(clean)) return 'link'
+  return lessonRisk(clean)
+}
+
 function text(value: unknown, max: number, optional = false): string {
   if (optional && value === undefined) return ''
   if (typeof value !== 'string' || value.length > 4096) invalid()
   const clean = value.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' ').trim()
   if (clean.length > max || /\p{Cc}/u.test(clean) || (!optional && !normalizeFact(clean))) invalid()
-  const risk = lessonRisk(clean)
+  const risk = experienceRisk(clean)
   if (risk) throw new ExperienceError(risk)
-  if (credential.test(clean)) throw new ExperienceError('secret')
-  if (address.test(clean)) throw new ExperienceError('link')
   return clean
 }
 

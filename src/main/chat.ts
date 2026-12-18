@@ -14,7 +14,8 @@ import { getApiKey } from './secrets'
 import { streamCompletion, incompleteReason, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
 import { readProgress, saveProgress, forgetProgress, resumePoint, type Progress } from './resume'
 import { outputPaths, produced } from './deliverables'
-import { experienceForQuestion } from './experience'
+import { cancelExperienceLearning, experienceForQuestion, learningGeneration, scheduleExperienceLearning, setExperienceLimitsListener } from './experience'
+import type { LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
 import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
@@ -400,6 +401,7 @@ export function imagesMessage(shots: Screenshot[], text: string): ChatMessage {
 
 export function setLimitsListener(listener: (state: ReturnType<typeof computeState>) => void): void {
   onLimitsChange = listener
+  setExperienceLimitsListener(() => listener(computeState()))
 }
 
 const pendingConfirmations = new Map<string, (approved: boolean) => void>()
@@ -433,6 +435,9 @@ function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): str
   // серверы MCP: «только чтение» и доверенный сервер без вопроса; новый сервер спрашивается всегда
   if (isMcpTool(name)) return mcpConfirmation(name, policy)
   if (name === 'mcp') return mcpControlConfirmation(toolArgs(rawArgs), policy)
+  if (name === 'memory' && toolArgs(rawArgs).action === 'clear') {
+    return 'Безвозвратно удалятся факты, уроки и все записи опыта, включая архив.'
+  }
   if (name === 'schedule') return scheduleConfirmation(toolArgs(rawArgs), policy)
   if (name === 'app_control') {
     const tier = appControlTier(rawArgs)
@@ -567,6 +572,35 @@ export function wrapExternal(source: string, content: string): string {
 /** Что из внешнего текста Дипи уже прочитала в этом чате: сайты, файлы, вывод команд, снимки экрана. */
 export function externalSources(sessionId: string): string[] {
   return externalSourcesOf(readSession(sessionId))
+}
+
+/** Шаги инструментов хода без аргументов для фонового анализа опыта. */
+export function extractLearningTools(messages: StoredMessage[]): LearningToolStep[] {
+  const names = new Map<string, string>()
+  const out: LearningToolStep[] = []
+  for (const m of messages) {
+    if (m.role === 'assistant' && m.tool_calls?.length) {
+      for (const call of m.tool_calls) {
+        names.set(call.id, call.function.name)
+      }
+    } else if (m.role === 'tool' && m.tool_call_id) {
+      const name = names.get(m.tool_call_id) ?? m.name ?? ''
+      if (!name) continue
+      let content = m.content
+      if (content.startsWith(EXTERNAL_OPEN)) {
+        const nl = content.indexOf('\n')
+        if (nl >= 0) content = content.slice(nl + 1)
+        const end = content.lastIndexOf(EXTERNAL_CLOSE)
+        if (end >= 0) content = content.slice(0, end).trim()
+      }
+      out.push({
+        name,
+        output: content,
+        failed: toolFailed(content)
+      })
+    }
+  }
+  return out
 }
 
 export function externalSourcesOf(messages: StoredMessage[]): string[] {
@@ -1096,6 +1130,7 @@ export function createSession(): SessionMeta {
 export function deleteSession(id: string): void {
   // чат, в котором идёт задача, не удаляется
   if (busy && (id === activeSessionId || id === background?.sessionId)) return
+  cancelExperienceLearning(id)
   writeIndex(readIndex().filter((s) => s.id !== id))
   try {
     if (existsSync(sessionPath(id))) unlinkSync(sessionPath(id))
@@ -2391,7 +2426,10 @@ async function runSteps(
   const turnOut: OutFileInfo[] = []
   // счётчик «файлов в одном сообщении» начинается заново с каждым ходом
   resetOutTurn()
-  const lastUser = [...readSession(sessionId)].reverse().find(m => m.role === 'user')
+  const beforeCompaction = readSession(sessionId)
+  const generation = learningGeneration()
+  const priorSources = generation === undefined ? [] : externalSourcesOf(beforeCompaction)
+  const lastUser = [...beforeCompaction].reverse().find(m => m.role === 'user')
   const progress: Progress | undefined = turn.origin || !lastUser ? undefined : turn.resume ??
     {sessionId, userAt:lastUser.ts, step:0, attempts:0, outputs:[]}
   if (progress) {
@@ -2414,7 +2452,16 @@ async function runSteps(
   let reviewOk = false
   /** черновик, который самопроверка отправила на исправление */
   let draft = ''
-  const ask = lastAsk(readSession(sessionId))
+  let reviewProblems: string[] = []
+  const initialMessages = readSession(sessionId)
+  let turnStartIndex = initialMessages.length - 1
+  while (turnStartIndex >= 0 && initialMessages[turnStartIndex].role !== 'user') turnStartIndex--
+  const previousAssistant = turnStartIndex > 0
+    ? [...initialMessages.slice(0, turnStartIndex)]
+        .reverse()
+        .find((m) => m.role === 'assistant' && !m.notice && !m.tool_calls && m.content.trim())?.content
+    : undefined
+  const ask = lastAsk(initialMessages)
   // Источником запроса служат слова пользователя, без ответов инструментов и текста вложений.
   const experience = await experienceForQuestion(turn.origin === 'schedule' ? '' : ask.text)
   const autoSignals = (): EffortSignals => ({ ...ask, troubles: turn.troubles ?? 0, fixing: review === 'fixing' })
@@ -2577,6 +2624,7 @@ async function runSteps(
       if (verdict.verdict === 'fix' && extension) {
         // черновик убираем из ленты, модель получает его и замечания и отвечает заново
         draft = parsed.text
+        reviewProblems = [...verdict.problems]
         emit('chat:discard', { sessionId })
         extra.push({ role: 'assistant', content: parsed.text, ...(thinkingEnabled(sessionId) ? { reasoning_content: '' } : {}) })
         extra.push({ role: 'user', content: extension.reviewNote(verdict.problems) })
@@ -2627,6 +2675,24 @@ async function runSteps(
 
     if (result.toolCalls.length === 0) {
       closeTurn(turn, 'chat:done', { usage: result.usage })
+      if (!signal.aborted && !problem && !dropped && turn.origin !== 'schedule' &&
+          generation !== undefined && generation === learningGeneration() && turnStartIndex >= 0) {
+        const snapshot = readSession(sessionId)
+        const turnSlice = snapshot.slice(turnStartIndex)
+        void scheduleExperienceLearning({
+          sessionId,
+          mode: 'chat',
+          question: ask.text,
+          previousAssistant,
+          answer: parsed.text,
+          tools: extractLearningTools(turnSlice),
+          sources: [...priorSources, ...externalSourcesOf(snapshot)],
+          selfCheckFixed: assistant.check === 'fixed',
+          reviewProblems: assistant.check === 'fixed' ? reviewProblems : undefined,
+          origin: turn.origin,
+          finishedAt: assistant.ts
+        })
+      }
       return
     }
 

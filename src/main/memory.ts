@@ -20,10 +20,20 @@ export const MEMORY_HARD_LIMIT = 3000
 const FACT_MAX = 240
 
 let onChange: () => void = () => {}
+const clearHandlers: Array<() => Promise<number> | number> = []
 
 /** main рассылает новые настройки окнам, когда память поменялась. */
 export function onMemoryChange(cb: () => void): void {
   onChange = cb
+}
+
+/** Обработчик очистки связанных хранилищ (например, хранилища опыта) при clearMemory. */
+export function onMemoryClear(cb: () => Promise<number> | number): () => void {
+  clearHandlers.push(cb)
+  return () => {
+    const idx = clearHandlers.indexOf(cb)
+    if (idx >= 0) clearHandlers.splice(idx, 1)
+  }
 }
 
 export function memoryEnabled(): boolean {
@@ -112,13 +122,26 @@ export function forget(raw: string, all = false): string {
   return `Забыла:\n${gone.join('\n')}\nОсталось фактов: ${keep.length}, уроков: ${keptLessons.length}.`
 }
 
-export function clearMemory(): string {
+export async function clearMemory(): Promise<string> {
   const count = memoryFacts().length
   const lessons = lessonsList().length
   save([])
   if (lessons > 0) saveLessons([])
-  if (count === 0 && lessons === 0) return 'Память и так пуста.'
-  return `Память очищена: удалено фактов ${count}, уроков ${lessons}.`
+  let experiences = 0
+  let failed = false
+  for (const handler of [...clearHandlers]) {
+    try {
+      experiences += Number(await handler()) || 0
+    } catch (err) {
+      failed = true
+      console.error('[memory] clear handler failed', err)
+    }
+  }
+  if (failed) return 'Факты и уроки удалены. Не удалось полностью очистить хранилище опыта.'
+  if (count === 0 && lessons === 0 && experiences === 0) return 'Память и так пуста.'
+  const parts = [`фактов ${count}`, `уроков ${lessons}`]
+  if (experiences > 0) parts.push(`записей опыта ${experiences}`)
+  return `Память очищена: удалено ${parts.join(', ')}.`
 }
 
 export function listMemory(): string {
@@ -130,9 +153,14 @@ export function listMemory(): string {
 
 /* --------------------------------- уроки --------------------------------- */
 
-/** Уроки включены: память и «Учиться на своих задачах». */
+/** Уроки и хранилище опыта включены: память и «Учиться на своих задачах». */
 export function learnEnabled(): boolean {
   return memoryEnabled() && get<boolean>('memory.learn') !== false
+}
+
+/** Автоматический фоновый разбор задач: память, обучение и отдельный тумблер фонового анализа. */
+export function autoLearnEnabled(): boolean {
+  return learnEnabled() && get<boolean>('memory.autoLearn') === true
 }
 
 export function lessonsList(): string[] {

@@ -13,6 +13,7 @@ app.whenReady().then(async () => {
   const loader = require.extensions['.ts']
   require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(readFileSync(file, 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, file)
+  const { ExperienceLearner } = require('../src/main/experienceLearner.ts')
   const { experience, experienceForQuestion } = require('../src/main/experience.ts')
   const { loadSettings, setValue, get } = require('../src/main/settings.ts')
   if (loader) require.extensions['.ts'] = loader
@@ -39,6 +40,36 @@ app.whenReady().then(async () => {
   setValue('memory.learn', false)
   assert.equal(turn.apply(messages, 1), messages)
   assert.equal(get('memory.lessons'), '- Сохранённый урок')
+
+  // Реальное системное шифрование Windows для результата фонового разбора.
+  setValue('memory.learn', true)
+  const title = 'Фоновая проверка шифрования'
+  const learner = new ExperienceLearner({
+    store: experience, enabled: () => true, lessons: () => [],
+    apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
+    checkMainBudget: () => ({ allowed: true }), dailyBudgetUsd: () => 0.05,
+    spentTodayUsd: () => 0, recordSpend: () => {},
+    complete: async () => ({
+      content: JSON.stringify({ decision: 'save', entries: [
+        { ...draft, title, verified: true, evidence: 'Проверка пройдена' }
+      ] }), toolCalls: [], usage: {}, finishReason: 'stop'
+    })
+  })
+  const result = await learner.schedule({
+    sessionId: 'test', mode: 'chat', question: 'Проверь сборку', answer: 'Готово',
+    sources: ['вывод команды'], finishedAt: Date.now(),
+    tools: [
+      { name: 'shell_run', failed: true, output: 'Ошибка компиляции' },
+      { name: 'shell_run', failed: false, output: 'Проверка пройдена' }
+    ]
+  })
+  assert.equal(result.status, 'saved')
+  await learner.shutdown()
+  await experience.close()
+  assert.ok(!readFileSync(db).includes(Buffer.from(title)))
+  assert.equal((await experience.get(result.savedIds[0])).title, title)
+  assert.equal(await experience.clear(), 2)
+  assert.deepEqual(await experience.list(), [])
   await experience.close()
   console.log('check-experience-live: OK')
   app.exit(0)

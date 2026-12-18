@@ -31,6 +31,7 @@ import {
   executeToolCalls,
   externalSource,
   externalSourcesOf,
+  extractLearningTools,
   sessionProfileId,
   imagesMessage,
   isRetriable,
@@ -48,7 +49,7 @@ import { streamCompletion, LlmError, incompleteReason as streamProblem, type Cha
 import { runTool, toolsSchema, type Screenshot } from './tools'
 import { mapLimit } from './toolBatch'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
-import { experienceForQuestion } from './experience'
+import { experienceForQuestion, learningGeneration, scheduleExperienceLearning } from './experience'
 import type { ExperienceTurn } from './experienceContext'
 import { selection } from './toolCatalog'
 import { collectOutputs } from './tools'
@@ -199,6 +200,9 @@ interface Snapshot {
 }
 
 interface Task {
+  learningGeneration?: number
+  // Источники советников и свёрнутых шагов отсутствуют в итоговой цепочке.
+  learningSources: Set<string>
   record: TaskRecord
   snap: Snapshot
   /** вопрос пользователя, с которого началась задача (в истории) */
@@ -833,6 +837,7 @@ async function runParticipantTools(task: Task, p: Participant, calls: ToolCall[]
       }
     })
     const source = externalSource(name, c.function.arguments)
+    task.learningSources.add(source ?? name)
     return source ? wrapExternal(source, output) : output
   })
   return calls.map((c, i) => ({
@@ -1598,6 +1603,20 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
       if (problem) noticeOnce(turn, `Итоговый ответ неполный: ${problem}. Напиши «продолжай», чтобы Дипи закончила.`)
       immerseMascot.end('done')
       closeTurn(turn, 'chat:done', { usage: result.usage })
+      if (!signal.aborted && !problem && turn.origin !== 'schedule' &&
+          task.learningGeneration !== undefined && task.learningGeneration === learningGeneration()) {
+        const allHistory = [...readSession(sessionId), ...task.chain]
+        void scheduleExperienceLearning({
+          sessionId,
+          mode: 'immersion',
+          question: task.record.question,
+          answer: final.content,
+          tools: extractLearningTools(task.chain),
+          sources: [...task.learningSources, ...externalSourcesOf(allHistory)],
+          advisorsCount: task.record.advice.length,
+          finishedAt: task.record.finishedAt ?? Date.now()
+        })
+      }
       return
     }
 
@@ -1612,7 +1631,10 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
     const ask = result.toolCalls.find((c) => c.function.name === 'ask_user')
     const others = result.toolCalls.filter((c) => c !== ask)
     const outcome = await executeToolCalls(turn, others, signal, task.extra, {
-      store: (message) => task.chain.push(message),
+      store: (message) => {
+        for (const source of externalSourcesOf([message])) task.learningSources.add(source)
+        task.chain.push(message)
+      },
       sources: () => externalSourcesOf([...readSession(sessionId), ...task.chain]),
       internal: async c => experience.internal(c) ?? internalTool(task, c),
       // время и память маскот не показывает; остальное — позы инструментов, ПК и разрешения
@@ -1701,6 +1723,8 @@ function startTask(sessionId: string, text: string, shots: Screenshot[]): Task {
     spentUsd: 0
   }
   const task: Task = {
+    learningGeneration: learningGeneration(),
+    learningSources: new Set(externalSourcesOf(readSession(sessionId))),
     record,
     snap,
     ask: { role: 'user', content: text, ts: Date.now(), image: shots.length > 0 ? true : undefined, immersion: { taskId: id, number, kind: 'ask' } },
