@@ -1011,6 +1011,55 @@ function renderSettings(): void {
   transfer.side.append(exportBtn, importBtn)
   service.append(transfer.root)
 
+  // полный файл: не только поля схемы, но и отдельные хранилища (расписание, MCP, плагины, «Погружение», обои)
+  const ALL_NOTE = 'Всё сразу: настройки, расписание, MCP, плагины, «Погружение», обои'
+  const transferAll = navRow({ icon: 'file', title: 'Полный перенос', sub: ALL_NOTE })
+  const fullNote = (text: string): void => {
+    transferAll.sub.textContent = text
+    transferAll.root.classList.add('bad')
+    window.setTimeout(() => {
+      transferAll.sub.textContent = ALL_NOTE
+      transferAll.root.classList.remove('bad')
+    }, 5000)
+  }
+  const exportAllBtn = el('button', 'tool-btn', 'Экспорт всего')
+  exportAllBtn.title = 'Сохранить в один файл все настройки, расписание, серверы MCP, настройки плагинов, «Погружение» и обои (без ключа API и секретов MCP)'
+  exportAllBtn.addEventListener('click', () => {
+    void window.deepe.settingsExportAll().then((res) => {
+      if (res.ok && res.path) window.deepe.showItem(res.path)
+      else if (!res.ok) fullNote(res.error ?? 'Не удалось экспортировать')
+    })
+  })
+  const importAllBtn = el('button', 'tool-btn', 'Импорт всего')
+  importAllBtn.title = 'Загрузить полный файл и применить всё из него'
+  importAllBtn.addEventListener('click', () => {
+    void window.deepe.settingsImportAll().then((res) => {
+      if (res.canceled) return
+      if (!res.ok || !res.bundle) {
+        fullNote(res.error ?? 'Не удалось импортировать')
+        return
+      }
+      values = res.bundle.values
+      sections = panelSections(res.bundle.sections)
+      renderSettings()
+      wallRevision = Date.now()
+      wallShown = ''
+      applyWallpaper()
+      const p = res.parts
+      const details = p
+        ? ` Расписание: ${p.schedules}, MCP: ${p.mcpServers}, плагины: ${p.plugins}, профили: ${p.profiles}${p.wallpaper ? ', обои' : ''}.`
+        : ''
+      const skipped = res.skipped ?? 0
+      const warnings = res.warnings && res.warnings.length > 0 ? ` Замечания: ${res.warnings.join('; ')}` : ''
+      settingsNotice(
+        `Импортировано настроек: ${res.count ?? 0}${skipped > 0 ? `. Защищённых не изменено: ${skipped}` : ''}.${details}${warnings}`,
+        warnings ? 9000 : 5000
+      )
+    })
+  })
+  transferAll.side.append(exportAllBtn, importAllBtn)
+  service.append(transferAll.root)
+
   const resetRow = navRow({ icon: 'undo', title: 'Сброс', sub: 'Все настройки вернутся к значениям по умолчанию' })
   const reset = el('button', 'btn-secondary', 'Сбросить')
   let armed = false

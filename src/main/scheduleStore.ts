@@ -25,15 +25,21 @@ function readTask(v: unknown): ScheduleTask {
     history, lastRun: v.lastRun === undefined ? history[0] : readRun(v.lastRun) }
 }
 
+/** Проверить файл расписания (JSON из schedule.json или блок полного экспорта настроек). */
+export function parseScheduleData(data: unknown): ScheduleTask[] {
+  let parsed = data
+  if (typeof parsed === 'string') parsed = JSON.parse(parsed)
+  if (!record(parsed) || parsed.version !== 1 || !Array.isArray(parsed.tasks)) throw new Error('Неверный формат расписания')
+  const tasks = parsed.tasks.map(readTask)
+  if (new Set(tasks.map(t => t.id)).size !== tasks.length) throw new Error('Повторный идентификатор задачи')
+  return tasks
+}
+
 export function loadSchedule(): ScheduleTask[] {
   const path = file()
   if (!existsSync(path)) return []
   try {
-    const data: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    if (!record(data) || data.version !== 1 || !Array.isArray(data.tasks)) throw new Error('Неверный формат расписания')
-    const tasks = data.tasks.map(readTask)
-    if (new Set(tasks.map(t => t.id)).size !== tasks.length) throw new Error('Повторный идентификатор задачи')
-    return tasks
+    return parseScheduleData(JSON.parse(readFileSync(path, 'utf8')))
   } catch (error) {
     console.error('[schedule] Не удалось прочитать расписание', error)
     try {

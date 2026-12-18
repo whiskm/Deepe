@@ -16,10 +16,11 @@ import type { WebShell } from '../../shared/web-shell'
 type Listener = (...args: unknown[]) => void
 
 /** Каналы, где ПК отвечает файлом для скачивания (`download`): телефон скачивает его сразу. */
-const DOWNLOADS = new Set(['chat:saveFile', 'chat:showFile', 'chat:export', 'settings:export', 'stats:export'])
+const DOWNLOADS = new Set(['chat:saveFile', 'chat:showFile', 'chat:export', 'settings:export', 'settings:exportAll', 'stats:export'])
 /** Каналы, где на ПК открылось бы окно выбора файла: на телефоне файл выбирается и выгружается здесь. */
 const UPLOADS: Readonly<Record<string, string>> = {
   'settings:import': '.json,application/json',
+  'settings:importAll': '.json,application/json',
   'plugins:installFile': '.zip,application/zip'
 }
 const PLUGIN_PREFIX = 'deepe-plugin://'

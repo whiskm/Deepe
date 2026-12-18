@@ -318,4 +318,34 @@ test('plugin manager', async t => {
     assert.equal(intercept, null)
     await assert.rejects(fs.access(path.join(profile, 'plugin-data', id)), 'storage removed with the plugin')
   })
+  await t.test('plugin settings export and import apply values and enabled state', async () => {
+    await install()
+    manager.setPluginSetting(id, 'count', 7)
+    const exported = manager.pluginSettingsExport()
+    assert.equal(exported.entries[id].settings.count, 7)
+    assert.equal(exported.entries[id].enabled, true)
+
+    const result = await manager.pluginSettingsImport({
+      version: 1,
+      entries: {
+        [id]: { enabled: false, settings: { count: 9, unknown: 'лишнее' } },
+        'future.plugin': { enabled: false, settings: { a: 'b', bad: { no: true } } }
+      },
+      removed: { 'old.plugin': { settings: { k: 1 } } }
+    })
+    assert.equal(result.ok, true)
+    assert.equal(result.count, 2)
+    assert.equal(get().settings.values.count, 9)
+    assert.equal(get().enabled, false)
+    const state = JSON.parse(await fs.readFile(path.join(profile, 'plugins/state.json'), 'utf8'))
+    assert.deepEqual(state.entries['future.plugin'].settings, { a: 'b' })
+    assert.equal(state.entries['future.plugin'].enabled, false)
+    assert.equal(state.removed['old.plugin'].settings.k, 1)
+
+    const back = await manager.pluginSettingsImport({ version: 1, entries: { [id]: { enabled: true, settings: { count: 4 } } } })
+    assert.equal(back.ok, true)
+    assert.equal(get().enabled, true)
+    assert.equal(get().settings.values.count, 4)
+    assert.equal((await manager.pluginSettingsImport({ version: 1, entries: {} })).ok, false)
+  })
 })

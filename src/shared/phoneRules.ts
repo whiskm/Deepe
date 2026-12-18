@@ -27,6 +27,8 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'settings:hotkeyErrors': 'allow',
   'settings:export': 'phone',
   'settings:import': 'phone',
+  'settings:exportAll': 'phone',
+  'settings:importAll': 'phone',
   'app:status': 'allow',
   'app:quit': 'deny',
 

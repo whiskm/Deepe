@@ -7,6 +7,7 @@ import type { VoiceSettings, VoiceStatus, VoiceTestResult } from './voice'
  * (src/renderer/web-bridge). Модуль без импортов Electron: его собирает и preload, и сайт.
  */
 import type {
+  AllSettingsImportResult,
   AppStatus,
   BalanceInfo,
   ChatEvent,
@@ -232,6 +233,8 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
         error?: string
         canceled?: boolean
       }>,
+    settingsExportAll: () => t.invoke('settings:exportAll') as Promise<{ ok: boolean; path?: string; error?: string }>,
+    settingsImportAll: () => t.invoke('settings:importAll') as Promise<AllSettingsImportResult>,
     hotkeyErrors: () => t.invoke('settings:hotkeyErrors') as Promise<string[]>,
     showItem: (path) => t.send('shell:showItem', path),
     pilotState: () => t.invoke('pilot:state') as Promise<PilotStatus>,

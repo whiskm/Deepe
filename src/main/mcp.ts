@@ -583,6 +583,62 @@ export async function mcpSet(ref: string, patch: McpPatch): Promise<McpOpResult>
   return result(true)
 }
 
+/* ------------------------------ полный экспорт настроек ------------------------------ */
+
+/**
+ * Серверы MCP для полного файла настроек: список без кэша инструментов.
+ * Значения переменных окружения и заголовков лежат в mcp-secrets.json зашифрованными и не экспортируются:
+ * в файл попадают только их имена.
+ */
+export function mcpExportSettings(): { version: 1; servers: McpServerConfig[] } {
+  load()
+  return {
+    version: 1,
+    servers: servers.map((s) => ({
+      ...s,
+      args: [...(s.args ?? [])],
+      env: [...(s.env ?? [])],
+      headers: [...(s.headers ?? [])],
+      disabledTools: [...(s.disabledTools ?? [])],
+      tools: []
+    }))
+  }
+}
+
+/** Импорт списка серверов MCP из полного файла: заменяет список, старые подключения закрываются. */
+export async function mcpImportSettings(raw: unknown): Promise<{ ok: boolean; count?: number; skipped?: number; error?: string }> {
+  load()
+  const source =
+    raw && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray((raw as { servers?: unknown }).servers)
+      ? ((raw as { servers: unknown[] }).servers)
+      : null
+  if (!source) return { ok: false, error: 'В файле нет списка серверов MCP' }
+  const next: McpServerConfig[] = []
+  let skipped = 0
+  for (const item of source) {
+    const s = configOf(item)
+    const ready = s && s.name.trim() && (s.transport === 'stdio' ? Boolean(s.command?.trim()) : Boolean(s.url?.trim()))
+    if (!s || !ready || next.some((x) => x.id === s.id || x.name.toLowerCase() === s.name.toLowerCase())) {
+      skipped += 1
+      continue
+    }
+    s.tools = []
+    next.push(s)
+  }
+  if (source.length > 0 && next.length === 0) return { ok: false, error: 'В файле нет подходящих серверов MCP' }
+  await Promise.all([...live.keys()].map((id) => disconnect(id)))
+  const keep = new Set(next.map((s) => s.id))
+  servers = next
+  for (const id of Object.keys(secrets)) if (!keep.has(id)) delete secrets[id]
+  for (const s of servers) secrets[s.id] = secrets[s.id] ?? {}
+  save()
+  changed()
+  for (const s of servers) {
+    if (s.enabled) connect(s).catch((err: unknown) => console.warn('[mcp] start failed', s.name, errorText(err)))
+  }
+  return { ok: true, count: servers.length, skipped }
+}
+
 /** Перезапустить и дождаться: кнопка «Проверить» и действие restart у Дипи. */
 export async function mcpRestart(ref: string): Promise<McpOpResult> {
   load()

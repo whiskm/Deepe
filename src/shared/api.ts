@@ -85,6 +85,24 @@ export interface SettingsBundle {
   version: string
 }
 
+/** Итог импорта полного файла настроек: обычные настройки и отдельные хранилища. */
+export interface AllSettingsImportResult {
+  ok: boolean
+  count?: number
+  skipped?: number
+  bundle?: SettingsBundle
+  parts?: {
+    schedules: number
+    mcpServers: number
+    plugins: number
+    profiles: number
+    wallpaper: boolean
+  }
+  warnings?: string[]
+  error?: string
+  canceled?: boolean
+}
+
 /** Режим управления ПК: active во время ввода, paused после TAB посреди задачи. */
 export interface PilotStatus {
   active: boolean
@@ -492,6 +510,9 @@ export interface DeepeApi {
   statsActivity(): Promise<{ awakeMs: number; pilotMs: number; wakeups: number }>
   settingsExport(): Promise<{ ok: boolean; path?: string; error?: string; download?: RemoteDownloadRef }>
   settingsImport(): Promise<{ ok: boolean; count?: number; skipped?: number; bundle?: SettingsBundle; error?: string; canceled?: boolean }>
+  /** Полный файл: все настройки схемы, расписание, MCP, плагины, «Погружение» и обои */
+  settingsExportAll(): Promise<{ ok: boolean; path?: string; error?: string; download?: RemoteDownloadRef }>
+  settingsImportAll(): Promise<AllSettingsImportResult>
   hotkeyErrors(): Promise<string[]>
   showItem(path: string): void
   pilotState(): Promise<PilotStatus>
