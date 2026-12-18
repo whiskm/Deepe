@@ -1,4 +1,5 @@
 import type { LimitState, SettingsBundle, ShowcaseItem, WalkState } from '../../shared/api'
+import { hasClickRules, parseClickRules, type ClickCounterState, type ClickMods } from '../../shared/clicks'
 import { droppedPaths, guardWindowDrop } from '../shared/attachments'
 import type { ImmerseOp } from '../../shared/immersion'
 import { BASE_H, BASE_W, mascotPadding, roomFractions, scaleKeyFor } from '../../shared/layout'
@@ -20,6 +21,10 @@ type DeepeMascotInstance = MascotPlayer
 const root = document.getElementById('deepe') as HTMLDivElement
 const mascotEl = document.getElementById('mascot') as HTMLDivElement
 const fallbackEl = document.getElementById('fallback') as HTMLDivElement
+const clickCounterEl = document.getElementById('clickCounter') as HTMLDivElement
+const clickCountEl = document.getElementById('clickCount') as HTMLSpanElement
+const clickTargetEl = document.getElementById('clickTarget') as HTMLSpanElement
+const clickModsEl = document.getElementById('clickMods') as HTMLSpanElement
 const assetBase = window.location.protocol === 'file:' ? 'deepe://mascot/' : '../mascot/'
 /** Насколько Дипи увеличивается под курсором. Плеер рисует её крупнее сам, поэтому картинка остаётся чёткой. */
 const HOVER_ZOOM = 1.06
@@ -77,6 +82,34 @@ function flag(key: string, fallback: boolean): boolean {
 function num(key: string, fallback: number): number {
   const v = Number(values[key])
   return Number.isFinite(v) ? v : fallback
+}
+
+/** В настройках есть включённые правила кликов: каждый клик (даже частый) уходит в main и считается. */
+function clickRulesOn(): boolean {
+  return hasClickRules(parseClickRules(values['clicks.rules']))
+}
+
+let clickCounterTimer: number | undefined
+/** Счётчик кликов над Дипи: новое значение или null — спрятать; сам гаснет по таймауту clicks.counterHideMs. */
+function applyClickCounter(state: ClickCounterState | null): void {
+  window.clearTimeout(clickCounterTimer)
+  if (!state || !Number.isFinite(state.count)) {
+    clickCounterEl.hidden = true
+    return
+  }
+  clickCountEl.textContent = String(state.count)
+  clickTargetEl.textContent = state.target && state.target > 0 ? ` / ${state.target}` : ''
+  const modsText = state.mods.map((m) => (m === 'ctrl' ? 'Ctrl' : m === 'alt' ? 'Alt' : 'Shift')).join('+')
+  clickModsEl.textContent = modsText
+  clickModsEl.hidden = !modsText
+  clickCounterEl.hidden = false
+  clickCounterEl.classList.remove('pop')
+  void clickCounterEl.offsetWidth
+  clickCounterEl.classList.add('pop')
+  const hideMs = Math.max(300, num('clicks.counterHideMs', 1500))
+  clickCounterTimer = window.setTimeout(() => {
+    clickCounterEl.hidden = true
+  }, hideMs)
 }
 
 function hasWebGL2(): boolean {
@@ -885,6 +918,7 @@ function finishPointer(e: PointerEvent | null): void {
     /* ignore */
   }
   if (e && !dragging && dist <= 6) {
+    const mods: ClickMods = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey }
     if (busyNow()) {
       // клики во время работы не копятся в «тычки»: после неё первый клик снова просто приветствие
       lastClick = 0
@@ -892,7 +926,8 @@ function finishPointer(e: PointerEvent | null): void {
       const now = Date.now()
       const rapid = now - lastBusyClick < POKE_MS
       lastBusyClick = now
-      if (!rapid) window.deepe.chibiClick()
+      if (clickRulesOn()) window.deepe.chibiClick(mods)
+      else if (!rapid) window.deepe.chibiClick()
       return
     }
     const now = Date.now()
@@ -908,13 +943,15 @@ function finishPointer(e: PointerEvent | null): void {
         console.warn('[chibi] poke failed', err)
       }
       lastPoke = now
+      // с правилами кликов частые клики тоже считаются: двойной клик — это уже серия
+      if (clickRulesOn()) window.deepe.chibiClick(mods)
       return
     }
     if (now - lastPoke > 400 && flag('character.reactToClicks', true)) {
       lastPoke = now
       react('greet')
     }
-    window.deepe.chibiClick()
+    window.deepe.chibiClick(clickRulesOn() ? mods : undefined)
   }
 }
 
@@ -1042,6 +1079,7 @@ function applyLimits(state: LimitState): void {
 
 void window.deepe.limitsState().then(applyLimits)
 window.deepe.onLimits(applyLimits)
+window.deepe.onClickCounter(applyClickCounter)
 
 // подсветка элемента на шаге обучения (src/main/welcome.ts)
 bindTourMark()

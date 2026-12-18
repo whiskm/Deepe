@@ -150,6 +150,8 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'chibi:walk-speed': 'deny',
   'chibi:click': 'deny',
   'chibi:menu': 'deny',
+  // конструктор правил кликов есть только в настройках на ПК
+  'clicks:catalog': 'deny',
   'chibi:dropFiles': 'deny',
   // «Знакомство» живёт в окнах ПК: мастер, карточка обучения и подсветка
   'welcome:get': 'deny',

@@ -454,6 +454,26 @@ export function agentAbilities(): AbilityDef[] {
   return allAbilities().filter((a) => a.description)
 }
 
+/** Все возможности для выбора в «Расширенных возможностях»: встроенные и плагинов. */
+export interface AbilityInfo {
+  name: string
+  title: string
+  group: AbilityDef['group']
+  /** true — действие добавил плагин */
+  plugin: boolean
+  params: string[]
+}
+
+export function listAbilities(): AbilityInfo[] {
+  return allAbilities().map((a) => ({
+    name: a.name,
+    title: a.title,
+    group: a.group,
+    plugin: pluginAbilities.includes(a),
+    params: a.params ?? []
+  }))
+}
+
 export function abilityByName(name: string): AbilityDef | undefined {
   return allAbilities().find((a) => a.name === name)
 }

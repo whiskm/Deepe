@@ -91,7 +91,7 @@ import { effortLabel } from '../shared/effort'
 import { plural } from '../shared/plural'
 import { ROLE_BASE_LABELS, STANDARD_PROFILE_ID, parseProfileOp, parseRoleOp, roleUsage, type AdvisorCard, type ProfileOp } from '../shared/immersion'
 import { ANIMATIONS, parseAppCommand, socialReaction, type AppCommand } from './commands'
-import { implementAbilities, registerPluginAbility, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, unregisterPluginAbility, type Args, type Pace, type Source, type Target } from '../shared/abilities'
+import { implementAbilities, listAbilities, registerPluginAbility, runAbility, SETTINGS_SECTIONS, settingLine, trayAbilities, unregisterPluginAbility, type Args, type Pace, type Source, type Target } from '../shared/abilities'
 import { SCHEMA, fieldByKey, fieldVisible, setFieldOptions, type FieldDef } from '../shared/schema'
 import type { JsonValue } from '../shared/plugin-api'
 import { brakeWalk, isWalking, setWalkSpeed, stopWalk, pointTarget, targetPoint, walkTo, WANDER_DISTANCE } from './motion'
@@ -153,8 +153,9 @@ import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats
 import { captureScreenNow, clickLoopGuard, clickRemember, describeDrag, describeInput, inputDiagnosticsReport, noteScreenLook, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
 import { closeBrowser } from './browser'
 import { stopAllJobs } from './jobs'
-import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
+import { animationCatalog, buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
 import { experience } from './experience'
+import { describeClickTrigger, findClickRule, hasClickRules, modsKey, modsOf, nextClickTarget, parseClickRules, type ClickCounterState, type ClickMod, type ClickMods, type ClickRule, type ClickRuleAction, type ClicksCatalog } from '../shared/clicks'
 import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
 import { finishSetup, initWelcome, openWelcome, refreshTourCard, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeSetupWindow, welcomeView } from './welcome'
 import { SAMPLE_QUESTION, USER_NAME_FACT, USER_NAME_MAX, isTourEvent, shouldShowWelcome, type TourMode, type TourOp, type WelcomeKeyResult, type WelcomeMode } from '../shared/welcome'
@@ -1141,14 +1142,104 @@ function toggleMini(): void {
 }
 
 /**
- * Клик по Дипи: настройка «Клик по Дипи открывает» (ui.clickOpens). Пока идёт «Знакомство» и пока нет
- * ключа API, всегда маленькое окно: обучение показывает его, а ключ вставляется в его поле.
+ * Клик по Дипи без правил «Расширенные возможности» → «Настройка кликов»: настройка «Клик по Дипи
+ * открывает» (ui.clickOpens). Пока идёт «Знакомство» и пока нет ключа API, всегда маленькое окно:
+ * обучение показывает его, а ключ вставляется в его поле.
  */
 function openOnClick(): void {
   const mode = welcomeActive() || !hasApiKey() ? 'popup' : String(get('ui.clickOpens'))
   if (mode === 'panel') openPanel('chat')
   else if (mode === 'mini') toggleMini()
   else togglePopup()
+}
+
+/* ---------- «Расширенные возможности» → «Настройка кликов» ---------- */
+
+function clickRules(): ClickRule[] {
+  return parseClickRules(get('clicks.rules'))
+}
+
+function readClickMods(raw: unknown): ClickMods {
+  if (!raw || typeof raw !== 'object') return {}
+  const m = raw as Record<string, unknown>
+  return { ctrl: m.ctrl === true, alt: m.alt === true, shift: m.shift === true }
+}
+
+interface ClickSeries {
+  count: number
+  mods: string
+  list: ClickMod[]
+  timer: NodeJS.Timeout | null
+}
+
+let clickSeries: ClickSeries | null = null
+
+function sendClickCounter(state: ClickCounterState | null): void {
+  if (chibi && !chibi.isDestroyed()) chibi.webContents.send('clicks:counter', state)
+}
+
+/** Сбросить незаконченную серию кликов (настройки поменялись, персонаж спрятался). */
+function resetClickSeries(): void {
+  if (clickSeries?.timer) clearTimeout(clickSeries.timer)
+  clickSeries = null
+  sendClickCounter(null)
+}
+
+async function runClickActions(actions: ClickRuleAction[]): Promise<void> {
+  for (const action of actions) {
+    try {
+      if (action.type === 'animation') {
+        showAnimations([action.name], Number(action.seconds) || 0)
+      } else {
+        await runAbility(action.name, (action.args ?? {}) as Args, 'user')
+      }
+    } catch (err) {
+      console.error('[clicks] действие не выполнено:', action.name, err)
+    }
+  }
+}
+
+/** Серия кликов закончилась: выполнить правило (точное число или ближайшее меньшее). */
+function flushClickSeries(): void {
+  const series = clickSeries
+  if (!series) return
+  if (series.timer) clearTimeout(series.timer)
+  clickSeries = null
+  const rule = findClickRule(clickRules(), series.list, series.count)
+  if (!rule) {
+    sendClickCounter(null)
+    return
+  }
+  if (get('clicks.counterAfterAction') !== false) sendClickCounter(null)
+  void runClickActions(rule.actions)
+}
+
+/**
+ * Клик по Дипи: знакомство и отсутствие ключа — малое окно, как раньше. Есть правила кликов —
+ * копим серию до паузы clicks.delay и показываем счётчик; нет правил — ui.clickOpens.
+ */
+function handleChibiClick(mods: ClickMods): void {
+  if (welcomeActive() || !hasApiKey()) {
+    openOnClick()
+    return
+  }
+  const rules = clickRules()
+  if (!hasClickRules(rules)) {
+    openOnClick()
+    return
+  }
+  const list = modsOf(mods)
+  const key = modsKey(list)
+  // модификаторы сменились: прошлая серия завершается сразу, без ожидания паузы
+  if (clickSeries && clickSeries.mods !== key) flushClickSeries()
+  const count = Math.min(99, (clickSeries?.count ?? 0) + 1)
+  const series: ClickSeries = { count, mods: key, list, timer: null }
+  const delay = Math.max(150, Number(get('clicks.delay') ?? 400) || 400)
+  series.timer = setTimeout(flushClickSeries, delay)
+  clickSeries = series
+  if (get('clicks.showCounter') !== false) {
+    sendClickCounter({ count, target: nextClickTarget(rules, list, count), mods: list })
+  }
 }
 
 function startTopmostGuard(): void {
@@ -2547,20 +2638,25 @@ const hotkeyErrors: string[] = []
 
 function registerHotkeys(): void {
   const wanted: Array<[string, string, () => void]> = [
-    ['hotkeys.toggle', 'Разбудить / усыпить', () => (presence === 'awake' ? goSleep() : wake())],
-    ['hotkeys.pilot', 'Управление ПК', () => togglePilot()],
-    ['hotkeys.screenshot', 'Снимок экрана', () => void attachScreenshot('hotkey')],
-    ['hotkeys.panic', 'Аварийный возврат', () => panic()],
-    ['voice.hotkey', 'Голосовой ввод', voiceHotkey]
+    [String(get('hotkeys.toggle') || ''), 'Разбудить / усыпить', () => (presence === 'awake' ? goSleep() : wake())],
+    [String(get('hotkeys.pilot') || ''), 'Управление ПК', () => togglePilot()],
+    [String(get('hotkeys.screenshot') || ''), 'Снимок экрана', () => void attachScreenshot('hotkey')],
+    [String(get('hotkeys.panic') || ''), 'Аварийный возврат', () => panic()],
+    [String(get('voice.hotkey') || ''), 'Голосовой ввод', voiceHotkey]
   ]
-  const signature = wanted.map(([key]) => String(get(key) || '')).join('|')
+  // горячие клавиши правил «Расширенные возможности» → «Настройка кликов»
+  for (const rule of clickRules()) {
+    if (!rule.enabled || rule.trigger.kind !== 'hotkey') continue
+    wanted.push([rule.trigger.accelerator, `Правило «${describeClickTrigger(rule.trigger)}»`, () => void runClickActions(rule.actions)])
+  }
+  const signature = wanted.map(([accelerator]) => accelerator).join('|') + '#' + String(get('clicks.rules') || '')
   if (signature === registeredHotkeys) return
   registeredHotkeys = signature
   globalShortcut.unregisterAll()
   hotkeyErrors.length = 0
   const used = new Set<string>()
-  for (const [key, label, handler] of wanted) {
-    const accelerator = String(get(key) || '').trim()
+  for (const [raw, label, handler] of wanted) {
+    const accelerator = raw.trim()
     if (!accelerator) continue
     if (used.has(accelerator.toLowerCase())) {
       hotkeyErrors.push(`${label}: ${accelerator} уже занят другим хоткеем Deepe`)
@@ -3433,6 +3529,7 @@ function registerIpc(): void {
     // лимиты под паролем: без разблокировки значение не меняется, окно получает прежнее
     if (isLimitKey(String(key)) && !limitsEditable()) return bundle()
     setValue(key, value)
+    if (key === 'clicks.rules') resetClickSeries()
     applySettings()
     emitSettingChange(key, value)
     if (key === 'voice.enabled' && !value) voice.cancel()
@@ -3466,6 +3563,11 @@ function registerIpc(): void {
     return bundle()
   })
   routeInvoke('settings:hotkeyErrors', () => [...hotkeyErrors])
+  /* «Расширенные возможности» → «Настройка кликов»: действия (в т.ч. плагинов) и анимации для конструктора */
+  routeInvoke('clicks:catalog', (): ClicksCatalog => ({
+    abilities: listAbilities(),
+    animations: animationCatalog().map((a) => ({ name: a.name, ru: a.ru, kind: a.kind }))
+  }))
   routeInvoke('app:status', (): AppStatus => {
     const d = screen.getPrimaryDisplay()
     return {
@@ -3791,11 +3893,11 @@ function registerIpc(): void {
     if (isTourEvent(event)) welcomeEvent(event)
   })
 
-  routeSend('chibi:click', () => {
+  routeSend('chibi:click', (_ctx, rawMods: unknown) => {
     touchActivity()
     emitPluginEvent('contact', { text: '' })
     if (presence !== 'awake') wake()
-    openOnClick()
+    handleChibiClick(readClickMods(rawMods))
   })
   routeSend('chibi:menu', () => showChibiMenu())
   routeSend('menu:ready', (_ctx, width: number, height: number) => placeChibiMenu(Number(width), Number(height)))

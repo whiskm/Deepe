@@ -217,6 +217,80 @@ body {
   display: none;
 }
 
+/* счётчик кликов над Дипи: сколько нажато и сколько нужно до правила цели (2 / 3) */
+.click-counter {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: translate(-50%, -118%);
+  display: inline-flex;
+  align-items: baseline;
+  gap: calc(3px * var(--ui-scale));
+  padding: calc(3px * var(--ui-scale)) calc(9px * var(--ui-scale));
+  border-radius: 999px;
+  background: linear-gradient(160deg, rgba(30, 48, 96, 0.95), rgba(16, 26, 54, 0.95));
+  border: calc(1px * var(--ui-scale)) solid color-mix(in srgb, var(--accent) 70%, transparent);
+  color: #f4f7ff;
+  font: 700 calc(12px * var(--ui-scale)) / 1.2 system-ui, 'Segoe UI', sans-serif;
+  white-space: nowrap;
+  box-shadow: 0 calc(2px * var(--ui-scale)) calc(10px * var(--ui-scale)) rgba(0, 0, 0, 0.35),
+    0 0 calc(12px * var(--ui-scale)) color-mix(in srgb, var(--accent) 45%, transparent);
+  pointer-events: none;
+  transform-origin: 50% 100%;
+}
+
+.click-counter[hidden] {
+  display: none;
+}
+
+.click-counter.pop {
+  animation: click-counter-pop 180ms cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+
+@keyframes click-counter-pop {
+  from {
+    opacity: 0.4;
+    transform: translate(-50%, -100%) scale(0.85);
+  }
+}
+
+.click-count {
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 800;
+  color: var(--accent);
+  letter-spacing: 0.01em;
+}
+
+.click-target {
+  font-size: calc(10.5px * var(--ui-scale));
+  font-weight: 600;
+  opacity: 0.78;
+}
+
+.click-target:empty {
+  display: none;
+}
+
+.click-mods {
+  padding: calc(1px * var(--ui-scale)) calc(5px * var(--ui-scale));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent);
+  font-size: calc(9px * var(--ui-scale));
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.click-mods[hidden] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .click-counter.pop {
+    animation: none;
+  }
+}
+
 /* подпись над Дипи: «📱 Задача с телефона», пока идёт задача с телефона */
 .chibi-badge {
   position: absolute;
