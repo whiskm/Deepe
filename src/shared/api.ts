@@ -133,6 +133,23 @@ export interface ChatSessionMeta {
   createdAt: number
   updatedAt: number
   count: number
+  /** папка чатов; null — чат в общем списке */
+  folderId?: string | null
+}
+
+/** Папка чатов: папка проекта (parentId нет) или папка внутри неё. */
+export interface ChatFolder {
+  id: string
+  name: string
+  parentId?: string | null
+  collapsed?: boolean
+}
+
+/** Ответ изменения папок и имён чатов: ok и текст ошибки, если нельзя */
+export interface ChatFolderResult {
+  ok: boolean
+  error?: string
+  folder?: ChatFolder
 }
 
 /** Вложение в окне чата и в ленте: подпись, миниатюра картинки. */
@@ -376,6 +393,17 @@ export interface DeepeApi {
   chatSend(text: string, voice?: boolean): Promise<{ ok: boolean; error?: string; local?: boolean; quiet?: boolean }>
   chatStop(): void
   chatDelete(id: string): Promise<void>
+  /** Переименовать чат; null — пустое имя или чат не найден */
+  chatRename(id: string, title: string): Promise<ChatSessionMeta | null>
+  /** Папки чатов: папки проектов и папки внутри них */
+  chatFolders(): Promise<ChatFolder[]>
+  chatFolderCreate(name: string, parentId?: string | null): Promise<ChatFolderResult>
+  chatFolderRename(id: string, name: string): Promise<ChatFolderResult>
+  /** deleteChats: удалить и чаты внутри; иначе они переедут на уровень выше */
+  chatFolderDelete(id: string, deleteChats?: boolean): Promise<ChatFolderResult>
+  chatFolderCollapse(id: string, collapsed: boolean): Promise<void>
+  /** Положить чат в папку; folderId пустой — вернуть в общий список */
+  chatMove(id: string, folderId?: string | null): Promise<ChatFolderResult>
   chatCurrent(): Promise<ChatView>
   /** «Сохранить» на карточке файла Дипи: диалог выбора места и копирование. Отмена — ok и canceled */
   chatSaveFile(id: string): Promise<{ ok: boolean; canceled?: boolean; error?: string; download?: RemoteDownloadRef }>

@@ -50,6 +50,8 @@ const ICONS = {
   image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 16-4.6-4.6L7 19.5"/>',
   file: '<path d="M13.5 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9Z"/><path d="M13.5 3.5V9H19"/>',
   folder: '<path d="M3.5 7.5a2.5 2.5 0 0 1 2.5-2.5h3.5l2 2.5H18a2.5 2.5 0 0 1 2.5 2.5v6.5A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5Z"/>',
+  'folder-open': '<path d="M3.5 8a2.5 2.5 0 0 1 2.5-2.5h3.5l2 2.5H17a2.5 2.5 0 0 1 2.5 2.5v.5H5.6a1.5 1.5 0 0 0-1.44 1.08L3.5 15.5Z"/><path d="M4.2 15.5 6 10.2a1.5 1.5 0 0 1 1.42-1h11.3a1 1 0 0 1 .96 1.27l-1.5 5.6a2 2 0 0 1-1.94 1.43H5.4a1.6 1.6 0 0 1-1.2-2.5Z"/>',
+  pencil: '<path d="M4 20h4.2l9.4-9.4a2.1 2.1 0 0 0 0-3l-1.2-1.2a2.1 2.1 0 0 0-3 0L4 15.8Z"/><path d="m13.6 7.2 3.2 3.2"/>',
   sparkles: '<path d="m11 4 1.7 4.6L17.3 10l-4.6 1.7L11 16.3l-1.7-4.6L4.7 10l4.6-1.4Z"/><path d="m18 14.5.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8Z"/>',
   more: '<circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.4-5.7L20 8.5"/><path d="M20 4v4.5h-4.5"/>',

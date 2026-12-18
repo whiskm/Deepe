@@ -1,6 +1,6 @@
 import { voiceInstall } from './voice-settings'
 import { VoiceComposer } from '../shared/voice'
-import type { ChatAttachmentInfo, ChatProject, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
+import type { ChatAttachmentInfo, ChatFolder, ChatProject, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
 import { fieldVisible, type FieldDef, type SectionDef } from '../../shared/schema'
 import { ChatLog, costText } from '../shared/chat-log'
 import { AttachmentTray, attachButton, wireFileInput } from '../shared/attachments'
@@ -31,7 +31,7 @@ import { bindTourMark } from '../shared/tour-mark'
 import { onPhone } from '../shared/remote'
 import { icon, mountIcons, setIcon, type IconName } from '../shared/icons'
 import { EffortChip, autosize } from '../shared/composer'
-import { openPopmenu } from '../shared/popmenu'
+import { openPopmenu, type PopmenuItem } from '../shared/popmenu'
 import { installSelectMenus } from '../shared/select-menu'
 
 // открытые списки <select> в стиле окна, а не системные
@@ -1403,54 +1403,447 @@ function historyGroup(at: number): string {
   return 'Раньше'
 }
 
+/** Данные списка чатов: сами чаты и папки проектов. */
+interface HistoryData {
+  sessions: ChatSessionMeta[]
+  folders: ChatFolder[]
+}
+
+async function loadHistory(): Promise<HistoryData> {
+  const [sessions, folders] = await Promise.all([window.deepe.chatList(), window.deepe.chatFolders()])
+  return { sessions, folders }
+}
+
+/** Свой тип перетаскивания: чат несут к папке (файлы из проводника так не примутся). */
+const DRAG_CHAT = 'application/x-deepe-chat'
+
+/** Поле ввода на месте подписи: Enter — сохранить, Esc — отмена, уход фокуса — тоже сохранить. */
+function inlineEdit(
+  value: string,
+  placeholder: string,
+  max: number,
+  className: string,
+  onDone: (text: string | null) => void
+): HTMLInputElement {
+  const input = document.createElement('input')
+  input.type = 'text'
+  input.className = `history-edit ${className}`
+  input.value = value
+  input.placeholder = placeholder
+  input.maxLength = max
+  input.spellcheck = false
+  let finished = false
+  const finish = (commit: boolean): void => {
+    if (finished) return
+    finished = true
+    const text = input.value.replace(/\s+/g, ' ').trim()
+    onDone(commit && text ? text : null)
+  }
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation()
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      finish(true)
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      finish(false)
+    }
+  })
+  input.addEventListener('blur', () => finish(true))
+  for (const type of ['click', 'dblclick', 'mousedown']) {
+    input.addEventListener(type, (e) => e.stopPropagation())
+  }
+  window.setTimeout(() => {
+    if (input.isConnected) {
+      input.focus()
+      input.select()
+    }
+  }, 0)
+  return input
+}
+
+interface ConfirmDialogOptions {
+  title: string
+  text?: string
+  /** подпись флажка; без неё флажка нет */
+  checkbox?: string
+  confirmLabel?: string
+}
+
+/** Окно подтверждения в стиле окна: «Отмена», подтверждение и необязательный флажок. */
+function confirmDialog(opts: ConfirmDialogOptions): Promise<{ ok: boolean; checked: boolean }> {
+  return new Promise((resolve) => {
+    const back = el('div', 'dlg-backdrop')
+    const card = el('div', 'dlg')
+    card.setAttribute('role', 'dialog')
+    card.setAttribute('aria-modal', 'true')
+    card.append(el('div', 'dlg-title', opts.title))
+    if (opts.text) card.append(el('div', 'dlg-text', opts.text))
+    const chk = document.createElement('input')
+    chk.type = 'checkbox'
+    if (opts.checkbox) {
+      const line = el('label', 'dlg-check')
+      line.append(chk, el('span', '', opts.checkbox))
+      card.append(line)
+    }
+    const actions = el('div', 'dlg-actions')
+    const cancel = el('button', 'dlg-btn', 'Отмена')
+    cancel.type = 'button'
+    const ok = el('button', 'dlg-btn danger', opts.confirmLabel ?? 'Удалить')
+    ok.type = 'button'
+    let done = false
+    const close = (result: boolean): void => {
+      if (done) return
+      done = true
+      document.removeEventListener('keydown', onKey, true)
+      back.remove()
+      resolve({ ok: result, checked: chk.checked })
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        close(false)
+      } else if (e.key === 'Enter' && document.activeElement !== chk) {
+        e.preventDefault()
+        close(true)
+      }
+    }
+    cancel.addEventListener('click', () => close(false))
+    ok.addEventListener('click', () => close(true))
+    back.addEventListener('mousedown', (e) => {
+      if (e.target === back) close(false)
+    })
+    actions.append(cancel, ok)
+    card.append(actions)
+    back.append(card)
+    document.body.append(back)
+    document.addEventListener('keydown', onKey, true)
+    ok.focus()
+  })
+}
+
 /**
- * Список чатов: поиск по названию, группы по дням, удаление. Общий для всплывающего списка у названия
- * чата и колонки истории окна приложения. onPick вызывается перед переходом в выбранный чат.
+ * Список чатов: папки проектов (и папки внутри них), чаты по дням, поиск, переименование,
+ * перенос перетаскиванием и удаление. Общий для всплывающего списка у названия чата и колонки истории.
+ * onPick вызывается перед переходом в выбранный чат, reload — перечитать список после изменения.
  */
-function fillHistory(listBox: HTMLElement, sessions: ChatSessionMeta[], q: string, onPick: () => void): void {
+function fillHistory(
+  listBox: HTMLElement,
+  data: HistoryData,
+  q: string,
+  onPick: () => void,
+  reload: () => void | Promise<void>
+): void {
   listBox.innerHTML = ''
   const query = q.trim().toLowerCase()
-  const items = sessions.filter((s) => !query || s.title.toLowerCase().includes(query))
-  let group = ''
-  for (const session of items) {
-    const next = historyGroup(session.updatedAt)
-    if (next !== group) {
-      group = next
-      listBox.append(el('div', 'history-group', group))
+  const { sessions, folders } = data
+  const activeId = log?.sessionId
+
+  const when = (at: number): string => {
+    const group = historyGroup(at)
+    return new Date(at).toLocaleString(
+      'ru-RU',
+      group === 'Сегодня' || group === 'Вчера'
+        ? { hour: '2-digit', minute: '2-digit' }
+        : { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }
+    )
+  }
+
+  const renameChat = (item: HTMLElement, session: ChatSessionMeta): void => {
+    const text = item.querySelector<HTMLElement>('.history-text')
+    if (!text) return
+    const input = inlineEdit(session.title || '', 'Название чата', 80, 'history-edit-title', (name) => {
+      if (!name || name === (session.title || '')) {
+        void reload()
+        return
+      }
+      void window.deepe.chatRename(session.id, name).then((meta) => {
+        if (meta && activeId === session.id && sessionTitle) sessionTitle.textContent = meta.title
+        return reload()
+      })
+    })
+    text.replaceWith(input)
+  }
+
+  /** Второй уровень меню: куда перенести чат. */
+  const moveMenu = (anchor: HTMLElement, session: ChatSessionMeta): void => {
+    const pick = (folderId: string | null): void => {
+      void window.deepe.chatMove(session.id, folderId).then(() => reload())
     }
-    const item = el('div', `history-item${session.id === log?.sessionId ? ' active' : ''}`)
+    const items: PopmenuItem[] = [{ label: 'Без папки', icon: 'x', active: !session.folderId, onSelect: () => pick(null) }]
+    for (const folder of folders) {
+      const parent = folder.parentId ? folders.find((f) => f.id === folder.parentId) : undefined
+      items.push({
+        label: folder.name,
+        icon: 'folder',
+        hint: parent?.name,
+        active: session.folderId === folder.id,
+        onSelect: () => pick(folder.id)
+      })
+    }
+    openPopmenu(anchor, items)
+  }
+
+  const chatRow = (session: ChatSessionMeta): HTMLElement => {
+    const item = el('div', `history-item${session.id === activeId ? ' active' : ''}`)
+    item.dataset['sessionId'] = session.id
     const title = el('div', 'history-title', session.title || 'Новый чат')
-    const when = new Date(session.updatedAt).toLocaleString('ru-RU', group === 'Сегодня' || group === 'Вчера'
-      ? { hour: '2-digit', minute: '2-digit' }
-      : { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
-    const date = el('div', 'history-date', session.count > 0 ? `${when} · ${plural(session.count, 'сообщение', 'сообщения', 'сообщений')}` : when)
+    const date = el('div', 'history-date', session.count > 0
+      ? `${when(session.updatedAt)} · ${plural(session.count, 'сообщение', 'сообщения', 'сообщений')}`
+      : when(session.updatedAt))
     const text = el('button', 'history-text')
     text.type = 'button'
     text.append(title, date)
     text.addEventListener('click', () => {
-      if (busy && session.id !== log?.sessionId) return
+      if (busy && session.id !== activeId) return
       onPick()
       void loadSession(session.id)
     })
-    const del = el('button', 'history-del')
+    const rename = el('button', 'history-act history-rename')
+    rename.type = 'button'
+    rename.title = 'Переименовать чат'
+    rename.setAttribute('aria-label', `Переименовать чат «${session.title || 'Новый чат'}»`)
+    rename.append(icon('pencil', 14))
+    rename.addEventListener('click', (e) => {
+      e.stopPropagation()
+      renameChat(item, session)
+    })
+    const del = el('button', 'history-act history-del')
     del.type = 'button'
     del.title = 'Удалить чат'
     del.setAttribute('aria-label', `Удалить чат «${session.title || 'Новый чат'}»`)
     del.append(icon('trash', 14))
     del.addEventListener('click', (e) => {
       e.stopPropagation()
-      if (busy && session.id === log?.sessionId) return
+      if (busy && session.id === activeId) return
       void window.deepe.chatDelete(session.id).then(() => {
-        sessions.splice(sessions.indexOf(session), 1)
-        fillHistory(listBox, sessions, q, onPick)
-        if (session.id === log?.sessionId) void loadSession()
-        else void historyColumn?.refresh()
+        if (session.id === activeId) void loadSession()
+        return reload()
       })
     })
-    item.append(text, del)
-    listBox.append(item)
+    item.append(text, rename, del)
+
+    // перетаскивание чата в папку
+    item.draggable = true
+    item.addEventListener('dragstart', (e) => {
+      e.dataTransfer?.setData(DRAG_CHAT, session.id)
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'
+      item.classList.add('dragging')
+    })
+    item.addEventListener('dragend', () => item.classList.remove('dragging'))
+    item.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      const menu: PopmenuItem[] = [{ label: 'Переименовать', icon: 'pencil', onSelect: () => renameChat(item, session) }]
+      if (folders.length > 0) menu.push({ label: 'Переместить в папку…', icon: 'folder', onSelect: () => moveMenu(item, session) })
+      menu.push({ label: 'Удалить', icon: 'trash', onSelect: () => del.click() })
+      openPopmenu(item, menu)
+    })
+    return item
   }
-  if (items.length === 0) listBox.append(el('div', 'history-empty', sessions.length === 0 ? 'Пока пусто' : 'Ничего не найдено'))
+
+  /** Папка и «Без папки» принимают чат, перетащенный из списка. */
+  const acceptDrop = (target: HTMLElement, folderId: string | null): void => {
+    target.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types.includes(DRAG_CHAT)) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'move'
+      target.classList.add('drop-hover')
+    })
+    target.addEventListener('dragleave', (e) => {
+      if (!target.contains(e.relatedTarget as Node | null)) target.classList.remove('drop-hover')
+    })
+    target.addEventListener('drop', (e) => {
+      const id = e.dataTransfer?.getData(DRAG_CHAT)
+      target.classList.remove('drop-hover')
+      if (!id) return
+      e.preventDefault()
+      void window.deepe.chatMove(id, folderId).then(() => reload())
+    })
+  }
+
+  if (query) {
+    const found = sessions.filter((s) => (s.title || '').toLowerCase().includes(query))
+    let group = ''
+    for (const session of found) {
+      const next = historyGroup(session.updatedAt)
+      if (next !== group) {
+        group = next
+        listBox.append(el('div', 'history-group', group))
+      }
+      listBox.append(chatRow(session))
+    }
+    if (found.length === 0) listBox.append(el('div', 'history-empty', sessions.length === 0 ? 'Пока пусто' : 'Ничего не найдено'))
+    return
+  }
+
+  const folderIds = new Set(folders.map((f) => f.id))
+  const inside = new Map<string, ChatSessionMeta[]>()
+  const loose: ChatSessionMeta[] = []
+  for (const session of sessions) {
+    const id = session.folderId && folderIds.has(session.folderId) ? session.folderId : null
+    if (!id) {
+      loose.push(session)
+      continue
+    }
+    const list = inside.get(id) ?? []
+    list.push(session)
+    inside.set(id, list)
+  }
+  const countIn = (folder: ChatFolder): number => {
+    let n = (inside.get(folder.id) ?? []).length
+    for (const kid of folders) if (kid.parentId === folder.id) n += (inside.get(kid.id) ?? []).length
+    return n
+  }
+
+  /** Строка «новая папка» с полем ввода: Enter — создать, Esc или пустое имя — отмена. */
+  const newFolderRow = (host: HTMLElement, parentId: string | null, atTop: boolean): void => {
+    const row = el('div', 'history-folder history-folder-new')
+    row.append(icon('folder', 15))
+    const input = inlineEdit('', parentId ? 'Название папки' : 'Название проекта', 60, 'history-edit-folder', (name) => {
+      if (!name) {
+        void reload()
+        return
+      }
+      void window.deepe.chatFolderCreate(name, parentId).then((res) => {
+        if (!res.ok && res.error) log?.addNotice(res.error)
+        return reload()
+      })
+    })
+    row.append(input)
+    if (atTop) host.prepend(row)
+    else host.append(row)
+  }
+
+  const openFolderMenu = (anchor: HTMLElement, folder: ChatFolder, count: number, kids: number): void => {
+    const startRename = (): void => {
+      const row = anchor.closest<HTMLElement>('.history-folder')
+      const nameEl = row?.querySelector<HTMLElement>('.history-folder-name')
+      if (!nameEl) return
+      const input = inlineEdit(folder.name, 'Название папки', 60, 'history-edit-folder', (name) => {
+        if (!name || name === folder.name) {
+          void reload()
+          return
+        }
+        void window.deepe.chatFolderRename(folder.id, name).then((res) => {
+          if (!res.ok && res.error) log?.addNotice(res.error)
+          return reload()
+        })
+      })
+      nameEl.replaceWith(input)
+    }
+    const addInside = async (): Promise<void> => {
+      if (folder.collapsed) {
+        await window.deepe.chatFolderCollapse(folder.id, false)
+        await reload()
+      }
+      const host = listBox.querySelector<HTMLElement>(`[data-folder-children="${folder.id}"]`)
+      if (!host) return
+      host.querySelector('.history-folder-empty')?.remove()
+      newFolderRow(host, folder.id, true)
+    }
+    const remove = async (): Promise<void> => {
+      const res = await confirmDialog({
+        title: 'Удалить папку?',
+        text: `Папка «${folder.name}»${kids > 0 ? ' вместе с папками внутри' : ''} будет удалена.`,
+        checkbox: count > 0 ? `Удалить чаты внутри (${count})` : undefined,
+        confirmLabel: 'Удалить'
+      })
+      if (!res.ok) return
+      const done = await window.deepe.chatFolderDelete(folder.id, res.checked)
+      if (!done.ok && done.error) log?.addNotice(done.error)
+      await reload()
+    }
+    const items: PopmenuItem[] = []
+    if (!folder.parentId) items.push({ label: 'Создать папку внутри', icon: 'plus', onSelect: () => void addInside() })
+    items.push({ label: 'Переименовать', icon: 'pencil', onSelect: startRename })
+    items.push({ label: 'Удалить папку', icon: 'trash', onSelect: () => void remove() })
+    openPopmenu(anchor, items)
+  }
+
+  const folderRow = (folder: ChatFolder): HTMLElement => {
+    const kids = folders.filter((f) => f.parentId === folder.id)
+    const count = countIn(folder)
+    const collapsed = Boolean(folder.collapsed)
+    const wrap = el('div', 'history-folder-wrap')
+    const row = el('div', `history-folder${collapsed ? ' collapsed' : ''}`)
+    row.dataset['folderId'] = folder.id
+    const toggle = el('button', 'history-folder-toggle')
+    toggle.type = 'button'
+    toggle.title = collapsed ? 'Развернуть' : 'Свернуть'
+    toggle.setAttribute('aria-expanded', String(!collapsed))
+    toggle.append(icon(collapsed ? 'chevron-right' : 'chevron-down', 13))
+    const body = el('button', 'history-folder-body')
+    body.type = 'button'
+    body.append(
+      icon(collapsed ? 'folder' : 'folder-open', 15),
+      el('span', 'history-folder-name', folder.name),
+      el('span', 'history-folder-count', count > 0 ? String(count) : '')
+    )
+    const flip = (): void => {
+      void window.deepe.chatFolderCollapse(folder.id, !collapsed).then(() => reload())
+    }
+    toggle.addEventListener('click', (e) => {
+      e.stopPropagation()
+      flip()
+    })
+    body.addEventListener('click', () => flip())
+    const more = el('button', 'history-act history-folder-more')
+    more.type = 'button'
+    more.title = 'Действия с папкой'
+    more.setAttribute('aria-label', `Действия с папкой «${folder.name}»`)
+    more.append(icon('more', 15))
+    more.addEventListener('click', (e) => {
+      e.stopPropagation()
+      openFolderMenu(more, folder, count, kids.length)
+    })
+    row.append(toggle, body, more)
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault()
+      openFolderMenu(row, folder, count, kids.length)
+    })
+    acceptDrop(row, folder.id)
+    wrap.append(row)
+    if (!collapsed) {
+      const children = el('div', 'history-children')
+      children.dataset['folderChildren'] = folder.id
+      for (const session of inside.get(folder.id) ?? []) children.append(chatRow(session))
+      for (const kid of kids) children.append(folderRow(kid))
+      if (children.childElementCount === 0) children.append(el('div', 'history-folder-empty', 'Пусто'))
+      wrap.append(children)
+    }
+    return wrap
+  }
+
+  const head = el('div', 'history-projects')
+  head.append(el('span', 'history-projects-title', 'Проекты'))
+  const add = el('button', 'history-folder-add')
+  add.type = 'button'
+  add.title = 'Новая папка проекта'
+  add.setAttribute('aria-label', 'Новая папка проекта')
+  add.append(icon('plus', 14))
+  head.append(add)
+  const foldersBox = el('div', 'history-projects-list')
+  add.addEventListener('click', () => newFolderRow(foldersBox, null, false))
+  listBox.append(head, foldersBox)
+  for (const folder of folders.filter((f) => !f.parentId)) foldersBox.append(folderRow(folder))
+
+  if (folders.length > 0) {
+    const caption = el('div', 'history-group history-loose', 'Без папки')
+    caption.title = 'Перетащите сюда чат, чтобы вынуть его из папки'
+    acceptDrop(caption, null)
+    listBox.append(caption)
+  }
+  let group = ''
+  for (const session of loose) {
+    const next = historyGroup(session.updatedAt)
+    if (next !== group) {
+      group = next
+      listBox.append(el('div', 'history-group', group))
+    }
+    listBox.append(chatRow(session))
+  }
+  if (sessions.length === 0 && folders.length === 0) listBox.append(el('div', 'history-empty', 'Пока пусто'))
 }
 
 /** Закрыть список истории: снять подписку на клик мимо и подсветку кнопки. */
@@ -1466,7 +1859,7 @@ async function toggleHistory(anchor: HTMLElement): Promise<void> {
     closeHistory?.()
     return
   }
-  const sessions = await window.deepe.chatList()
+  let data = await loadHistory()
   const overlay = el('div', 'history-overlay')
   overlay.append(el('div', 'history-head', 'История диалогов'))
   const filter = el('input', 'history-search')
@@ -1489,7 +1882,11 @@ async function toggleHistory(anchor: HTMLElement): Promise<void> {
     if (!overlay.contains(e.target as Node) && !anchor.contains(e.target as Node)) close()
   }
 
-  const fill = (): void => fillHistory(listBox, sessions, filter.value, close)
+  const refresh = async (): Promise<void> => {
+    data = await loadHistory()
+    fill()
+  }
+  const fill = (): void => fillHistory(listBox, data, filter.value, close, refresh)
   filter.addEventListener('input', fill)
   fill()
 
@@ -1519,15 +1916,15 @@ function buildHistoryColumn(): { root: HTMLElement; refresh: () => Promise<void>
   search.setAttribute('aria-label', 'Поиск по чатам')
   const list = el('div', 'history-list')
   col.append(add, search, list)
-  let sessions: ChatSessionMeta[] = []
+  let data: HistoryData = { sessions: [], folders: [] }
   let revision = 0
-  const fill = (): void => fillHistory(list, sessions, search.value, () => undefined)
+  const fill = (): void => fillHistory(list, data, search.value, () => undefined, () => refresh())
   search.addEventListener('input', fill)
   const refresh = async (): Promise<void> => {
     const mine = ++revision
-    const next = await window.deepe.chatList()
+    const next = await loadHistory()
     if (mine !== revision) return
-    sessions = next
+    data = next
     fill()
   }
   return { root: col, refresh }
