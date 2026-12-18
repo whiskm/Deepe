@@ -2688,12 +2688,14 @@ async function runSteps(
         const turnSlice = snapshot.slice(turnStartIndex)
         void scheduleExperienceLearning({
           sessionId,
+          turnId: `${turnStartIndex}:${assistant.ts}`,
           mode: 'chat',
           question: ask.text,
           previousAssistant,
           answer: parsed.text,
           tools: extractLearningTools(turnSlice),
           sources: [...priorSources, ...externalSourcesOf(snapshot)],
+          presentedExperiences: experience.presented(),
           selfCheckFixed: assistant.check === 'fixed',
           reviewProblems: assistant.check === 'fixed' ? reviewProblems : undefined,
           origin: turn.origin,

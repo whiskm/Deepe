@@ -1,4 +1,5 @@
 import type { Experience } from './experience'
+import { searchPriorityOffset } from './experienceScore'
 import { duplicateOf, hasWord, normalizeFact } from './facts'
 
 export interface ExperienceQuery {
@@ -8,6 +9,8 @@ export interface ExperienceQuery {
   /** Автоподбор требует совпадения с задачей, а не только с текстом решения. */
   automatic?: boolean
   lessons?: string[]
+  /** Управляемое время для детерминированного учёта свежести при тестировании. */
+  now?: number
 }
 
 const ignore = new Set((
@@ -26,7 +29,7 @@ for (const group of ['powerpoint pptx ppt поверпоинт пауэрпои�
   for (const word of words) aliases.set(word, words[0])
 }
 
-function tokens(value: string): string[] {
+export function experienceTokens(value: string): string[] {
   // Составные имена инструментов и числа со знаком сравниваем целиком.
   const clean = value.normalize('NFKC').toLowerCase().replace(/ё/g, 'е')
     .replace(/(?<![\p{L}\d])[-−](?=\d)/gu, 'minus').replace(/(?<![\p{L}\d])\+(?=\d)/gu, 'plus')
@@ -35,7 +38,7 @@ function tokens(value: string): string[] {
   return normalizeFact(clean).split(' ').map(w => /^презентаци(?:я|и|ю|й|ей|ях|ям|ями)$/.test(w) ? 'powerpoint' : aliases.get(w) ?? w)
 }
 
-function important(w: string): boolean {
+export function isImportantExperienceToken(w: string): boolean {
   return (w.length >= 3 || /\d/.test(w) || /^[a-z]{2}$/.test(w)) && !ignore.has(w)
 }
 
@@ -52,10 +55,10 @@ function terms(item: Experience): Terms {
   const cached = indexed.get(item)
   if (cached) return cached
   const result = {
-    title: tokens(item.title),
-    tags: tokens(item.tags.join(' ')),
-    task: tokens(item.situation + ' ' + item.error),
-    detail: tokens([item.cause, ...item.attempts, item.fix, item.check].join(' '))
+    title: experienceTokens(item.title),
+    tags: experienceTokens(item.tags.join(' ')),
+    task: experienceTokens(item.situation + ' ' + item.error),
+    detail: experienceTokens([item.cause, ...item.attempts, item.fix, item.check].join(' '))
   }
   indexed.set(item, result)
   return result
@@ -76,19 +79,23 @@ function weight(t: Terms, word: string): number {
   return match(t.detail, word) ? 1 : 0
 }
 
-/** Только активные записи. Частота показов не считается доказательством успеха. */
+/**
+ * Только активные записи. Частота показов не считается доказательством успеха.
+ * Релевантность текущей задаче остаётся главным критерием: поправка динамического
+ * приоритета строго меньше минимального веса совпадения (1).
+ */
 export function searchExperience(items: Iterable<Experience>, options: ExperienceQuery): Experience[] {
-  const { query = '', automatic = false, lessons = [] } = options
+  const { query = '', automatic = false, lessons = [], now } = options
   const tag = options.tag?.trim().toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-') ?? ''
   const requested = options.limit ?? 5
   const limit = Number.isInteger(requested) ? Math.min(20, Math.max(1, requested)) : 5
-  const words = [...new Set(tokens(query.slice(0, 4096)).filter(important))].slice(0, 24)
+  const words = [...new Set(experienceTokens(query.slice(0, 4096)).filter(isImportantExperienceToken))].slice(0, 24)
   if (!words.length && (!tag || query.trim())) return []
   // Год в теме доклада не должен скрывать опыт оформления презентаций.
   const codePattern = /(?:ошибк[аиуе]?|код|error|http|status)\s*[:№#]?\s*([-+−]?\d+)/giu
   const codes = words.length === 1 && /^(?:minus|plus)?\d+$/.test(words[0])
-    ? words : [...query.slice(0, 4096).matchAll(codePattern)].map(m => tokens(m[1])[0]).slice(0, 8)
-  const ranked: { item: Experience; score: number }[] = []
+    ? words : [...query.slice(0, 4096).matchAll(codePattern)].map(m => experienceTokens(m[1])[0]).slice(0, 8)
+  const ranked: { item: Experience; score: number; priority: number }[] = []
   for (const item of items) {
     if (item.archivedAt !== null || (tag && !item.tags.includes(tag))) continue
     const t = terms(item)
@@ -101,11 +108,15 @@ export function searchExperience(items: Iterable<Experience>, options: Experienc
     }
     if (words.length && !score) continue
     if (codes.length ? !codes.some(code => weight(t, code) >= 3) : automatic && !anchors) continue
-    ranked.push({ item, score })
+    const priority = score + searchPriorityOffset(item, now)
+    ranked.push({ item, score, priority })
   }
-  ranked.sort((a, b) => b.score - a.score ||
-    (b.item.successes - b.item.failures) - (a.item.successes - a.item.failures) ||
-    b.item.updatedAt - a.item.updatedAt || a.item.id.localeCompare(b.item.id))
+  ranked.sort((a, b) =>
+    b.score - a.score ||
+    b.priority - a.priority ||
+    b.item.updatedAt - a.item.updatedAt ||
+    a.item.id.localeCompare(b.item.id)
+  )
   // Сравнение с уроками нужно лишь до заполнения выдачи.
   const hits: Experience[] = []
   for (const { item } of ranked) {

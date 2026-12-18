@@ -1,4 +1,5 @@
 import type { Experience } from '../shared/experience'
+import type { PresentedExperience } from '../shared/experienceLearn'
 import { searchExperience } from '../shared/experienceSearch'
 import type { ExperienceStore } from './experienceStore'
 import type { ChatMessage, ToolCall } from './llm'
@@ -34,8 +35,9 @@ function card(item: Experience, full: boolean): string {
   }).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')
 }
 
-function cards(items: Experience[], limit: number, budget: number): string {
+function cards(items: Experience[], limit: number, budget: number): { text: string; shown: Experience[] } {
   const lines: string[] = []
+  const shown: Experience[] = []
   let size = 0
   for (const item of items) {
     let line = card(item, false)
@@ -46,10 +48,11 @@ function cards(items: Experience[], limit: number, budget: number): string {
     }
     if (size + line.length + 1 > budget) continue
     lines.push(line)
+    shown.push(item)
     size += line.length + 1
     if (lines.length === limit) break
   }
-  return lines.join('\n')
+  return { text: lines.join('\n'), shown }
 }
 
 /**
@@ -58,15 +61,38 @@ function cards(items: Experience[], limit: number, budget: number): string {
  */
 export class ExperienceTurn {
   private readonly answers = new Map<string, string>()
+  private readonly exposed = new Map<string, { item: Experience; exposure: 'hint' | 'search' | 'get' }>()
   private readonly hint: string
 
   constructor(private readonly items: Experience[], private readonly current: () => boolean) {
-    const lines = cards(items, 3, AUTO_BUDGET - HEADER.length - END.length - 4)
-    this.hint = lines ? HEADER + '\n' + lines + '\n' + END + '\n' : ''
+    const picked = cards(items, 3, AUTO_BUDGET - HEADER.length - END.length - 4)
+    for (const item of picked.shown) {
+      this.exposed.set(item.id, { item, exposure: 'hint' })
+    }
+    this.hint = picked.text ? HEADER + '\n' + picked.text + '\n' + END + '\n' : ''
   }
 
   tools(): unknown[] {
     return this.items.length && this.current() ? tools : []
+  }
+
+  /**
+   * Карточки, реально показанные модели в текущем ходе (подсказка, search или get).
+   * Сам факт показа не означает применение — список передаётся в фоновую самооценку.
+   */
+  presented(): PresentedExperience[] {
+    return [...this.exposed.values()].map(({ item, exposure }) => ({
+      id: item.id,
+      revision: item.revision,
+      kind: item.kind,
+      title: item.title,
+      situation: item.situation,
+      error: item.error,
+      fix: item.fix,
+      check: item.check,
+      tags: [...item.tags],
+      exposure
+    }))
   }
 
   /** Оба инструмента видят максимум 20 кандидатов по исходному вопросу, без доступа к остальной базе. */
@@ -84,11 +110,18 @@ export class ExperienceTurn {
     let result = ''
     if (name === 'experience_get') {
       const item = this.items.find(row => row.id === args.id)
-      if (item) result = card(item, true)
+      if (item) {
+        result = card(item, true)
+        this.exposed.set(item.id, { item, exposure: 'get' })
+      }
     } else {
       const query = typeof args.query === 'string' ? args.query : ''
       const tag = typeof args.tag === 'string' ? args.tag : ''
-      result = cards(searchExperience(this.items, { query, tag }), 5, TOOL_BUDGET - HEADER.length - 2)
+      const picked = cards(searchExperience(this.items, { query, tag }), 5, TOOL_BUDGET - HEADER.length - 2)
+      result = picked.text
+      for (const item of picked.shown) {
+        if (!this.exposed.has(item.id)) this.exposed.set(item.id, { item, exposure: 'search' })
+      }
     }
     if (!result) return 'В подборке для этой задачи совпадений нет.'
     const answer = HEADER + '\n' + result
