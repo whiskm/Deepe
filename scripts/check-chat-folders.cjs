@@ -110,6 +110,24 @@ test('папки проектов и переименование чатов', {
   assert.deepEqual(chat.listFolders(), [])
   assert.deepEqual(chat.listSessions(), [])
 
+  // новый чат сразу в папке: указанная папка, наследование от открытого чата, общий список, чужая папка
+  const fresh = chat.createFolder('Новый чат в папке')
+  const inFresh = chat.createSession(fresh.folder.id)
+  assert.equal(inFresh.folderId, fresh.folder.id, 'чат создан в указанной папке')
+  chat.appendMessage(inFresh.id, { role: 'user', content: 'Вопрос в папке', ts: Date.now() })
+  const inherited = chat.createSession()
+  assert.equal(inherited.folderId, fresh.folder.id, 'без аргумента чат остаётся в папке открытого чата')
+  assert.equal(chat.createSession(fresh.folder.id).folderId, fresh.folder.id)
+  // открытый пустой чат в папке: явно просим другую — пустой переезжает, второй пустой не появляется
+  const other = chat.createFolder('Другая')
+  const moved = chat.createSession(other.folder.id)
+  assert.equal(moved.folderId, other.folder.id)
+  assert.equal(chat.listSessions().filter((s) => s.folderId === fresh.folder.id).length, 1)
+  assert.equal(chat.createSession().folderId, other.folder.id, 'наследуется уже новая папка')
+  assert.equal(chat.createSession(null).folderId ?? null, null, 'null — общий список')
+  assert.equal(chat.createSession('').folderId ?? null, null, 'пустая строка — общий список')
+  assert.equal(chat.createSession('нет-папки').folderId ?? null, null, 'несуществующая папка — общий список, без ошибки')
+
   // битый и чужой folders.json не роняет список
   chat.createFolder('Живая')
   const { writeFileSync } = require('node:fs')

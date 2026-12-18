@@ -1775,7 +1775,15 @@ function fillHistory(
       if (!done.ok && done.error) log?.addNotice(done.error)
       await reload()
     }
-    const items: PopmenuItem[] = []
+    const addChat = async (): Promise<void> => {
+      if (busy) return
+      // свёрнутую папку раскрываем: новый чат сразу виден в списке, а не прячется внутри
+      if (folder.collapsed) await window.deepe.chatFolderCollapse(folder.id, false)
+      const meta = await window.deepe.chatNew(folder.id)
+      await loadSession(meta.id)
+      composerInput?.focus()
+    }
+    const items: PopmenuItem[] = [{ label: 'Новый чат', icon: 'plus', onSelect: () => void addChat() }]
     if (!folder.parentId) items.push({ label: 'Создать папку внутри', icon: 'plus', onSelect: () => void addInside() })
     items.push({ label: 'Переименовать', icon: 'pencil', onSelect: startRename })
     items.push({ label: 'Удалить папку', icon: 'trash', onSelect: () => void remove() })

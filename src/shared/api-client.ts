@@ -141,7 +141,8 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     openExternal: (url) => t.send('shell:openExternal', url),
     copyText: (text) => t.send('clipboard:write', String(text)),
     chatList: () => t.invoke('chat:list') as Promise<ChatSessionMeta[]>,
-    chatNew: () => t.invoke('chat:new') as Promise<ChatSessionMeta>,
+    chatNew: (folderId) =>
+      (folderId === undefined ? t.invoke('chat:new') : t.invoke('chat:new', folderId)) as Promise<ChatSessionMeta>,
     chatLoad: (id) => t.invoke('chat:load', id) as Promise<ChatView>,
     chatSend: (text, voice) => t.invoke('chat:send', text, voice === true) as Promise<{ ok: boolean; error?: string; local?: boolean; quiet?: boolean }>,
     chatStop: () => t.send('chat:stop'),
@@ -278,7 +279,10 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     extendedPinFiles: (sessionId) => t.invoke('extended:pinFiles', String(sessionId)) as Promise<ExtendedReply | null>,
     extendedPinPaths: (sessionId, paths) => t.invoke('extended:pinPaths', String(sessionId), paths) as Promise<ExtendedReply>,
     extendedPinImage: (sessionId, pinId) => t.invoke('extended:pinImage', String(sessionId), String(pinId)) as Promise<string | null>,
-    extendedNewChat: (templateId) => t.invoke('extended:newChat', String(templateId ?? '')) as Promise<ChatSessionMeta>,
+    extendedNewChat: (templateId, folderId) =>
+      (folderId === undefined
+        ? t.invoke('extended:newChat', String(templateId ?? ''))
+        : t.invoke('extended:newChat', String(templateId ?? ''), folderId)) as Promise<ChatSessionMeta>,
     extendedPopupPin: (pinned) => t.invoke('extended:popupPin', Boolean(pinned)) as Promise<boolean>,
     onExtendedChanged: (cb) => {
       t.on('extended:changed', (change: { sessionId: string }) => cb(change))
