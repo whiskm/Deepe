@@ -34,6 +34,7 @@ export interface ExperienceDraft {
 }
 
 export interface Experience extends ExperienceDraft {
+  mergedFrom?: string[]
   id: string
   revision: number
   createdAt: number
@@ -163,6 +164,10 @@ function readRecentOutcomes(raw: unknown, createdAt: number, updatedAt: number):
     const outcome = o.outcome
     if (outcome !== 'success' && outcome !== 'failure') invalid()
     const entry: ExperienceOutcomeEntry = { at, outcome }
+    if (o.eventHash !== undefined) {
+      if (typeof o.eventHash !== 'string' || !/^[a-f0-9]{64}$/.test(o.eventHash)) invalid()
+      entry.eventHash = o.eventHash
+    }
     if (o.condition !== undefined) {
       const clean = text(o.condition, 200, true)
       if (clean) entry.condition = clean
@@ -204,6 +209,9 @@ export function readExperience(raw: unknown, id: unknown, revision: unknown): Ex
   if (typeof id !== 'string' || !/^ex-[a-f0-9]{32}$/.test(id) || id !== v.id || v.revision !== revision) invalid()
   if (!fields.every(key => Object.hasOwn(v, key))) invalid()
   const draft = experienceDraft(Object.fromEntries(fields.map(key => [key, v[key]])))
+  const mergedFrom = v.mergedFrom
+  if (mergedFrom !== undefined && (!Array.isArray(mergedFrom) || mergedFrom.length > 2000 ||
+      mergedFrom.some(x => typeof x !== 'string' || !/^ex-[a-f0-9]{32}$/.test(x) || x === id))) invalid()
   const createdAt = integer(v.createdAt)
   const updatedAt = integer(v.updatedAt, createdAt)
   const archivedAt = v.archivedAt === null ? null : integer(v.archivedAt, createdAt)
@@ -256,6 +264,7 @@ export function readExperience(raw: unknown, id: unknown, revision: unknown): Ex
     ...draft,
     id,
     revision: integer(revision, 1),
+    ...(mergedFrom ? { mergedFrom } : {}),
     createdAt,
     updatedAt,
     archivedAt,

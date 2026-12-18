@@ -45,10 +45,6 @@ function retryBackoffMs(failures: number): number {
   return Math.min(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS * Math.pow(2, Math.max(0, failures - 1)))
 }
 
-function llmFailed(report: ExperienceReviewReport): boolean {
-  return report.errors.some(e => e === 'llm_request_failed' || e === 'incomplete_llm')
-}
-
 export interface ExperienceReviewerOptions {
   store: ExperienceStore
   /** Включены ли память и обучение (доступ к хранилищу опыта). */
@@ -551,6 +547,7 @@ export class ExperienceReviewer {
             const failingIds = new Set(batch.failing.map(f => f.card.id))
             const parsed = parseReviewBatchResponse(completion.content, batch.pairs, failingIds)
 
+            if (parsed.rejected.length) report.errors.push('invalid_review_response')
             for (const pair of parsed.pairs) {
               const key = pair.ids[0] < pair.ids[1] ? `${pair.ids[0]}:${pair.ids[1]}` : `${pair.ids[1]}:${pair.ids[0]}`
               llmAnalyzedPairs.add(key)
@@ -759,6 +756,14 @@ export class ExperienceReviewer {
               : undefined,
             at: this.now()
           })
+          // Только собственное обновление метаданных сохраняет смысл исходного проекта правки.
+          if (res.status === 'updated' && res.item) {
+            for (const proposal of newProposals) {
+              if (proposal.cardRevisions[item.card.id] === item.card.revision) {
+                proposal.cardRevisions[item.card.id] = res.item.revision
+              }
+            }
+          }
           if (res.status === 'archived' && res.item) {
             report.archived.push({
               id: res.item.id,
@@ -800,7 +805,7 @@ export class ExperienceReviewer {
       }
 
       report.finishedAt = this.now()
-      report.status = report.errors.some(e => e === 'llm_request_failed' || e === 'incomplete_llm')
+      report.status = report.errors.some(e => !e.startsWith('conflict:'))
         ? 'partial'
         : 'completed'
 
@@ -839,20 +844,27 @@ export class ExperienceReviewer {
     if (this.alive(runEpoch, signal)) return
 
     // Объединяем новые предложения с существующими без дублей активных pending-предложений.
-    const existingProposals = (await this.options.store.readMeta<ExperienceProposal[]>(META_KEY_PROPOSALS)) ?? []
+    const revisions = new Map((await this.options.store.list(false)).map(c => [c.id, c.revision]))
+    const current = (p: ExperienceProposal) => p.cardIds.every(id => revisions.get(id) === p.cardRevisions[id])
+    const existingProposals = ((await this.options.store.readMeta<ExperienceProposal[]>(META_KEY_PROPOSALS)) ?? [])
+      .filter(p => p.status !== 'pending' || current(p))
     const pendingSigs = new Set(
       existingProposals.filter(p => p.status === 'pending').map(p => proposalSignature(p))
     )
     const added: ExperienceProposal[] = []
     for (const p of newProposals) {
+      if (!current(p)) continue
       const sig = proposalSignature(p)
       if (pendingSigs.has(sig)) continue
       pendingSigs.add(sig)
       added.push(p)
     }
-    report.proposalIds = added.map(p => p.id)
 
     const mergedProposals = [...existingProposals, ...added].slice(-MAX_REVIEW_PROPOSALS)
+    while (mergedProposals.length && Buffer.byteLength(JSON.stringify(mergedProposals)) > REPORTS_META_BUDGET_BYTES) {
+      mergedProposals.shift()
+    }
+    report.proposalIds = added.filter(p => mergedProposals.includes(p)).map(p => p.id)
     const storedReport = compactReviewReport(report)
     const existingReports = ((await this.options.store.readMeta<ExperienceReviewReport[]>(META_KEY_REPORTS)) ?? [])
       .filter(r => r.id !== storedReport.id)
@@ -862,7 +874,7 @@ export class ExperienceReviewer {
       mergedReports.shift()
     }
 
-    const failed = report.status === 'error' || llmFailed(report)
+    const failed = report.status !== 'completed'
     let nextState: ExperienceReviewState
     if (failed) {
       // Незавершённая/упавшая ревизия не продвигает lastSuccessAt и получает backoff:
@@ -1004,6 +1016,12 @@ export class ExperienceReviewer {
     const prop = proposals[idx]
     if (prop.status !== 'pending') return { status: 'conflict', proposal: prop }
 
+    for (const id of prop.cardIds) {
+      const card = await this.options.store.get(id)
+      if (!card || card.archivedAt !== null || card.revision !== prop.cardRevisions[id]) {
+        return { status: 'conflict', proposal: prop }
+      }
+    }
     let resultCard: Experience | undefined
     try {
       if (prop.kind === 'merge') {

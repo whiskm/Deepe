@@ -1,6 +1,7 @@
 export type ExperienceOutcomeKind = 'success' | 'failure'
 
 export interface ExperienceOutcomeEntry {
+  eventHash?: string
   at: number
   outcome: ExperienceOutcomeKind
   /** Короткое описание условий применения или сбоя (очищено от секретов и ссылок). */

@@ -61,6 +61,7 @@ function cards(items: Experience[], limit: number, budget: number): { text: stri
  */
 export class ExperienceTurn {
   private readonly answers = new Map<string, string>()
+  private readonly firstLookup = new Map<string, string>()
   private readonly exposed = new Map<string, { item: Experience; exposure: 'hint' | 'search' | 'get' }>()
   private readonly hint: string
 
@@ -91,6 +92,7 @@ export class ExperienceTurn {
       fix: item.fix,
       check: item.check,
       tags: [...item.tags],
+      firstLookup: this.firstLookup.get(item.id),
       exposure
     }))
   }
@@ -107,25 +109,30 @@ export class ExperienceTurn {
     } catch {
       return 'Проверь аргументы поиска.'
     }
+    let shown: Experience[] = []
     let result = ''
     if (name === 'experience_get') {
       const item = this.items.find(row => row.id === args.id)
       if (item) {
         result = card(item, true)
-        this.exposed.set(item.id, { item, exposure: 'get' })
+        shown = [item]
       }
     } else {
       const query = typeof args.query === 'string' ? args.query : ''
       const tag = typeof args.tag === 'string' ? args.tag : ''
       const picked = cards(searchExperience(this.items, { query, tag }), 5, TOOL_BUDGET - HEADER.length - 2)
       result = picked.text
-      for (const item of picked.shown) {
-        if (!this.exposed.has(item.id)) this.exposed.set(item.id, { item, exposure: 'search' })
-      }
+      shown = picked.shown
     }
     if (!result) return 'В подборке для этой задачи совпадений нет.'
     const answer = HEADER + '\n' + result
     if (answer.length > TOOL_BUDGET) return 'Подробная запись слишком велика для показа.'
+    for (const item of shown) {
+      if (!this.exposed.has(item.id)) this.firstLookup.set(item.id, call.id)
+      if (name === 'experience_get' || !this.exposed.has(item.id)) {
+        this.exposed.set(item.id, { item, exposure: name === 'experience_get' ? 'get' : 'search' })
+      }
+    }
     this.answers.set(call.id, answer)
     // Не раздуваем повторные запросы на длинных ходах.
     let size = 0

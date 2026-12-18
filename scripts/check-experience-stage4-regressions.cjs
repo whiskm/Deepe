@@ -622,3 +622,57 @@ test('повреждённые метаданные ревизии не роня
     await secondStore.close()
   }
 })
+
+test('оценка требует уникального результата после получения карточки', () => {
+  const a = { ...toPresented(cardBase('1'), 'get'), firstLookup: 'read' }
+  const b = toPresented(cardBase('2'))
+  const lookup = { name: 'experience_get', callId: 'read', batch: 2, output: 'Опыт', failed: false }
+  const proof = { name: 'shell_run', batch: 3, output: 'Built dist/app.zip', failed: false }
+  function assess(tools, cards = [a]) {
+    const evaluations = cards.map(c => ({ id: c.id, revision: c.revision, state: 'helped', evidence: proof.output }))
+    return parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations }),
+      { tools, presentedExperiences: cards }, new Set()).evaluations.map(e => e.state)
+  }
+  assert.deepEqual(assess([{ ...proof, batch: 1 }, lookup]), ['uncertain'])
+  assert.deepEqual(assess([lookup, { ...proof, batch: 2 }]), ['uncertain'])
+  assert.deepEqual(assess([lookup, proof]), ['helped'])
+  assert.deepEqual(assess([lookup, proof], [a, b]), ['uncertain', 'uncertain'])
+})
+
+test('слияние сохраняет ранние результаты после перезапуска и исключает повторный перенос истории', async t => {
+  const { store, options } = makeStore(t)
+  const draft = { kind: 'success', title: 'Сборка приложения', situation: 'Собрать проект', fix: 'Запустить make' }
+  let source = await store.add(ctx, draft)
+  source = (await store.recordOutcome(ctx, {
+    id: source.id, revision: source.revision, outcome: 'success', eventKey: 'early'
+  })).item
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const mergedDraft = { ...draft, title: 'Сборка программы' }
+  let target = await store.add(ctx, mergedDraft)
+  assert.ok(target.createdAt > source.lastUsedAt)
+  const at = target.createdAt + 100
+  for (const card of [target, source]) {
+    const res = await store.recordOutcome(ctx, {
+      id: card.id, revision: card.revision, outcome: 'success', eventKey: card.id, at
+    })
+    if (card.id === target.id) target = res.item
+    else source = res.item
+  }
+  const args = { targetId: target.id, targetRevision: target.revision, sourceId: source.id,
+    sourceRevision: source.revision, mergedDraft }
+  const merged = await store.mergeCards(ctx, args)
+  await store.close()
+  const reopened = new ExperienceStore(options)
+  try {
+    const saved = await reopened.get(target.id)
+    assert.equal(saved.successes, 3)
+    assert.equal(saved.recentOutcomes.length, 3)
+    const restored = await reopened.archive(ctx, source.id, merged.archivedSource.revision, false)
+    await assert.rejects(reopened.mergeCards(ctx, {
+      ...args, targetRevision: saved.revision, sourceRevision: restored.revision
+    }), { code: 'conflict' })
+    assert.equal((await reopened.get(target.id)).successes, 3)
+  } finally {
+    await reopened.close()
+  }
+})

@@ -42,6 +42,7 @@ export interface RecordOutcomeInput {
   revision: number
   outcome: ExperienceOutcomeKind
   eventKey: string
+  turnKey?: string
   condition?: string
   at?: number
 }
@@ -452,6 +453,7 @@ export class ExperienceStore {
       const outcomeEntry: ExperienceOutcomeEntry = {
         at: now,
         outcome: input.outcome,
+        eventHash: input.turnKey ? hashEventKey(input.turnKey) : hashedKey,
         ...(condition ? { condition } : {})
       }
       const recentOutcomes = [...before.recentOutcomes, outcomeEntry].slice(-MAX_RECENT_OUTCOMES)
@@ -629,6 +631,15 @@ export class ExperienceStore {
         throw new ExperienceError('conflict')
       }
 
+      // Восстановленный источник уже мог передать всю историю, включая события вне короткого окна.
+      const lineage = new Set([targetBefore.id, ...targetBefore.mergedFrom ?? []])
+      for (const id of [sourceBefore.id, ...sourceBefore.mergedFrom ?? []]) {
+        if (lineage.has(id)) throw new ExperienceError('conflict')
+        lineage.add(id)
+      }
+      lineage.delete(targetBefore.id)
+      if (lineage.size > MAX_RECORDS) throw new ExperienceError('conflict')
+      const createdAt = Math.min(targetBefore.createdAt, sourceBefore.createdAt)
       const draft = experienceDraft(input.mergedDraft)
       const duplicate = duplicateExperience(
         [...items.values()].filter(i => i.id !== targetBefore.id && i.id !== sourceBefore.id),
@@ -638,14 +649,14 @@ export class ExperienceStore {
 
       const now = Math.max(input.at ?? Date.now(), targetBefore.updatedAt, sourceBefore.updatedAt)
 
-      // Дедупликация истории недавних результатов по (at, outcome), чтобы не задваивать события.
+      // Для прежних записей без хэша сохраняем сравнение по времени и результату.
       const seenOutcomes = new Set<string>()
       let duplicateSuccesses = 0
       let duplicateFailures = 0
       const mergedOutcomes: ExperienceOutcomeEntry[] = []
       const combined = [...targetBefore.recentOutcomes, ...sourceBefore.recentOutcomes].sort((a, b) => a.at - b.at)
       for (const entry of combined) {
-        const key = `${entry.at}:${entry.outcome}`
+        const key = `${entry.eventHash ?? entry.at}:${entry.outcome}`
         if (seenOutcomes.has(key)) {
           if (entry.outcome === 'success') duplicateSuccesses++
           else duplicateFailures++
@@ -674,6 +685,8 @@ export class ExperienceStore {
         ...targetBefore,
         ...draft,
         revision: targetBefore.revision + 1,
+        createdAt,
+        mergedFrom: [...lineage],
         updatedAt: now,
         successes,
         failures,
@@ -683,7 +696,7 @@ export class ExperienceStore {
         recentOutcomes: mergedOutcomes.slice(-MAX_RECENT_OUTCOMES),
         stalenessSignals: sanitizeSignals(
           [...targetBefore.stalenessSignals, ...sourceBefore.stalenessSignals].filter(s => s.kind !== 'contradiction'),
-          targetBefore.createdAt,
+          createdAt,
           now
         ),
         needsReview: false,

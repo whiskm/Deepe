@@ -509,10 +509,10 @@ test('Сценарий 3: еженедельная ревизия, дублик�
 
   // Добавляем успехи dup1 и dup2 с одним общим timestamp, чтобы проверить отсутствие двойного учёта при слиянии.
   const dup1Ok = (await store.recordOutcome(ctx, {
-    id: dup1.id, revision: dup1.revision, outcome: 'success', eventKey: 'd1-1', at: clock + 2000
+    id: dup1.id, revision: dup1.revision, outcome: 'success', eventKey: 'd1-1', turnKey: 'shared-turn', at: clock + 2000
   })).item
   const dup2Ok = (await store.recordOutcome(ctx, {
-    id: dup2.id, revision: dup2.revision, outcome: 'success', eventKey: 'd2-1', at: clock + 2000
+    id: dup2.id, revision: dup2.revision, outcome: 'success', eventKey: 'd2-1', turnKey: 'shared-turn', at: clock + 2000
   })).item
   const dup2Ok2 = (await store.recordOutcome(ctx, {
     id: dup2Ok.id, revision: dup2Ok.revision, outcome: 'success', eventKey: 'd2-2', at: clock + 3000
@@ -608,6 +608,8 @@ test('Сценарий 3: еженедельная ревизия, дублик�
   const contraProp = proposals.find(p => p.kind === 'contradiction' && p.cardIds.includes(contra1.id))
   assert.ok(mergeProp)
   assert.ok(contraProp)
+  for (const id of contraProp.cardIds) assert.equal(contraProp.cardRevisions[id], (await store.get(id)).revision)
+  assert.ok(!proposals.some(p => p.cardIds.includes(editedDuringReview.id)))
 
   // Подтверждение слияния: статистика объединяется без двойного учёта совпадающего события,
   // вторичная карточка обратимо архивируется со ссылкой replacedById.
@@ -648,7 +650,8 @@ test('Сценарий 3: еженедельная ревизия, дублик�
   dailyBudget = 0.0000001
   const spendsBeforeCap = spends.length
   const capped = await reviewer.runReview({ force: true })
-  assert.equal(capped.status, 'completed')
+  assert.equal(capped.status, 'partial')
+  assert.equal((await reviewer.getState()).lastSuccessAt, catchUp.report.finishedAt)
   assert.equal(spends.length, spendsBeforeCap)
   assert.ok(capped.report.errors.includes('learn_budget'))
 

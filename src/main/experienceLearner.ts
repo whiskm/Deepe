@@ -212,7 +212,7 @@ export class ExperienceLearner {
     const controller = new AbortController()
     const snapshot: LearningTurnInput = {
       ...input,
-      tools: input.tools.map(({ name, output, failed }) => ({ name, output, failed })),
+      tools: input.tools.map(({ name, output, failed, batch, callId }) => ({ name, output, failed, batch, callId })),
       sources: [...input.sources],
       presentedExperiences: input.presentedExperiences?.map(p => ({ ...p, tags: [...p.tags] })),
       reviewProblems: input.reviewProblems ? [...input.reviewProblems] : undefined
@@ -403,6 +403,7 @@ export class ExperienceLearner {
           revision: ev.revision,
           outcome,
           eventKey,
+          turnKey,
           condition: ev.condition,
           at: input.finishedAt
         })

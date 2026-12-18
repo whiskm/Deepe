@@ -24,12 +24,15 @@ export type LearningTrigger =
   | 'experience_feedback'
 
 export interface LearningToolStep {
+  batch?: number
+  callId?: string
   name: string
   output: string
   failed: boolean
 }
 
 export interface PresentedExperience {
+  firstLookup?: string
   id: string
   revision: number
   kind: 'repair' | 'success'
@@ -507,15 +510,17 @@ function cleanStringArray(value: unknown): string[] | undefined {
 function parseEvaluations(
   rawList: unknown,
   input: LearningTurnInput,
-  successOutputs: string[],
-  failedOutputMatches: readonly { full: string; clipped: string }[],
+  proof: LearningToolStep[],
+  failures: LearningToolStep[],
   rejected: string[]
 ): ParsedExperienceEvaluation[] {
   const presented = (input.presentedExperiences ?? []).filter(card => !isUnsafeExperienceCard(card))
   if (!presented.length || !Array.isArray(rawList)) return []
 
   const byId = new Map<string, PresentedExperience>()
-  for (const card of presented) byId.set(card.id, card)
+  for (const card of presented.slice(0, 10)) byId.set(card.id, card)
+  const visible = new Set(selectDigestTools(input.tools))
+  const claims = new Map<LearningToolStep, ParsedExperienceEvaluation[]>()
 
   const seen = new Set<string>()
   const out: ParsedExperienceEvaluation[] = []
@@ -533,7 +538,7 @@ function parseEvaluations(
       rejected.push('unknown_presented')
       continue
     }
-    if (e.revision !== undefined && e.revision !== card.revision) {
+    if (e.revision !== card.revision) {
       rejected.push('revision_mismatch')
       continue
     }
@@ -550,13 +555,21 @@ function parseEvaluations(
     const evidence = cleanString(e.evidence) ?? ''
     const condition = sanitizeExperienceNote(e.condition, 160) ?? undefined
 
+    // Вызовы из одного ответа были запланированы до получения результата поиска.
+    const lookup = card.firstLookup
+      ? input.tools.find(t => t.callId === card.firstLookup && ['experience_search', 'experience_get'].includes(t.name))
+      : undefined
+    const matches = (state === 'helped' ? proof : failures).filter(t =>
+      visible.has(t) && clip(t.output, 500).includes(evidence) &&
+      (!card.firstLookup || (lookup?.batch !== undefined && t.batch !== undefined && t.batch > lookup.batch)))
+    const step = matches.length === 1 ? matches[0] : undefined
     if (state === 'helped') {
       // Без подтверждённой дословной цитаты из успешного предметного инструмента успех не засчитываем.
       const verified =
         evidence.length >= 6 &&
         !UNVERIFIED_HEDGING.test(evidence) &&
         !isUnsafeExperienceText(evidence) &&
-        successOutputs.some(output => output.includes(evidence))
+        step !== undefined
       if (!verified) {
         rejected.push('unverified_helped')
         state = 'uncertain'
@@ -566,7 +579,7 @@ function parseEvaluations(
         evidence.length >= 6 &&
         !UNVERIFIED_HEDGING.test(evidence) &&
         !isUnsafeExperienceText(evidence)
-          ? failedOutputMatches.find(output => output.clipped.includes(evidence) || output.full.includes(evidence))
+          ? step
           : undefined
       if (!matchedFailure) {
         rejected.push('unverified_failed')
@@ -574,11 +587,11 @@ function parseEvaluations(
       } else {
         // Классифицируем полный вывод инструмента: признаки внешнего сбоя могут быть
         // за пределами показанных модели первых 500 символов.
-        const detectedExternal = classifyExternalFailure(matchedFailure.full)
+        const detectedExternal = classifyExternalFailure(matchedFailure.output)
         if (detectedExternal) {
           failureCause = detectedExternal
           state = 'uncertain'
-        } else if (isTransientError(matchedFailure.full)) {
+        } else if (isTransientError(matchedFailure.output)) {
           failureCause = 'network'
           state = 'uncertain'
         } else if (failureCause !== 'solution' || isExternalFailureCause(failureCause)) {
@@ -596,6 +609,20 @@ function parseEvaluations(
       evidence: state === 'helped' || state === 'failed' ? evidence : '',
       ...(condition ? { condition } : {})
     })
+    if (step && (state === 'helped' || state === 'failed')) {
+      const group = claims.get(step) ?? []
+      group.push(out[out.length - 1])
+      claims.set(step, group)
+    }
+  }
+  // По одному выводу нельзя установить вклад нескольких разных методов.
+  for (const group of claims.values()) {
+    if (group.length < 2) continue
+    rejected.push('ambiguous_evidence')
+    for (const ev of group) {
+      ev.state = 'uncertain'
+      ev.evidence = ''
+    }
   }
 
   return out
@@ -617,14 +644,12 @@ export function parseLearningResponse(
   const obj = parsed as Record<string, unknown>
 
   const meaningfulTools = input.tools.filter((t) => !META_TOOLS.has(t.name))
-  const successOutputs = proofSteps(meaningfulTools).map(t => clip(t.output, 500))
-  const failedOutputs = substantiveFailedSteps(meaningfulTools).map(t => ({
-    full: t.output,
-    clipped: clip(t.output, 500)
-  }))
+  const proof = proofSteps(meaningfulTools)
+  const successOutputs = proof.map(t => clip(t.output, 500))
+  const failedOutputs = substantiveFailedSteps(meaningfulTools)
 
   const rejected: string[] = []
-  const evaluations = parseEvaluations(obj.evaluations, input, successOutputs, failedOutputs, rejected)
+  const evaluations = parseEvaluations(obj.evaluations, input, proof, failedOutputs, rejected)
 
   if (obj.decision !== 'save') {
     return { decision: 'skip', reason: 'model_skip', items: [], evaluations, rejected }

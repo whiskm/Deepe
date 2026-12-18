@@ -657,6 +657,7 @@ export function parseReviewBatchResponse(
   }
   const obj = parsed as Record<string, unknown>
   const rejected: string[] = []
+  if (!Array.isArray(obj.pairs) && !Array.isArray(obj.improvements)) rejected.push('invalid_response')
   const pairsOut: ParsedReviewBatchResult['pairs'] = []
   const improvementsOut: ParsedReviewBatchResult['improvements'] = []
 
