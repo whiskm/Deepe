@@ -14,6 +14,7 @@ import { getApiKey } from './secrets'
 import { streamCompletion, incompleteReason, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
 import { readProgress, saveProgress, forgetProgress, resumePoint, type Progress } from './resume'
 import { outputPaths, produced } from './deliverables'
+import { experienceForQuestion } from './experience'
 import { selection } from './toolCatalog'
 import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
@@ -2245,6 +2246,8 @@ async function runSteps(
   /** черновик, который самопроверка отправила на исправление */
   let draft = ''
   const ask = lastAsk(readSession(sessionId))
+  // Источником запроса служат слова пользователя, без ответов инструментов и текста вложений.
+  const experience = await experienceForQuestion(turn.origin === 'schedule' ? '' : ask.text)
   const autoSignals = (): EffortSignals => ({ ...ask, troubles: turn.troubles ?? 0, fixing: review === 'fixing' })
   for (let step = progress?.step ?? 0; step < maxSteps; step++) {
     if (signal.aborted) return
@@ -2308,8 +2311,8 @@ async function runSteps(
           baseUrl,
           apiKey,
           model: usedModel,
-          messages,
-          tools: [...toolsSchema(selection(all)), ...extTools],
+          messages: experience.apply(messages, messages.length - extra.length),
+          tools: [...toolsSchema(selection(all)), ...extTools, ...experience.tools()],
           temperature: Number(chatSetting<number>(sessionId, 'model.temperature') ?? 0.7),
           maxTokens: maxTokensFor(effort, sessionId),
           thinking: thinkingEnabled(sessionId),
@@ -2459,13 +2462,14 @@ async function runSteps(
     }
 
     for (const call of result.toolCalls) turnTools.push(call.function.name)
+    const extensionTool = extensionInternal(sessionId, extra, signal)
     const outcome = await executeToolCalls(turn, result.toolCalls, signal, extra, {
       store: (message) => {
         appendMessage(sessionId, message)
         if (progress) saveProgress(chatDir(), {...progress, step, outputs:outputPaths().slice(-100)})
       },
       sources: () => externalSources(sessionId),
-      internal: extensionInternal(sessionId, extra, signal),
+      internal: async call => experience.internal(call) ?? extensionTool?.(call) ?? null,
       onFiles: (file) => turnOut.push(file),
       stepsLeft: maxSteps - step - 1,
       stepNote: () => extension?.stepNote(sessionId, turnTools) ?? ''

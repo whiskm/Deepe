@@ -9,6 +9,7 @@ import { copyOutFile, formatBytes, outTurnCount } from './outFiles'
 import { appControlDescription, appControlParameters, runAbility } from '../shared/abilities'
 import { helperPath, input, inputLogPath, type InputOutcome, type WindowDiag } from './input'
 import { withShieldHidden } from './pilot'
+import { experienceToolNames } from './experienceContext'
 import { clearMemory, forget, listMemory, memoryEnabled, remember, saveLesson } from './memory'
 import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
@@ -2709,4 +2710,4 @@ export async function runTool(name: string, rawArgs: string, signal?: AbortSigna
 }
 
 // плагины не могут переопределить инструменты ядра
-reserveToolNames(TOOLS.map((t) => t.name))
+reserveToolNames([...TOOLS.map((t) => t.name), ...experienceToolNames])

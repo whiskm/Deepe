@@ -1,0 +1,117 @@
+import type { Experience } from './experience'
+import { duplicateOf, hasWord, normalizeFact } from './facts'
+
+export interface ExperienceQuery {
+  query?: string
+  tag?: string
+  limit?: number
+  /** Автоподбор требует совпадения с задачей, а не только с текстом решения. */
+  automatic?: boolean
+  lessons?: string[]
+}
+
+const ignore = new Set((
+  'как что где когда этот эта это эти для или при без под над тут вот там еще мне мой меня тебе надо нужно ' +
+  'можно можешь пожалуйста давай сделай сделать помоги помогите исправь проверь напиши создай покажи найди ' +
+  'попробуй снова теперь опыт раньше прошлый задача задачу проблема проблему ошибка ошибку ошибки работает ' +
+  'работать получилось получается файл файлы файле привет спасибо было чтобы после если уже будет ' +
+  'нужен сейчас просто весь все самом другой этом раза the for and with how this help please error fix'
+).split(' '))
+
+// Общие расширения и названия приложений в русских и английских запросах.
+const aliases = new Map<string, string>()
+for (const group of ['powerpoint pptx ppt поверпоинт пауэрпоинт', 'word docx ворд', 'excel xlsx эксель экселе экселя',
+  'python питон питоне питона пайтон', 'pdf пдф', 'github гитхаб']) {
+  const words = group.split(' ')
+  for (const word of words) aliases.set(word, words[0])
+}
+
+function tokens(value: string): string[] {
+  // Составные имена инструментов и числа со знаком сравниваем целиком.
+  const clean = value.normalize('NFKC').toLowerCase().replace(/ё/g, 'е')
+    .replace(/(?<![\p{L}\d])[-−](?=\d)/gu, 'minus').replace(/(?<![\p{L}\d])\+(?=\d)/gu, 'plus')
+    .replace(/\bc\+\+/g, 'cplusplus').replace(/\bc#/g, 'csharp')
+    .replace(/\b[a-z][a-z\d]*(?:_[a-z\d]+)+\b/g, name => name.replaceAll('_', ''))
+  return normalizeFact(clean).split(' ').map(w => /^презентаци(?:я|и|ю|й|ей|ях|ям|ями)$/.test(w) ? 'powerpoint' : aliases.get(w) ?? w)
+}
+
+function important(w: string): boolean {
+  return (w.length >= 3 || /\d/.test(w) || /^[a-z]{2}$/.test(w)) && !ignore.has(w)
+}
+
+interface Terms {
+  title: string[]
+  tags: string[]
+  task: string[]
+  detail: string[]
+}
+
+// Внутри хранилища при правке создаётся новый объект. Старые термины уходят вместе с записью.
+const indexed = new WeakMap<Experience, Terms>()
+function terms(item: Experience): Terms {
+  const cached = indexed.get(item)
+  if (cached) return cached
+  const result = {
+    title: tokens(item.title),
+    tags: tokens(item.tags.join(' ')),
+    task: tokens(item.situation + ' ' + item.error),
+    detail: tokens([item.cause, ...item.attempts, item.fix, item.check].join(' '))
+  }
+  indexed.set(item, result)
+  return result
+}
+
+function match(words: string[], word: string): boolean {
+  // У кодов ошибок и латинских идентификаторов значим каждый символ.
+  if (!/^[а-я]+$/.test(word)) return words.includes(word)
+  if (hasWord(words, word)) return true
+  const base = word.replace(/(?:ами|ями)$/, '')
+  return base.length >= 4 && words.some(w => w.startsWith(base) && w.length <= base.length + 3)
+}
+
+function weight(t: Terms, word: string): number {
+  if (match(t.tags, word)) return 6
+  if (match(t.title, word)) return 5
+  if (match(t.task, word)) return 3
+  return match(t.detail, word) ? 1 : 0
+}
+
+/** Только активные записи. Частота показов не считается доказательством успеха. */
+export function searchExperience(items: Iterable<Experience>, options: ExperienceQuery): Experience[] {
+  const { query = '', automatic = false, lessons = [] } = options
+  const tag = options.tag?.trim().toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-') ?? ''
+  const requested = options.limit ?? 5
+  const limit = Number.isInteger(requested) ? Math.min(20, Math.max(1, requested)) : 5
+  const words = [...new Set(tokens(query.slice(0, 4096)).filter(important))].slice(0, 24)
+  if (!words.length && (!tag || query.trim())) return []
+  // Год в теме доклада не должен скрывать опыт оформления презентаций.
+  const codePattern = /(?:ошибк[аиуе]?|код|error|http|status)\s*[:№#]?\s*([-+−]?\d+)/giu
+  const codes = words.length === 1 && /^(?:minus|plus)?\d+$/.test(words[0])
+    ? words : [...query.slice(0, 4096).matchAll(codePattern)].map(m => tokens(m[1])[0]).slice(0, 8)
+  const ranked: { item: Experience; score: number }[] = []
+  for (const item of items) {
+    if (item.archivedAt !== null || (tag && !item.tags.includes(tag))) continue
+    const t = terms(item)
+    let score = 0
+    let anchors = 0
+    for (const word of words) {
+      const value = weight(t, word)
+      if (value >= 3 && !/^\d+$/.test(word)) anchors++
+      score += value
+    }
+    if (words.length && !score) continue
+    if (codes.length ? !codes.some(code => weight(t, code) >= 3) : automatic && !anchors) continue
+    ranked.push({ item, score })
+  }
+  ranked.sort((a, b) => b.score - a.score ||
+    (b.item.successes - b.item.failures) - (a.item.successes - a.item.failures) ||
+    b.item.updatedAt - a.item.updatedAt || a.item.id.localeCompare(b.item.id))
+  // Сравнение с уроками нужно лишь до заполнения выдачи.
+  const hits: Experience[] = []
+  for (const { item } of ranked) {
+    if (lessons.length && duplicateOf(lessons, item.fix) >= 0) continue
+    hits.push(item)
+    if (hits.length === limit) break
+  }
+  return hits
+}

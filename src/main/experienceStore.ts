@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { duplicateExperience, experienceDraft, ExperienceError, readExperience, type Experience } from '../shared/experience'
+import { searchExperience, type ExperienceQuery } from '../shared/experienceSearch'
 import { untrustedSources } from '../shared/lessons'
 import type { ToolContext } from './deepseekWeb'
 
@@ -65,6 +66,13 @@ export class ExperienceStore {
   private cache?: Map<string, Experience>
   private version = -1
   private pending = Promise.resolve()
+  private generation = 0
+
+  /** Отозвать подсказки уже начатого хода после правки, удаления или закрытия базы. */
+  private replaceCache(items?: Map<string, Experience>): void {
+    this.generation++
+    this.cache = items
+  }
 
   constructor(private readonly options: StoreOptions) {}
 
@@ -78,13 +86,13 @@ export class ExperienceStore {
     return this.queue(async () => {
       this.db?.close()
       this.db = undefined
-      this.cache = undefined
+      this.replaceCache()
     })
   }
 
   private guard(): void {
     if (!this.options.enabled()) {
-      this.cache = undefined
+      this.replaceCache()
       throw new ExperienceError('disabled')
     }
   }
@@ -109,7 +117,7 @@ export class ExperienceStore {
     }
     if (version !== dataVersion(db)) throw new ExperienceError('conflict')
     this.version = version
-    this.cache = items
+    this.replaceCache(items)
     return items
   }
 
@@ -120,7 +128,7 @@ export class ExperienceStore {
         this.guard()
         check?.()
         if (!await this.options.available()) {
-          this.cache = undefined
+          this.replaceCache()
           throw new ExperienceError('encryption')
         }
         const db = this.db ??= open(this.options.filename())
@@ -132,6 +140,27 @@ export class ExperienceStore {
         throw new ExperienceError('storage')
       }
     })
+  }
+
+  /** Поиск не создаёт пустую базу и не копирует расшифрованный архив целиком. */
+  async search(options: ExperienceQuery): Promise<{ items: Experience[]; current: () => boolean }> {
+    await this.pending
+    if (!this.db && !existsSync(this.options.filename())) return { items: [], current: () => false }
+    const result = await this.access((_, items) => ({
+      items: searchExperience(items.values(), options),
+      generation: this.generation
+    }))
+    return {
+      items: result.items,
+      current: () => {
+        if (!this.db || result.generation !== this.generation || !this.options.enabled()) return false
+        try {
+          return dataVersion(this.db) === this.version
+        } catch {
+          return false
+        }
+      }
+    }
   }
 
   get(id: string): Promise<Experience | undefined> {
@@ -188,6 +217,7 @@ export class ExperienceStore {
         db.exec('ROLLBACK')
         throw error
       }
+      this.generation++
       if (next) items.set(next.id, next)
       else if (before) items.delete(before.id)
       return next
