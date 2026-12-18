@@ -4,7 +4,7 @@ import { app } from 'electron'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { SettingsBundle } from '../shared/api'
-import { SCHEMA, defaultsFromSchema, fieldByKey } from '../shared/schema'
+import { SCHEMA, allFields, defaultsFromSchema, fieldByKey } from '../shared/schema'
 import { TEXT_SCALE_KEY, migrateTextScale } from '../shared/text-size'
 import { hasApiKey, saveApiKey } from './secrets'
 
@@ -13,7 +13,7 @@ export const API_KEY_MASK = '••••••••'
 type Value = string | number | boolean
 type Values = Record<string, Value>
 
-const SETTINGS_VERSION = 6
+export const SETTINGS_VERSION = 6
 
 /**
  * Миграции сохранённых значений.
@@ -117,7 +117,8 @@ function coerce(key: string, raw: unknown): Value {
   switch (def.type) {
     case 'number':
     case 'range': {
-      let n = typeof raw === 'number' ? raw : Number(String(raw).replace(',', '.'))
+      const text = typeof raw === 'number' ? '' : String(raw ?? '').trim()
+      let n = typeof raw === 'number' ? raw : text === '' ? NaN : Number(text.replace(',', '.'))
       if (!Number.isFinite(n)) n = Number(def.default)
       if (typeof def.min === 'number') n = Math.max(def.min, n)
       if (typeof def.max === 'number') n = Math.min(def.max, n)
@@ -127,8 +128,14 @@ function coerce(key: string, raw: unknown): Value {
       const span = readSpan(raw) ?? readSpan(def.default)
       return span ? writeSpan(clampSpan(def.range ? span : { min: span.min, max: span.min }, def.min ?? 1, def.max ?? 86400, Boolean(def.zeroLabel))) : String(def.default)
     }
-    case 'boolean':
+    case 'boolean': {
+      // из JSON-файла или руками можно вписать «false» строкой: Boolean('false') дал бы true
+      if (typeof raw === 'string') {
+        const s = raw.trim().toLowerCase()
+        return s !== '' && s !== 'false' && s !== '0' && s !== 'off' && s !== 'no' && s !== 'нет'
+      }
       return Boolean(raw)
+    }
     case 'color': {
       const s = String(raw ?? '')
       return /^#[0-9a-fA-F]{6}$/.test(s) ? s : String(def.default)
@@ -182,9 +189,17 @@ export function loadSettings(): Values {
 
 /**
  * \u0418\u043C\u043F\u043E\u0440\u0442 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A \u0438\u0437 \u0444\u0430\u0439\u043B\u0430 \u044D\u043A\u0441\u043F\u043E\u0440\u0442\u0430. \u0421\u0435\u043A\u0440\u0435\u0442\u044B (\u043A\u043B\u044E\u0447 API, \u0442\u043E\u043A\u0435\u043D) \u043D\u0435 \u0438\u043C\u043F\u043E\u0440\u0442\u0438\u0440\u0443\u044E\u0442\u0441\u044F.
- * \u0412\u043E\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0447\u0438\u0441\u043B\u043E \u043F\u0440\u0438\u043C\u0435\u043D\u0451\u043D\u043D\u044B\u0445 \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0439.
+ * Возвращает число применённых значений и число пропущенных защищённых. skip — ключи,
+ * которые сейчас менять нельзя (лимиты под паролем).
  */
-export function importValues(raw: unknown, skip?: (key: string) => boolean): number {
+export interface ImportResult {
+  /** Сколько значений применено. */
+  count: number
+  /** Сколько защищённых значений пропущено (парольные поля, лимиты под паролем). */
+  skipped: number
+}
+
+export function importValues(raw: unknown, skip?: (key: string) => boolean): ImportResult {
   const source =
     raw && typeof raw === 'object' && 'values' in (raw as Record<string, unknown>)
       ? (raw as { values: unknown }).values
@@ -195,16 +210,28 @@ export function importValues(raw: unknown, skip?: (key: string) => boolean): num
   const version = Number((raw as { version?: unknown }).version ?? 1) || 1
   const incoming = migrate(source as Values, version)
   let applied = 0
+  let skipped = 0
   for (const [key, value] of Object.entries(incoming)) {
     const def = fieldByKey(key)
-    if (!def || def.type === 'password' || skip?.(key)) continue
+    if (!def) continue
+    if (skip?.(key)) {
+      skipped += 1
+      continue
+    }
+    if (def.type === 'password') {
+      if (value !== '' && value !== API_KEY_MASK) skipped += 1
+      continue
+    }
     values[key] = coerce(key, value)
     applied += 1
+  }
+  if (applied === 0 && skipped > 0) {
+    throw new Error('В файле только защищённые настройки (ключ API или лимиты под паролем): их импорт не меняет')
   }
   if (applied === 0) throw new Error('\u0412 \u0444\u0430\u0439\u043B\u0435 \u043D\u0435\u0442 \u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u0445 \u043D\u0430\u0441\u0442\u0440\u043E\u0435\u043A Deepe')
   saveSettings()
   notifySettingsChange(null)
-  return applied
+  return { count: applied, skipped }
 }
 
 function keepBackup(version: number): void {
@@ -228,6 +255,16 @@ export function saveSettings(): void {
 
 export function getValues(): Values {
   return { ...values }
+}
+
+/**
+ * Данные файла экспорта: все поля схемы, кроме парольных (ключ API и т.п.).
+ * version — версия схемы настроек: по ней импорт понимает, какие миграции применить.
+ */
+export function exportSnapshot(): { app: 'deepe'; version: number; values: Values } {
+  const snapshot = getValues()
+  for (const field of allFields()) if (field.type === 'password') delete snapshot[field.key]
+  return { app: 'deepe', version: SETTINGS_VERSION, values: snapshot }
 }
 
 /** Сырое значение из файла настроек, даже если ключа уже нет в схеме — для миграции старых ключей (плагины). */

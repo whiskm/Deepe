@@ -491,7 +491,7 @@ export interface DeepeApi {
   statsExport(): Promise<{ ok: boolean; path?: string; rows?: number; error?: string; download?: RemoteDownloadRef }>
   statsActivity(): Promise<{ awakeMs: number; pilotMs: number; wakeups: number }>
   settingsExport(): Promise<{ ok: boolean; path?: string; error?: string; download?: RemoteDownloadRef }>
-  settingsImport(): Promise<{ ok: boolean; count?: number; bundle?: SettingsBundle; error?: string; canceled?: boolean }>
+  settingsImport(): Promise<{ ok: boolean; count?: number; skipped?: number; bundle?: SettingsBundle; error?: string; canceled?: boolean }>
   hotkeyErrors(): Promise<string[]>
   showItem(path: string): void
   pilotState(): Promise<PilotStatus>

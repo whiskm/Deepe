@@ -227,6 +227,7 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
       t.invoke('settings:import') as Promise<{
         ok: boolean
         count?: number
+        skipped?: number
         bundle?: SettingsBundle
         error?: string
         canceled?: boolean

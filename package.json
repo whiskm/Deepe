@@ -24,6 +24,7 @@
     "test:convert": "node --test scripts/check-convert.cjs",
     "test:workflow": "node --test scripts/check-workflow.cjs",
     "test:schedule": "node --test scripts/check-schedule.cjs",
+    "test:settings": "node --test scripts/check-settings-transfer.cjs",
     "test:mcp": "node --test scripts/check-mcp.cjs",
     "test:routes": "node --test scripts/check-routes.cjs",
     "test:immersion": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"tests/immersion/*.test.ts\"",
