@@ -9,6 +9,7 @@ import type { McpConfigSource, McpImportInput, McpImportItem, McpImportResult, M
 import type { ChatOp, ExtendedReply, ExtendedState, TemplateCall } from './extended'
 import type { JsonValue } from './plugin-api'
 import type { TourEvent, TourMark, TourMode, TourOp, WelcomeKeyResult, WelcomeMode, WelcomeView } from './welcome'
+import type { ClickCounterState, ClickMods, ClicksCatalog } from './clicks'
 
 export type { ShowcaseItem }
 export type { PluginsView, PluginOpResult } from './plugins'
@@ -351,7 +352,12 @@ export interface DeepeApi {
   dragStart(offsetX: number, offsetY: number): void
   dragMove(): void
   dragEnd(): void
-  chibiClick(): void
+  /** клик по модельке; mods — зажатые Ctrl / Alt / Shift (для правил «Расширенные возможности» → «Настройка кликов») */
+  chibiClick(mods?: ClickMods): void
+  /** счётчик кликов над Дипи: новое значение или null — спрятать */
+  onClickCounter(cb: (state: ClickCounterState | null) => void): void
+  /** действия (включая действия плагинов) и анимации для конструктора правил кликов */
+  clicksCatalog(): Promise<ClicksCatalog>
   /** правый клик по модельке: меню с окнами, сном и «Спрятать» */
   chibiMenu(): void
   /** окно меню: пункты от main, размер готового меню, выбор пункта, закрыть без выбора */

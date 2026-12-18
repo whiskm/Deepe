@@ -32,6 +32,7 @@ import type {
 } from './api'
 import type { ImmerseOp, ImmersionConfig, ImmersionStatus, ModelInfo, ProfileResult, RoleResult } from './immersion'
 import type { PluginUiView } from './plugins'
+import type { ClickCounterState, ClicksCatalog } from './clicks'
 import type { ScheduleResult, ScheduleTask } from './schedule'
 import type { McpConfigSource, McpImportItem, McpImportResult, McpOpResult, McpView } from './mcp'
 import type { ExtendedReply, ExtendedState } from './extended'
@@ -118,7 +119,14 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
     dragStart: (offsetX, offsetY) => t.send('window:dragStart', offsetX, offsetY),
     dragMove: () => t.send('window:dragMove'),
     dragEnd: () => t.send('window:dragEnd'),
-    chibiClick: () => t.send('chibi:click'),
+    chibiClick: (mods) => t.send('chibi:click', mods && typeof mods === 'object' ? { ctrl: !!mods.ctrl, alt: !!mods.alt, shift: !!mods.shift } : undefined),
+    onClickCounter: (cb) => {
+      t.on('clicks:counter', (state: unknown) => {
+        if (state && typeof state === 'object') cb(state as ClickCounterState)
+        else cb(null)
+      })
+    },
+    clicksCatalog: () => t.invoke('clicks:catalog') as Promise<ClicksCatalog>,
     chibiMenu: () => t.send('chibi:menu'),
     onMenuItems: (cb) => {
       t.on('menu:items', (items: ChibiMenuEntry[]) => cb(Array.isArray(items) ? items : []))

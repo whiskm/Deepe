@@ -12,6 +12,7 @@ import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, closePluginOverlays, renderPlugins } from './plugins-view'
 import { EXTENDED_SETTINGS_CSS } from './extended-settings'
 import { SCHEDULE_CSS, buildScheduleSettings } from './schedule-settings'
+import { CLICKS_SETTINGS_CSS, buildClicksSettings } from './clicks-settings'
 import { MCP_SETTINGS_CSS, buildMcpSettings, type McpSettingsHandle } from './mcp-settings'
 import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
 import { PLUGIN_VIEWS_CSS, createPluginFrame, renderPluginFrameBlock, viewKey } from '../shared/plugin-views'
@@ -22,7 +23,7 @@ import { plural } from '../../shared/plural'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + MCP_SETTINGS_CSS + SCHEDULE_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + MCP_SETTINGS_CSS + SCHEDULE_CSS + CLICKS_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName, recallLast } from '../shared/ui'
@@ -246,7 +247,7 @@ function commit(key: string, value: string | number | boolean, delay = 110, save
       void window.deepe.setSetting(key, value).then((bundle) => {
         values = bundle.values
         syncFieldVisibility()
-        if (key === 'voice.hotkey' || key.startsWith('hotkeys.')) void showHotkeyErrors()
+        if (key === 'voice.hotkey' || key.startsWith('hotkeys.') || key === 'clicks.rules') void showHotkeyErrors()
         saved?.()
       })
     }, delay)
@@ -658,6 +659,7 @@ const SECTION_ICONS: Record<string, IconName> = {
   presence: 'moon',
   walk: 'walk',
   hotkeys: 'keyboard',
+  clicks: 'sparkles',
   voice: 'mic',
   model: 'cpu',
   tokens: 'coins',
@@ -714,6 +716,7 @@ function navRow(opts: { icon: IconName; title: string; sub?: string; onOpen?: ()
 /** Что внутри раздела: первые поля через точку («Имя · Облик · Скин»). */
 function sectionSummary(section: SectionDef): string {
   if (section.id === 'limits') return 'Обычный чат · Неделя · Пароль'
+  if (section.id === 'clicks') return 'Настройка кликов, горячих клавиш и счётчика'
   if (section.id === 'schedule') return 'Напоминания, повторяющиеся задачи и история запусков'
   if (section.id === 'mcp') return 'GitHub, Notion, Google Календарь и Gmail'
   const labels = section.fields.filter((f) => fieldVisible(f, values)).map((f) => f.label.replace(/,.*$/, ''))
@@ -777,6 +780,17 @@ window.deepe.onMcpChanged((view) => {
 
 /** Карточка раздела схемы. withHead: своё название сверху (результаты поиска); на странице раздела название в шапке страницы. */
 function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean, query: string): HTMLElement {
+  if (section.id === 'clicks' && !query) {
+    // «Расширенные возможности»: вкладка «Настройка кликов» (конструктор правил)
+    return buildClicksSettings(
+      () => values,
+      (key, value) => {
+        values = { ...values, [key]: value }
+        commit(key, value, 0)
+      },
+      withHead
+    )
+  }
   if (section.id === 'schedule' && !query) {
     const wrap = el('div')
     scheduleCard = buildScheduleSettings(() => values['schedule.catchUp'] === 'skip' ? 'skip' : 'once')
@@ -1043,9 +1057,10 @@ function renderSettings(): void {
         shown++
         continue
       }
-      const fields = sectionMatches
+      const fields = (sectionMatches
         ? section.fields
         : section.fields.filter((f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q) || (f.help ?? '').toLowerCase().includes(q))
+      ).filter((f) => f.key !== 'clicks.rules')
       if (fields.length === 0) continue
       shown += fields.length
       results.append(settingsCard(section, fields, true, q))

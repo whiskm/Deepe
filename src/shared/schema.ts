@@ -160,6 +160,23 @@ export const SCHEMA: SectionDef[] = [
     ]
   },
   {
+    id: 'clicks',
+    title: 'Расширенные возможности',
+    description: 'Настройка кликов: что делается по кликам по Дипи и по горячим клавишам. Правила и цепочки действий собираются на карточке ниже.',
+    fields: [
+      { key: 'ui.clickOpens', label: 'Клик по Дипи открывает', type: 'select', default: 'mini', options: [
+        { value: 'mini', label: 'Строку быстрого вопроса' },
+        { value: 'popup', label: 'Маленькое окно чата' },
+        { value: 'panel', label: 'Большое окно' }
+      ], help: 'Работает, пока не задано ни одного правила кликов. Строка встаёт над Дипи: вопрос, ответ в 4 строки и «Продолжить в чате»', agent: 'ask' },
+      { key: 'clicks.delay', label: 'Пауза между кликами серии', type: 'number', min: 200, max: 1500, step: 50, unit: 'мс', default: 400, help: 'Сколько ждать после последнего клика, чтобы понять: серия закончена и пора выполнять правило', agent: 'ask' },
+      { key: 'clicks.showCounter', label: 'Показывать счётчик кликов', type: 'boolean', default: true, help: 'Пузырёк над Дипи: сколько кликов уже нажато и сколько нужно до правила (2 / 3)', agent: 'ask' },
+      { key: 'clicks.counterAfterAction', label: 'Скрывать счётчик после действия', type: 'boolean', default: true, help: 'Сразу после выполнения цепочки счётчик исчезает. Если выключить, он гаснет только по таймауту', agent: 'ask' },
+      { key: 'clicks.counterHideMs', label: 'Счётчик гаснет через', type: 'number', min: 300, max: 5000, step: 100, unit: 'мс', default: 1500, agent: 'ask' },
+      { key: 'clicks.rules', label: 'Правила кликов', type: 'textarea', default: '[]', help: 'Правила хранятся в формате JSON. Редактируются конструктором на карточке «Настройка кликов»' }
+    ]
+  },
+  {
     id: 'voice',
     title: 'Голосовой ввод',
     description: 'Whisper распознаёт речь на этом ПК. При включении скачаются движок и выбранная модель. Запись до 5 минут. Нажмите микрофон для старта, ещё раз для остановки. Можно удерживать его во время речи. Esc отменяет запись.',
@@ -397,11 +414,6 @@ export const SCHEMA: SectionDef[] = [
         { value: 'dark', label: 'Тёмная' },
         { value: 'light', label: 'Светлая' }
       ], help: 'Цвета всех окон Deepe: чат, настройки, меню, «Знакомство»', agent: 'ask' },
-      { key: 'ui.clickOpens', label: 'Клик по Дипи открывает', type: 'select', default: 'mini', options: [
-        { value: 'mini', label: 'Строку быстрого вопроса' },
-        { value: 'popup', label: 'Маленькое окно чата' },
-        { value: 'panel', label: 'Большое окно' }
-      ], help: 'Строка встаёт над Дипи: вопрос, ответ в 4 строки и «Продолжить в чате». Окна чата открываются и из меню по правому клику', agent: 'ask' },
       { key: 'ui.popupWidth', label: 'Маленькое окно чата: ширина, px', type: 'number', min: 320, max: 900, step: 10, default: 380, help: 'Окно рядом с Дипи. Больше экрана не станет', agent: 'ask' },
       { key: 'ui.popupHeight', label: 'Маленькое окно чата: высота, px', type: 'number', min: 360, max: 1200, step: 10, default: 440, agent: 'ask' },
       { key: 'ui.panelWidth', label: 'Большое окно чата: ширина, px', type: 'number', min: 380, max: 1600, step: 10, default: 430, help: 'Окно с чатом, настройками и плагинами. Его можно тянуть за край: новый размер запомнится здесь', agent: 'ask' },
