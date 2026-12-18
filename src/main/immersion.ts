@@ -48,6 +48,8 @@ import { streamCompletion, LlmError, incompleteReason as streamProblem, type Cha
 import { runTool, toolsSchema, type Screenshot } from './tools'
 import { mapLimit } from './toolBatch'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
+import { experienceForQuestion } from './experience'
+import type { ExperienceTurn } from './experienceContext'
 import { selection } from './toolCatalog'
 import { collectOutputs } from './tools'
 import type { OutFileInfo } from '../shared/api'
@@ -1193,21 +1195,21 @@ function deepeTools(task: Task): unknown[] {
 }
 
 /** Сообщения запроса Дипи: инструкция, переписка до задачи, вопрос, цепочка шагов задачи, снимки. */
-function deepeMessages(task: Task): ChatMessage[] {
+function deepeMessages(task: Task, experience: ExperienceTurn): ChatMessage[] {
   const all = readSession(task.record.sessionId)
   const startIndex = all.findIndex((m) => m.immersion?.taskId === task.record.id)
   const before = conversation(all.slice(0, startIndex >= 0 ? startIndex : all.length))
   // у Дипи всегда есть инструменты, поэтому reasoning_content уходит в каждом её ходе (иначе HTTP 400)
   const history = sanitizeHistory(before).map((m) => toApiMessage({ ...m, immersion: undefined }, true))
   const ask = toApiMessage(task.askText ? { ...task.ask, content: task.askText } : task.ask, true)
-  return [
+  return experience.apply([
     { role: 'system', content: deepeSystem(task) },
     ...history,
     ask,
     ...task.attach,
     ...task.chain.map((m) => toApiMessage(m, true)),
     ...task.extra
-  ]
+  ], history.length + 2)
 }
 
 /** read_advice: полный текст по номеру из этой задачи или прошлой задачи этого чата. */
@@ -1478,6 +1480,9 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
   const cfg = task.snap.limits
   leadSignal = signal
   leadTurn = turn
+  // Только ведущая. Описания снимков и выводы участников не участвуют в подборе.
+  const experience = await experienceForQuestion(task.record.question)
+  if (signal.aborted) return
   if (task.shots.length > 0 && !task.askText && !modelInfo(task.snap.deepeModel).vision) {
     // модель Дипи без зрения: картинки приходят ей общим описанием (один вызов модели зрения на задачу)
     task.askText = `${task.ask.content}\n\n${shotsDescribed(task.shots)}:\n${await screenshotText(task, signal)}`
@@ -1510,8 +1515,8 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
           task,
           {
             model: task.snap.deepeModel,
-            messages: deepeMessages(task),
-            tools: deepeTools(task),
+            messages: deepeMessages(task, experience),
+            tools: [...deepeTools(task), ...experience.tools()],
             // ведущая Дипи всегда на максимуме своей модели: с первого шага до итогового ответа
             thinking: true,
             effort: task.snap.deepeEffort,
@@ -1609,7 +1614,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
     const outcome = await executeToolCalls(turn, others, signal, task.extra, {
       store: (message) => task.chain.push(message),
       sources: () => externalSourcesOf([...readSession(sessionId), ...task.chain]),
-      internal: (c) => internalTool(task, c),
+      internal: async c => experience.internal(c) ?? internalTool(task, c),
       // время и память маскот не показывает; остальное — позы инструментов, ПК и разрешения
       onAction: (name) => {
         if (name !== 'get_time' && name !== 'memory') immerseMascot.action()

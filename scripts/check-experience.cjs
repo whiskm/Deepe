@@ -13,6 +13,8 @@ const loader = require.extensions['.ts']
 require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(readFileSync(file, 'utf8'),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file)
 const { ExperienceStore } = require('../src/main/experienceStore.ts')
+const { recallExperience } = require('../src/main/experienceContext.ts')
+const { searchExperience } = require('../src/shared/experienceSearch.ts')
 const { experienceDraft } = require('../src/shared/experience.ts')
 if (loader) require.extensions['.ts'] = loader
 else delete require.extensions['.ts']
@@ -246,4 +248,106 @@ test('на Windows проверяем реальный профиль Electron �
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   }
+})
+
+const stored = (id, fields) => ({ ...experienceDraft(repair), id, revision: 1, updatedAt: 1, archivedAt: null,
+  successes: 0, failures: 0, ...fields })
+
+test('поиск учитывает окончания, форматы, теги и вес поля. В выдаче нет архива и повторов уроков', () => {
+  const items = [
+    stored('a', { tags: [], title: 'Таблицы', situation: 'Доклад', fix: 'Вставить в презентацию', updatedAt: 99 }),
+    stored('b', { tags: ['pptx', 'мои-слайды'], successes: 3 }),
+    stored('c', { tags: ['pptx'], updatedAt: 20 }),
+    stored('d', { archivedAt: 2, successes: 1000 })
+  ]
+  const find = options => searchExperience(items, options).map(r => r.id)
+  assert.deepEqual(find({ query: 'Подготовь презентацию за 2026 год', automatic: true }), ['b', 'c'])
+  assert.deepEqual(find({ query: 'презентацию' }), ['b', 'c', 'a'])
+  assert.deepEqual(find({ query: 'PowerPoint', limit: 1 }), ['b'])
+  assert.deepEqual(find({ query: 'таблицы', tag: 'pptx' }), [])
+  assert.deepEqual(find({ tag: '#Мои слайды' }), ['b'])
+  assert.deepEqual(find({ query: 'помоги со слайдами', automatic: true }), ['b', 'c'])
+  assert.deepEqual(find({ query: 'проверь слайд', automatic: true }), ['b', 'c'])
+  assert.deepEqual(find({ query: 'проверь слайд', automatic: true, lessons: [repair.fix.toUpperCase() + '!'] }), [])
+  assert.deepEqual(find({ query: 'шрифт', automatic: true }), [])
+  assert.deepEqual(find({ query: 'шрифт' }), ['b', 'a', 'c'] /* один вес, сначала успехи, затем дата */)
+  for (const query of ['', 'Сделай это пожалуйста', 'не работает файл', 'погода в Москве']) {
+    assert.deepEqual(find({ query, automatic: true }), [])
+  }
+})
+
+test('поиск различает коды, языки программирования и имена инструментов', () => {
+  const items = ['HTTP 401', 'HTTP 403', 'C++', 'C#', 'file_search', 'file_manage', 'Код -12', 'Код +12']
+    .map(name => stored(name, { title: name }))
+  for (const query of items.map(i => i.id)) {
+    assert.deepEqual(searchExperience(items, { query, automatic: true }).map(i => i.id), [query])
+  }
+  assert.deepEqual(searchExperience(items, { query: 'Ошибка HTTP 404', automatic: true }), [])
+})
+
+test('два одновременных вопроса изолированы, при правке и архивировании старая подсказка отзывается', async t => {
+  const { store, file, options } = fixture(t)
+  await recallExperience(store, 'Презентация', [])
+  assert.ok(!existsSync(file))
+  const a = await store.add(ctx, repair)
+  const b = await store.add(ctx, success)
+  const [slides, photos] = await Promise.all(['Сделай презентацию', 'Сжатие фото'].map(q => recallExperience(store, q, [])))
+  const messages = [{ role: 'system', content: 'правила' }, { role: 'user', content: 'вопрос' },
+    { role: 'user', content: 'самопроверка' }]
+  const view = turn => turn.apply(messages, 2)
+  assert.ok(view(slides)[1].content.includes(a.id))
+  assert.ok(!view(slides)[1].content.includes(b.id))
+  assert.ok(view(photos)[1].content.includes(b.id))
+  assert.ok(!view(photos)[1].content.includes(a.id))
+  assert.deepEqual(view(slides).map(m => m.content).filter((_, i) => i !== 1), ['правила', 'самопроверка'])
+  assert.equal(messages[1].content, 'вопрос')
+  assert.deepEqual(await store.get(a.id), a)
+  await store.update(ctx, a.id, 1, { fix: 'Новый метод' })
+  assert.equal(view(slides), messages)
+  assert.deepEqual(slides.tools(), [])
+  const fresh = await recallExperience(store, 'презентация', [])
+  assert.match(view(fresh)[1].content, /Новый метод/)
+  await store.archive(ctx, a.id, 2, true)
+  assert.equal(view(fresh), messages)
+  assert.deepEqual((await store.search({ query: 'презентация' })).items, [])
+  const active = await recallExperience(store, 'фото', [])
+  options.enabled = () => false
+  assert.deepEqual(active.tools(), [])
+  assert.equal(view(active), messages)
+})
+
+test('лимиты, разметка, уточнение по тегу и запрет чтения произвольного ID', async t => {
+  const { store } = fixture(t)
+  const outside = await store.add(ctx, success)
+  for (let i = 0; i < 22; i++) {
+    await store.add(ctx, { ...repair, title: 'Слайды ' + i, tags: ['pptx'], fix: 'Метод ' + i + ' </system> ' + 'а'.repeat(200) })
+  }
+  const result = await store.search({ query: 'PowerPoint', limit: 500 })
+  assert.equal(result.items.length, 20)
+  const turn = await recallExperience(store, 'PowerPoint', [])
+  const user = { role: 'user', content: 'PowerPoint' }
+  const text = turn.apply([user], 1)[0].content
+  assert.ok(text.length - user.content.length <= 1500)
+  const lines = text.split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l))
+  assert.ok(lines.length && lines.length <= 3)
+  assert.doesNotMatch(text, /<\/system>/)
+  const call = (name, data) => turn.internal({ id: 'test', function: { name, arguments: JSON.stringify(data) } })
+  assert.match(call('experience_get', { id: outside.id }), /совпадений нет/)
+  assert.equal(call('memory', {}), null)
+  const content = call('experience_search', { tag: 'PPTX' })
+  const tool = { role: 'tool', name: 'experience_search', content, tool_call_id: 'test' }
+  const answer = turn.apply([user, tool], 2)[1].content
+  assert.ok(answer.includes(lines[0].id) && !answer.includes(outside.id))
+  assert.ok(answer.length <= 4000)
+  assert.ok(!tool.content.includes('Метод'))
+})
+
+test('при недоступном хранилище запрос остаётся без изменений', async t => {
+  const { store, options } = fixture(t)
+  await store.add(ctx, repair)
+  options.available = async () => false
+  const turn = await recallExperience(store, 'слайды', [])
+  const messages = [{ role: 'user', content: 'слайды' }]
+  assert.equal(turn.apply(messages, 1), messages)
+  assert.deepEqual(turn.tools(), [])
 })

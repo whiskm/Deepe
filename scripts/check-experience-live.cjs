@@ -13,7 +13,7 @@ app.whenReady().then(async () => {
   const loader = require.extensions['.ts']
   require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(readFileSync(file, 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, file)
-  const { experience } = require('../src/main/experience.ts')
+  const { experience, experienceForQuestion } = require('../src/main/experience.ts')
   const { loadSettings, setValue, get } = require('../src/main/settings.ts')
   if (loader) require.extensions['.ts'] = loader
   else delete require.extensions['.ts']
@@ -32,7 +32,12 @@ app.whenReady().then(async () => {
   const a = await experience.add(ctx, draft)
   await experience.close()
   assert.ok(!readFileSync(db).includes(Buffer.from(draft.title)))
+  const messages = [{ role: 'user', content: 'Проверка Windows' }]
+  const turn = await experienceForQuestion(messages[0].content)
+  assert.ok(turn.apply(messages, 1)[0].content.includes(a.id))
   assert.deepEqual(await experience.get(a.id), a)
+  setValue('memory.learn', false)
+  assert.equal(turn.apply(messages, 1), messages)
   assert.equal(get('memory.lessons'), '- Сохранённый урок')
   await experience.close()
   console.log('check-experience-live: OK')

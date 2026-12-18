@@ -1,7 +1,8 @@
 import { app, safeStorage } from 'electron'
 import { join } from 'node:path'
 import { ExperienceStore } from './experienceStore'
-import { learnEnabled } from './memory'
+import { recallExperience } from './experienceContext'
+import { learnEnabled, lessonsList } from './memory'
 
 // Открываем базу только при первом обращении. В отличие от старых настроек, без открытого резервного формата.
 export const experience = new ExperienceStore({
@@ -12,3 +13,8 @@ export const experience = new ExperienceStore({
   encrypt: plain => safeStorage.encryptStringAsync(plain),
   decrypt: async encrypted => (await safeStorage.decryptStringAsync(encrypted)).result
 })
+
+export function experienceForQuestion(text: string) {
+  const enabled = learnEnabled()
+  return recallExperience(experience, enabled ? text : '', enabled ? lessonsList() : [])
+}
