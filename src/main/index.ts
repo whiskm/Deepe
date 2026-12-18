@@ -1283,6 +1283,9 @@ function handleChibiClick(mods: ClickMods): void {
   const key = modsKey(list)
   // модификаторы сменились: прошлая серия завершается сразу, без ожидания паузы
   if (clickSeries && clickSeries.mods !== key) flushClickSeries()
+  // новый клик откладывает конец серии: пауза clicks.delay считается после последнего клика.
+  // Без отмены прошлого таймера серию обрывал таймер первого клика — через delay от её начала
+  if (clickSeries?.timer) clearTimeout(clickSeries.timer)
   const count = Math.min(99, (clickSeries?.count ?? 0) + 1)
   const series: ClickSeries = { count, mods: key, list, timer: null }
   const delay = Math.max(150, Number(get('clicks.delay') ?? 400) || 400)

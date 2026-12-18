@@ -135,6 +135,27 @@ async function main() {
   await panelHidden(p)
   console.log('ok: 5 кликов с Alt → ближайшее правило 3 клика')
 
+  // 6b. Медленная серия: пауза между кликами 150 мс меньше паузы серии 400 мс — серия обязана дойти до 5.
+  // Раньше серию обрывал таймер первого клика (через 400 мс от начала), и правило на 5 не срабатывало.
+  const slowRules = [
+    { id: 's2', enabled: true, trigger: { kind: 'clicks', count: 2, mods: [] }, actions: [{ type: 'ability', name: 'open_stats' }] },
+    { id: 's5', enabled: true, trigger: { kind: 'clicks', count: 5, mods: [] }, actions: [{ type: 'ability', name: 'open_chat' }] }
+  ]
+  await js(petWin, `window.deepe.setSetting('clicks.rules', ${JSON.stringify(JSON.stringify(slowRules))})`)
+  await wait(200)
+  for (let i = 0; i < 5; i++) {
+    await click()
+    if (i < 4) await wait(150)
+  }
+  p = await panelVisible()
+  const slowTab = await activeTab(p)
+  assert.equal(slowTab, 'chat', `5 кликов с паузой 150 мс дошли не до правила на 5 кликов, а до вкладки «${slowTab}»: таймер серии считался от первого клика`)
+  await js(p, 'window.deepe.closePanel()')
+  await panelHidden(p)
+  console.log('ok: медленная серия кликов (пауза 150 мс) доходит до правила на 5 кликов')
+  await js(petWin, `window.deepe.setSetting('clicks.rules', ${JSON.stringify(JSON.stringify(rules))})`)
+  await wait(200)
+
   // 7. Клик с Shift: анимация, счётчик скрывается сразу после действия
   await click({ shift: true })
   await wait(550)

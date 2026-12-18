@@ -179,9 +179,20 @@ export function restack(): void {
   }
 }
 
-/** Курсор над окном приложения, которое закрывает Дипи: наведение на неё не считается. */
+/**
+ * Курсор над окном приложения, которое закрывает Дипи: наведение на неё не считается.
+ * Закрывает — значит перекрывает её силуэт (больше TOUCH: с такой долей restack уже ставит окно над ней
+ * или её под окно). Окно, которое лишь стоит рядом или задевает край силуэта, Дипи не закрывает:
+ * клик в этом месте должен доставаться ей, а не проваливаться в окно.
+ */
 export function coversPoint(p: Electron.Point): boolean {
-  return shown().some((w) => inside(p, w.getBounds()))
+  const chibi = host?.chibi() ?? null
+  if (!alive(chibi) || !chibi.isVisible()) return false
+  const box = boxOf(chibi.getBounds())
+  return shown().some((w) => {
+    const r = w.getBounds()
+    return inside(p, r) && coveredShare(box, [r]) > TOUCH
+  })
 }
 
 function check(): void {
