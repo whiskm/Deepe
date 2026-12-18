@@ -2099,3 +2099,88 @@ input.search {
 .voice-install progress { width: 100%; height: 7px; accent-color: var(--accent); }
 .voice-install button { margin: 10px 8px 0 0; }
 .voice-install output { color: var(--bad-text); overflow-wrap: anywhere; }
+
+/* проверка микрофона и распознавания: карточка под полями «Голосового ввода» */
+.voice-tune-host { margin-top: 14px; }
+.voice-tune {
+  --lv: 0%;
+  --peak: 0%;
+  padding: 16px 16px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(var(--tint), 0.085), rgba(var(--tint), 0.025));
+  box-shadow: inset 0 1px 0 rgba(var(--tint-soft), 0.08);
+  font-size: calc(12.5px * var(--font-scale, 1));
+}
+.voice-tune-head { margin-bottom: 12px; }
+.voice-tune-title { font-size: calc(13.5px * var(--font-scale, 1)); font-weight: 600; color: var(--text-hi); }
+.voice-tune-sub { margin-top: 3px; color: var(--muted); line-height: 1.45; }
+.voice-tune-field { display: flex; align-items: center; gap: 10px; color: var(--text-2); }
+.voice-tune-field > span { flex: 0 0 auto; }
+.voice-tune-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.voice-tune-select:hover { background: var(--surface-hover); }
+.voice-tune-select:focus-visible { outline: none; border-color: var(--focus); }
+.voice-tune-missing .voice-tune-select { border-color: rgba(var(--warn), 0.55); }
+.voice-tune-meter {
+  position: relative;
+  height: 12px;
+  margin: 12px 0;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: rgba(var(--well), 0.62);
+}
+.voice-tune-fill {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #5fd0ad 0%, #6fb3ff 46%, #f5b454 78%, #ff6b7a 100%);
+  clip-path: inset(0 calc(100% - var(--lv)) 0 0);
+  transition: clip-path 0.06s linear;
+}
+.voice-tune-meter::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--peak);
+  width: 2px;
+  background: rgba(var(--tint-soft), 0.75);
+  transition: left 0.2s ease;
+}
+.voice-tune-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.voice-tune-actions .tool-btn { min-height: 34px; padding: 0 13px; }
+.voice-tune-actions .tool-btn:not([aria-pressed='true']) { color: var(--text-1); }
+.voice-tune-actions .tool-btn[aria-pressed='true'] {
+  color: var(--on-accent);
+  border-color: transparent;
+  background: var(--accent-grad);
+  box-shadow: 0 4px 14px rgba(var(--tint-strong), 0.32);
+}
+.voice-tune-actions .tool-btn[aria-pressed='true'] svg.icon { color: var(--on-accent); }
+.voice-tune-out { display: block; margin-top: 12px; padding: 0; }
+.voice-tune-out[hidden] { display: none; }
+.voice-tune-out[data-state='idle'] .voice-tune-text { color: var(--text-2); }
+.voice-tune-out[data-state='ok'] {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--ok), 0.28);
+  background: rgba(var(--ok), 0.1);
+}
+.voice-tune-text { line-height: 1.5; color: var(--text-2); overflow-wrap: anywhere; }
+.voice-tune-out[data-state='ok'] .voice-tune-text { color: var(--text-hi); font-size: calc(13px * var(--font-scale, 1)); }
+.voice-tune-out[data-state='error'] .voice-tune-text { color: var(--bad-text); }
+.voice-tune-meta:empty { display: none; }
+.voice-tune-meta { margin-top: 3px; color: var(--muted); }
+

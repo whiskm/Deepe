@@ -1,4 +1,4 @@
-import type { VoiceAction, VoicePhase, VoiceSettings, VoiceStatus } from './voice'
+import type { VoiceAction, VoicePhase, VoiceSettings, VoiceStatus, VoiceTestResult } from './voice'
 import type { LimitId, LimitInfo } from './limits'
 import type { SectionDef } from './schema'
 import type { ShowcaseItem } from './animations'
@@ -325,6 +325,8 @@ export interface DeepeApi {
   voiceBegin(): Promise<VoiceSettings | null>
   voiceListening(level: number): void
   voiceTranscribe(wav: ArrayBuffer): Promise<string>
+  /** Проверка распознавания в настройках: WAV → текст, без записи в чат. */
+  voiceTest(wav: ArrayBuffer): Promise<VoiceTestResult>
   voiceCancel(): void
   onVoiceStatus(cb: (status: VoiceStatus) => void): void
   onVoiceToggle(cb: () => void): void

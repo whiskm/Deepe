@@ -4,9 +4,9 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cleanTranscript, download, transcribe, validateWav, VoiceEngine } from '../../src/main/voice.ts'
+import { cleanTranscript, download, transcribe, validateWav, VoiceEngine, whisperArgs } from '../../src/main/voice.ts'
 import { encodeWav, insertSpeech, meterLevel, rms, SpeechPause, voiceGain } from '../../src/renderer/shared/voice-audio.ts'
-import { defaultsFromSchema } from '../../src/shared/schema.ts'
+import { fieldByKey, defaultsFromSchema } from '../../src/shared/schema.ts'
 
 async function temporary(run: (dir: string) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'deepe-test-voice-'))
@@ -162,4 +162,25 @@ test('gain raises quiet PCM without clipping and the meter responds to whispers'
   assert.equal(meterLevel(0), 0)
   assert.ok(meterLevel(.005) > 0 && meterLevel(.005) < meterLevel(.25))
   assert.equal(meterLevel(1), 1)
+})
+
+test('voice tuning defaults: system microphone, 100 % gain, noise filter on, exact mode on', () => {
+  const v = defaultsFromSchema()
+  assert.equal(v['voice.micId'], '')
+  assert.equal(v['voice.gain'], 100)
+  assert.equal(v['voice.noiseSuppression'], true)
+  assert.equal(v['voice.echoCancellation'], false)
+  assert.equal(v['voice.highpass'], true)
+  assert.equal(v['voice.autoLevel'], true)
+  assert.equal(v['voice.accurate'], true)
+  // ни одну из настроек голоса Дипи не может предложить поменять: их меняет только пользователь
+  for (const key of ['voice.micId', 'voice.gain', 'voice.noiseSuppression', 'voice.echoCancellation', 'voice.highpass', 'voice.autoLevel', 'voice.accurate']) {
+    assert.notEqual(v[key], undefined, key)
+    assert.equal(fieldByKey(key)?.agent, undefined, key)
+  }
+})
+
+test('exact mode asks whisper to drop non-speech tokens and past context, plain mode keeps old args', () => {
+  assert.deepEqual(whisperArgs('m.bin', 'in.wav', 'ru'), ['-m', 'm.bin', '-f', 'in.wav', '-l', 'ru', '--no-timestamps', '-np'])
+  assert.deepEqual(whisperArgs('m.bin', 'in.wav', 'auto', true), ['-m', 'm.bin', '-f', 'in.wav', '-l', 'auto', '--no-timestamps', '-np', '-sns', '-mc', '0'])
 })

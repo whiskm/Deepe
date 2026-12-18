@@ -16,6 +16,7 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'voice:status': 'deny',
   'voice:manage': 'deny',
   'voice:begin': 'deny',
+  'voice:test': 'deny',
   'voice:listening': 'deny',
   'voice:transcribe': 'deny',
   'voice:cancel': 'deny',

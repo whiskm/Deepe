@@ -184,10 +184,18 @@ export const SCHEMA: SectionDef[] = [
       { key: 'voice.enabled', label: 'Включить голосовой ввод', type: 'boolean', default: false },
       { key: 'voice.model', label: 'Модель Whisper', type: 'select', default: 'base', options: [
         { value: 'base', label: 'Base · 148 МБ' }, { value: 'small', label: 'Small · 488 МБ' }
-      ] },
+      ], help: 'Обе модели многоязычные. Base быстрее и легче, Small точнее на длинных фразах и редких словах, но думает дольше. Сравните на своём языке в проверке ниже.' },
       { key: 'voice.language', label: 'Язык речи', type: 'select', default: 'auto', options: [
         { value: 'auto', label: 'Определять автоматически' }, { value: 'ru', label: 'Русский' }, { value: 'en', label: 'Английский' }
       ] },
+      // micId рисует свой блок «Проверка микрофона» (renderer/panel/voice-settings.ts), в общем списке поля нет
+      { key: 'voice.micId', label: 'Микрофон', type: 'text', default: '', help: 'Устройство ввода для голосового ввода. Пусто — системный микрофон.' },
+      { key: 'voice.gain', label: 'Усиление микрофона', type: 'range', min: 50, max: 300, step: 5, unit: '%', default: 100, help: 'Больше 100 % — для тихого микрофона. Слушайте себя в проверке ниже, чтобы не перегрузить звук.' },
+      { key: 'voice.noiseSuppression', label: 'Шумодав', type: 'boolean', default: true, help: 'Системное подавление ровного фона. Если тихие слова пропадают — выключите.' },
+      { key: 'voice.echoCancellation', label: 'Эхоподавление', type: 'boolean', default: false, help: 'Убирает эхо из колонок. Включайте, если рядом с микрофоном играет звук, иначе оно может резать речь.' },
+      { key: 'voice.highpass', label: 'Срезать низкие частоты', type: 'boolean', default: true, help: 'Убирает гул вентилятора, ветер и удары по столу (ниже 80 Гц).' },
+      { key: 'voice.autoLevel', label: 'Выравнивать громкость', type: 'boolean', default: true, help: 'Тихая запись поднимается перед распознаванием целиком, без скачков в паузах.' },
+      { key: 'voice.accurate', label: 'Точное распознавание', type: 'boolean', default: true, help: 'Убирает неречевые пометки вроде «(музыка)» и не тянет контекст прошлой фразы — меньше выдуманных слов на коротких фразах.' },
       { key: 'voice.silenceStop', label: 'Останавливать после паузы', type: 'boolean', default: true, help: 'При удержании кнопки запись идёт до отпускания' },
       { key: 'voice.silenceMs', label: 'Длительность паузы', type: 'range', min: 1500, max: 2000, step: 100, unit: 'мс', default: 1800, showIf: [{ key: 'voice.silenceStop', values: [true] }] },
       { key: 'voice.autoSend', label: 'Отправлять автоматически', type: 'boolean', default: false, help: 'По умолчанию текст остаётся в поле для проверки. Если включить, через 3 секунды отправится весь текст поля. Esc или правка отменит отправку.' }
