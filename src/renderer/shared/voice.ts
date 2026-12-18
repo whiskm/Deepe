@@ -115,6 +115,11 @@ export class VoiceComposer {
     this.voiced = false
   }
 
+  /** Метка голосового ввода без сброса: надиктованное окно проверки не показывает. */
+  isVoiced(): boolean {
+    return this.voiced
+  }
+
   /** Забрать метку голосового ввода для этого сообщения (после отправки метка сбрасывается). */
   consumeVoice(): boolean {
     const voiced = this.voiced

@@ -1,5 +1,7 @@
 import { voiceInstall, voiceTune } from './voice-settings'
 import { VoiceComposer } from '../shared/voice'
+import { askLongConfirm, longConfirmOpen } from '../shared/long-confirm'
+import { longConfirmLimit, longConfirmNeeded } from '../../shared/longConfirm'
 import type { ChatAttachmentInfo, ChatFolder, ChatProject, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
 import { fieldVisible, type FieldDef, type SectionDef } from '../../shared/schema'
 import { ChatLog, costText } from '../shared/chat-log'
@@ -1955,8 +1957,23 @@ function saveDraft(text: string): void {
 async function doSend(): Promise<void> {
   if (!voiceInput.canSend()) return
   if (!composerInput || !log || busy) return
-  const text = composerInput.value.trim()
+  // окно проверки длинного сообщения уже открыто: Enter и клик по отправке его не дублируют
+  if (longConfirmOpen()) return
+  let text = composerInput.value.trim()
   if (!text && !attachmentInfo.attached) return
+  if (text && !voiceInput.isVoiced() && longConfirmNeeded(text, values)) {
+    const answer = await askLongConfirm(text, longConfirmLimit(values))
+    // «Вернуть в поле» (или пустой текст): правки из окна возвращаются в поле, ничего не ушло
+    if (!answer.send || !answer.text.trim() || busy) {
+      composerInput.value = answer.text
+      autosize(composerInput, 180)
+      saveDraft(answer.text)
+      composerInput.focus()
+      composerInput.setSelectionRange(answer.text.length, answer.text.length)
+      return
+    }
+    text = answer.text.trim()
+  }
   window.deepe.typing(false)
   composerInput.value = ''
   composerInput.style.height = 'auto'
