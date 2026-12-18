@@ -250,10 +250,18 @@ export function bundle(): SettingsBundle {
 
 
 export function voiceSettings(): VoiceSettings {
+  const gain = Number(get('voice.gain'))
   return {
     enabled: get('voice.enabled'), hotkey: get('voice.hotkey'),
     model: get('voice.model'), language: get('voice.language'),
     silenceStop: get('voice.silenceStop'), silenceMs: get('voice.silenceMs'),
-    autoSend: get('voice.autoSend')
+    autoSend: get('voice.autoSend'),
+    micId: String(get('voice.micId') ?? ''),
+    gain: Number.isFinite(gain) ? Math.min(3, Math.max(0.5, gain / 100)) : 1,
+    noiseSuppression: get('voice.noiseSuppression'),
+    echoCancellation: get('voice.echoCancellation'),
+    highpass: get('voice.highpass'),
+    autoLevel: get('voice.autoLevel'),
+    accurate: get('voice.accurate')
   }
 }

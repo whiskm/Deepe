@@ -2579,6 +2579,8 @@ function applyAutostart(): void {
 let voice: VoiceEngine
 let voiceDownload: Promise<void> | undefined
 let voiceRecognition: Promise<string> | undefined
+/** Идёт проверка распознавания из настроек: запись и голосовой ввод на это время заняты. */
+let voiceTrial = false
 let recording: {
   win: BrowserWindow
   settings: ReturnType<typeof voiceSettings>
@@ -3491,7 +3493,7 @@ function registerIpc(): void {
   })
   routeInvoke('voice:begin', ({ win }) => {
     if (!win || ![panel, popup, mini].includes(win) || !win.isVisible() || win.isMinimized() || quitting) return null
-    if (recording || voiceRecognition) throw Error('Голосовой ввод уже занят')
+    if (recording || voiceRecognition || voiceTrial) throw Error('Голосовой ввод уже занят')
     const settings = voiceSettings()
     const state = voice.status(settings.model)
     if (!settings.enabled || !state.engineReady || !state.modelReady || state.progress !== null) {
@@ -3528,6 +3530,22 @@ function registerIpc(): void {
       }
       voiceRecognition = undefined
       notifyVoiceStatus()
+    }
+  })
+  /** Проверка распознавания в настройках: короткая запись → текст, без чата и без метки [голосом]. */
+  routeInvoke('voice:test', async (ctx, wav: ArrayBuffer) => {
+    if (ctx.origin !== 'pc') throw Error(PHONE_DENIED)
+    if (recording || voiceRecognition || voiceTrial) throw Error('Сейчас идёт голосовой ввод')
+    const settings = voiceSettings()
+    const state = voice.status(settings.model)
+    if (!state.engineReady || !state.modelReady || state.progress !== null) throw Error('Сначала скачайте движок и модель Whisper')
+    voiceTrial = true
+    const started = Date.now()
+    try {
+      const text = await voice.recognize(wav, settings, new AbortController().signal)
+      return { text, ms: Date.now() - started, model: settings.model }
+    } finally {
+      voiceTrial = false
     }
   })
   routeInvoke('settings:get', () => bundle())

@@ -1,4 +1,4 @@
-import type { VoiceSettings } from '../../shared/voice'
+import { captureOf, type VoiceSettings } from '../../shared/voice'
 import { icon } from './icons'
 import { VoiceMeter } from './voice-meter'
 import { Microphone } from './microphone'
@@ -186,7 +186,7 @@ export class VoiceComposer {
     if (!settings) return this.cancel(false)
     take.settings = settings
     let lastSent = 0
-    await take.mic.start(settings.silenceMs,
+    await take.mic.start(captureOf(settings), settings.silenceMs,
       (level, seconds, silence) => {
         if (take.phase !== 'listening' || this.take !== take) return
         this.meter.update(level, seconds, settings.silenceStop && !this.pointer ? silence : 0)

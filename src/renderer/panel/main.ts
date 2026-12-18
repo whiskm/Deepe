@@ -1,4 +1,4 @@
-import { voiceInstall } from './voice-settings'
+import { voiceInstall, voiceTune } from './voice-settings'
 import { VoiceComposer } from '../shared/voice'
 import type { ChatAttachmentInfo, ChatFolder, ChatProject, ChatSessionMeta, HeatmapData, PanelView, Presence, SettingChangeInfo, SettingsBundle, TurnSpent, UpdateState } from '../../shared/api'
 import { fieldVisible, type FieldDef, type SectionDef } from '../../shared/schema'
@@ -843,8 +843,9 @@ function fieldsCard(section: SectionDef, fields: FieldDef[], withHead: boolean, 
     errors.hidden = true
     card.append(errors)
   }
-  for (const field of fields) card.append(makeField(field))
-  if (section.id === 'voice' && !onPhone()) card.append(voiceInstall())
+  // микрофон выбирается в своём блоке «Проверка микрофона» под полями раздела
+  for (const field of fields) if (field.key !== 'voice.micId') card.append(makeField(field))
+  if (section.id === 'voice' && !onPhone()) card.append(voiceInstall(), voiceTune())
   return card
 }
 
@@ -1060,7 +1061,7 @@ function renderSettings(): void {
       const fields = (sectionMatches
         ? section.fields
         : section.fields.filter((f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q) || (f.help ?? '').toLowerCase().includes(q))
-      ).filter((f) => f.key !== 'clicks.rules')
+      ).filter((f) => f.key !== 'clicks.rules' && f.key !== 'voice.micId')
       if (fields.length === 0) continue
       shown += fields.length
       results.append(settingsCard(section, fields, true, q))

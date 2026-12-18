@@ -103,8 +103,18 @@ function runCli(exe: string, args: string[], signal: AbortSignal): Promise<strin
   })
 }
 
+export interface TranscribeOptions {
+  /** точное распознавание: без неречевых токенов и без контекста прошлой фразы */
+  accurate?: boolean
+}
+
+/** Аргументы whisper-cli: точный режим гасит неречевые пометки и не тянет контекст прошлой фразы. */
+export function whisperArgs(model: string, path: string, language: VoiceSettings['language'], accurate = false): string[] {
+  return ['-m', model, '-f', path, '-l', language, '--no-timestamps', '-np', ...(accurate ? ['-sns', '-mc', '0'] : [])]
+}
+
 export async function transcribe(wav: ArrayBuffer, exe: string, model: string, language: VoiceSettings['language'],
-  signal: AbortSignal, run = runCli, temp = tmpdir()): Promise<string> {
+  signal: AbortSignal, run = runCli, temp = tmpdir(), options: TranscribeOptions = {}): Promise<string> {
   validateWav(wav)
   signal.throwIfAborted()
   const dir = await mkdtemp(join(temp, 'deepe-voice-'))
@@ -112,7 +122,7 @@ export async function transcribe(wav: ArrayBuffer, exe: string, model: string, l
     const path = join(dir, 'input.wav')
     await writeFile(path, Buffer.from(wav), { mode: 0o600, signal })
     signal.throwIfAborted()
-    const output = await run(exe, ['-m', model, '-f', path, '-l', language, '--no-timestamps', '-np'], signal)
+    const output = await run(exe, whisperArgs(model, path, language, options.accurate === true), signal)
     signal.throwIfAborted()
     const text = cleanTranscript(output)
     if (!text) throw Error('Не удалось разобрать речь. Попробуйте ещё раз.')
@@ -217,7 +227,7 @@ export class VoiceEngine {
     }
   }
 
-  async recognize(wav: ArrayBuffer, { model, language }: VoiceSettings, signal: AbortSignal): Promise<string> {
+  async recognize(wav: ArrayBuffer, { model, language, accurate }: VoiceSettings, signal: AbortSignal): Promise<string> {
     validateWav(wav)
     try { await verifyEngine(this.bin) } catch (err) {
       this.damaged = true
@@ -232,6 +242,6 @@ export class VoiceEngine {
       if (hash.digest('hex') !== models[model].sha256) throw Error('Модель повреждена. Удалите и скачайте её заново.')
       this.verified.set(model, key)
     }
-    return transcribe(wav, join(this.bin, 'whisper-cli.exe'), path, language, signal)
+    return transcribe(wav, join(this.bin, 'whisper-cli.exe'), path, language, signal, runCli, tmpdir(), { accurate: accurate !== false })
   }
 }

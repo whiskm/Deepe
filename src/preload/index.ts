@@ -8,6 +8,9 @@ const transport: ApiTransport = {
     if (channel === 'voice:transcribe' && (!(args[0] instanceof ArrayBuffer) || args[0].byteLength > 44 + 32000 * 300)) {
       return Promise.reject(new Error('Неверный размер записи'))
     }
+    if (channel === 'voice:test' && (!(args[0] instanceof ArrayBuffer) || args[0].byteLength > 44 + 32000 * 60)) {
+      return Promise.reject(new Error('Неверный размер записи'))
+    }
     return ipcRenderer.invoke(channel, ...args)
   },
   send: (channel, ...args) => ipcRenderer.send(channel, ...args),
