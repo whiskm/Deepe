@@ -1004,7 +1004,8 @@ function renderSettings(): void {
       values = res.bundle.values
       sections = panelSections(res.bundle.sections)
       renderSettings()
-      settingsNotice(`Импортировано настроек: ${res.count ?? 0}`, 3000)
+      const skipped = res.skipped ?? 0
+      settingsNotice(`Импортировано настроек: ${res.count ?? 0}${skipped > 0 ? `. Защищённых не изменено: ${skipped}` : ''}`, 3000)
     })
   })
   transfer.side.append(exportBtn, importBtn)

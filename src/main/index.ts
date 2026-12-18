@@ -12,7 +12,7 @@ protocol.registerSchemesAsPrivileged([
 import { refreshScheduler, removeSchedule, runSchedule, saveSchedule, scheduleAfterTurn, scheduleList, setSchedule, startScheduler, stopScheduler } from './scheduler'
 import { VoiceEngine } from './voice'
 import type { VoiceAction, VoicePhase } from '../shared/voice'
-import { voiceSettings, get, getValues, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
+import { voiceSettings, get, getValues, exportSnapshot, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
 import { getState, loadState, saveState } from './state'
 import {
   createSession,
@@ -3130,6 +3130,23 @@ function applySettings(): void {
 }
 
 /**
+ * Побочные действия после массовой смены настроек (импорт, сброс): то же, что делает settings:set
+ * для каждого изменившегося ключа. Сравнение с before — чтобы не трогать то, что не поменялось.
+ */
+function afterBulkSettingsChange(before: Record<string, string | number | boolean>): void {
+  const after = getValues()
+  const changed = (key: string): boolean => before[key] !== after[key]
+  if (changed('voice.enabled')) {
+    if (after['voice.enabled'] === true) void manageVoice('install').catch(err => console.error('[voice]', err))
+    else voice.cancel()
+  }
+  if (changed('voice.model')) notifyVoiceStatus()
+  if (changed('clicks.rules')) resetClickSeries()
+  if (Object.keys(after).some(key => isLimitKey(key) && changed(key))) broadcastLimits(computeState())
+  for (const key of Object.keys(after)) if (changed(key)) emitSettingChange(key, after[key])
+}
+
+/**
  * Попадание курсора в персонажа: эллипс по центру рамки Дипи, у облика «Сфера» её круг.
  * Поля окна вокруг пропускают клики.
  */
@@ -3518,9 +3535,7 @@ function exportSettingsFile(): { ok: boolean; path?: string; error?: string } {
   try {
     const stamp = new Date().toISOString().slice(0, 10)
     const file = join(exportsDir(), `deepe-settings-${stamp}.json`)
-    const values = getValues()
-    delete values['model.apiKey']
-    writeFileSync(file, JSON.stringify({ app: 'deepe', version: 2, exportedAt: Date.now(), values }, null, 2), 'utf8')
+    writeFileSync(file, JSON.stringify({ ...exportSnapshot(), exportedAt: Date.now() }, null, 2), 'utf8')
     return { ok: true, path: file }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -3538,14 +3553,16 @@ function exportStatsFile(): { ok: boolean; path?: string; rows?: number; error?:
   }
 }
 
-function importSettingsFile(file: string): { ok: boolean; count?: number; bundle?: SettingsBundle; error?: string } {
+function importSettingsFile(file: string): { ok: boolean; count?: number; skipped?: number; bundle?: SettingsBundle; error?: string } {
   try {
+    const before = getValues()
     const parsed = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as unknown
     // лимиты под паролем импорт не меняет
-    const count = importValues(parsed, limitsEditable() ? undefined : isLimitKey)
+    const result = importValues(parsed, limitsEditable() ? undefined : isLimitKey)
     forgetActive('импорт настроек')
     applySettings()
-    return { ok: true, count, bundle: bundle() }
+    afterBulkSettingsChange(before)
+    return { ok: true, count: result.count, skipped: result.skipped, bundle: bundle() }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
@@ -3644,13 +3661,15 @@ function registerIpc(): void {
     return bundle()
   })
   routeInvoke('settings:reset', () => {
+    const before = getValues()
     forgetActive('сброс настроек')
     // лимиты под паролем сброс всех настроек не трогает
-    const kept = limitsEditable() ? [] : Object.entries(getValues()).filter(([key]) => isLimitKey(key))
+    const kept = limitsEditable() ? [] : Object.entries(before).filter(([key]) => isLimitKey(key))
     resetAll()
     for (const [key, value] of kept) setValue(key, value)
     applySettings()
     broadcastLimits(computeState())
+    afterBulkSettingsChange(before)
     return bundle()
   })
   routeInvoke('settings:applyPreset', (_ctx, name: string) => {
