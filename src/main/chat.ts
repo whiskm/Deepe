@@ -107,6 +107,17 @@ export interface SessionMeta {
   createdAt: number
   updatedAt: number
   count: number
+  /** папка этих чатов (папка проекта или папка внутри неё); нет — чат в общем списке */
+  folderId?: string | null
+}
+
+/** Папка чатов: папка проекта (parentId нет) или папка внутри неё (вложенность одна). */
+export interface ChatFolder {
+  id: string
+  name: string
+  parentId?: string | null
+  /** свёрнута в списке чатов */
+  collapsed?: boolean
 }
 
 interface SessionRecord extends SessionMeta {
@@ -851,7 +862,8 @@ function toMeta(record: SessionRecord): SessionMeta {
     title: record.title,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
-    count: record.count
+    count: record.count,
+    folderId: record.folderId ?? null
   }
 }
 
@@ -872,6 +884,163 @@ export function listSessions(): SessionMeta[] {
 
 function newId(): string {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`
+}
+
+/* ------------------------------- имена и папки чатов ------------------------------- */
+
+const TITLE_MAX = 80
+const FOLDER_NAME_MAX = 60
+
+/** Имя из одного поля: без переводов строк, лишних пробелов и длиннее предела. */
+function cleanName(raw: unknown, max: number): string {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
+/** Переименовать чат. Пустое имя не принимается, автоназвание из первого вопроса его больше не меняет. */
+export function renameSession(id: string, title: string): SessionMeta | null {
+  const records = readIndex()
+  const record = records.find((r) => r.id === id)
+  if (!record) return null
+  const name = cleanName(title, TITLE_MAX)
+  if (!name) return null
+  record.title = name
+  writeIndex(records)
+  return toMeta(record)
+}
+
+function foldersPath(): string {
+  return join(chatDir(), 'folders.json')
+}
+
+function readFolders(): ChatFolder[] {
+  try {
+    if (!existsSync(foldersPath())) return []
+    const parsed = JSON.parse(readFileSync(foldersPath(), 'utf8').replace(/^\uFEFF/, '')) as ChatFolder[]
+    if (!Array.isArray(parsed)) return []
+    // только записи с id и именем; вложенность глубже одного уровня не читается
+    const list = parsed
+      .filter((f) => f && typeof f.id === 'string' && typeof f.name === 'string')
+      .map((f) => ({ id: f.id, name: f.name, parentId: typeof f.parentId === 'string' ? f.parentId : null, collapsed: Boolean(f.collapsed) }))
+    const ids = new Set(list.map((f) => f.id))
+    for (const f of list) {
+      if (f.parentId && !ids.has(f.parentId)) f.parentId = null
+    }
+    for (const f of list) {
+      const parent = f.parentId ? list.find((p) => p.id === f.parentId) : undefined
+      if (parent?.parentId) f.parentId = parent.parentId
+    }
+    return list
+  } catch {
+    return []
+  }
+}
+
+function writeFolders(list: ChatFolder[]): void {
+  try {
+    writeFileSync(foldersPath(), JSON.stringify(list, null, 2), 'utf8')
+  } catch (err) {
+    console.error('[chat] cannot write folders', err)
+  }
+}
+
+/** Папки чатов: сначала папки проектов, за каждой её папки; порядок создания. */
+export function listFolders(): ChatFolder[] {
+  const all = readFolders()
+  const out: ChatFolder[] = []
+  for (const top of all.filter((f) => !f.parentId)) {
+    out.push(top)
+    out.push(...all.filter((f) => f.parentId === top.id))
+  }
+  return out
+}
+
+export interface FolderResult {
+  ok: boolean
+  error?: string
+  folder?: ChatFolder
+}
+
+/** Новая папка: без parentId — папка проекта, с ним — папка внутри папки проекта (глубже нельзя). */
+export function createFolder(name: string, parentId?: string | null): FolderResult {
+  const all = readFolders()
+  const clean = cleanName(name, FOLDER_NAME_MAX)
+  if (!clean) return { ok: false, error: 'У папки должно быть название' }
+  const parent = parentId ? String(parentId) : null
+  if (parent) {
+    const p = all.find((f) => f.id === parent)
+    if (!p) return { ok: false, error: 'Папка не найдена' }
+    if (p.parentId) return { ok: false, error: 'Внутри папки проекта можно создавать только один уровень вложенности' }
+  }
+  if (all.some((f) => (f.parentId ?? null) === parent && f.name.toLowerCase() === clean.toLowerCase())) {
+    return { ok: false, error: 'Такая папка здесь уже есть' }
+  }
+  const folder: ChatFolder = { id: `f${newId()}`, name: clean, parentId: parent, collapsed: false }
+  writeFolders([...all, folder])
+  return { ok: true, folder }
+}
+
+export function renameFolder(id: string, name: string): FolderResult {
+  const all = readFolders()
+  const folder = all.find((f) => f.id === id)
+  if (!folder) return { ok: false, error: 'Папка не найдена' }
+  const clean = cleanName(name, FOLDER_NAME_MAX)
+  if (!clean) return { ok: false, error: 'У папки должно быть название' }
+  if (all.some((f) => f.id !== id && (f.parentId ?? null) === (folder.parentId ?? null) && f.name.toLowerCase() === clean.toLowerCase())) {
+    return { ok: false, error: 'Такая папка здесь уже есть' }
+  }
+  folder.name = clean
+  writeFolders(all)
+  return { ok: true, folder }
+}
+
+/** Свернуть или развернуть папку в списке чатов. */
+export function setFolderCollapsed(id: string, collapsed: boolean): void {
+  const all = readFolders()
+  const folder = all.find((f) => f.id === id)
+  if (!folder) return
+  folder.collapsed = Boolean(collapsed)
+  writeFolders(all)
+}
+
+/**
+ * Удалить папку вместе с папками внутри (если это папка проекта).
+ * deleteChats: чаты внутри тоже удаляются; иначе переезжают на уровень выше (у папки проекта — в общий список).
+ */
+export function deleteFolder(id: string, deleteChats: boolean): FolderResult {
+  const all = readFolders()
+  const folder = all.find((f) => f.id === id)
+  if (!folder) return { ok: false, error: 'Папка не найдена' }
+  const ids = new Set([id, ...all.filter((f) => f.parentId === id).map((f) => f.id)])
+  writeFolders(all.filter((f) => !ids.has(f.id)))
+  const records = readIndex()
+  const inside = records.filter((r) => r.folderId && ids.has(r.folderId))
+  if (deleteChats) {
+    for (const r of inside) deleteSession(r.id)
+  }
+  // оставшиеся чаты (и все, если удалять чаты не просили) поднимаются на уровень выше
+  const rest = readIndex()
+  let changed = false
+  for (const r of rest) {
+    if (r.folderId && ids.has(r.folderId)) {
+      r.folderId = folder.parentId ?? null
+      changed = true
+    }
+  }
+  if (changed) writeIndex(rest)
+  return { ok: true }
+}
+
+/** Положить чат в папку; folderId пустой — вернуть в общий список. */
+export function moveSession(id: string, folderId?: string | null): FolderResult {
+  const all = readFolders()
+  const target = folderId ? all.find((f) => f.id === String(folderId)) : null
+  if (folderId && !target) return { ok: false, error: 'Папка не найдена' }
+  const records = readIndex()
+  const record = records.find((r) => r.id === id)
+  if (!record) return { ok: false, error: 'Чат не найден' }
+  record.folderId = target ? target.id : null
+  writeIndex(records)
+  return { ok: true }
 }
 
 const NEW_TITLE = 'Новый диалог'

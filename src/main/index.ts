@@ -35,6 +35,13 @@ import {
   initChat,
   isBusy,
   listSessions,
+  renameSession,
+  listFolders,
+  createFolder,
+  renameFolder,
+  deleteFolder,
+  setFolderCollapsed,
+  moveSession,
   readSession,
   resolveConfirmation,
   restoreChanges,
@@ -3581,6 +3588,13 @@ function registerIpc(): void {
   })
 
   routeInvoke('chat:list', () => listSessions())
+  routeInvoke('chat:rename', (_ctx, id: string, title: string) => renameSession(String(id), String(title ?? '')))
+  routeInvoke('chat:folders', () => listFolders())
+  routeInvoke('chat:folderCreate', (_ctx, name: string, parentId?: string | null) => createFolder(String(name ?? ''), parentId ? String(parentId) : null))
+  routeInvoke('chat:folderRename', (_ctx, id: string, name: string) => renameFolder(String(id), String(name ?? '')))
+  routeInvoke('chat:folderDelete', (_ctx, id: string, deleteChats?: boolean) => deleteFolder(String(id), deleteChats === true))
+  routeInvoke('chat:folderCollapse', (_ctx, id: string, collapsed?: boolean) => setFolderCollapsed(String(id), collapsed === true))
+  routeInvoke('chat:move', (_ctx, id: string, folderId?: string | null) => moveSession(String(id), folderId ? String(folderId) : null))
   routeInvoke('chat:new', () => createSession())
   /* «Расширенные возможности»: данные чата, шаблоны, закреплённое, закрепление мини-чата */
   routeInvoke('extended:state', (_ctx, sessionId?: string) => extendedState(String(sessionId ?? '')))

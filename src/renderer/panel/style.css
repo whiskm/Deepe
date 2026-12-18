@@ -578,7 +578,7 @@ body {
   color: var(--muted);
 }
 
-.history-del {
+.history-act {
   width: 28px;
   height: 28px;
   flex: 0 0 auto;
@@ -593,14 +593,300 @@ body {
   transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 
-.history-item:hover .history-del,
-.history-del:focus-visible {
+.history-item:hover .history-act,
+.history-folder:hover .history-act,
+.history-act:focus-visible {
   opacity: 1;
 }
 
 .history-del:hover {
   background: rgba(var(--bad), 0.16);
   color: var(--bad-text);
+}
+
+.history-rename:hover {
+  background: var(--surface-hover);
+  color: var(--accent-text);
+}
+
+/* папки проектов в списке чатов: заголовок раздела, папка, вложенные папки и чаты */
+.history-projects {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 2px 8px 4px 8px;
+}
+
+.history-projects-title {
+  font-size: calc(10px * var(--font-scale, 1));
+  font-weight: 650;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.history-folder-add {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.history-folder-add:hover {
+  background: var(--surface-hover);
+  color: var(--accent-text);
+}
+
+.history-projects-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.history-folder-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.history-folder {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px 2px 1px 0;
+  border-radius: 9px;
+  color: var(--text-2);
+  font-size: calc(12px * var(--font-scale, 1));
+  transition: background 0.12s ease;
+}
+
+.history-folder:hover {
+  background: var(--surface-hover);
+}
+
+.history-folder-toggle {
+  width: 20px;
+  height: 28px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+
+.history-folder-toggle:hover {
+  color: var(--text);
+}
+
+.history-folder-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 4px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.history-folder-body svg.icon {
+  flex: 0 0 auto;
+  color: var(--accent-text);
+  opacity: 0.85;
+}
+
+.history-folder.collapsed .history-folder-body svg.icon {
+  color: var(--accent-text);
+  opacity: 0.6;
+}
+
+.history-folder-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-folder-count {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(var(--tint-soft), 0.12);
+  color: var(--muted);
+  font-size: calc(10px * var(--font-scale, 1));
+  line-height: 16px;
+}
+
+.history-folder-count:empty {
+  display: none;
+}
+
+.history-folder-empty {
+  padding: 5px 10px 7px 28px;
+  color: var(--faint);
+  font-size: calc(11px * var(--font-scale, 1));
+  font-style: italic;
+}
+
+/* вложенные папки и чаты папки: сдвиг и вертикальная линия */
+.history-children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-left: 10px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+
+.history-folder-new {
+  padding: 2px 4px;
+  background: var(--surface-hover);
+}
+
+.history-folder-new svg.icon {
+  flex: 0 0 auto;
+  margin-left: 4px;
+  color: var(--accent-text);
+}
+
+/* папка и «Без папки» принимают перетащенный чат */
+.history-folder.drop-hover,
+.history-group.drop-hover {
+  background: rgba(var(--tint-soft), 0.14);
+  box-shadow: inset 0 0 0 1px rgba(var(--tint-soft), 0.35);
+}
+
+.history-group.drop-hover {
+  border-radius: 8px;
+  color: var(--accent-text);
+}
+
+.history-item.dragging {
+  opacity: 0.45;
+}
+
+/* поля на месте названия: чат, папка */
+.history-edit {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--text-hi);
+  font: inherit;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(var(--tint-soft), 0.16);
+}
+
+.history-edit-title {
+  margin: 2px 0;
+}
+
+/* окно подтверждения: удаление папки, чата */
+.dlg-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(var(--shade), 0.55);
+  animation: popIn 0.12s ease-out;
+}
+
+.dlg {
+  width: min(380px, 100%);
+  padding: 18px 18px 14px;
+  border-radius: 16px;
+  background: var(--popover);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dlg-title {
+  font-size: calc(14px * var(--font-scale, 1));
+  font-weight: 650;
+  color: var(--text-hi);
+}
+
+.dlg-text {
+  font-size: calc(12.5px * var(--font-scale, 1));
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.dlg-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(12.5px * var(--font-scale, 1));
+  color: var(--text);
+  cursor: pointer;
+}
+
+.dlg-check input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.dlg-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.dlg-btn {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-hover);
+  color: var(--text);
+  font-size: calc(12.5px * var(--font-scale, 1));
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.dlg-btn:hover {
+  background: var(--surface-active);
+}
+
+.dlg-btn.danger {
+  border-color: rgba(var(--bad), 0.4);
+  background: rgba(var(--bad), 0.16);
+  color: var(--bad-text);
+}
+
+.dlg-btn.danger:hover {
+  background: rgba(var(--bad), 0.28);
+}
+
+.dlg-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 /* ---------- настройки ---------- */
