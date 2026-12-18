@@ -1087,12 +1087,18 @@ function isBlank(record: SessionRecord): boolean {
 /**
  * Новый чат. Пустых чатов больше одного не бывает: если открытый чат и так пустой, остаётся он;
  * если пустой есть в списке, он поднимается наверх. Остальные пустые (накопились раньше) удаляются.
+ * folderId: папка чатов для нового чата; null или пустая строка — общий список; без аргумента — папка
+ * открытого чата, если она ещё есть, иначе общий список. Несуществующая папка — общий список, без ошибки.
+ * Пустой чат из другой папки переезжает в целевую (пустой чат в списке всё равно один).
  */
-export function createSession(): SessionMeta {
+export function createSession(folderId?: string | null): SessionMeta {
   const index = readIndex()
   const active = activeSessionId ? index.find((s) => s.id === activeSessionId) : undefined
   // пока идёт задача, новый чат не создаётся: окна остаются на её чате
   if (busy && active) return toMeta(active)
+  const all = readFolders()
+  const wanted = folderId === undefined ? (active?.folderId ?? null) : folderId
+  const target = wanted && all.some((f) => f.id === wanted) ? String(wanted) : null
   const blanks = index.filter(isBlank)
   const now = Date.now()
   let record: SessionRecord
@@ -1106,9 +1112,10 @@ export function createSession(): SessionMeta {
     record.immersionProfileId = lastProfileId()
   } else {
     // новый чат получает профиль погружения, выбранный последним в любом чате
-    record = { id: newId(), title: NEW_TITLE, createdAt: now, updatedAt: now, count: 0, immersionProfileId: lastProfileId() }
+    record = { id: newId(), title: NEW_TITLE, createdAt: now, updatedAt: now, count: 0, folderId: target, immersionProfileId: lastProfileId() }
     writeFileSync(sessionPath(record.id), '', 'utf8')
   }
+  record.folderId = target
   const extra = blanks.filter((s) => s.id !== record.id)
   for (const s of extra) {
     try {

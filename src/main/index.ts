@@ -3691,7 +3691,8 @@ function registerIpc(): void {
   routeInvoke('chat:folderDelete', (_ctx, id: string, deleteChats?: boolean) => deleteFolder(String(id), deleteChats === true))
   routeInvoke('chat:folderCollapse', (_ctx, id: string, collapsed?: boolean) => setFolderCollapsed(String(id), collapsed === true))
   routeInvoke('chat:move', (_ctx, id: string, folderId?: string | null) => moveSession(String(id), folderId ? String(folderId) : null))
-  routeInvoke('chat:new', () => createSession())
+  // folderId: папка для нового чата; null — общий список; без аргумента — папка открытого чата
+  routeInvoke('chat:new', (_ctx, folderId?: string | null) => createSession(folderId))
   /* «Расширенные возможности»: данные чата, шаблоны, закреплённое, закрепление мини-чата */
   routeInvoke('extended:state', (_ctx, sessionId?: string) => extendedState(String(sessionId ?? '')))
   routeInvoke('extended:op', (_ctx, sessionId: string, op: unknown) => extendedOp(sessionId, op))
@@ -3700,8 +3701,8 @@ function registerIpc(): void {
   routeInvoke('extended:pinFiles', (ctx, sessionId: string) => pickPinFiles(ctx.win, String(sessionId ?? '')))
   routeInvoke('extended:pinPaths', (_ctx, sessionId: string, paths: unknown) => pinFiles(sessionId, stringList(paths)))
   routeInvoke('extended:pinImage', (_ctx, sessionId: string, pinId: string) => pinImage(sessionId, String(pinId ?? '')))
-  routeInvoke('extended:newChat', (_ctx, templateId: string) => {
-    const meta = createSession()
+  routeInvoke('extended:newChat', (_ctx, templateId: string, folderId?: string | null) => {
+    const meta = createSession(folderId)
     applyTemplateToNew(meta.id, String(templateId ?? ''))
     return meta
   })

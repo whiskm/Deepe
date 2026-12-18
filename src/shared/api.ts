@@ -389,7 +389,8 @@ export interface DeepeApi {
   /** Текст в буфер обмена (кнопки «Копировать» в чате). */
   copyText(text: string): void
   chatList(): Promise<ChatSessionMeta[]>
-  chatNew(): Promise<ChatSessionMeta>
+  /** Новый чат; folderId — папка для него, null — общий список. Без аргумента чат остаётся в папке открытого чата */
+  chatNew(folderId?: string | null): Promise<ChatSessionMeta>
   chatLoad(id: string): Promise<ChatView>
   /** local: быстрая команда, ответ уже в ленте; quiet: снимок без текста лёг в ленту, модель его увидит со следующим вопросом; voice: текст надиктован голосом */
   chatSend(text: string, voice?: boolean): Promise<{ ok: boolean; error?: string; local?: boolean; quiet?: boolean }>
@@ -537,8 +538,8 @@ export interface DeepeApi {
   extendedPinPaths(sessionId: string, paths: string[]): Promise<ExtendedReply>
   /** закреплённая картинка целиком (data URL) */
   extendedPinImage(sessionId: string, pinId: string): Promise<string | null>
-  /** новый чат по шаблону; пустой id: без шаблона */
-  extendedNewChat(templateId: string): Promise<ChatSessionMeta>
+  /** новый чат по шаблону; пустой id: без шаблона; folderId — папка для него, null — общий список, без аргумента — папка открытого чата */
+  extendedNewChat(templateId: string, folderId?: string | null): Promise<ChatSessionMeta>
   /** закрепить мини-чат: не прячется при клике мимо */
   extendedPopupPin(pinned: boolean): Promise<boolean>
   onExtendedChanged(cb: (change: { sessionId: string }) => void): void
