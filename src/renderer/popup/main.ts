@@ -1,4 +1,6 @@
 import { VoiceComposer } from '../shared/voice'
+import { askLongConfirm, longConfirmOpen } from '../shared/long-confirm'
+import { longConfirmLimit, longConfirmNeeded } from '../../shared/longConfirm'
 import type { ChatAttachmentInfo, Presence, SettingsBundle } from '../../shared/api'
 import type { PluginsView } from '../../shared/plugins'
 import { ChatLog } from '../shared/chat-log'
@@ -237,8 +239,22 @@ voiceInput.attach(input, sendBtn, send)
 async function send(): Promise<void> {
   if (!voiceInput.canSend()) return
   if (log.busy) return
-  const text = input.value.trim()
+  // окно проверки длинного сообщения уже открыто: Enter и клик по отправке его не дублируют
+  if (longConfirmOpen()) return
+  let text = input.value.trim()
   if (!text && !attached) return
+  if (text && !voiceInput.isVoiced() && longConfirmNeeded(text, values)) {
+    const answer = await askLongConfirm(text, longConfirmLimit(values))
+    // «Вернуть в поле» (или пустой текст): правки из окна возвращаются в поле, ничего не ушло
+    if (!answer.send || !answer.text.trim() || log.busy) {
+      input.value = answer.text
+      autosize(input, 132)
+      input.focus()
+      input.setSelectionRange(answer.text.length, answer.text.length)
+      return
+    }
+    text = answer.text.trim()
+  }
   input.value = ''
   input.style.height = 'auto'
   setTyping(false)
@@ -326,7 +342,10 @@ window.deepe.onPilot((state) => {
   refreshStatus()
 })
 
+let values: Record<string, string | number | boolean> = {}
+
 function applySettings(bundle: SettingsBundle): void {
+  values = bundle.values
   applyTheme(bundle.values, 'popup')
   // в настройках ключ виден маской; пусто — ключа нет
   const keyNow = String(bundle.values['model.apiKey'] ?? '').length > 0

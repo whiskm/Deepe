@@ -437,7 +437,9 @@ export const SCHEMA: SectionDef[] = [
         { value: 'en', label: 'English' }
       ], help: 'Интерфейс пока только на русском', agent: 'ask' },
       { key: 'ui.toasts', label: 'Уведомления Windows', type: 'boolean', default: true, help: 'Когда задача закончилась, а окна Deepe закрыты', agent: 'ask' },
-      { key: 'ui.sound', label: 'Звук уведомлений', type: 'boolean', default: false, help: 'Короткий сигнал по завершении задачи', agent: 'ask', showIf: [{ key: 'ui.toasts', values: [true] }] }
+      { key: 'ui.sound', label: 'Звук уведомлений', type: 'boolean', default: false, help: 'Короткий сигнал по завершении задачи', agent: 'ask', showIf: [{ key: 'ui.toasts', values: [true] }] },
+      { key: 'ui.longConfirm', label: 'Подтверждать отправку длинных сообщений', type: 'boolean', default: true, help: 'Перед отправкой длинного текста показать его целиком: «Отправить» или «Вернуть в поле». Надиктованное голосом уходит без окна' },
+      { key: 'ui.longConfirmChars', label: 'Длинное сообщение: от скольких символов', type: 'number', min: 200, max: 5000, step: 50, default: 700, help: 'Короткие сообщения уходят сразу, без окна', showIf: [{ key: 'ui.longConfirm', values: [true] }] }
     ]
   },
   {
