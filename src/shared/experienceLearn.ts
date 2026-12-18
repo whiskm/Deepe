@@ -243,6 +243,23 @@ export function isUnsafeExperienceText(value: string): boolean {
     /(?:[a-z]:[\\/]users[\\/]|\/(?:home|Users)\/|--(?:password|api-key|token)\s)/iu.test(clean)
 }
 
+/** Текст карточки опыта с признаками секретов, ссылок или внедрённых инструкций. */
+export function isUnsafeExperienceCard(card: {
+  title?: unknown
+  situation?: unknown
+  error?: unknown
+  cause?: unknown
+  fix?: unknown
+  check?: unknown
+  attempts?: unknown
+  tags?: unknown
+}): boolean {
+  const parts: unknown[] = [card.title, card.situation, card.error, card.cause, card.fix, card.check]
+  if (Array.isArray(card.attempts)) parts.push(...card.attempts)
+  if (Array.isArray(card.tags)) parts.push(...card.tags)
+  return parts.some(value => typeof value === 'string' && isUnsafeExperienceText(value))
+}
+
 function failedStep(t: LearningToolStep): boolean {
   return t.failed || toolFailed(t.output) ||
     /(?:пользователь (?:отклонил|отменил|вернул)|не выполнен|отменено|остановлено|запрещено|пропущено|^error\b|^failed\b|access denied|cancell?ed)/iu.test(t.output)
@@ -281,7 +298,9 @@ export function evaluateLearningWorthiness(input: LearningTurnInput): Worthiness
     return { worth: false, triggers: [], reason: 'small_talk' }
   }
 
-  const presented = input.presentedExperiences ?? []
+  // Карточки с внедрёнными инструкциями не отправляем в платный фоновый анализ
+  // и не учитываем в триггере самооценки.
+  const presented = (input.presentedExperiences ?? []).filter(card => !isUnsafeExperienceCard(card))
   const proof = proofSteps(meaningfulTools)
   const failures = meaningfulTools.filter(failedStep)
   const nonExternalSubFailures = substantiveFailedSteps(meaningfulTools).filter(
@@ -361,7 +380,8 @@ export function buildLearningPrompt(
   triggers: LearningTrigger[],
   existing: Experience[]
 ): LearningPromptMessage[] {
-  const hasPresented = (input.presentedExperiences?.length ?? 0) > 0
+  const safePresented = (input.presentedExperiences ?? []).filter(card => !isUnsafeExperienceCard(card))
+  const hasPresented = safePresented.length > 0
   const systemLines = [
     'Ты — фоновый аналитик опыта десктопного ИИ-агента Дипи. Извлекай ТОЛЬКО повторно применимый, фактически подтверждённый опыт.',
     'Верни строго один JSON-объект без пояснений вне JSON:',
@@ -414,7 +434,7 @@ export function buildLearningPrompt(
   }
   payload.answer = clip(input.answer, 1200)
   if (hasPresented) {
-    payload.presented = input.presentedExperiences!.slice(0, 10).map((item) => ({
+    payload.presented = safePresented.slice(0, 10).map((item) => ({
       id: item.id,
       revision: item.revision,
       kind: item.kind,
@@ -488,10 +508,10 @@ function parseEvaluations(
   rawList: unknown,
   input: LearningTurnInput,
   successOutputs: string[],
-  failedOutputs: string[],
+  failedOutputMatches: readonly { full: string; clipped: string }[],
   rejected: string[]
 ): ParsedExperienceEvaluation[] {
-  const presented = input.presentedExperiences ?? []
+  const presented = (input.presentedExperiences ?? []).filter(card => !isUnsafeExperienceCard(card))
   if (!presented.length || !Array.isArray(rawList)) return []
 
   const byId = new Map<string, PresentedExperience>()
@@ -546,17 +566,19 @@ function parseEvaluations(
         evidence.length >= 6 &&
         !UNVERIFIED_HEDGING.test(evidence) &&
         !isUnsafeExperienceText(evidence)
-          ? failedOutputs.find(output => output.includes(evidence))
+          ? failedOutputMatches.find(output => output.clipped.includes(evidence) || output.full.includes(evidence))
           : undefined
       if (!matchedFailure) {
         rejected.push('unverified_failed')
         state = 'uncertain'
       } else {
-        const detectedExternal = classifyExternalFailure(matchedFailure)
+        // Классифицируем полный вывод инструмента: признаки внешнего сбоя могут быть
+        // за пределами показанных модели первых 500 символов.
+        const detectedExternal = classifyExternalFailure(matchedFailure.full)
         if (detectedExternal) {
           failureCause = detectedExternal
           state = 'uncertain'
-        } else if (isTransientError(matchedFailure)) {
+        } else if (isTransientError(matchedFailure.full)) {
           failureCause = 'network'
           state = 'uncertain'
         } else if (failureCause !== 'solution' || isExternalFailureCause(failureCause)) {
@@ -596,7 +618,10 @@ export function parseLearningResponse(
 
   const meaningfulTools = input.tools.filter((t) => !META_TOOLS.has(t.name))
   const successOutputs = proofSteps(meaningfulTools).map(t => clip(t.output, 500))
-  const failedOutputs = substantiveFailedSteps(meaningfulTools).map(t => clip(t.output, 500))
+  const failedOutputs = substantiveFailedSteps(meaningfulTools).map(t => ({
+    full: t.output,
+    clipped: clip(t.output, 500)
+  }))
 
   const rejected: string[] = []
   const evaluations = parseEvaluations(obj.evaluations, input, successOutputs, failedOutputs, rejected)

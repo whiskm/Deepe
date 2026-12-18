@@ -85,7 +85,10 @@ function weight(t: Terms, word: string): number {
  * приоритета строго меньше минимального веса совпадения (1).
  */
 export function searchExperience(items: Iterable<Experience>, options: ExperienceQuery): Experience[] {
-  const { query = '', automatic = false, lessons = [], now } = options
+  const { query = '', automatic = false, lessons = [] } = options
+  // В рабочем поиске вызывающий код не передаёт время; без значения по умолчанию
+  // пассивный штраф за давность никогда не применялся бы к приоритету.
+  const priorityNow = options.now ?? Date.now()
   const tag = options.tag?.trim().toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-') ?? ''
   const requested = options.limit ?? 5
   const limit = Number.isInteger(requested) ? Math.min(20, Math.max(1, requested)) : 5
@@ -108,7 +111,7 @@ export function searchExperience(items: Iterable<Experience>, options: Experienc
     }
     if (words.length && !score) continue
     if (codes.length ? !codes.some(code => weight(t, code) >= 3) : automatic && !anchors) continue
-    const priority = score + searchPriorityOffset(item, now)
+    const priority = score + searchPriorityOffset(item, priorityNow)
     ranked.push({ item, score, priority })
   }
   ranked.sort((a, b) =>

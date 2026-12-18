@@ -143,7 +143,12 @@ export function computeExperienceConfidence(item: ScoreableExperience, now?: num
   const priorWeight = SCORE_CONSTANTS.PRIOR_STRENGTH
   const baseRate = (successes + priorWeight * SCORE_CONSTANTS.PRIOR_MEAN) / (successes + failures + priorWeight)
 
-  const recent = Array.isArray(item.recentOutcomes) ? item.recentOutcomes : []
+  // Результаты до восстановления из архива не должны учитываться в окне свежести:
+  // иначе старая серия неудач продолжает занижать доверие после restore.
+  const restoredAt = item.restoredAt ?? 0
+  const recent = Array.isArray(item.recentOutcomes)
+    ? item.recentOutcomes.filter(outcome => outcome.at >= restoredAt)
+    : []
   let combined = baseRate
   if (recent.length > 0) {
     let weightedSuccess = 0
@@ -238,9 +243,9 @@ export function countFailuresSince(outcomes: readonly ExperienceOutcomeEntry[], 
 }
 
 // Классификация внешних сбоев, за которые нельзя наказывать карточку опыта.
-const NETWORK_ERR = /ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|socket hang up|fetch failed|network error|нет подключения к интернету|сетевой сбой|тайм-?аут|время ожидания истекло|связь(?: с api)? прервалась/iu
-const API_ERR = /\bHTTP\s*(?:502|503|504)\b|service unavailable|bad gateway|gateway timeout|сервис временно недоступен|api недоступн/iu
-const RATE_LIMIT_ERR = /\bHTTP\s*429\b|rate limit|too many requests|quota exceeded|исчерпан(?:а|ы)? (?:лимит|квота|бюджет)|превышен лимит/iu
+const NETWORK_ERR = /ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ERR_NETWORK|ERR_NAME_NOT_RESOLVED|ERR_INTERNET_DISCONNECTED|UND_ERR_CONNECT_TIMEOUT|getaddrinfo|socket hang up|fetch failed|network error|timed? ?out|нет подключения к интернету|нет сети|сетевой сбой|тайм-?аут|время ожидания истекло|связь(?: с api)? прервалась/iu
+const API_ERR = /\bHTTP\s*(?:502|503|504)\b|\b(?:502\s+bad gateway|503\s+service unavailable|504\s+gateway timeout)\b|service unavailable|bad gateway|gateway timeout|сервис временно недоступен|api недоступн/iu
+const RATE_LIMIT_ERR = /\bHTTP\s*429\b|\b429\s+too many requests\b|rate limit|too many requests|quota exceeded|исчерпан(?:а|ы)? (?:лимит|квота|бюджет)|превышен лимит/iu
 const PERMISSION_ERR = /\b(?:EACCES|EPERM)\b|access(?: is)? denied|permission denied|отказано в доступе|недостаточно прав|требуются права администратора|запрещено политикой|доступ запрещён/iu
 const CANCELLED_ERR = /пользователь (?:отклонил|отменил|прервал|вернул)|отменено пользователем|операция отменена|прервано пользователем|\baborted by user\b|\bcancell?ed by user\b/iu
 const ENV_CHANGED_ERR = /не является внутренней или внешней командой|command not found|is not recognized as an internal or external command|unsupported (?:os|platform|version)|не поддерживается в (?:этой|данной) версии/iu

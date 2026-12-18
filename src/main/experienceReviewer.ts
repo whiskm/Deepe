@@ -7,6 +7,7 @@ import {
 } from '../shared/experience'
 import {
   buildReviewBatchPrompt,
+  compactReviewReport,
   MAX_REVIEW_LLM_BATCHES,
   MAX_REVIEW_PROPOSALS,
   MAX_REVIEW_REPORTS,
@@ -21,6 +22,7 @@ import {
   type ReviewCandidatePair,
   type ReviewPairFinding
 } from '../shared/experienceReview'
+import { isUnsafeExperienceCard } from '../shared/experienceLearn'
 import type { ExperienceStore } from './experienceStore'
 import type { SpendEntry } from './ledger'
 import { incompleteReason, streamCompletion, type CompletionResult, type StreamOptions } from './llm'
@@ -37,6 +39,15 @@ const DEFAULT_STARTUP_DELAY_MS = 60_000
 const DEFAULT_CHECK_INTERVAL_MS = 60 * 60 * 1000
 const BASE_RETRY_BACKOFF_MS = 60 * 60 * 1000
 const MAX_RETRY_BACKOFF_MS = 24 * 60 * 60 * 1000
+const REPORTS_META_BUDGET_BYTES = 480 * 1024
+
+function retryBackoffMs(failures: number): number {
+  return Math.min(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS * Math.pow(2, Math.max(0, failures - 1)))
+}
+
+function llmFailed(report: ExperienceReviewReport): boolean {
+  return report.errors.some(e => e === 'llm_request_failed' || e === 'incomplete_llm')
+}
 
 export interface ExperienceReviewerOptions {
   store: ExperienceStore
@@ -132,6 +143,26 @@ export class ExperienceReviewer {
     controller: AbortController
     promise: Promise<ReviewRunOutcome>
   } | null = null
+  /** Сериализация чтения-изменения-записи experience_meta между ревизией и предложениями. */
+  private metaQueue: Promise<void> = Promise.resolve()
+
+  private serialMeta<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.metaQueue.then(run, run)
+    this.metaQueue = result.then(() => {}, () => {})
+    return result
+  }
+
+  /** Контекст для записи метаданных: отменяется очисткой памяти/сменой epoch и отключением. */
+  private metaCtx(runEpoch: number): { sources: () => string[] } {
+    return {
+      sources: () => {
+        if (runEpoch !== this.epoch || this.stopped || !this.options.storeEnabled()) {
+          throw new ExperienceError('untrusted')
+        }
+        return []
+      }
+    }
+  }
 
   constructor(private readonly options: ExperienceReviewerOptions) {}
 
@@ -208,14 +239,26 @@ export class ExperienceReviewer {
     if (this.options.isBusy?.()) return { status: 'skipped', reason: 'busy', report: null }
     if (!this.options.store.hasDatabase()) return { status: 'skipped', reason: 'no_database', report: null }
 
-    const state = await this.getState()
+    let state: ExperienceReviewState
+    try {
+      state = await this.getState()
+    } catch (err) {
+      return {
+        status: 'error',
+        reason: err instanceof ExperienceError ? err.code : 'storage',
+        report: null
+      }
+    }
     const currentNow = this.now()
+    // inProgressSince без активного прогона — след прошлого аварийного завершения.
+    // Такую ревизию нужно восстановить, даже если прежний успешный прогон был недавно.
+    const interrupted = state.inProgressSince !== null
 
-    if (state.nextRetryAt !== null && currentNow < state.nextRetryAt) {
+    if (!interrupted && state.nextRetryAt !== null && currentNow < state.nextRetryAt) {
       return { status: 'skipped', reason: 'backoff', report: null }
     }
 
-    if (state.lastSuccessAt !== null && currentNow - state.lastSuccessAt < WEEKLY_REVIEW_INTERVAL_MS) {
+    if (!interrupted && state.lastSuccessAt !== null && currentNow - state.lastSuccessAt < WEEKLY_REVIEW_INTERVAL_MS) {
       return { status: 'skipped', reason: 'not_due', report: null }
     }
 
@@ -274,11 +317,15 @@ export class ExperienceReviewer {
     let state: ExperienceReviewState
     try {
       state = await this.getState()
-    } catch {
-      return { status: 'error', reason: 'storage', report: null }
+    } catch (err) {
+      return { status: 'error', reason: err instanceof ExperienceError ? err.code : 'storage', report: null }
     }
 
-    if (!force && state.lastSuccessAt !== null && startedAt - state.lastSuccessAt < WEEKLY_REVIEW_INTERVAL_MS) {
+    const interrupted = state.inProgressSince !== null
+    if (!force && !interrupted && state.nextRetryAt !== null && startedAt < state.nextRetryAt) {
+      return { status: 'skipped', reason: 'backoff', report: null }
+    }
+    if (!force && !interrupted && state.lastSuccessAt !== null && startedAt - state.lastSuccessAt < WEEKLY_REVIEW_INTERVAL_MS) {
       return { status: 'skipped', reason: 'not_due', report: null }
     }
 
@@ -304,6 +351,7 @@ export class ExperienceReviewer {
       checkedCount: 0,
       duplicates: [],
       contradictions: [],
+      differentContexts: [],
       staleIds: [],
       priorityChanges: [],
       archived: [],
@@ -332,6 +380,7 @@ export class ExperienceReviewer {
       // 1. Локальный анализ всей активной базы без вызовов API.
       const local = runLocalReviewAnalysis(activeCards, startedAt)
       report.checkedCount = local.checkedCount
+      report.differentContexts.push(...local.differentContextPairs)
       const cardById = new Map(activeCards.map(c => [c.id, c]))
       const newProposals: ExperienceProposal[] = []
 
@@ -360,12 +409,16 @@ export class ExperienceReviewer {
       }
 
       // 2. При включённом автообучении уточняем отобранные пары пакетами через DeepSeek.
+      // Карточки с внедрёнными инструкциями в модель не отправляем.
       const candidatePairs: ReviewCandidatePair[] = [
         ...local.semanticCandidates,
         ...local.contradictionCandidates
-      ].slice(0, REVIEW_BATCH_SIZE * MAX_REVIEW_LLM_BATCHES)
+      ].filter(p => !isUnsafeExperienceCard(p.a) && !isUnsafeExperienceCard(p.b))
+        .slice(0, REVIEW_BATCH_SIZE * MAX_REVIEW_LLM_BATCHES)
 
-      const failingAssessments = local.assessments.filter(a => a.repeatedFailures && !a.autoArchive)
+      const failingAssessments = local.assessments.filter(a =>
+        a.repeatedFailures && !a.autoArchive && !isUnsafeExperienceCard(a.card) &&
+        (!a.alternativeId || !cardById.get(a.alternativeId) || !isUnsafeExperienceCard(cardById.get(a.alternativeId)!)))
       const llmAnalyzedPairs = new Set<string>()
       const llmSignalsByCard = new Map<string, StalenessSignal[]>()
 
@@ -525,6 +578,12 @@ export class ExperienceReviewer {
                   suggestedDraft: pair.mergedDraft ?? mergeDraftHeuristic(target, source),
                   source: 'llm'
                 })
+              } else if (pair.relation === 'different_context') {
+                report.differentContexts.push({
+                  cardIds: [cardA.id, cardB.id],
+                  relation: 'different_context',
+                  reason: pair.reason
+                })
               } else if (pair.relation === 'contradiction') {
                 report.contradictions.push({
                   cardIds: [cardA.id, cardB.id],
@@ -574,7 +633,8 @@ export class ExperienceReviewer {
               }
               newProposals.push({
                 id: 'prop-' + randomUUID().replaceAll('-', '').slice(0, 16),
-                kind: 'improve',
+                // Без конкретной замены текста это предложение на ручной пересмотр, а не правка.
+                kind: suggestedDraft ? 'improve' : 'review',
                 status: 'pending',
                 createdAt: startedAt,
                 resolvedAt: null,
@@ -656,12 +716,13 @@ export class ExperienceReviewer {
         if (item.repeatedFailures) report.repeatedFailureIds.push(item.card.id)
         if (signals.length > 0) report.staleIds.push(item.card.id)
 
-        // Создаём локальное предложение по улучшению/пересмотру для проблемных карточек, если LLM его не создал.
-        if (item.repeatedFailures && !item.autoArchive && !newProposals.some(p => p.kind === 'improve' && p.cardIds.includes(item.card.id))) {
+        // Создаём локальное предложение на пересмотр проблемной карточки, если LLM его не создал.
+        if (item.repeatedFailures && !item.autoArchive &&
+            !newProposals.some(p => (p.kind === 'improve' || p.kind === 'review') && p.cardIds.includes(item.card.id))) {
           const alt = item.alternativeId ? cardById.get(item.alternativeId) : undefined
           newProposals.push({
             id: 'prop-' + randomUUID().replaceAll('-', '').slice(0, 16),
-            kind: alt ? 'improve' : 'review',
+            kind: 'review',
             status: 'pending',
             createdAt: startedAt,
             resolvedAt: null,
@@ -756,7 +817,18 @@ export class ExperienceReviewer {
     }
   }
 
-  private async persistSuccess(
+  private persistSuccess(
+    ctx: { sources: () => string[] },
+    runEpoch: number,
+    signal: AbortSignal,
+    prevState: ExperienceReviewState,
+    report: ExperienceReviewReport,
+    newProposals: ExperienceProposal[]
+  ): Promise<void> {
+    return this.serialMeta(() => this.persistSuccessLocked(ctx, runEpoch, signal, prevState, report, newProposals))
+  }
+
+  private async persistSuccessLocked(
     ctx: { sources: () => string[] },
     runEpoch: number,
     signal: AbortSignal,
@@ -781,20 +853,36 @@ export class ExperienceReviewer {
     report.proposalIds = added.map(p => p.id)
 
     const mergedProposals = [...existingProposals, ...added].slice(-MAX_REVIEW_PROPOSALS)
-    const existingReports = (await this.options.store.readMeta<ExperienceReviewReport[]>(META_KEY_REPORTS)) ?? []
-    const mergedReports = [...existingReports, report].slice(-MAX_REVIEW_REPORTS)
-
-    const nextState: ExperienceReviewState = {
-      lastSuccessAt: report.finishedAt,
-      lastAttemptAt: report.startedAt,
-      consecutiveFailures: 0,
-      nextRetryAt: null,
-      inProgressSince: null
+    const storedReport = compactReviewReport(report)
+    const existingReports = ((await this.options.store.readMeta<ExperienceReviewReport[]>(META_KEY_REPORTS)) ?? [])
+      .filter(r => r.id !== storedReport.id)
+    const mergedReports = [...existingReports, storedReport].slice(-MAX_REVIEW_REPORTS)
+    while (mergedReports.length > 1 &&
+           Buffer.byteLength(JSON.stringify(mergedReports), 'utf8') > REPORTS_META_BUDGET_BYTES) {
+      mergedReports.shift()
     }
-    // Если во время ревизии была ошибка LLM, но локальная часть завершена — partial тоже фиксирует прогон,
-    // однако при критических ошибках persistFailure сохраняет прежний lastSuccessAt.
-    if (report.status === 'error') {
-      nextState.lastSuccessAt = prevState.lastSuccessAt
+
+    const failed = report.status === 'error' || llmFailed(report)
+    let nextState: ExperienceReviewState
+    if (failed) {
+      // Незавершённая/упавшая ревизия не продвигает lastSuccessAt и получает backoff:
+      // локальная часть могла завершиться, но семантическая — нет.
+      const failures = prevState.consecutiveFailures + 1
+      nextState = {
+        lastSuccessAt: prevState.lastSuccessAt,
+        lastAttemptAt: report.startedAt,
+        consecutiveFailures: failures,
+        nextRetryAt: report.finishedAt + retryBackoffMs(failures),
+        inProgressSince: null
+      }
+    } else {
+      nextState = {
+        lastSuccessAt: report.finishedAt,
+        lastAttemptAt: report.startedAt,
+        consecutiveFailures: 0,
+        nextRetryAt: null,
+        inProgressSince: null
+      }
     }
 
     if (this.alive(runEpoch, signal)) return
@@ -803,7 +891,16 @@ export class ExperienceReviewer {
     await this.options.store.writeMeta(ctx, META_KEY_STATE, nextState)
   }
 
-  private async finalizeAborted(
+  private finalizeAborted(
+    runEpoch: number,
+    prevState: ExperienceReviewState,
+    report: ExperienceReviewReport,
+    reason: string
+  ): Promise<ReviewRunOutcome> {
+    return this.serialMeta(() => this.finalizeAbortedLocked(runEpoch, prevState, report, reason))
+  }
+
+  private async finalizeAbortedLocked(
     runEpoch: number,
     prevState: ExperienceReviewState,
     report: ExperienceReviewReport,
@@ -814,18 +911,26 @@ export class ExperienceReviewer {
     report.errors.push(reason)
     // После очистки памяти (invalidated) или отключения НЕ пишем ничего в базу!
     if (runEpoch === this.epoch && !this.stopped && this.options.storeEnabled() && this.options.store.hasDatabase()) {
-      const freshCtx = { sources: () => [] }
+      const ctx = this.metaCtx(runEpoch)
       const nextState: ExperienceReviewState = {
         ...prevState,
         lastAttemptAt: report.startedAt,
         inProgressSince: null
       }
-      await this.options.store.writeMeta(freshCtx, META_KEY_STATE, nextState).catch(() => {})
+      await this.options.store.writeMeta(ctx, META_KEY_STATE, nextState).catch(() => {})
     }
     return { status: reason === 'disabled' ? 'skipped' : 'aborted', reason, report }
   }
 
-  private async persistFailure(
+  private persistFailure(
+    runEpoch: number,
+    prevState: ExperienceReviewState,
+    report: ExperienceReviewReport
+  ): Promise<void> {
+    return this.serialMeta(() => this.persistFailureLocked(runEpoch, prevState, report))
+  }
+
+  private async persistFailureLocked(
     runEpoch: number,
     prevState: ExperienceReviewState,
     report: ExperienceReviewReport
@@ -834,19 +939,25 @@ export class ExperienceReviewer {
       return
     }
     const failures = prevState.consecutiveFailures + 1
-    const backoffMs = Math.min(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS * Math.pow(2, failures - 1))
     const nextState: ExperienceReviewState = {
       lastSuccessAt: prevState.lastSuccessAt,
       lastAttemptAt: report.startedAt,
       consecutiveFailures: failures,
-      nextRetryAt: report.finishedAt + backoffMs,
+      nextRetryAt: report.finishedAt + retryBackoffMs(failures),
       inProgressSince: null
     }
-    const freshCtx = { sources: () => [] }
+    const ctx = this.metaCtx(runEpoch)
     try {
-      const existingReports = (await this.options.store.readMeta<ExperienceReviewReport[]>(META_KEY_REPORTS)) ?? []
-      await this.options.store.writeMeta(freshCtx, META_KEY_REPORTS, [...existingReports, report].slice(-MAX_REVIEW_REPORTS))
-      await this.options.store.writeMeta(freshCtx, META_KEY_STATE, nextState)
+      const storedReport = compactReviewReport(report)
+      const existingReports = ((await this.options.store.readMeta<ExperienceReviewReport[]>(META_KEY_REPORTS)) ?? [])
+        .filter(r => r.id !== storedReport.id)
+      const mergedReports = [...existingReports, storedReport].slice(-MAX_REVIEW_REPORTS)
+      while (mergedReports.length > 1 &&
+             Buffer.byteLength(JSON.stringify(mergedReports), 'utf8') > REPORTS_META_BUDGET_BYTES) {
+        mergedReports.shift()
+      }
+      await this.options.store.writeMeta(ctx, META_KEY_REPORTS, mergedReports)
+      await this.options.store.writeMeta(ctx, META_KEY_STATE, nextState)
     } catch {
       // Не допускаем каскадных ошибок при записи состояния сбоя.
     }
@@ -864,7 +975,7 @@ export class ExperienceReviewer {
     if (!this.options.storeEnabled() || !this.options.store.hasDatabase()) return []
     const saved = (await this.options.store.readMeta<ExperienceReviewReport[]>(META_KEY_REPORTS)) ?? []
     const clamped = Math.max(1, Math.min(MAX_REVIEW_REPORTS, Math.trunc(limit)))
-    return saved.slice(-clamped).reverse()
+    return saved.slice(-clamped).reverse().map(r => ({ ...r, differentContexts: r.differentContexts ?? [] }))
   }
 
   async getLatestReport(): Promise<ExperienceReviewReport | null> {
@@ -879,9 +990,14 @@ export class ExperienceReviewer {
     return [...filtered].reverse()
   }
 
-  async acceptProposal(proposalId: string): Promise<AcceptProposalResult> {
-    if (!this.options.storeEnabled()) throw new ExperienceError('disabled')
-    const ctx = { sources: () => [] }
+  acceptProposal(proposalId: string): Promise<AcceptProposalResult> {
+    if (!this.options.storeEnabled()) return Promise.reject(new ExperienceError('disabled'))
+    return this.serialMeta(() => this.acceptProposalLocked(proposalId))
+  }
+
+  private async acceptProposalLocked(proposalId: string): Promise<AcceptProposalResult> {
+    const runEpoch = this.epoch
+    const ctx = this.metaCtx(runEpoch)
     const proposals = (await this.options.store.readMeta<ExperienceProposal[]>(META_KEY_PROPOSALS)) ?? []
     const idx = proposals.findIndex(p => p.id === proposalId)
     if (idx < 0) return { status: 'missing' }
@@ -914,7 +1030,8 @@ export class ExperienceReviewer {
           reason: prop.reason,
           replacedById: prop.targetId ?? null
         })
-      } else if (prop.kind === 'improve' && prop.suggestedDraft) {
+      } else if (prop.kind === 'improve') {
+        if (!prop.suggestedDraft) return { status: 'invalid', proposal: prop }
         const cardId = prop.cardIds[0]
         const rev = prop.cardRevisions[cardId]
         if (!cardId || !rev) return { status: 'invalid', proposal: prop }
@@ -933,15 +1050,18 @@ export class ExperienceReviewer {
     return { status: 'applied', proposal: updated, ...(resultCard ? { resultCard } : {}) }
   }
 
-  async rejectProposal(proposalId: string): Promise<{ status: 'rejected' | 'missing'; proposal?: ExperienceProposal }> {
-    if (!this.options.storeEnabled()) throw new ExperienceError('disabled')
-    const ctx = { sources: () => [] }
-    const proposals = (await this.options.store.readMeta<ExperienceProposal[]>(META_KEY_PROPOSALS)) ?? []
-    const idx = proposals.findIndex(p => p.id === proposalId)
-    if (idx < 0) return { status: 'missing' }
-    const updated: ExperienceProposal = { ...proposals[idx], status: 'rejected', resolvedAt: this.now() }
-    proposals[idx] = updated
-    await this.options.store.writeMeta(ctx, META_KEY_PROPOSALS, proposals)
-    return { status: 'rejected', proposal: updated }
+  rejectProposal(proposalId: string): Promise<{ status: 'rejected' | 'missing'; proposal?: ExperienceProposal }> {
+    if (!this.options.storeEnabled()) return Promise.reject(new ExperienceError('disabled'))
+    return this.serialMeta(async () => {
+      const ctx = this.metaCtx(this.epoch)
+      const proposals = (await this.options.store.readMeta<ExperienceProposal[]>(META_KEY_PROPOSALS)) ?? []
+      const idx = proposals.findIndex(p => p.id === proposalId)
+      if (idx < 0) return { status: 'missing' }
+      if (proposals[idx].status !== 'pending') return { status: 'rejected', proposal: proposals[idx] }
+      const updated: ExperienceProposal = { ...proposals[idx], status: 'rejected', resolvedAt: this.now() }
+      proposals[idx] = updated
+      await this.options.store.writeMeta(ctx, META_KEY_PROPOSALS, proposals)
+      return { status: 'rejected', proposal: updated }
+    })
   }
 }

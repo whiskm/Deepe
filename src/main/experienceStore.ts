@@ -480,9 +480,10 @@ export class ExperienceStore {
         }
       } else if (trailingSuccesses >= SCORE_CONSTANTS.RECOVERY_SUCCESS_STREAK) {
         // Повторные подтверждённые успехи восстанавливают доверие и снимают пометку пересмотра.
+        // Сигнал better_alternative тоже снимаем: он выставлялся из-за прежних серий сбоев.
         needsReview = false
         reviewReason = null
-        signals = signals.filter(s => s.kind !== 'repeated_failures')
+        signals = signals.filter(s => s.kind !== 'repeated_failures' && s.kind !== 'better_alternative')
       }
 
       const next: Experience = {

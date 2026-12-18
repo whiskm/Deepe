@@ -15,6 +15,7 @@ import {
 } from './experienceScore'
 import {
   extractJsonObject,
+  isUnsafeExperienceCard,
   isUnsafeExperienceText,
   type LearningPromptMessage
 } from './experienceLearn'
@@ -26,6 +27,8 @@ export const MAX_REVIEW_REPORTS = 20
 export const MAX_REVIEW_PROPOSALS = 100
 export const REVIEW_BATCH_SIZE = 4
 export const MAX_REVIEW_LLM_BATCHES = 3
+/** Ограничение длинных списков в сохраняемом отчёте, чтобы 20 отчётов помещались в experience_meta. */
+export const MAX_REPORT_LIST_ITEMS = 200
 
 export type ProposalKind = 'merge' | 'contradiction' | 'improve' | 'review' | 'archive'
 export type ProposalStatus = 'pending' | 'accepted' | 'rejected'
@@ -86,6 +89,8 @@ export interface ExperienceReviewReport {
   checkedCount: number
   duplicates: ReviewPairFinding[]
   contradictions: ReviewPairFinding[]
+  /** Похожие решения для разных версий ОС/ПО/кодов ошибок: сохранены раздельно. */
+  differentContexts: ReviewPairFinding[]
   staleIds: string[]
   priorityChanges: ReviewPriorityChange[]
   archived: ReviewArchivedRecord[]
@@ -156,17 +161,24 @@ interface EnvMarkers {
 }
 
 const OS_VERSION_PATTERNS: [RegExp, string][] = [
-  [/\b(?:windows|win)\s*11\b/giu, 'windows-11'],
-  [/\b(?:windows|win)\s*10\b/giu, 'windows-10'],
-  [/\b(?:windows|win)\s*8(?:\.1)?\b/giu, 'windows-8'],
-  [/\b(?:windows|win)\s*7\b/giu, 'windows-7'],
-  [/\bmacos\s*(?:1[0-5]|sonoma|sequoia|ventura|monterey)\b/giu, 'macos'],
-  [/\bubuntu\s*(\d{2}\.\d{2})\b/giu, 'ubuntu'],
+  [/\b(?:windows|win)[\s_-]*11\b/giu, 'windows-11'],
+  [/\b(?:windows|win)[\s_-]*10\b/giu, 'windows-10'],
+  [/\b(?:windows|win)[\s_-]*8(?:\.1)?\b/giu, 'windows-8'],
+  [/\b(?:windows|win)[\s_-]*7\b/giu, 'windows-7'],
+  [/\bmacos[\s_-]*(?:1[0-5]|sonoma|sequoia|ventura|monterey)\b/giu, 'macos'],
+  [/\bubuntu[\s_-]*(\d{2}\.\d{2})\b/giu, 'ubuntu'],
   [/\blinux\b/giu, 'linux']
 ]
 
-const SOFTWARE_VERSION_PATTERN = /\b(python|node(?:\.js)?|npm|pnpm|react|electron|powershell|pwsh|git|dotnet|\.net|java|php|go|rust|ffmpeg|excel|word|powerpoint|office)\s*v?(\d+(?:\.\d+)?)\b/giu
-const ERROR_CODE_PATTERN = /\b(?:HTTP\s*\d{3}|0x[0-9a-f]{4,8}|E[A-Z]{3,12}|(?:код|ошибка|error|exit)\s*[:№#]?\s*[-+]?\d{2,6})\b/giu
+const SOFTWARE_VERSION_PATTERN = /\b(python|node(?:\.js)?|npm|pnpm|react|electron|powershell|pwsh|git|dotnet|\.net|java|php|go|rust|ffmpeg|excel|word|powerpoint|office)[\s_-]*v?(\d+(?:\.\d+)?)\b/giu
+// Без флага i у E-кодов: иначе обычные слова error/electron/excel/exit
+// превращаются в «коды ошибок» и ломают сравнение окружений.
+const ERROR_CODE_PATTERNS: RegExp[] = [
+  /\bHTTP\s*\d{3}\b/giu,
+  /\b0x[0-9a-f]{4,8}\b/giu,
+  /\bE(?!RROR\b|XIT\b)[A-Z]{3,12}\b/g
+]
+const NUMERIC_ERROR_PATTERN = /(?:[Кк]од(?:\s+выхода)?|[Оо]шибк(?:а|и|у|е|ой)?|[Ee]rror(?:\s+code)?|[Ee]xit(?:\s+code)?)\s*[:№#]?\s*([-+]?\d{2,6})(?!\d)/gu
 
 /** Извлекает явные маркеры ОС, версий ПО и кодов ошибок для различения контекстов. */
 export function extractEnvironmentMarkers(item: Pick<Experience, 'title' | 'situation' | 'error' | 'fix' | 'tags'>): EnvMarkers {
@@ -175,8 +187,11 @@ export function extractEnvironmentMarkers(item: Pick<Experience, 'title' | 'situ
   for (const [pattern, base] of OS_VERSION_PATTERNS) {
     for (const match of full.matchAll(pattern)) {
       if (base === 'ubuntu' && match[1]) osVersions.add(`ubuntu-${match[1]}`)
-      else if (base === 'macos') osVersions.add(match[0].toLowerCase().replace(/\s+/g, '-'))
-      else osVersions.add(base)
+      else if (base === 'macos') osVersions.add(match[0].toLowerCase().replace(/[\s_-]+/g, '-'))
+      else if (base === 'linux') {
+        // «Linux» не должен перекрывать конкретную версию Ubuntu при сравнении окружений.
+        if (![...osVersions].some(v => v.startsWith('ubuntu-'))) osVersions.add('linux')
+      } else osVersions.add(base)
     }
   }
 
@@ -193,8 +208,14 @@ export function extractEnvironmentMarkers(item: Pick<Experience, 'title' | 'situ
   }
 
   const errorCodes = new Set<string>()
-  for (const match of full.matchAll(ERROR_CODE_PATTERN)) {
-    errorCodes.add(match[0].toLowerCase().replace(/\s+/g, ''))
+  for (const pattern of ERROR_CODE_PATTERNS) {
+    for (const match of full.matchAll(pattern)) {
+      errorCodes.add(match[0].toLowerCase().replace(/\s+/g, ''))
+    }
+  }
+  for (const match of full.matchAll(NUMERIC_ERROR_PATTERN)) {
+    // «код 32», «ошибки 32» и «error code 32» — один и тот же числовой код.
+    errorCodes.add(`code:${match[1].replace(/^[-+]/, '')}`)
   }
 
   return { osVersions, softwareVersions, errorCodes }
@@ -204,10 +225,7 @@ export function extractEnvironmentMarkers(item: Pick<Experience, 'title' | 'situ
  * Возвращает true, если две карточки явно относятся к разным версиям ОС, разным версиям
  * одной программы или разным кодам ошибок — такие записи нельзя объединять как дубликаты.
  */
-export function hasDistinctEnvironment(a: Experience, b: Experience): boolean {
-  const ma = extractEnvironmentMarkers(a)
-  const mb = extractEnvironmentMarkers(b)
-
+function markersDiffer(ma: EnvMarkers, mb: EnvMarkers): boolean {
   if (ma.osVersions.size > 0 && mb.osVersions.size > 0) {
     const overlap = [...ma.osVersions].some(v => mb.osVersions.has(v))
     if (!overlap) return true
@@ -229,39 +247,27 @@ export function hasDistinctEnvironment(a: Experience, b: Experience): boolean {
   return false
 }
 
+export function hasDistinctEnvironment(a: Experience, b: Experience): boolean {
+  return markersDiffer(extractEnvironmentMarkers(a), extractEnvironmentMarkers(b))
+}
+
 function tokenSet(text: string): Set<string> {
   return new Set(experienceTokens(text).filter(isImportantExperienceToken))
 }
 
-function jaccard(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 && b.size === 0) return 1
-  if (a.size === 0 || b.size === 0) return 0
+function pairwiseScores(a: Set<string>, b: Set<string>): { jaccard: number; overlap: number } {
+  if (a.size === 0 || b.size === 0) {
+    return { jaccard: a.size === 0 && b.size === 0 ? 1 : 0, overlap: 0 }
+  }
   let inter = 0
   const [small, big] = a.size <= b.size ? [a, b] : [b, a]
   for (const t of small) {
     if (big.has(t)) inter++
   }
-  return inter / (a.size + b.size - inter)
-}
-
-function overlap(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 || b.size === 0) return 0
-  let inter = 0
-  const [small, big] = a.size <= b.size ? [a, b] : [b, a]
-  for (const t of small) {
-    if (big.has(t)) inter++
+  return {
+    jaccard: inter / (a.size + b.size - inter),
+    overlap: inter / Math.min(a.size, b.size)
   }
-  return inter / Math.min(a.size, b.size)
-}
-
-function isExactNormalizedDuplicate(a: Experience, b: Experience): boolean {
-  return (
-    a.kind === b.kind &&
-    normalizeFact(a.title) === normalizeFact(b.title) &&
-    normalizeFact(a.situation) === normalizeFact(b.situation) &&
-    normalizeFact(a.error) === normalizeFact(b.error) &&
-    normalizeFact(a.fix) === normalizeFact(b.fix)
-  )
 }
 
 const OPPOSITE_MARKERS: [RegExp, RegExp][] = [
@@ -285,16 +291,32 @@ function hasOppositeFixSignal(fixA: string, fixB: string): boolean {
  */
 export function runLocalReviewAnalysis(activeCards: readonly Experience[], now: number): LocalReviewAnalysis {
   const cards = activeCards.filter(c => c.archivedAt === null)
-  const taskTokens = new Map<string, Set<string>>()
-  const fixTokens = new Map<string, Set<string>>()
+  const count = cards.length
+  const activeIds = new Set(cards.map(c => c.id))
+  const taskTokens: Set<string>[] = new Array(count)
+  const fixTokens: Set<string>[] = new Array(count)
+  const exactKeys: string[] = new Array(count)
+  const markers: (EnvMarkers | undefined)[] = new Array(count)
   const inverted = new Map<string, number[]>()
 
-  for (let i = 0; i < cards.length; i++) {
+  const exactKey = (c: Experience): string =>
+    `${c.kind}\u0000${normalizeFact(c.title)}\u0000${normalizeFact(c.situation)}\u0000${normalizeFact(c.error)}\u0000${normalizeFact(c.fix)}`
+  const markersAt = (index: number): EnvMarkers => {
+    let value = markers[index]
+    if (!value) {
+      value = extractEnvironmentMarkers(cards[index])
+      markers[index] = value
+    }
+    return value
+  }
+
+  for (let i = 0; i < count; i++) {
     const c = cards[i]
     const tSet = tokenSet(`${c.title} ${c.situation} ${c.error} ${c.tags.join(' ')}`)
     const fSet = tokenSet(c.fix)
-    taskTokens.set(c.id, tSet)
-    fixTokens.set(c.id, fSet)
+    taskTokens[i] = tSet
+    fixTokens[i] = fSet
+    exactKeys[i] = exactKey(c)
     for (const token of tSet) {
       let bucket = inverted.get(token)
       if (!bucket) {
@@ -307,14 +329,15 @@ export function runLocalReviewAnalysis(activeCards: readonly Experience[], now: 
   }
 
   // Находим пары-кандидаты, разделяющие минимум 2 значимых токена задачи.
-  const pairShared = new Map<string, number>()
+  // Ключ пары — число (i * count + j), а не строка: на 2000 карточках это заметно быстрее.
+  const pairShared = new Map<number, number>()
   for (const bucket of inverted.values()) {
     if (bucket.length < 2) continue
     for (let i = 0; i < bucket.length; i++) {
       for (let j = i + 1; j < bucket.length; j++) {
         const idxA = bucket[i]
         const idxB = bucket[j]
-        const key = idxA < idxB ? `${idxA}:${idxB}` : `${idxB}:${idxA}`
+        const key = idxA < idxB ? idxA * count + idxB : idxB * count + idxA
         pairShared.set(key, (pairShared.get(key) ?? 0) + 1)
       }
     }
@@ -324,27 +347,38 @@ export function runLocalReviewAnalysis(activeCards: readonly Experience[], now: 
   const semanticCandidates: ReviewCandidatePair[] = []
   const contradictionCandidates: ReviewCandidatePair[] = []
   const differentContextPairs: ReviewPairFinding[] = []
-  // Для быстрого поиска более надёжной альтернативы для проблемных карточек.
-  const peersById = new Map<string, { peer: Experience; taskSim: number }[]>()
+  // Для быстрого поиска более надёжной альтернативы: не больше 12 ближайших соседей на карточку.
+  const MAX_PEERS = 12
+  const peersById: { peerIndex: number; taskSim: number }[][] = Array.from({ length: count }, () => [])
+  const addPeer = (from: number, to: number, score: number): void => {
+    const list = peersById[from]
+    if (list.length < MAX_PEERS) {
+      list.push({ peerIndex: to, taskSim: score })
+      return
+    }
+    let minIndex = 0
+    for (let k = 1; k < list.length; k++) {
+      if (list[k].taskSim < list[minIndex].taskSim) minIndex = k
+    }
+    if (score > list[minIndex].taskSim) list[minIndex] = { peerIndex: to, taskSim: score }
+  }
 
   for (const [key, sharedCount] of pairShared) {
     if (sharedCount < 2) continue
-    const [iStr, jStr] = key.split(':')
-    const a = cards[Number(iStr)]
-    const b = cards[Number(jStr)]
-    const tA = taskTokens.get(a.id)!
-    const tB = taskTokens.get(b.id)!
-    const fA = fixTokens.get(a.id)!
-    const fB = fixTokens.get(b.id)!
-    const taskSim = jaccard(tA, tB)
-    const taskOv = overlap(tA, tB)
-    const fixSim = jaccard(fA, fB)
-    const fixOv = overlap(fA, fB)
+    const i = Math.floor(key / count)
+    const j = key % count
+    const a = cards[i]
+    const b = cards[j]
+    const tA = taskTokens[i]
+    const tB = taskTokens[j]
+    const task = pairwiseScores(tA, tB)
+    const taskSim = task.jaccard
+    const taskOv = task.overlap
+    const exact = exactKeys[i] === exactKeys[j]
 
-    if (taskSim < 0.25 && taskOv < 0.45 && !isExactNormalizedDuplicate(a, b)) continue
+    if (taskSim < 0.25 && taskOv < 0.45 && !exact) continue
 
-    const distinctEnv = hasDistinctEnvironment(a, b)
-    if (distinctEnv) {
+    if (markersDiffer(markersAt(i), markersAt(j))) {
       if (taskSim >= 0.40 || taskOv >= 0.50) {
         differentContextPairs.push({
           cardIds: [a.id, b.id],
@@ -357,17 +391,19 @@ export function runLocalReviewAnalysis(activeCards: readonly Experience[], now: 
 
     // Регистрируем однотемных соседей для поиска лучших альтернатив.
     if (taskSim >= 0.35 || taskOv >= 0.50) {
-      const listA = peersById.get(a.id) ?? []
-      listA.push({ peer: b, taskSim: Math.max(taskSim, taskOv * 0.8) })
-      peersById.set(a.id, listA)
-      const listB = peersById.get(b.id) ?? []
-      listB.push({ peer: a, taskSim: Math.max(taskSim, taskOv * 0.8) })
-      peersById.set(b.id, listB)
+      const similarity = Math.max(taskSim, taskOv * 0.8)
+      addPeer(i, j, similarity)
+      addPeer(j, i, similarity)
     }
 
-    if (isExactNormalizedDuplicate(a, b)) {
+    if (exact) {
       exactDuplicates.push({ a, b, kind: 'exact_duplicate', taskSimilarity: 1, fixSimilarity: 1 })
-    } else if ((taskSim >= 0.30 || taskOv >= 0.45) && (fixSim >= 0.45 || fixOv >= 0.55) && !hasOppositeFixSignal(a.fix, b.fix)) {
+      continue
+    }
+    const fix = pairwiseScores(fixTokens[i], fixTokens[j])
+    const fixSim = fix.jaccard
+    const fixOv = fix.overlap
+    if ((taskSim >= 0.30 || taskOv >= 0.45) && (fixSim >= 0.45 || fixOv >= 0.55) && !hasOppositeFixSignal(a.fix, b.fix)) {
       semanticCandidates.push({
         a,
         b,
@@ -390,9 +426,13 @@ export function runLocalReviewAnalysis(activeCards: readonly Experience[], now: 
   semanticCandidates.sort((x, y) => (y.taskSimilarity + y.fixSimilarity) - (x.taskSimilarity + x.fixSimilarity))
   contradictionCandidates.sort((x, y) => y.taskSimilarity - x.taskSimilarity)
 
+  // Доверие каждой карточки считается один раз, а не на каждую пару-кандидата.
+  const confidences = cards.map(card => computeExperienceConfidence(card, now))
+
   // Оценка устаревания, повторяющихся ошибок и условий автоархивации для каждой активной карточки.
   const assessments: StaleCandidateAssessment[] = []
-  for (const card of cards) {
+  for (let index = 0; index < count; index++) {
+    const card = cards[index]
     const sinceRestore = card.restoredAt ?? 0
     const trailingFailures = countTrailingOutcomes(card.recentOutcomes, 'failure', sinceRestore)
     const recentFailures = countRecentFailures(card.recentOutcomes, 5, sinceRestore)
@@ -402,9 +442,11 @@ export function runLocalReviewAnalysis(activeCards: readonly Experience[], now: 
     const signalsMap = new Map<StalenessSignal['kind'], StalenessSignal>()
     for (const existing of card.stalenessSignals) {
       // Сигналы до восстановления не должны снова запускать автоархивацию.
-      if (sinceRestore === 0 || existing.detectedAt >= sinceRestore) {
-        signalsMap.set(existing.kind, existing)
-      }
+      if (sinceRestore !== 0 && existing.detectedAt < sinceRestore) continue
+      // Ссылка на уже удалённую/архивную альтернативу больше не основание для сигнала.
+      if (existing.kind === 'better_alternative' &&
+          (!existing.relatedId || !activeIds.has(existing.relatedId))) continue
+      signalsMap.set(existing.kind, existing)
     }
 
     const repeatedFailures =
@@ -427,28 +469,39 @@ export function runLocalReviewAnalysis(activeCards: readonly Experience[], now: 
     }
 
     // Поиск более надёжной подтверждённой альтернативы среди активных карточек той же темы и среды.
-    const cardConfidence = computeExperienceConfidence(card, now)
-    let bestAlternative: { peer: Experience; confidence: number } | null = null
-    for (const { peer } of peersById.get(card.id) ?? []) {
+    const cardConfidence = confidences[index]
+    let bestAlternative: { peerIndex: number; confidence: number } | null = null
+    for (const { peerIndex } of peersById[index]) {
+      const peer = cards[peerIndex]
       if (peer.archivedAt !== null || peer.needsReview) continue
       if (peer.successes < SCORE_CONSTANTS.ALTERNATIVE_MIN_SUCCESSES) continue
-      const peerConf = computeExperienceConfidence(peer, now)
+      const peerSince = peer.restoredAt ?? 0
+      const peerTrailing = countTrailingOutcomes(peer.recentOutcomes, 'failure', peerSince)
+      const peerRecent = countRecentFailures(peer.recentOutcomes, 5, peerSince)
+      if (peerTrailing >= SCORE_CONSTANTS.REPEATED_FAILURE_STREAK ||
+          peerRecent >= SCORE_CONSTANTS.REPEATED_FAILURE_WINDOW_COUNT) continue
+      const peerConf = confidences[peerIndex]
       if (
         peerConf >= SCORE_CONSTANTS.ALTERNATIVE_MIN_CONFIDENCE &&
         peerConf >= cardConfidence + SCORE_CONSTANTS.ALTERNATIVE_MIN_GAP &&
         (!bestAlternative || peerConf > bestAlternative.confidence)
       ) {
-        bestAlternative = { peer, confidence: peerConf }
+        bestAlternative = { peerIndex, confidence: peerConf }
       }
     }
 
-    if (bestAlternative && (repeatedFailures || card.failures > card.successes)) {
+    const needsAlternativeSignal = repeatedFailures || card.failures > card.successes
+    if (bestAlternative && needsAlternativeSignal) {
       signalsMap.set('better_alternative', {
         kind: 'better_alternative',
         detectedAt: now,
-        detail: `Есть более надёжная альтернатива: ${bestAlternative.peer.title}`,
-        relatedId: bestAlternative.peer.id
+        detail: `Есть более надёжная альтернатива: ${cards[bestAlternative.peerIndex].title}`,
+        relatedId: cards[bestAlternative.peerIndex].id
       })
+    } else {
+      // Нет подтверждённой альтернативы или карточка восстановилась после успехов —
+      // прежний штраф better_alternative больше не актуален.
+      signalsMap.delete('better_alternative')
     }
 
     const signals = [...signalsMap.values()]
@@ -461,7 +514,7 @@ export function runLocalReviewAnalysis(activeCards: readonly Experience[], now: 
     // Возраст записи сам по себе НИКОГДА не является основанием для архивирования.
     let autoArchive = false
     let archiveReason: string | null = null
-    let alternativeId: string | null = bestAlternative?.peer.id ?? null
+    let alternativeId: string | null = bestAlternative ? cards[bestAlternative.peerIndex].id : null
 
     if (
       trailingFailures >= SCORE_CONSTANTS.AUTO_ARCHIVE_FAILURE_STREAK &&
@@ -477,7 +530,7 @@ export function runLocalReviewAnalysis(activeCards: readonly Experience[], now: 
     ) {
       autoArchive = true
       archiveReason = 'Повторяющиеся сбои при наличии более надёжной подтверждённой альтернативы'
-      alternativeId = bestAlternative.peer.id
+      alternativeId = cards[bestAlternative.peerIndex].id
     }
 
     const needsReview =
@@ -554,16 +607,21 @@ export function buildReviewBatchPrompt(
     confidence: c.confidence
   })
 
+  // Карточки с подозрением на внедрённые инструкции не отправляем в модель.
+  const safePairs = pairs.filter(p => !isUnsafeExperienceCard(p.a) && !isUnsafeExperienceCard(p.b))
+  const safeFailing = failingCards.filter(({ card, alternative }) =>
+    !isUnsafeExperienceCard(card) && (!alternative || !isUnsafeExperienceCard(alternative)))
+
   const payload: Record<string, unknown> = {
-    pairs: pairs.map(p => ({
+    pairs: safePairs.map(p => ({
       hint: p.kind,
       a: compactCard(p.a),
       b: compactCard(p.b)
     }))
   }
 
-  if (failingCards.length > 0) {
-    payload.failingCards = failingCards.map(({ card, alternative }) => ({
+  if (safeFailing.length > 0) {
+    payload.failingCards = safeFailing.map(({ card, alternative }) => ({
       card: compactCard(card),
       recentConditions: card.recentOutcomes
         .filter(o => o.outcome === 'failure' && o.condition)
@@ -625,6 +683,10 @@ export function parseReviewBatchResponse(
       const match = pairLookup.get(`${p.ids[0]}:${p.ids[1]}`)
       if (!match) {
         rejected.push('unknown_pair')
+        continue
+      }
+      if (isUnsafeExperienceCard(match.a) || isUnsafeExperienceCard(match.b)) {
+        rejected.push('unsafe_card')
         continue
       }
       const canonicalKey = match.a.id < match.b.id ? `${match.a.id}:${match.b.id}` : `${match.b.id}:${match.a.id}`
@@ -690,6 +752,8 @@ export function parseReviewBatchResponse(
         rejected.push('unsafe_improvement')
         continue
       }
+      // Идентификатор улучшения обязан относиться к проблемной карточке текущего пакета
+      // (небезопасные карточки в пакет не попадают).
       const suggestedFix = sanitizeExperienceNote(imp.suggestedFix, 400) ?? undefined
       if (suggestedFix && isUnsafeExperienceText(suggestedFix)) {
         rejected.push('unsafe_suggested_fix')
@@ -701,4 +765,24 @@ export function parseReviewBatchResponse(
   }
 
   return { pairs: pairsOut, improvements: improvementsOut, rejected }
+}
+
+/** Сжатый вид отчёта для хранения: длинные списки ограничены, полный отчёт возвращается вызывающему. */
+export function compactReviewReport(
+  report: ExperienceReviewReport,
+  maxList = MAX_REPORT_LIST_ITEMS
+): ExperienceReviewReport {
+  const cap = <T>(list: T[]): T[] => list.slice(0, maxList)
+  return {
+    ...report,
+    duplicates: cap(report.duplicates),
+    contradictions: cap(report.contradictions),
+    differentContexts: cap(report.differentContexts ?? []),
+    staleIds: cap(report.staleIds),
+    priorityChanges: cap(report.priorityChanges),
+    archived: cap(report.archived),
+    repeatedFailureIds: cap(report.repeatedFailureIds),
+    proposalIds: cap(report.proposalIds),
+    errors: cap(report.errors)
+  }
 }
