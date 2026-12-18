@@ -142,6 +142,11 @@ export class ExperienceStore {
     })
   }
 
+  /** Проверка до платного запроса, в том числе перед самой первой записью. */
+  async canEncrypt(): Promise<boolean> {
+    return this.options.enabled() && await this.options.available()
+  }
+
   /** Поиск не создаёт пустую базу и не копирует расшифрованный архив целиком. */
   async search(options: ExperienceQuery): Promise<{ items: Experience[]; current: () => boolean }> {
     await this.pending
@@ -247,5 +252,37 @@ export class ExperienceStore {
 
   async delete(ctx: Context, id: string, revision: number): Promise<void> {
     await this.change(ctx, { id, revision }, () => null)
+  }
+
+  /**
+   * Полная очистка хранилища (вызывается при очистке памяти).
+   * Работает даже если обучение выключено; не создаёт пустой файл, если базы ещё нет.
+   */
+  clear(): Promise<number> {
+    return this.queue(async () => {
+      this.replaceCache()
+      if (!this.db && !existsSync(this.options.filename())) return 0
+      try {
+        const db = this.db ??= open(this.options.filename())
+        db.exec('BEGIN IMMEDIATE')
+        let removed = 0
+        try {
+          if (db.prepare('PRAGMA user_version').get()?.user_version !== 1) throw new ExperienceError('version')
+          const row = db.prepare('SELECT COUNT(*) AS count FROM experience').get()
+          removed = Number(row?.count ?? 0)
+          db.exec('DELETE FROM experience')
+          db.exec('COMMIT')
+        } catch (error) {
+          db.exec('ROLLBACK')
+          throw error
+        }
+        this.version = dataVersion(db)
+        this.replaceCache(this.options.enabled() ? new Map() : undefined)
+        return removed
+      } catch (error) {
+        if (error instanceof ExperienceError) throw error
+        throw new ExperienceError('storage')
+      }
+    })
   }
 }

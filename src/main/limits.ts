@@ -176,6 +176,13 @@ function active(infos: LimitInfo[], scope: 'chat' | 'immersion'): LimitInfo[] {
   return infos.filter((i) => i.enabled && ids.includes(i.id))
 }
 
+// Не гасим предупреждения основного чата во время фоновой проверки.
+export function backgroundBudget(scope: 'chat' | 'immersion', reserveUsd: number): { allowed: boolean } {
+  return { allowed: active(limitInfos(), scope).every(i =>
+    (i.mode !== 'hard' && i.mode !== 'soft') || i.spent + reserveUsd <= i.usd
+  ) }
+}
+
 /** Режим индикатора у Дипи: при включённом «Погружении» — его лимиты. */
 function currentScope(): 'chat' | 'immersion' {
   try {

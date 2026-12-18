@@ -294,6 +294,31 @@ export const SCHEMA: SectionDef[] = [
         showIf: [{ key: 'memory.enabled', values: [true] }]
       },
       {
+        key: 'memory.autoLearn',
+        label: 'Автоматически разбирать задачи в фоне',
+        type: 'boolean',
+        default: false,
+        help: 'После проверенного результата Дипи отправляет выжимку задачи и до 5 похожих записей на дополнительный платный разбор через API. Полезные решения сохраняются локально в зашифрованном виде.',
+        showIf: [{ key: 'memory.enabled', values: [true] }, { key: 'memory.learn', values: [true] }]
+      },
+      {
+        key: 'memory.learnDailyUsd',
+        label: 'Дневной бюджет фонового обучения, $',
+        type: 'number',
+        min: 0,
+        max: 50,
+        step: 0.01,
+        unit: '$',
+        default: 0.05,
+        help: 'Дополнительное ограничение внутри общих лимитов. 0 — без отдельного предела (действуют только общие лимиты)',
+        agent: 'guarded',
+        showIf: [
+          { key: 'memory.enabled', values: [true] },
+          { key: 'memory.learn', values: [true] },
+          { key: 'memory.autoLearn', values: [true] }
+        ]
+      },
+      {
         key: 'memory.lessons',
         label: 'Уроки из задач',
         type: 'textarea',
