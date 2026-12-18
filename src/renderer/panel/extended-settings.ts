@@ -113,7 +113,7 @@ export function buildExtendedSettings(info: InstalledPluginInfo, deps: ExtendedS
     '💡',
     'Думать шире',
     'Правила работы учат модель сначала понять задачу и ограничения, проверять факты инструментами, сравнивать способы и сверять ответ с требованиями. План держит длинную задачу по шагам. Самопроверка: перед отправкой вторая модель ищет в ответе ошибки и пропуски; если находит, Дипи исправляет ответ. Модель и уровень размышления для сложного чата задаются в окне чата.',
-    ['workRules', 'plan', 'selfCheck']
+    ['workRules', ['numberedSpec', 'workRules'], 'plan', 'selfCheck']
   )
   const checkModel = selfCheckModelField(info, schema.get('selfCheckModel'), values['selfCheckModel'], deps)
   if (checkModel) {
