@@ -6,7 +6,7 @@ import { isAllowed } from './access'
 import { get } from './settings'
 import { checkBudget } from './limits'
 import { hasProfile } from './immersionStore'
-import { loadSchedule, writeSchedule } from './scheduleStore'
+import { loadSchedule, parseScheduleData, writeSchedule } from './scheduleStore'
 import {
   draftFromUnknown, dueAction, nextRunAt, patchFromUnknown, record,
   type ScheduleDraft, type ScheduleResult, type ScheduleRun, type ScheduleTask
@@ -213,6 +213,21 @@ export function startScheduler(callbacks: SchedulerHost): void {
   powerMonitor.on('resume', resume)
   powerMonitor.on('unlock-screen', resume)
   resume()
+}
+
+/** Импорт расписания из полного файла настроек: заменить все задачи, сохранить и переставить таймер. */
+export function replaceSchedule(raw: unknown): number {
+  const next = parseScheduleData(raw)
+  if (host) {
+    commit(next)
+    queue.clear()
+    lastCheck = scheduleNow()
+    arm()
+  } else {
+    writeSchedule(next)
+    tasks = next
+  }
+  return next.length
 }
 
 export function refreshScheduler(): void {

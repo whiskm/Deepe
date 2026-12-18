@@ -168,6 +168,15 @@ export function onImmersionConfig(cb: (cfg: ImmersionConfig) => void): void {
   listeners.push(cb)
 }
 
+/** Импорт настроек «Погружения» из полного файла: профили, роли, лимиты и тумблер заменяются целиком. */
+export function importImmersionConfig(raw: unknown): ImmersionConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('В файле нет настроек «Погружения»')
+  const { config: next, legacySpend } = migrateConfig(raw)
+  save(next)
+  if (legacySpend) moveLegacySpend(legacySpend)
+  return next
+}
+
 /** Профиль удалили: подписчик (чаты) переводит его выбор на «Стандартный» и возвращает число затронутых. */
 export function onProfileDeleted(cb: (id: string) => number): void {
   deletedListeners.push(cb)

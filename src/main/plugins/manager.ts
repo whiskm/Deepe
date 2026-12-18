@@ -40,11 +40,11 @@ import {
   type StagedPlugin
 } from '../../shared/plugins'
 import { extractPluginArchive, MAX_ZIP_BYTES } from './archive'
-import { addAnimation, addMood, dropPluginData, makeHost, unregisterAll } from './host'
+import { addAnimation, addMood, dropPluginData, emitPluginEvent, makeHost, unregisterAll } from './host'
 import { pluginUrl } from './protocol'
 import { debug, isActive, newInstance, notifyViewChange, registry, type PluginHostAdapters, type PluginInstance, type PluginUiBlock } from './registry'
 import { startSandbox } from './sandbox'
-import { defaultsFromSchema, loadState, persistEntry, pluginsDir, pluginValues, saveState, state, stateWrites, storedGrants, storedTrust } from './state'
+import { coercePluginValue, defaultsFromSchema, loadState, persistEntry, pluginsDir, pluginValues, saveState, state, stateWrites, storedGrants, storedTrust } from './state'
 
 export { emitPluginEvent, emitRemoteEvent, resetPluginSettings, setPluginSetting } from './host'
 export type { PluginHostAdapters } from './registry'
@@ -1036,6 +1036,106 @@ export async function setPluginPermission(id: string, permission: string, grante
     persistEntry(id)
     if (running && p.enabled) await instantiate(p)
   })
+}
+
+/* ------------------------------ полный экспорт настроек ------------------------------ */
+
+export interface PluginSettingsBackup {
+  version: 1
+  entries: Record<string, { enabled?: boolean; settings: Record<string, PluginValue> }>
+  removed?: Record<string, { settings: Record<string, PluginValue> }>
+}
+
+function backupValue(raw: unknown): PluginValue | null {
+  if (typeof raw === 'string') return raw.length > 20000 ? raw.slice(0, 20000) : raw
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
+  if (typeof raw === 'boolean') return raw
+  return null
+}
+
+/**
+ * Настройки плагинов для полного файла: значения и включённость каждого плагина (без кода плагина,
+ * его хранилища и выданных разрешений: разрешения выдаёт пользователь при установке).
+ */
+export function pluginSettingsExport(): PluginSettingsBackup {
+  const entries: PluginSettingsBackup['entries'] = {}
+  for (const [id, e] of Object.entries(state.entries)) entries[id] = { enabled: e.enabled, settings: { ...e.settings } }
+  const removed: Record<string, { settings: Record<string, PluginValue> }> = {}
+  for (const [id, e] of Object.entries(state.removed)) removed[id] = { settings: { ...e.settings } }
+  return { version: 1, entries, removed }
+}
+
+/** Импорт настроек плагинов: установленным применить значения и включённость, остальным сохранить до установки. */
+export async function pluginSettingsImport(raw: unknown): Promise<{ ok: boolean; count?: number; skipped?: number; error?: string }> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'В файле нет настроек плагинов' }
+  const source = (raw as { entries?: unknown }).entries
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return { ok: false, error: 'В файле нет настроек плагинов' }
+  let applied = 0
+  let skipped = 0
+  const toggle: Array<[string, boolean]> = []
+  for (const [id, value] of Object.entries(source as Record<string, unknown>)) {
+    if (!validPluginId(id) || !value || typeof value !== 'object' || Array.isArray(value)) {
+      skipped += 1
+      continue
+    }
+    const item = value as { enabled?: unknown; settings?: unknown }
+    const rawSettings =
+      item.settings && typeof item.settings === 'object' && !Array.isArray(item.settings)
+        ? (item.settings as Record<string, unknown>)
+        : {}
+    const p = registry.plugins.get(id)
+    if (p) {
+      let changed = false
+      for (const field of p.manifest.settings ?? []) {
+        if (!(field.key in rawSettings)) continue
+        p.settings[field.key] = coercePluginValue(field, rawSettings[field.key])
+        changed = true
+      }
+      if (changed) {
+        persistEntry(id)
+        emitPluginEvent('plugin:settings', { id, key: null, values: pluginValues(p) })
+      }
+      if (typeof item.enabled === 'boolean' && item.enabled !== p.enabled) toggle.push([id, item.enabled])
+      applied += 1
+      continue
+    }
+    // плагина сейчас нет: значения сохраняются в state.entries и подхватятся при установке
+    const now = Date.now()
+    const stored = state.entries[id] ?? { enabled: true, settings: {}, source: 'catalog' as const, installedAt: now, updatedAt: now }
+    const settings: Record<string, PluginValue> = { ...stored.settings }
+    for (const [key, val] of Object.entries(rawSettings)) {
+      const clean = backupValue(val)
+      if (clean !== null && key.length <= 100) settings[key] = clean
+    }
+    state.entries[id] = {
+      ...stored,
+      enabled: typeof item.enabled === 'boolean' ? item.enabled : stored.enabled,
+      settings,
+      updatedAt: now
+    }
+    applied += 1
+  }
+  const removed = (raw as { removed?: unknown }).removed
+  if (removed && typeof removed === 'object' && !Array.isArray(removed)) {
+    for (const [id, value] of Object.entries(removed as Record<string, unknown>)) {
+      if (!validPluginId(id) || registry.plugins.has(id) || !value || typeof value !== 'object' || Array.isArray(value)) continue
+      const rs = (value as { settings?: unknown }).settings
+      if (!rs || typeof rs !== 'object' || Array.isArray(rs)) continue
+      const settings: Record<string, PluginValue> = {}
+      for (const [key, val] of Object.entries(rs as Record<string, unknown>)) {
+        const clean = backupValue(val)
+        if (clean !== null && key.length <= 100) settings[key] = clean
+      }
+      state.removed[id] = { settings, ts: Date.now() }
+    }
+  }
+  await saveState()
+  for (const [id, enabled] of toggle) {
+    const res = await setPluginEnabled(id, enabled, true)
+    if (!res.ok) skipped += 1
+  }
+  notifyViewChange()
+  return applied > 0 ? { ok: true, count: applied, skipped } : { ok: false, error: 'В файле нет известных плагинов' }
 }
 
 export function openPluginFolder(id: string): { ok: boolean; error?: string } {

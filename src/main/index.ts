@@ -1,5 +1,5 @@
 import { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, nativeImage, globalShortcut, ipcMain, powerMonitor, protocol, screen, session, shell } from 'electron'
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, normalize } from 'node:path'
 import { homedir } from 'node:os'
@@ -9,10 +9,11 @@ protocol.registerSchemesAsPrivileged([
   // файлы плагинов: HTML-окна, скины и страница песочницы (src/main/plugins/protocol.ts)
   { scheme: 'deepe-plugin', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ])
-import { refreshScheduler, removeSchedule, runSchedule, saveSchedule, scheduleAfterTurn, scheduleList, setSchedule, startScheduler, stopScheduler } from './scheduler'
+import { refreshScheduler, removeSchedule, replaceSchedule, runSchedule, saveSchedule, scheduleAfterTurn, scheduleList, setSchedule, startScheduler, stopScheduler } from './scheduler'
 import { VoiceEngine } from './voice'
 import type { VoiceAction, VoicePhase } from '../shared/voice'
 import { voiceSettings, get, getValues, exportSnapshot, importValues, loadSettings, rawStored, resetAll, setValue, bundle, spanSeconds } from './settings'
+import { WALLPAPER_TYPES, WALLPAPER_MAX_MB, findCustomWallpaper, isFullBackup, makeFullBackup, parseFullBackup, readWallpaperBackup, writeWallpaperBackup } from './settingsBackup'
 import { getState, loadState, saveState } from './state'
 import {
   createSession,
@@ -86,6 +87,7 @@ import {
   deepeModelFor,
   getImmersionConfig,
   getProfile,
+  importImmersionConfig,
   listModels,
   loadImmersionConfig,
   onImmersionConfig,
@@ -133,6 +135,8 @@ import {
   installFromCatalog,
   installStaged,
   openPluginFolder,
+  pluginSettingsExport,
+  pluginSettingsImport,
   pluginViewCall,
   servePluginFiles,
   setPluginPermission,
@@ -154,7 +158,7 @@ import {
   uninstallPlugin,
   updatePlugin
 } from './plugins'
-import { mcpImport, mcpParse, mcpRemove, mcpRestart, mcpSave, mcpSet, mcpSources, mcpView, setMcpChangeListener, startMcp, stopMcp } from './mcp'
+import { mcpExportSettings, mcpImport, mcpImportSettings, mcpParse, mcpRemove, mcpRestart, mcpSave, mcpSet, mcpSources, mcpView, setMcpChangeListener, startMcp, stopMcp } from './mcp'
 import { draftFromUnknown, importFromUnknown, patchFromUnknown } from '../shared/mcp'
 import { fallAsleep, hourly as activityHourly, persist as persistActivity, stats as activityStats, wakeUp } from './activity'
 import { captureScreenNow, clickLoopGuard, clickRemember, describeDrag, describeInput, inputDiagnosticsReport, noteScreenLook, runTool, setAnimationHandler, setCaptureWrapper, setClickThrough, setSelfWindows, shotPoint, type CaptureKind, type SelfWindow } from './tools'
@@ -168,7 +172,7 @@ import { finishSetup, initWelcome, openWelcome, refreshTourCard, setCardHeight, 
 import { SAMPLE_QUESTION, USER_NAME_FACT, USER_NAME_MAX, isTourEvent, shouldShowWelcome, type TourMode, type TourOp, type WelcomeKeyResult, type WelcomeMode } from '../shared/welcome'
 import { API_KEYS_URL, findApiKey, maskApiKeyInText } from '../shared/keys'
 import { applyUpdateSettings, check as checkUpdate, download as downloadUpdate, getUpdateState, initUpdater, install as installUpdate, onUpdateChange, shutdownUpdater } from './updater'
-import type { AppStatus, ChibiMenuEntry, ChibiMenuIcon, ConfirmChoice, PanelView, PluginOpResult, Presence, RemoteDownloadRef, SettingsBundle } from '../shared/api'
+import type { AppStatus, AllSettingsImportResult, ChibiMenuEntry, ChibiMenuIcon, ConfirmChoice, PanelView, PluginOpResult, Presence, RemoteDownloadRef, SettingsBundle } from '../shared/api'
 import {
   APP_ID,
   applyWindowIcon,
@@ -667,29 +671,13 @@ function applyAppChrome(win: BrowserWindow): void {
 }
 
 /** Свои обои окна приложения: копия выбранной картинки в папке данных Deepe (оригинал можно удалить). */
-const WALLPAPER_TYPES: Record<string, string> = {
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.bmp': 'image/bmp',
-  '.avif': 'image/avif'
-}
-const WALLPAPER_MAX_MB = 30
-
 function wallpaperDir(): string {
   return join(app.getPath('userData'), 'wallpaper')
 }
 
 /** Файл своих обоев (custom.<расширение>) или null, если его нет. */
 function customWallpaper(): string | null {
-  try {
-    const name = readdirSync(wallpaperDir()).find((f) => f.startsWith('custom.') && WALLPAPER_TYPES[extname(f).toLowerCase()])
-    return name ? join(wallpaperDir(), name) : null
-  } catch {
-    return null
-  }
+  return findCustomWallpaper(app.getPath('userData'))
 }
 
 /** «Выбрать картинку…»: окно выбора файла, копия в папку данных, настройка «Обои» становится «Своя картинка». */
@@ -3560,6 +3548,7 @@ function importSettingsFile(file: string): { ok: boolean; count?: number; skippe
   try {
     const before = getValues()
     const parsed = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as unknown
+    if (isFullBackup(parsed)) return { ok: false, error: 'Это полный файл настроек. Нажмите «Импорт всего».' }
     // лимиты под паролем импорт не меняет
     const result = importValues(parsed, limitsEditable() ? undefined : isLimitKey)
     forgetActive('импорт настроек')
@@ -3568,6 +3557,106 @@ function importSettingsFile(file: string): { ok: boolean; count?: number; skippe
     return { ok: true, count: result.count, skipped: result.skipped, bundle: bundle() }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/**
+ * Полный файл настроек: все поля схемы и отдельные хранилища — «Погружение», расписание,
+ * серверы MCP, настройки плагинов и свои обои. Ключ API и секреты MCP не пишутся.
+ */
+function exportAllSettingsFile(): { ok: boolean; path?: string; error?: string } {
+  try {
+    const stamp = new Date().toISOString().slice(0, 10)
+    const file = join(exportsDir(), `deepe-full-${stamp}.json`)
+    const data = makeFullBackup(
+      {
+        settings: exportSnapshot(),
+        immersion: getImmersionConfig(),
+        schedule: { version: 1, tasks: scheduleList() },
+        mcp: mcpExportSettings(),
+        plugins: pluginSettingsExport(),
+        wallpaper: readWallpaperBackup(app.getPath('userData'))
+      },
+      { now: Date.now(), appVersion: app.getVersion() }
+    )
+    writeFileSync(file, JSON.stringify(data, null, 2), 'utf8')
+    return { ok: true, path: file }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+async function importAllSettingsFile(file: string): Promise<AllSettingsImportResult> {
+  const warnings: string[] = []
+  const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+  try {
+    const before = getValues()
+    const parsed = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as unknown
+    const full = parseFullBackup(parsed)
+    // 1. Обычные настройки: лимиты под паролем не меняются.
+    const result = importValues(full.settings, limitsEditable() ? undefined : isLimitKey)
+    // 2. Профили и роли «Погружения».
+    let profiles = 0
+    if (full.immersion) {
+      try {
+        profiles = importImmersionConfig(full.immersion).profiles.length
+      } catch (err) {
+        warnings.push(`Погружение: ${errText(err)}`)
+      }
+    }
+    // 3. Задачи по расписанию.
+    let schedules = 0
+    if (full.schedule) {
+      try {
+        schedules = replaceSchedule(full.schedule)
+      } catch (err) {
+        warnings.push(`Расписание: ${errText(err)}`)
+      }
+    }
+    // 4. Серверы MCP (без секретов: значения переменных и заголовков нужно ввести заново).
+    let mcpServers = 0
+    if (full.mcp) {
+      try {
+        const r = await mcpImportSettings(full.mcp)
+        if (r.ok) mcpServers = r.count ?? 0
+        else warnings.push(`MCP: ${r.error ?? 'не импортированы'}`)
+      } catch (err) {
+        warnings.push(`MCP: ${errText(err)}`)
+      }
+    }
+    // 5. Настройки плагинов (сами плагины не устанавливаются).
+    let plugins = 0
+    if (full.plugins) {
+      try {
+        const r = await pluginSettingsImport(full.plugins)
+        if (r.ok) plugins = r.count ?? 0
+        else warnings.push(`Плагины: ${r.error ?? 'не импортированы'}`)
+      } catch (err) {
+        warnings.push(`Плагины: ${errText(err)}`)
+      }
+    }
+    // 6. Своя картинка обоев.
+    let wallpaper = false
+    if (full.wallpaper) {
+      try {
+        wallpaper = writeWallpaperBackup(app.getPath('userData'), full.wallpaper)
+      } catch (err) {
+        warnings.push(`Обои: ${errText(err)}`)
+      }
+    }
+    forgetActive('импорт настроек')
+    applySettings()
+    afterBulkSettingsChange(before)
+    return {
+      ok: true,
+      count: result.count,
+      skipped: result.skipped,
+      bundle: bundle(),
+      parts: { schedules, mcpServers, plugins, profiles, wallpaper },
+      ...(warnings.length > 0 ? { warnings } : {})
+    }
+  } catch (err) {
+    return { ok: false, error: errText(err) }
   }
 }
 
@@ -3911,6 +4000,23 @@ function registerIpc(): void {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
   })
+  routeInvoke('settings:exportAll', () => exportAllSettingsFile())
+  routeInvoke('settings:importAll', async () => {
+    try {
+      const parent = panel && !panel.isDestroyed() ? panel : undefined
+      const options: Electron.OpenDialogOptions = {
+        title: 'Импорт всех настроек Deepe',
+        defaultPath: exportsDir(),
+        filters: [{ name: 'Полный файл настроек Deepe', extensions: ['json'] }],
+        properties: ['openFile']
+      }
+      const picked = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+      if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true }
+      return await importAllSettingsFile(picked.filePaths[0])
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
   routeInvoke('stats:export', () => exportStatsFile())
   // было ipcMain.handle, а preload шлёт send: кнопки «показать в папке» молчали
   routeSend('shell:showItem', (_ctx, filePath: string) => {
@@ -4069,10 +4175,15 @@ function registerIpc(): void {
   phoneRoute('chat:showFile', (_ctx, id: string) => outDownload(id))
   phoneRoute('chat:export', async (_ctx, id: string) => withDownload(await exportChatToDir(exportsDir(), String(id ?? ''))))
   phoneRoute('settings:export', () => withDownload(exportSettingsFile()))
+  phoneRoute('settings:exportAll', () => withDownload(exportAllSettingsFile()))
   phoneRoute('stats:export', () => withDownload(exportStatsFile()))
   phoneRoute('settings:import', async (_ctx, path: string) => {
     const file = await inboxFile(path)
     return file ? importSettingsFile(file) : { ok: false, error: 'Файл с телефона не найден' }
+  })
+  phoneRoute('settings:importAll', async (_ctx, path: string) => {
+    const file = await inboxFile(path)
+    return file ? importAllSettingsFile(file) : { ok: false, error: 'Файл с телефона не найден' }
   })
   phoneRoute('plugins:installFile', async (_ctx, path: string) => {
     const file = await inboxFile(path)
