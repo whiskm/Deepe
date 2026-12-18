@@ -154,6 +154,7 @@ import { captureScreenNow, clickLoopGuard, clickRemember, describeDrag, describe
 import { closeBrowser } from './browser'
 import { stopAllJobs } from './jobs'
 import { buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
+import { experience } from './experience'
 import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
 import { finishSetup, initWelcome, openWelcome, refreshTourCard, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeSetupWindow, welcomeView } from './welcome'
 import { SAMPLE_QUESTION, USER_NAME_FACT, USER_NAME_MAX, isTourEvent, shouldShowWelcome, type TourMode, type TourOp, type WelcomeKeyResult, type WelcomeMode } from '../shared/welcome'
@@ -4049,6 +4050,7 @@ if (!gotLock) {
     stoppingPlugins ??= Promise.all([
       voiceRecognition?.catch(() => {}),
       voiceDownload?.catch(() => {}),
+      experience.close().catch(err => console.error('[experience] shutdown failed', err)),
       stopPlugins().catch(err => console.error('[plugins] shutdown failed', err)),
       closeBrowser().catch(err => console.error('[browser] shutdown failed', err)),
       stopMcp().catch(err => console.error('[mcp] shutdown failed', err))
