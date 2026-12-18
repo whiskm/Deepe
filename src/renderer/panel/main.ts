@@ -1471,6 +1471,8 @@ interface ConfirmDialogOptions {
   /** подпись флажка; без неё флажка нет */
   checkbox?: string
   confirmLabel?: string
+  /** Enter отменяет (фокус на «Отмене»): защита от случайного удаления, удаляет только клик по красной кнопке */
+  enterCancels?: boolean
 }
 
 /** Окно подтверждения в стиле окна: «Отмена», подтверждение и необязательный флажок. */
@@ -1508,6 +1510,11 @@ function confirmDialog(opts: ConfirmDialogOptions): Promise<{ ok: boolean; check
         e.stopPropagation()
         close(false)
       } else if (e.key === 'Enter' && document.activeElement !== chk) {
+        if (opts.enterCancels && document.activeElement !== ok) {
+          e.preventDefault()
+          close(false)
+          return
+        }
         e.preventDefault()
         close(true)
       }
@@ -1522,7 +1529,8 @@ function confirmDialog(opts: ConfirmDialogOptions): Promise<{ ok: boolean; check
     back.append(card)
     document.body.append(back)
     document.addEventListener('keydown', onKey, true)
-    ok.focus()
+    if (opts.enterCancels) cancel.focus()
+    else ok.focus()
   })
 }
 
@@ -1620,9 +1628,17 @@ function fillHistory(
     del.addEventListener('click', (e) => {
       e.stopPropagation()
       if (busy && session.id === activeId) return
-      void window.deepe.chatDelete(session.id).then(() => {
-        if (session.id === activeId) void loadSession()
-        return reload()
+      // удаление без случайного нажатия: сначала спросить, Enter — отмена
+      const name = session.title || 'Новый чат'
+      const what = session.count > 0
+        ? `Чат «${name}» и ${plural(session.count, 'сообщение', 'сообщения', 'сообщений')} будут удалены. Это нельзя отменить.`
+        : `Чат «${name}» будет удалён. Это нельзя отменить.`
+      void confirmDialog({ title: 'Удалить чат?', text: what, confirmLabel: 'Удалить', enterCancels: true }).then((res) => {
+        if (!res.ok) return
+        return window.deepe.chatDelete(session.id).then(() => {
+          if (session.id === activeId) void loadSession()
+          return reload()
+        })
       })
     })
     item.append(text, rename, del)
@@ -1748,9 +1764,11 @@ function fillHistory(
     const remove = async (): Promise<void> => {
       const res = await confirmDialog({
         title: 'Удалить папку?',
-        text: `Папка «${folder.name}»${kids > 0 ? ' вместе с папками внутри' : ''} будет удалена.`,
+        text: `Папка «${folder.name}»${kids > 0 ? ' и папки внутри' : ''} будет удалена.`
+          + (count > 0 ? ' Чаты, которые не отмечены, останутся в общем списке.' : ''),
         checkbox: count > 0 ? `Удалить чаты внутри (${count})` : undefined,
-        confirmLabel: 'Удалить'
+        confirmLabel: 'Удалить',
+        enterCancels: true
       })
       if (!res.ok) return
       const done = await window.deepe.chatFolderDelete(folder.id, res.checked)
