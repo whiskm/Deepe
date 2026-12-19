@@ -147,6 +147,23 @@ test('опыт в обычном чате, с расширенной памят�
   assert.equal(typeof end[1].content, 'string')
   for (const [key, value] of original) settings.setValue(key, value)
 
+  // После обновления урок доступен через подбор, но больше не добавляется во все запросы.
+  settings.importValues({ values: { 'memory.lessons': '- Сборку проекта Polaris запускать через pnpm' } })
+  chat.createSession()
+  await ask('Как запустить сборку Polaris?')
+  assert.match(requests[0].messages.at(-1).content, /через pnpm/)
+  assert.doesNotMatch(requests[0].messages[0].content, /Polaris|action lesson/)
+  chat.createSession()
+  await ask('Что ты помнишь?')
+  assert.doesNotMatch(JSON.stringify(requests), /Polaris|action lesson/)
+  const mem = requests[0].tools.find(t => t.function.name === 'memory')
+  assert.deepEqual(mem.function.parameters.properties.action.enum, ['remember', 'forget', 'list', 'clear'])
+  chat.createSession()
+  next = { id: 'missing', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: join(profile, 'absent.txt') }) } }
+  await ask('Проверь файл')
+  assert.match(requests[1].messages.at(-1).content, /После исправления проверь результат/)
+  assert.doesNotMatch(JSON.stringify(requests), /action lesson/)
+
   const item = await experience.add({ sources: () => [] }, {
     title: 'Границы слайдов', situation: 'Презентация', error: 'Заголовок обрезан', tags: ['pptx'],
     cause: 'DETAIL_ONLY_438', fix: 'HINT_ONLY_437'

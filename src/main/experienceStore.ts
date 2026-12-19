@@ -37,7 +37,7 @@ import type {
   ExperienceImportStrategy,
   ExperienceUserFeedbackEntry
 } from '../shared/experienceUi'
-import { untrustedSources } from '../shared/lessons'
+import { hasUntrustedExperienceSources } from '../shared/experienceLearn'
 import type { ToolContext } from './deepseekWeb'
 
 interface StoreOptions {
@@ -99,6 +99,7 @@ export interface MergeCardsResult {
 
 export interface ImportCardRecord {
   draft: ExperienceDraft
+  fromLessons?: true
   pinned?: boolean
   userEdited?: boolean
   userEditedAt?: number | null
@@ -124,7 +125,7 @@ export interface DailyStatDelta {
   costUsd?: number
 }
 
-const MAX_RECORDS = 2000
+export const MAX_RECORDS = 2000
 const MAX_APPLIED_EVENTS = 5000
 const MAX_VERSIONS_PER_CARD = 8
 const MAX_FEEDBACK_ROWS = 5000
@@ -211,9 +212,7 @@ function trusted(ctx: StoreContext): void {
   } catch {
     throw new ExperienceError('untrusted')
   }
-  // Метка «файл …» сама по себе не отличает вложение от созданного Дипи файла.
-  if (!Array.isArray(sources) || sources.some(s => typeof s !== 'string' || s.startsWith('файл ') || s === 'поиск по файлам') ||
-      untrustedSources(sources).length) {
+  if (!sources || hasUntrustedExperienceSources(sources)) {
     throw new ExperienceError('untrusted')
   }
 }
@@ -1474,6 +1473,7 @@ export class ExperienceStore {
             const next: Experience = {
               ...existing,
               ...draft,
+              fromLessons: rec.fromLessons,
               revision: existing.revision + 1,
               updatedAt: Math.max(now, existing.updatedAt),
               successes: 0,
@@ -1516,6 +1516,7 @@ export class ExperienceStore {
           const archivedAt = rec.archivedAt ? Math.min(now, Math.max(createdAt, Math.trunc(rec.archivedAt))) : null
           const item: Experience = {
             ...renamedDraft,
+            ...(rec.fromLessons ? { fromLessons: true } : {}),
             id: 'ex-' + randomUUID().replaceAll('-', ''),
             revision: 1,
             createdAt,
@@ -1555,6 +1556,7 @@ export class ExperienceStore {
         const archivedAt = rec.archivedAt ? Math.min(now, Math.max(createdAt, Math.trunc(rec.archivedAt))) : null
         const item: Experience = {
           ...draft,
+          ...(rec.fromLessons ? { fromLessons: true } : {}),
           id: 'ex-' + randomUUID().replaceAll('-', ''),
           revision: 1,
           createdAt,
@@ -1588,6 +1590,12 @@ export class ExperienceStore {
         added++
       }
 
+      // Не фиксируем нечитаемый шифротекст даже при ошибке системного хранилища.
+      for (const { item, body } of toInsert) {
+        if (item.fromLessons && await this.options.decrypt(body) !== JSON.stringify(item)) {
+          throw new ExperienceError('encryption')
+        }
+      }
       if (toInsert.length === 0 && toUpdate.length === 0) {
         return { added: 0, replaced: 0, skipped }
       }
@@ -1620,6 +1628,24 @@ export class ExperienceStore {
       for (const { item } of toUpdate) items.set(item.id, item)
       return { added, replaced, skipped }
     }, () => trusted(ctx))
+  }
+
+  /** Проверка после COMMIT. Читаем именно SQLite, без доверия к кэшу в памяти. */
+  verifyStoredFixes(fixes: ReadonlySet<string>): Promise<string[]> {
+    return this.access(async (db, items) => {
+      const verified = new Set<string>()
+      const read = db.prepare('SELECT revision, body FROM experience WHERE id = ?')
+      for (const item of items.values()) {
+        if (!fixes.has(item.fix) || verified.has(item.fix)) continue
+        const row = read.get(item.id)
+        if (!(row?.body instanceof Uint8Array)) throw new ExperienceError('unreadable')
+        const raw = await this.options.decrypt(Buffer.from(row.body))
+        const card = readExperience(JSON.parse(raw), item.id, row.revision)
+        if (card.fix === item.fix) verified.add(item.fix)
+      }
+      if (dataVersion(db) !== this.version) throw new ExperienceError('conflict')
+      return [...verified]
+    })
   }
 
   /** Прочитать компактную ежедневную агрегацию активности обучения. */

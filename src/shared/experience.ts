@@ -10,7 +10,6 @@ import {
   type StalenessSignalKind
 } from './experienceScore'
 import { duplicateOf, normalizeFact, numbersOf } from './facts'
-import { lessonRisk } from './lessons'
 
 export type {
   ExperienceOutcomeEntry,
@@ -90,6 +89,7 @@ export interface Experience extends ExperienceDraft {
   replacedById: string | null
   restoredAt: number | null
   // --- Этап 5: пользовательские правки, закрепление, история версий, отзывы ---
+  fromLessons?: true
   pinned: boolean
   userEdited: boolean
   userEditedAt: number | null
@@ -127,7 +127,7 @@ const address = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.|[^\s@]+@[^\s@]+\.[^\s@]+|(?:[\p
 export function experienceRisk(clean: string): 'secret' | 'link' | undefined {
   if (credential.test(clean)) return 'secret'
   if (address.test(clean)) return 'link'
-  return lessonRisk(clean)
+  if (/\bsk-[A-Za-z0-9_-]{16,}|\b(?:\d[ -]?){13,19}\b/i.test(clean)) return 'secret'
 }
 
 function text(value: unknown, max: number, optional = false): string {
@@ -406,6 +406,7 @@ export function readExperience(raw: unknown, id: unknown, revision: unknown): Ex
     archiveReason,
     replacedById,
     restoredAt,
+    ...(v.fromLessons === true ? { fromLessons: true } : {}),
     pinned,
     userEdited,
     userEditedAt,

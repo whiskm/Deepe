@@ -32,7 +32,7 @@ import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore
 import { endPause, enterPilot, exitPilot, isPilotActive, onPilotChange, onResumeRequest, pauseBegunSince, pausedSince, reclaimedSince, setPilotTask, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
 import { moodsCatalog } from '../shared/animations'
-import { LESSON_HINT, learnEnabled, lessonData, lessonRules, lessonsPrompt, memoryData, memoryEnabled, memoryPrompt, memoryRules } from './memory'
+import { learnEnabled, memoryData, memoryEnabled, memoryPrompt, memoryRules } from './memory'
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
@@ -458,7 +458,7 @@ function needsConfirmation(name: string, rawArgs: string, inPilot: boolean): str
   if (isMcpTool(name)) return mcpConfirmation(name, policy)
   if (name === 'mcp') return mcpControlConfirmation(toolArgs(rawArgs), policy)
   if (name === 'memory' && toolArgs(rawArgs).action === 'clear') {
-    return 'Безвозвратно удалятся факты, уроки и все записи опыта, включая архив.'
+    return 'Безвозвратно удалятся факты и все записи опыта, включая архив.'
   }
   if (name === 'schedule') return scheduleConfirmation(toolArgs(rawArgs), policy)
   if (name === 'app_control') {
@@ -1773,7 +1773,6 @@ function systemPromptCore(withMoods: boolean, stable = false): string {
   if (stable) {
     // Общие инструкции одинаковы во всех чатах. Дату и доступные пути всегда читаем заново.
     if (memoryEnabled()) parts.push(memoryRules(get<boolean>('memory.auto') !== false))
-    if (learnEnabled()) parts.push(lessonRules())
     parts.push(...environment.reverse())
   }
   return parts.join('\n')
@@ -1810,7 +1809,7 @@ function omittedPluginsHint(omitted: PluginExtension[]): string {
 }
 
 /**
- * Хвост системной инструкции: что я помню, уроки и правила плагинов. Меняется чаще всего, поэтому
+ * Хвост системной инструкции: память и правила плагинов. Меняется чаще всего, поэтому
  * при «Экономии» (cacheMoveMemory) переносится к последнему сообщению пользователя, а не в начало.
  * lazy: правила плагинов подключаются только для упомянутых плагинов.
  */
@@ -1826,7 +1825,6 @@ function systemTail(dataOnly: boolean, lazy?: LazyInput | null, hint = false, in
       parts.push(memoryPrompt(get<boolean>('memory.auto') !== false))
     }
   }
-  if (learnEnabled()) parts.push(dataOnly ? lessonData() : lessonsPrompt())
   if (systemExtensions.size > 0) {
     if (lazy) {
       const r = lazyExtensions(extensionEntries(), lazy)
@@ -1963,7 +1961,7 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
       ? 'Сейчас идёт автоматический запуск по расписанию. Для schedule разрешены только list и history.'
       : 'Сейчас обычный запрос пользователя. Можно управлять расписанием через schedule, даже если в истории есть автоматические запуски.'
   ].join('\n') : ''
-  // «Экономия»: хвост инструкции (память, уроки, правила плагинов) и правила плагинов по надобности
+  // «Экономия»: хвост инструкции (память, правила плагинов) и правила плагинов по надобности
   let corePrompt = eco ? systemPromptCore(withMood, eco.cacheMoveMemory) : systemPrompt(withMood)
   let tailText = ''
   if (eco) {
@@ -2162,7 +2160,7 @@ export interface TurnState {
 
 /**
  * Сбой инструмента в ходе: после двух модель думает на максимуме (уровень «Авто»).
- * true у первого сбоя хода: к нему добавляется подсказка записать урок.
+ * true у первого сбоя хода: к нему добавляется напоминание проверить решение.
  */
 function noteTrouble(turn: TurnState, output: string | null): boolean {
   if (output !== null && !toolFailed(output)) return false
@@ -2170,9 +2168,11 @@ function noteTrouble(turn: TurnState, output: string | null): boolean {
   return turn.troubles === 1
 }
 
-/** Подсказка урока к первому сбою хода, вне меток чужого текста: это указание Deepe. */
-function lessonHint(first: boolean): string {
-  return first && learnEnabled() ? `\n\n${LESSON_HINT}` : ''
+/** Напоминание вне внешнего текста. Решение о записи принимает штатный фоновый разбор. */
+function experienceHint(first: boolean): string {
+  return first && learnEnabled()
+    ? '\n\nПосле исправления проверь результат. Для разбора опыта укажи, что сработало и чем это подтверждено.'
+    : ''
 }
 
 export function closeTurn(turn: TurnState, channel: 'chat:done' | 'chat:error', payload: Record<string, unknown>): void {
@@ -2321,7 +2321,7 @@ async function runReadBatch(
     // чужой текст помечаем, как у одиночного вызова
     const external = externalLabel(name, args, false)
     if (external) output = wrapExternal(external, output)
-    output += lessonHint(first)
+    output += experienceHint(first)
     emit('chat:tool', { sessionId, id: call.id, status: 'done', name, args, output: output.slice(0, 600) })
     return output
   })
@@ -2566,7 +2566,7 @@ export async function executeToolCalls(
     // действие в браузере с реакцией страницы, как клик мышью, повтором не считается
     const hint = loops.after(toolName, callArgs, output, isUiTool || toolName === 'browser')
     if (hint) output = `${output}\n\n${hint}`
-    output += lessonHint(firstTrouble) + budgetNote + modeNote
+    output += experienceHint(firstTrouble) + budgetNote + modeNote
 
     if (toolName === 'screen_capture' || toolName === 'browser') {
       const shot = takeScreenshot()
