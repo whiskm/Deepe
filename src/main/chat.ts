@@ -591,10 +591,12 @@ export function externalSources(sessionId: string): string[] {
 
 /** Шаги инструментов хода без аргументов для фонового анализа опыта. */
 export function extractLearningTools(messages: StoredMessage[]): LearningToolStep[] {
+  let batch = 0
   const names = new Map<string, string>()
   const out: LearningToolStep[] = []
   for (const m of messages) {
     if (m.role === 'assistant' && m.tool_calls?.length) {
+      batch++
       for (const call of m.tool_calls) {
         names.set(call.id, call.function.name)
       }
@@ -610,6 +612,8 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
       }
       out.push({
         name,
+        batch,
+        callId: m.tool_call_id,
         output: content,
         failed: toolFailed(content)
       })
@@ -2900,12 +2904,14 @@ async function runSteps(
         const turnSlice = snapshot.slice(turnStartIndex)
         void scheduleExperienceLearning({
           sessionId,
+          turnId: `${turnStartIndex}:${assistant.ts}`,
           mode: 'chat',
           question: ask.text,
           previousAssistant,
           answer: parsed.text,
           tools: extractLearningTools(turnSlice),
           sources: [...priorSources, ...externalSourcesOf(snapshot)],
+          presentedExperiences: experience.presented(),
           selfCheckFixed: assistant.check === 'fixed',
           reviewProblems: assistant.check === 'fixed' ? reviewProblems : undefined,
           origin: turn.origin,

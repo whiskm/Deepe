@@ -167,7 +167,7 @@ import { captureScreenNow, clickLoopGuard, clickRemember, describeDrag, describe
 import { closeBrowser } from './browser'
 import { stopAllJobs } from './jobs'
 import { animationCatalog, buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
-import { experience, shutdownExperienceLearning } from './experience'
+import { experience, shutdownExperienceLearning, shutdownExperienceReviewer, startExperienceReviewer } from './experience'
 import { describeClickTrigger, findClickRule, hasClickRules, modsKey, modsOf, nextClickTarget, parseClickRules, type ClickCounterState, type ClickMod, type ClickMods, type ClickRule, type ClickRuleAction, type ClicksCatalog } from '../shared/clicks'
 import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
 import { finishSetup, initWelcome, openWelcome, refreshTourCard, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeSetupWindow, welcomeView } from './welcome'
@@ -4404,6 +4404,7 @@ if (!gotLock) {
       busy: isBusy, run: runScheduledTurn, notify: notifyScheduled,
       changed: tasks => broadcast('schedule:changed', tasks)
     })
+    startExperienceReviewer(isBusy)
     runDevHooks()
   })
 
@@ -4426,9 +4427,10 @@ if (!gotLock) {
     stoppingPlugins ??= Promise.all([
       voiceRecognition?.catch(() => {}),
       voiceDownload?.catch(() => {}),
-      shutdownExperienceLearning()
-        .catch(err => console.error('[experience] learner shutdown failed', err))
-        .finally(() => experience.close().catch(err => console.error('[experience] shutdown failed', err))),
+      Promise.all([
+        shutdownExperienceLearning().catch(err => console.error('[experience] learner shutdown failed', err)),
+        shutdownExperienceReviewer().catch(err => console.error('[experience] reviewer shutdown failed', err))
+      ]).finally(() => experience.close().catch(err => console.error('[experience] shutdown failed', err))),
       stopPlugins().catch(err => console.error('[plugins] shutdown failed', err)),
       closeBrowser().catch(err => console.error('[browser] shutdown failed', err)),
       stopMcp().catch(err => console.error('[mcp] shutdown failed', err))

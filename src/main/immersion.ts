@@ -1608,11 +1608,13 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
         const allHistory = [...readSession(sessionId), ...task.chain]
         void scheduleExperienceLearning({
           sessionId,
+          turnId: task.record.id,
           mode: 'immersion',
           question: task.record.question,
           answer: final.content,
           tools: extractLearningTools(task.chain),
           sources: [...task.learningSources, ...externalSourcesOf(allHistory)],
+          presentedExperiences: experience.presented(),
           advisorsCount: task.record.advice.length,
           finishedAt: task.record.finishedAt ?? Date.now()
         })

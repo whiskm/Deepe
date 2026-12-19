@@ -21,6 +21,10 @@ export interface LearningRunResult {
   mode: LearningMode
   savedIds: string[]
   updatedIds: string[]
+  evaluatedIds: string[]
+  helpedIds: string[]
+  failedIds: string[]
+  uncertainIds: string[]
   rejected: string[]
   costUsd: number
   tokensIn: number
@@ -53,11 +57,13 @@ interface ActiveJob {
 const DEFAULT_MODEL = 'deepseek-flash'
 const DEFAULT_TIMEOUT_MS = 25_000
 const RECENT_LIMIT = 64
-const MAX_TOKENS = 900
+const MAX_TOKENS = 1100
 
 function turnFingerprint(input: LearningTurnInput): string {
   const h = createHash('sha256')
   h.update(input.sessionId)
+  h.update('\0')
+  h.update(input.turnId ?? '')
   h.update('\0')
   h.update(input.mode)
   h.update('\0')
@@ -69,6 +75,12 @@ function turnFingerprint(input: LearningTurnInput): string {
     h.update(t.name)
     h.update(t.failed ? ':1:' : ':0:')
     h.update(t.output.slice(0, 120))
+    h.update('\0')
+  }
+  for (const p of (input.presentedExperiences ?? []).slice(0, 10)) {
+    h.update(p.id)
+    h.update(':')
+    h.update(String(p.revision))
     h.update('\0')
   }
   return h.digest('hex').slice(0, 24)
@@ -86,6 +98,10 @@ function emptyResult(
     mode: input.mode,
     savedIds: [],
     updatedIds: [],
+    evaluatedIds: [],
+    helpedIds: [],
+    failedIds: [],
+    uncertainIds: [],
     rejected: [],
     costUsd: 0,
     tokensIn: 0,
@@ -94,7 +110,8 @@ function emptyResult(
 }
 
 /**
- * Фоновый движок автоматического обучения на завершённых ходах обычного чата и «Погружения».
+ * Фоновый движок автоматического обучения и самооценки эффективности опыта
+ * на завершённых ходах обычного чата и «Погружения».
  *
  * Работает полностью вне основного хода: не задерживает ответ, сериализует фоновые запросы,
  * учитывает общие и отдельные лимиты расходов, останавливается при выключении обучения или очистке памяти.
@@ -171,7 +188,7 @@ export class ExperienceLearner {
   }
 
   /**
-   * Поставить завершённый ход на фоновый разбор.
+   * Поставить завершённый ход на фоновый разбор и самооценку показанных карточек.
    * Синхронно отсеивает неподходящие ходы до постановки в очередь.
    */
   schedule(input: LearningTurnInput): Promise<LearningRunResult> {
@@ -195,13 +212,14 @@ export class ExperienceLearner {
     const controller = new AbortController()
     const snapshot: LearningTurnInput = {
       ...input,
-      tools: input.tools.map(({ name, output, failed }) => ({ name, output, failed })),
+      tools: input.tools.map(({ name, output, failed, batch, callId }) => ({ name, output, failed, batch, callId })),
       sources: [...input.sources],
+      presentedExperiences: input.presentedExperiences?.map(p => ({ ...p, tags: [...p.tags] })),
       reviewProblems: input.reviewProblems ? [...input.reviewProblems] : undefined
     }
 
     const promise = this.queue
-      .then(() => this.runJob(snapshot, worth.triggers, jobEpoch, controller))
+      .then(() => this.runJob(snapshot, fp, worth.triggers, jobEpoch, controller))
       .catch(() => emptyResult(snapshot, 'error', 'analysis_failed'))
     this.queue = promise.then(
       () => {},
@@ -229,6 +247,7 @@ export class ExperienceLearner {
 
   private async runJob(
     input: LearningTurnInput,
+    turnFp: string,
     triggers: ReturnType<typeof evaluateLearningWorthiness>['triggers'],
     jobEpoch: number,
     controller: AbortController
@@ -328,6 +347,10 @@ export class ExperienceLearner {
       mode: input.mode,
       savedIds: [],
       updatedIds: [],
+      evaluatedIds: [],
+      helpedIds: [],
+      failedIds: [],
+      uncertainIds: [],
       rejected: [],
       costUsd,
       tokensIn,
@@ -347,59 +370,107 @@ export class ExperienceLearner {
     const candidateIds = new Set(candidates.map((c) => c.id))
     const parsed = parseLearningResponse(completion.content, input, candidateIds)
     baseResult.rejected.push(...parsed.rejected)
-    if (parsed.decision !== 'save' || parsed.items.length === 0) {
-      return { ...baseResult, status: 'skipped', reason: parsed.reason }
+
+    // Хранилище вызывает sources повторно после асинхронного шифрования, до COMMIT.
+    const ctx = {
+      sources: () => {
+        if (this.alive(jobEpoch, controller.signal)) throw new ExperienceError('untrusted')
+        return [...input.sources]
+      }
     }
 
-    // Запись в хранилище опыта с повторной проверкой эпохи, настроек и доверенных источников.
-    const currentLessons = this.options.lessons()
-    // Хранилище вызывает sources повторно после асинхронного шифрования, до COMMIT.
-    const ctx = { sources: () => {
-      if (this.alive(jobEpoch, controller.signal)) throw new ExperienceError('untrusted')
-      return [...input.sources]
-    } }
-
-    for (const item of parsed.items) {
-      const preWriteStop = this.alive(jobEpoch, controller.signal)
-      if (preWriteStop) {
+    // 1. Применяем подтверждённые оценки эффективности показанных карточек (идемпотентно).
+    const turnKey = input.turnId ? `${input.sessionId}\0${input.turnId}` : turnFp
+    for (const ev of parsed.evaluations) {
+      const preEvalStop = this.alive(jobEpoch, controller.signal)
+      if (preEvalStop) {
         return {
           ...baseResult,
-          status: preWriteStop === 'disabled' ? 'skipped' : 'aborted',
-          reason: preWriteStop
+          status: preEvalStop === 'disabled' ? 'skipped' : 'aborted',
+          reason: preEvalStop
         }
       }
-
-      // Не дублируем уже записанные короткие уроки.
-      if (currentLessons.length > 0 && duplicateOf(currentLessons, item.draft.fix) >= 0) {
-        baseResult.rejected.push('duplicate_lesson')
+      if (ev.state === 'suggested' || ev.state === 'applied') continue
+      if (ev.state === 'uncertain') {
+        baseResult.uncertainIds.push(ev.id)
         continue
       }
-
+      const outcome = ev.state === 'helped' ? 'success' : 'failure'
+      const eventKey = `${turnKey}\0${ev.id}`
       try {
-        if (item.supersedesId) {
-          // Используем ревизию, которую видела модель. Чужую тему или карточку
-          // с подтверждёнными применениями автоматически не заменяем.
-          const existing = candidates.find(c => c.id === item.supersedesId)
-          if (!existing || existing.archivedAt !== null || existing.successes > 0 ||
-              !duplicateExperience([existing], item.draft) || existing.fix === item.draft.fix) {
-            baseResult.rejected.push('unsafe_update')
-            continue
-          }
-          const updated = await this.options.store.update(ctx, existing.id, existing.revision, item.draft)
-          baseResult.updatedIds.push(updated.id)
+        const res = await this.options.store.recordOutcome(ctx, {
+          id: ev.id,
+          revision: ev.revision,
+          outcome,
+          eventKey,
+          turnKey,
+          condition: ev.condition,
+          at: input.finishedAt
+        })
+        if (res.status === 'recorded') {
+          baseResult.evaluatedIds.push(ev.id)
+          if (outcome === 'success') baseResult.helpedIds.push(ev.id)
+          else baseResult.failedIds.push(ev.id)
         } else {
-          const added = await this.options.store.add(ctx, item.draft)
-          baseResult.savedIds.push(added.id)
+          baseResult.rejected.push(`eval_${res.status}`)
         }
       } catch (err) {
         const stop = this.alive(jobEpoch, controller.signal)
         if (stop) return { ...baseResult, status: 'aborted', reason: stop }
         if (err instanceof ExperienceError) {
           baseResult.rejected.push(err.code)
-          if (err.code === 'disabled' || err.code === 'untrusted' || err.code === 'encryption' || err.code === 'full') break
+          if (err.code === 'disabled' || err.code === 'untrusted' || err.code === 'encryption') break
+        } else {
+          baseResult.rejected.push('storage')
+        }
+      }
+    }
+
+    // 2. Сохраняем или обновляем новые карточки опыта (логика этапа 3).
+    if (parsed.decision === 'save' && parsed.items.length > 0) {
+      const currentLessons = this.options.lessons()
+      for (const item of parsed.items) {
+        const preWriteStop = this.alive(jobEpoch, controller.signal)
+        if (preWriteStop) {
+          return {
+            ...baseResult,
+            status: preWriteStop === 'disabled' ? 'skipped' : 'aborted',
+            reason: preWriteStop
+          }
+        }
+
+        // Не дублируем уже записанные короткие уроки.
+        if (currentLessons.length > 0 && duplicateOf(currentLessons, item.draft.fix) >= 0) {
+          baseResult.rejected.push('duplicate_lesson')
           continue
         }
-        baseResult.rejected.push('storage')
+
+        try {
+          if (item.supersedesId) {
+            // Используем ревизию, которую видела модель. Чужую тему или карточку
+            // с подтверждёнными применениями автоматически не заменяем.
+            const existing = candidates.find(c => c.id === item.supersedesId)
+            if (!existing || existing.archivedAt !== null || existing.successes > 0 ||
+                !duplicateExperience([existing], item.draft) || existing.fix === item.draft.fix) {
+              baseResult.rejected.push('unsafe_update')
+              continue
+            }
+            const updated = await this.options.store.update(ctx, existing.id, existing.revision, item.draft)
+            baseResult.updatedIds.push(updated.id)
+          } else {
+            const added = await this.options.store.add(ctx, item.draft)
+            baseResult.savedIds.push(added.id)
+          }
+        } catch (err) {
+          const stop = this.alive(jobEpoch, controller.signal)
+          if (stop) return { ...baseResult, status: 'aborted', reason: stop }
+          if (err instanceof ExperienceError) {
+            baseResult.rejected.push(err.code)
+            if (err.code === 'disabled' || err.code === 'untrusted' || err.code === 'encryption' || err.code === 'full') break
+            continue
+          }
+          baseResult.rejected.push('storage')
+        }
       }
     }
 
@@ -409,6 +480,9 @@ export class ExperienceLearner {
     if (baseResult.updatedIds.length > 0) {
       return { ...baseResult, status: 'updated', reason: 'superseded' }
     }
-    return { ...baseResult, status: 'skipped', reason: baseResult.rejected[0] || 'nothing_saved' }
+    if (baseResult.evaluatedIds.length > 0) {
+      return { ...baseResult, status: 'updated', reason: 'evaluated' }
+    }
+    return { ...baseResult, status: 'skipped', reason: parsed.decision === 'save' ? (baseResult.rejected[0] || 'nothing_saved') : parsed.reason }
   }
 }
