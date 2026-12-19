@@ -81,6 +81,54 @@ test('опыт в обычном чате, с расширенной памят�
   const original = Object.keys(overrides).map(key => [key, settings.get(key)])
   for (const [key, value] of Object.entries(overrides)) settings.setValue(key, value)
   chat.createSession()
+  const cacheKeys = ['economy.cacheMoveMemory', 'memory.enabled', 'memory.learn', 'memory.notes', 'agent.allowedDirs']
+  const savedCache = cacheKeys.map(k => [k, settings.get(k)])
+  settings.setValue('economy.cacheMoveMemory', true)
+  settings.setValue('memory.enabled', true)
+  settings.setValue('memory.learn', true)
+  const build = () => chat.buildContext([{ role: 'user', content: 'Вопрос', ts: 1 }])
+  settings.setValue('memory.notes', 'Тестовый факт QX71')
+  const steps = [{ role: 'user', content: 'Задача', ts: 1 }]
+  for (let i = 0; i < settings.get('economy.compressEvery') + 1; i++) {
+    const id = 'test-' + i
+    steps.push({ role: 'assistant', content: '', ts: 2, tool_calls: [{ id, type: 'function', function: { name: 'get_time', arguments: '{}' } }] },
+      { role: 'tool', content: 'x'.repeat(700), name: 'get_time', tool_call_id: id, ts: 3 })
+  }
+  const warm = { hits: 1000, folded: 0 }
+  const cold = { hits: 0, folded: 0 }
+  const context = cache => chat.buildContext(steps, [], undefined, undefined, {}, cache)
+  context(warm)
+  const immediate = context(cold)
+  assert.equal(cold.folded, warm.folded + 1)
+  cold.hits = 1000
+  assert.deepEqual(context(cold), immediate)
+  const before = build()
+  settings.setValue('memory.notes', 'Новый факт QX72')
+  const after = build()
+  assert.equal(before[0].content, after[0].content)
+  assert.match(after[0].content, /Память между чатами/)
+  assert.doesNotMatch(after[0].content, /QX72/)
+  assert.match(after.at(-1).content, /QX72/)
+  assert.doesNotMatch(JSON.stringify(after), /QX71/)
+  settings.setValue('agent.allowedDirs', 'D:\\CacheTest')
+  const changed = build()[0].content
+  assert.ok(changed.startsWith(after[0].content.slice(0, Math.floor(after[0].content.length * 0.9))))
+  assert.match(changed, /CacheTest/)
+  settings.setValue('memory.enabled', false)
+  assert.doesNotMatch(JSON.stringify(build()), /QX72|Память между чатами/)
+  settings.setValue('memory.enabled', true)
+  settings.setValue('economy.cacheMoveMemory', false)
+  assert.match(build()[0].content, /QX72/)
+  settings.setValue('economy.cacheMoveMemory', true)
+  next = { id: 'more-tools', type: 'function', function: { name: 'load_tools', arguments: '{"groups":["files"]}' } }
+  await ask('Проверь браузер')
+  assert.equal(requests.length, 2)
+  const first = requests[0].tools
+  assert.ok(first.some(t => t.function.name === 'browser'))
+  assert.deepEqual(requests[1].tools.slice(0, first.length), first)
+  assert.ok(requests[1].tools.slice(first.length).some(t => t.function.name === 'read_file'))
+  for (const [key, value] of savedCache) settings.setValue(key, value)
+  chat.createSession()
   await ask('Привет!')
   assert.equal(requests[0].model, 'deepseek-flash')
   assert.equal(requests[0].thinking, false)

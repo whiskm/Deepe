@@ -410,3 +410,40 @@ test('сильный пресет сохраняет код из описи, д�
   const hidden = history.historyFor(rows, { ...cfg, replies: 12, pastTools: 'none' }, 'last-user')
   assert.ok(!hidden.some(m => m.content.includes('NORD-482')))
 })
+
+test('порядок схем сохраняется в пределах хода без устаревших инструментов и параметров', () => {
+  const order = eco.turnToolOrder()
+  const tool = (name, description = '') => ({ function: { name, description } })
+  const a = tool('a'), b = tool('b'), c = tool('c'), updated = tool('b', 'new')
+  assert.deepEqual(order([a, b]), [a, b])
+  assert.deepEqual(order([c, updated]), [updated, c])
+  assert.deepEqual(eco.turnToolOrder()([c, updated]), [c, updated])
+})
+
+test('длинный ход сохраняет префикс до следующей пачки и сразу сворачивает большой вывод', () => {
+  const o = { every: 6, keepSteps: 3, batchForCache: true }
+  const msgs = [user('задача')]
+  const add = (n = 500) => {
+    const id = String(msgs.length)
+    msgs.push(call(id), result(id, 'a'.repeat(n)))
+  }
+  for (let i = 0; i < 6; i++) add()
+  const first = eco.compressTurn(msgs, o)
+  assert.equal(first.compressed, 3)
+  add()
+  add()
+  const second = eco.compressTurn(msgs, o)
+  assert.deepEqual(second.messages.slice(0, first.messages.length), first.messages)
+  assert.equal(eco.compressTurn(msgs, { ...o, batchForCache: false }).compressed, 5)
+  assert.equal(eco.compressTurn(msgs, { ...o, alreadyFolded: 5 }).compressed, 5)
+  const large = msgs.map((m, i) => i === 8 ? { ...m, content: 'z'.repeat(3500) } : m)
+  assert.equal(eco.compressTurn(large, o).compressed, 4)
+  add(3500)
+  assert.equal(eco.compressTurn(msgs, o).compressed, 6)
+  add()
+  add()
+  add()
+  assert.equal(eco.compressTurn(msgs, o).compressed, 9)
+  const few = eco.compressTurn(msgs.slice(0, 13), { ...o, keepSteps: 9 })
+  assert.equal(few.compressed, 0)
+})
