@@ -283,6 +283,7 @@ export type ChatSettingKey =
   | 'ext.selfCheck'
   | 'ext.workRules'
   | 'ext.gradual'
+  | 'economy.enabled'
 
 export type ChatSettingValue = string | number | boolean
 
@@ -292,7 +293,7 @@ export interface ChatSettingDef {
   key: ChatSettingKey
   label: string
   type: 'model' | 'boolean' | 'select' | 'number'
-  group: 'model' | 'work' | 'memory'
+  group: 'model' | 'work' | 'memory' | 'economy'
   min?: number
   max?: number
   step?: number
@@ -348,13 +349,26 @@ export const CHAT_SETTINGS: ChatSettingDef[] = [
     ],
     help: 'Что модель видит из прошлых действий Дипи'
   },
-  { key: 'tokens.toolResultChars', label: 'Ответ инструмента до, символов', type: 'number', group: 'memory', min: 2000, max: 60000, step: 1000, help: 'Длинный вывод команды или страница обрезаются до этого размера' }
+  { key: 'tokens.toolResultChars', label: 'Ответ инструмента до, символов', type: 'number', group: 'memory', min: 2000, max: 60000, step: 1000, help: 'Длинный вывод команды или страница обрезаются до этого размера' },
+  {
+    key: 'economy.enabled',
+    label: 'Экономия',
+    type: 'select',
+    group: 'economy',
+    options: [
+      { value: 'inherit', label: 'Как в общих настройках' },
+      { value: 'on', label: 'Включена' },
+      { value: 'off', label: 'Выключена' }
+    ],
+    help: 'Функция «Экономия» в этом чате: «Выключена» отключает все её меры здесь, даже если общий тумблер включён; «Включена» — включает, даже если общий выключен. Остальные поля «Экономии» общие (Настройки → Экономия)'
+  }
 ]
 
 export const CHAT_SETTING_GROUPS: Array<{ id: ChatSettingDef['group']; title: string }> = [
   { id: 'model', title: 'Модель' },
   { id: 'work', title: 'Работа' },
-  { id: 'memory', title: 'Память' }
+  { id: 'memory', title: 'Память' },
+  { id: 'economy', title: 'Экономия' }
 ]
 
 export function chatSettingDef(key: unknown): ChatSettingDef | undefined {

@@ -12,6 +12,7 @@
  * делала, и не оплачивает полные ответы инструментов в каждом следующем запросе.
  */
 import type { StoredMessage } from './chat'
+import { dedupePast } from './economy.ts'
 
 /** Шаги инструментов прошлых ходов: полностью, с сокращёнными ответами или только названия инструментов. */
 export type PastTools = 'full' | 'brief' | 'none'
@@ -22,6 +23,15 @@ export interface HistoryOptions {
   pastTools: PastTools
   /** до скольких символов сокращать ответ и аргументы инструмента прошлого хода (pastTools = brief) */
   pastToolChars: number
+  /** «Экономия»: одинаковые результаты инструментов в прошлых ходах остаются только последними */
+  dedupe?: boolean
+  dedupeMinChars?: number
+  dedupeKeepShots?: number
+}
+
+/** Сколько символов сэкономлено при сборке истории («Экономия»): заполняет historyFor. */
+export interface HistorySavings {
+  dedupe?: number
 }
 
 export function isPastTools(value: unknown): value is PastTools {
@@ -145,7 +155,7 @@ export function pastTurns(messages: StoredMessage[], o: HistoryOptions): StoredM
  * (идёт сейчас), остальное сжимается. current = 'none': вся переписка прошлая.
  * start: начало окна, если его задаёт плагин «Расширенные возможности» (слои памяти).
  */
-export function historyFor(all: StoredMessage[], o: HistoryOptions, current: 'last-user' | 'none', start = windowStart(all, o.replies)): StoredMessage[] {
+export function historyFor(all: StoredMessage[], o: HistoryOptions, current: 'last-user' | 'none', start = windowStart(all, o.replies), info?: HistorySavings): StoredMessage[] {
   const visible = all.slice(start).filter((m) => !m.notice)
   let split = visible.length
   if (current === 'last-user') {
@@ -156,5 +166,11 @@ export function historyFor(all: StoredMessage[], o: HistoryOptions, current: 'la
       }
     }
   }
-  return [...pastTurns(visible.slice(0, split), o), ...visible.slice(split)]
+  let past = pastTurns(visible.slice(0, split), o)
+  if (o.dedupe) {
+    const r = dedupePast(past, { minChars: o.dedupeMinChars ?? 300, keepShots: o.dedupeKeepShots ?? 1 })
+    past = r.messages
+    if (info) info.dedupe = (info.dedupe ?? 0) + r.saved
+  }
+  return [...past, ...visible.slice(split)]
 }

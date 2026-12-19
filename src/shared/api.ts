@@ -318,6 +318,31 @@ export interface StatsSummary {
   modes?: Record<'all' | 'chat' | 'immersion', { today: number; week: number; total: number; requests: number }>
 }
 
+/** «Экономия»: сэкономленные символы по мерам. */
+export interface EconomySavedStat {
+  dedupe: number
+  compress: number
+  shots: number
+  truncate: number
+  lazy: number
+}
+
+export interface EconomyBucketStat {
+  savedChars: number
+  savedUsd: number
+  requests: number
+  by: EconomySavedStat
+  models: Record<string, number>
+}
+
+export interface EconomyStats {
+  day: string
+  month: string
+  today: EconomyBucketStat
+  thisMonth: EconomyBucketStat
+  total: EconomyBucketStat
+}
+
 export type UpdateStatus =
   | 'idle'
   | 'checking'
@@ -508,6 +533,9 @@ export interface DeepeApi {
   statsHeatmap(days: number): Promise<HeatmapData>
   statsExport(): Promise<{ ok: boolean; path?: string; rows?: number; error?: string; download?: RemoteDownloadRef }>
   statsActivity(): Promise<{ awakeMs: number; pilotMs: number; wakeups: number }>
+  /** «Экономия»: сколько сэкономлено (сегодня, месяц, всего) — из userData/economy/stats.json */
+  economyStats(): Promise<EconomyStats>
+  economyReset(): Promise<EconomyStats>
   settingsExport(): Promise<{ ok: boolean; path?: string; error?: string; download?: RemoteDownloadRef }>
   settingsImport(): Promise<{ ok: boolean; count?: number; skipped?: number; bundle?: SettingsBundle; error?: string; canceled?: boolean }>
   /** Полный файл: все настройки схемы, расписание, MCP, плагины, «Погружение» и обои */

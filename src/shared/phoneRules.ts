@@ -97,6 +97,8 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'stats:daily': 'allow',
   'stats:heatmap': 'allow',
   'stats:activity': 'allow',
+  'economy:stats': 'allow',
+  'economy:reset': 'allow',
   'stats:export': 'phone',
   'update:state': 'allow',
   'update:check': 'allow',
