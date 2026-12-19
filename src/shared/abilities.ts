@@ -27,7 +27,7 @@ export type Source = 'user' | 'agent' | 'tray'
 export type Args = Record<string, unknown>
 
 export interface ParamDef {
-  type: 'string' | 'number'
+  type: 'string' | 'number' | 'boolean'
   description: string
   enum?: string[]
   minimum?: number
@@ -96,6 +96,7 @@ export const PARAMS: Record<string, ParamDef> = {
     enum: SETTINGS_SECTIONS.map((s) => s.id),
     description: 'get_settings, open_settings: раздел настроек'
   },
+  brief: { type: 'boolean', description: 'get_settings, status: false — полный ответ с пояснениями и вариантами (по умолчанию при включённой «Экономии» кратко)' },
   key: {
     type: 'string',
     description: 'set_setting, undo_settings: ключ настройки. Текущие значения и допустимые варианты — get_settings'
@@ -344,9 +345,9 @@ export const ABILITIES: AbilityDef[] = [
     group: 'settings',
     title: 'Мои настройки',
     description:
-      'Посмотреть все свои настройки: текущие значения и допустимые варианты, можно один раздел (section). Там же режим «Погружение» (section=immersion: тумблер, профили, участники, роли, пределы) и лимиты трат (section=limits). Что меняет только пользователь, помечено. Перед set_setting, если не уверена в ключе или значении.',
+      'Посмотреть все свои настройки: текущие значения и допустимые варианты, можно один раздел (section). Там же режим «Погружение» (section=immersion: тумблер, профили, участники, роли, пределы) и лимиты трат (section=limits). Что меняет только пользователь, помечено. Перед set_setting, если не уверена в ключе или значении. При включённой «Экономии» по умолчанию отвечает кратко (ключ = значение), полный ответ — brief: false.',
     tier: 'free',
-    params: ['section']
+    params: ['section', 'brief']
   },
   {
     name: 'undo_settings',
@@ -382,8 +383,9 @@ export const ABILITIES: AbilityDef[] = [
     name: 'status',
     group: 'info',
     title: 'Состояние',
-    description: 'Узнать своё состояние: версия, монитор и место на экране, баланс DeepSeek, траты за сегодня и месяц, лимиты, обновления, размер памяти.',
+    description: 'Узнать своё состояние: версия, монитор и место на экране, баланс DeepSeek, траты за сегодня и месяц, лимиты, обновления, размер памяти. При включённой «Экономии» по умолчанию кратко; полный ответ — brief: false.',
     tier: 'free',
+    params: ['brief'],
     phrases: [{ re: /^(?:статус|твой статус|состояние|status)$/ }]
   },
   { name: 'version', group: 'info', title: 'Версия', description: '', tier: 'free', phrases: [{ re: /^(?:версия|version)$/ }] },
@@ -632,11 +634,13 @@ function checkParam(name: string, value: unknown): string | null {
     if (typeof def.maximum === 'number' && n > def.maximum) return `${name}: не больше ${def.maximum}`
   } else if (def.enum && !def.enum.includes(String(value))) {
     return `${name}: одно из ${def.enum.join(', ')}`
+  } else if (def.type === 'boolean' && typeof value !== 'boolean' && value !== 'true' && value !== 'false' && value !== 1 && value !== 0) {
+    return `${name}: true или false`
   }
   return null
 }
 
-/** Аргументы только из списка параметров возможности, числа приведены к числам. */
+/** Аргументы только из списка параметров возможности, числа приведены к числам, флаги — к true/false. */
 export function cleanArgs(def: AbilityDef, raw: Args): { args: Args; error?: string } {
   const args: Args = {}
   for (const p of def.params ?? []) {
@@ -644,7 +648,7 @@ export function cleanArgs(def: AbilityDef, raw: Args): { args: Args; error?: str
     const error = checkParam(p, value)
     if (error) return { args, error }
     if (value === undefined || value === null || value === '') continue
-    args[p] = PARAMS[p].type === 'number' ? Number(value) : value
+    args[p] = PARAMS[p].type === 'number' ? Number(value) : PARAMS[p].type === 'boolean' ? value === true || value === 'true' || value === 1 : value
   }
   return { args }
 }

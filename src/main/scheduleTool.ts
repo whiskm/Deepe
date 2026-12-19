@@ -1,5 +1,6 @@
 import type { ToolDef } from './tools'
 import { get } from './settings'
+import { briefMode } from './economy'
 import { describeRule, formatTime, nextRunAt, patchFromUnknown, type ScheduleTask } from '../shared/schedule'
 import { removeSchedule, runSchedule, saveSchedule, scheduleDraft, scheduleList, scheduleNow, scheduleTask, setSchedule } from './scheduler'
 
@@ -45,7 +46,17 @@ export function schedulePreview(args: Args): string {
 
 async function control(args: Args): Promise<string> {
   const { action } = args
-  if (action === 'list') return JSON.stringify(scheduleList().map(({ history, ...t }) => ({ ...t, schedule: describeRule(t.rule) })))
+  if (action === 'list') {
+    const list = scheduleList()
+    // «Экономия» → краткие ответы инструментов: по строке на задачу вместо JSON со всеми полями
+    if (briefMode(args)) {
+      if (list.length === 0) return 'Задач по расписанию нет.'
+      return list
+        .map((t) => `${t.id} · ${t.enabled ? 'вкл' : 'выкл'} · «${t.title}» · ${describeRule(t.rule)}${t.projectDir ? ` · папка ${t.projectDir}` : ''}${t.profileId ? ` · профиль ${t.profileId}` : ''}`)
+        .join('\n')
+    }
+    return JSON.stringify(list.map(({ history, ...t }) => ({ ...t, schedule: describeRule(t.rule) })))
+  }
   const id = String(args.id ?? '')
   const task = scheduleTask(id)
   if (action !== 'create' && !task) return 'Задача не найдена'
@@ -84,6 +95,7 @@ export const scheduleTool: ToolDef = {
         }
       },
       catchUp: { type: 'string', enum: ['once', 'skip'], description: 'После сна выполнить один раз или пропустить. Если пользователь не уточнил, не передавай поле, чтобы сохранить его настройку.' },
+      brief: { type: 'boolean', description: 'list: false — полный JSON задач (по умолчанию при включённой «Экономии» кратко, по строке на задачу)' },
       enabled: { type: 'boolean' }, profileId: { type: 'string' }, projectDir: { type: 'string', description: 'Полный путь к уже разрешённой папке' }
     }
   },

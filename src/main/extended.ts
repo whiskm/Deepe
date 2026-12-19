@@ -96,6 +96,7 @@ import { recordSpend } from './ledger'
 import { checkBudget } from './limits'
 import { listModels, modelInfo } from './immersionStore'
 import { reserveToolNames } from './plugins'
+import { briefMode } from './economy'
 
 /* ---------------------------------- состояние ---------------------------------- */
 
@@ -310,6 +311,8 @@ function globalValue(key: ChatSettingKey): ChatSettingValue | undefined {
   if (key === 'ext.selfCheck') return settings.selfCheck
   if (key === 'ext.workRules') return settings.workRules
   if (key === 'ext.gradual') return settings.gradual
+  // общий тумблер «Экономии» булев, а у настройки чата значения on/off/inherit: показываем как on/off
+  if (key === 'economy.enabled') return get<boolean>('economy.enabled') === true ? 'on' : 'off'
   const v = get<ChatSettingValue>(key)
   return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? v : undefined
 }
@@ -541,13 +544,14 @@ function toolsFor(): unknown[] {
     fn(
       'chat_settings',
       'Настройки этого чата: действуют только здесь, поверх общих. Модель, режим и уровень размышления, температура, длина ответа, шагов на задачу, сколько помнить дословно, забывание, самопроверка, правила работы. ' +
-        'get: значения и пределы; set: изменить (key, value, reason: зачем); reset: вернуть общее значение (key) или все (без key). ' +
+        'get: значения и пределы (при включённой «Экономии» кратко: ключ и значение, полное — brief: false); set: изменить (key, value, reason: зачем); reset: вернуть общее значение (key) или все (без key). ' +
         'Меняй, только если пользователь просит или это явно нужно для его задачи. Изменения действуют с твоего следующего ответа.',
       {
         action: { type: 'string', enum: ['get', 'set', 'reset'] },
         key: { type: 'string', enum: CHAT_SETTINGS.map((d) => d.key) },
         value: { description: 'новое значение: число, true/false или строка' },
-        reason: { type: 'string' }
+        reason: { type: 'string' },
+        brief: { type: 'boolean', description: 'false: полный ответ get со значениями, пределами и вариантами' }
       },
       ['action']
     )
@@ -663,9 +667,20 @@ function viewPinned(sessionId: string, args: Record<string, unknown>, extra: Cha
   return `[${pin.id}] «${title}» (закрепил пользователь):\n${pin.text}`
 }
 
-function settingsReport(sessionId: string): string {
+function settingsReport(sessionId: string, brief = false): string {
   const data = chatData(sessionId)
   const lines: string[] = []
+  const tpl = data.templateId ? getTemplates().templates.find((t) => t.id === data.templateId) : undefined
+  if (brief) {
+    // краткая форма («Экономия» → «Краткие ответы инструментов»): ключ и значение, без пределов и пояснений
+    for (const def of CHAT_SETTINGS) {
+      const own = data.overrides[def.key]
+      const global = globalValue(def.key)
+      const g = global === undefined ? 'не задано' : settingText(def, global)
+      lines.push(`${def.key}: ${own !== undefined ? `${settingText(def, own)} (в этом чате)` : `как в общих (${g})`}`)
+    }
+    return `Настройки этого чата${tpl ? ` (шаблон «${tpl.name}»)` : ''} (кратко):\n${lines.join('\n')}\nПолностью: chat_settings get с brief: false.`
+  }
   for (const group of CHAT_SETTING_GROUPS) {
     lines.push(`${group.title}:`)
     for (const def of CHAT_SETTINGS.filter((d) => d.group === group.id)) {
@@ -676,13 +691,12 @@ function settingsReport(sessionId: string): string {
       lines.push(`- ${def.key} «${def.label}»: ${own !== undefined ? `${settingText(def, own)} (в этом чате; общее ${g})` : `общее ${g}`}${range}`)
     }
   }
-  const tpl = data.templateId ? getTemplates().templates.find((t) => t.id === data.templateId) : undefined
   return `Настройки этого чата${tpl ? ` (шаблон «${tpl.name}»)` : ''}:\n${lines.join('\n')}`
 }
 
 async function chatSettingsTool(sessionId: string, args: Record<string, unknown>, confirm: (message: string, reason: string) => Promise<boolean>): Promise<string> {
   const action = String(args.action ?? 'get')
-  if (action === 'get') return settingsReport(sessionId)
+  if (action === 'get') return settingsReport(sessionId, briefMode(args))
   const reason = cleanLine(args.reason, 200)
   if (action === 'reset') {
     const data = chatData(sessionId)

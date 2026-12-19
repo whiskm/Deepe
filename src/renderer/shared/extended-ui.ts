@@ -1406,9 +1406,6 @@ class ExtendedCard {
     } else {
       const sel = el('select', 'ext-select')
       sel.dataset['extKey'] = def.key
-      const inherit = el('option', undefined, `как в общих: ${globalText}`)
-      inherit.value = '__inherit'
-      sel.append(inherit)
       const options: Array<{ value: string; label: string }> =
         def.type === 'boolean'
           ? [
@@ -1418,6 +1415,13 @@ class ExtendedCard {
           : def.type === 'select'
             ? (def.options ?? [])
             : []
+      // у настройки со своим вариантом «inherit» (Экономия) отдельный пункт «как в общих» не нужен
+      const ownInherit = options.some((o) => o.value === 'inherit')
+      if (!ownInherit) {
+        const inherit = el('option', undefined, `как в общих: ${globalText}`)
+        inherit.value = '__inherit'
+        sel.append(inherit)
+      }
       for (const o of options) {
         const opt = el('option', undefined, o.label)
         opt.value = o.value
@@ -1436,9 +1440,9 @@ class ExtendedCard {
           sel.value = mod ? String(value) : '__inherit'
         })
       }
-      sel.value = mod ? String(value) : '__inherit'
+      sel.value = mod ? String(value) : ownInherit ? 'inherit' : '__inherit'
       sel.addEventListener('change', () => {
-        if (sel.value === '__inherit') set(null)
+        if (sel.value === '__inherit' || (ownInherit && sel.value === 'inherit')) set(null)
         else if (def.type === 'boolean') set(sel.value === 'true')
         else set(sel.value)
       })

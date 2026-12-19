@@ -271,6 +271,325 @@ export const SCHEMA: SectionDef[] = [
     ]
   },
   {
+    id: 'economy',
+    title: 'Экономия',
+    description:
+      'Меры, которые уменьшают текст, уходящий модели, не меняя ответа по смыслу: одинаковые ответы инструментов не повторяются, шаги задачи сворачиваются, вывод инструментов режется по смыслу, простые реплики идут на дешёвую модель. Все свои значения: общие настройки «Расход токенов» не меняются. По умолчанию выключена — с тумблером ничего не происходит, пока он не включён. В «Расширенных возможностях» у каждого чата есть свой выбор: как в общих настройках, включить или выключить.',
+    presets: [
+      {
+        id: 'soft',
+        label: 'Мягкая',
+        hint: 'Экономия включена, но помнит как обычно (30 реплик): не повторяет одинаковые ответы инструментов, не повторяет старые снимки, держит память в конце промпта (кэш), правила плагинов только когда нужны, краткие ответы инструментов. Шаги сворачиваются мягко: 6 последних дословно, раз в 12 шагов',
+        values: {
+          'economy.enabled': true,
+          'economy.historyMessages': 30,
+          'economy.summary': true,
+          'economy.pastTools': 'brief',
+          'economy.pastToolChars': 800,
+          'economy.toolResultChars': 20000,
+          'economy.dedupe': true,
+          'economy.dedupeMinChars': 300,
+          'economy.dedupeKeepShots': 1,
+          'economy.cacheMoveMemory': true,
+          'economy.compressSteps': true,
+          'economy.keepSteps': 6,
+          'economy.compressEvery': 12,
+          'economy.smartTruncate': true,
+          'economy.codeChars': 6000,
+          'economy.listLines': 80,
+          'economy.routing': false,
+          'economy.simpleNoThinking': true,
+          'economy.simpleMaxChars': 200,
+          'economy.lazyPluginRules': true,
+          'economy.lazyPluginHint': true,
+          'economy.compactTools': true,
+          'economy.stats': true
+        }
+      },
+      {
+        id: 'strong',
+        label: 'Сильная',
+        hint: 'Помнит 12 реплик, прошлые действия — только названия инструментов, ответ инструмента до 8 000 символов, шаги сворачиваются до 3 последних, простые реплики — на дешёвую модель без размышления. Заметно дешевле на длинных задачах',
+        values: {
+          'economy.enabled': true,
+          'economy.historyMessages': 12,
+          'economy.summary': true,
+          'economy.pastTools': 'none',
+          'economy.pastToolChars': 400,
+          'economy.toolResultChars': 8000,
+          'economy.dedupe': true,
+          'economy.dedupeMinChars': 300,
+          'economy.dedupeKeepShots': 1,
+          'economy.cacheMoveMemory': true,
+          'economy.compressSteps': true,
+          'economy.keepSteps': 3,
+          'economy.compressEvery': 6,
+          'economy.smartTruncate': true,
+          'economy.codeChars': 4000,
+          'economy.listLines': 60,
+          'economy.routing': true,
+          'economy.cheapModel': 'deepseek-flash',
+          'economy.simpleNoThinking': true,
+          'economy.simpleMaxChars': 120,
+          'economy.lazyPluginRules': true,
+          'economy.lazyPluginHint': false,
+          'economy.compactTools': true,
+          'economy.stats': true
+        }
+      }
+    ],
+    fields: [
+      { key: 'economy.enabled', label: 'Включить экономию', type: 'boolean', default: false, help: 'Главный тумблер. Выключено — запросы идут как раньше, все поля ниже не действуют', agent: 'ask' },
+      {
+        key: 'economy.historyMessages',
+        label: 'Помнить реплик (экономия)',
+        type: 'number',
+        min: 4,
+        max: 200,
+        step: 2,
+        default: 30,
+        help: 'Своё значение вместо «Расход токенов → Помнить реплик»: сколько последних реплик видит модель, пока экономия включена',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.summary',
+        label: 'Сводка старой части (экономия)',
+        type: 'boolean',
+        default: true,
+        help: 'Своё значение вместо «Расход токенов → Сводка старой части»',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.pastTools',
+        label: 'Действия в прошлых ответах (экономия)',
+        type: 'select',
+        default: 'brief',
+        options: [
+          { value: 'brief', label: 'Сокращённо' },
+          { value: 'full', label: 'Полностью' },
+          { value: 'none', label: 'Только названия инструментов' }
+        ],
+        help: 'Своё значение вместо «Расход токенов → Действия в прошлых ответах»',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.pastToolChars',
+        label: 'Сокращать прошлые действия до, символов (экономия)',
+        type: 'number',
+        min: 100,
+        max: 20000,
+        step: 100,
+        default: 800,
+        help: 'Своё значение вместо «Расход токенов → Сокращать прошлые действия до»',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.pastTools', values: ['brief'] }]
+      },
+      {
+        key: 'economy.toolResultChars',
+        label: 'Ответ инструмента не длиннее, символов (экономия)',
+        type: 'number',
+        min: 2000,
+        max: 60000,
+        step: 1000,
+        default: 20000,
+        help: 'Своё значение вместо «Расход токенов → Ответ инструмента не длиннее»: предел долгого вывода команды, страницы или списка',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.dedupe',
+        label: 'Не повторять одинаковые ответы инструментов',
+        type: 'boolean',
+        default: true,
+        help: 'В прошлых ходах одинаковый результат одного инструмента остаётся только последним; старые заменяются строкой «тот же результат, что в шаге N». На экономию в текущем шаге не влияет',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.dedupeMinChars',
+        label: 'Не повторять ответы длиннее, символов',
+        type: 'number',
+        min: 50,
+        max: 5000,
+        step: 50,
+        default: 300,
+        help: 'Короткие ответы (часы, статус) не трогаем: их экономия не стоит риска',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.dedupe', values: [true] }]
+      },
+      {
+        key: 'economy.dedupeKeepShots',
+        label: 'Сколько последних снимков оставлять в задаче',
+        type: 'number',
+        min: 0,
+        max: 5,
+        step: 1,
+        default: 1,
+        help: 'Снимки экрана — самая дорогая часть запроса. Старые снимки этого хода заменяются пометкой, свежий остаётся. 0 — не оставлять ни одного (не советуем)',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.dedupe', values: [true] }]
+      },
+      {
+        key: 'economy.cacheMoveMemory',
+        label: 'Держать память и правила плагинов в конце запроса',
+        type: 'boolean',
+        default: true,
+        help: 'Память, уроки и правила плагинов переносятся из начала системной инструкции к последнему сообщению пользователя: их изменение не сбивает скидку кэша DeepSeek на всю инструкцию',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.compressSteps',
+        label: 'Сворачивать шаги длинной задачи',
+        type: 'boolean',
+        default: true,
+        help: 'В длинной задаче результаты инструментов старше последних N сворачиваются в строку «вызов → короткий итог» (около 200 символов). Сохранённая история и ответы не меняются, только то, что уходит модели',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.keepSteps',
+        label: 'Шагов дословно',
+        type: 'number',
+        min: 1,
+        max: 20,
+        step: 1,
+        default: 4,
+        help: 'Последние шаги задачи модель видит целиком, более ранние сворачиваются',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.compressSteps', values: [true] }]
+      },
+      {
+        key: 'economy.compressEvery',
+        label: 'Сворачивать, начиная с такого числа шагов',
+        type: 'number',
+        min: 2,
+        max: 50,
+        step: 1,
+        default: 10,
+        help: 'Пока в ходе меньше шагов, ничего не сворачивается: коротким задачам сворачивание не нужно',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.compressSteps', values: [true] }]
+      },
+      {
+        key: 'economy.smartTruncate',
+        label: 'Обрезать ответ инструмента по смыслу',
+        type: 'boolean',
+        default: true,
+        help: 'Вместо «начала и конца»: у команд и кода остаётся конец (там ошибка), у списков — первые строки и счётчик, у read_file — подсказка «продолжение: offset=N», у остального — предел и подсказка, как сузить запрос',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.codeChars',
+        label: 'Вывод команды и кода: оставлять символов',
+        type: 'number',
+        min: 1000,
+        max: 30000,
+        step: 500,
+        default: 4000,
+        help: 'Хвост вывода shell_run, run_code, shell_job: ошибка обычно в конце',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.smartTruncate', values: [true] }]
+      },
+      {
+        key: 'economy.listLines',
+        label: 'Списки (list_dir, file_search): строк',
+        type: 'number',
+        min: 10,
+        max: 500,
+        step: 5,
+        default: 60,
+        help: 'Первые N строк списка и «…и ещё M»: дальше модель уточняет путь или фильтр',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.smartTruncate', values: [true] }]
+      },
+      {
+        key: 'economy.routing',
+        label: 'Простые реплики — на дешёвую модель',
+        type: 'boolean',
+        default: false,
+        help: 'Приветствия, благодарности, короткие реплики без задачи уходят на выбранную модель без размышления. Просьбы с файлами, инструментами, вопросами «почему/как/сколько» и всё сомнительное — как обычно',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.cheapModel',
+        label: 'Дешёвая модель',
+        type: 'select',
+        default: '',
+        options: [
+          { value: '', label: 'Не выбирать: маршрутизация не работает' },
+          { value: 'deepseek-flash', label: 'deepseek-flash' },
+          { value: 'deepseek-v4-pro', label: 'deepseek-v4-pro' }
+        ],
+        help: 'Модель для простых реплик. Пусто — маршрутизация выключена, даже если тумблер выше включён',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.routing', values: [true] }]
+      },
+      {
+        key: 'economy.simpleNoThinking',
+        label: 'Без размышления на простых репликах',
+        type: 'boolean',
+        default: true,
+        help: 'Рассуждение оплачивается как ответ: на «привет» оно не нужно',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.routing', values: [true] }]
+      },
+      {
+        key: 'economy.simpleMaxChars',
+        label: 'Простая реплика не длиннее, символов',
+        type: 'number',
+        min: 50,
+        max: 500,
+        step: 10,
+        default: 200,
+        help: 'Длиннее — считается задачей и идёт на основную модель',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.routing', values: [true] }]
+      },
+      {
+        key: 'economy.lazyPluginRules',
+        label: 'Правила плагинов — только когда нужны',
+        type: 'boolean',
+        default: true,
+        help: 'Блок правил плагинов в системной инструкции подключается, только когда плагин упомянут в сообщении или памяти чата либо его инструмент уже вызывался в этом ходе. Остальные запросы не платят за эти строки',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.lazyPluginHint',
+        label: 'Показывать список плагинов одной строкой',
+        type: 'boolean',
+        default: true,
+        help: 'Вместо скрытых правил — одна строка с названиями плагинов, чтобы Дипи знала, что они есть',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.lazyPluginRules', values: [true] }]
+      },
+      {
+        key: 'economy.compactTools',
+        label: 'Краткие ответы инструментов',
+        type: 'boolean',
+        default: true,
+        help: 'get_settings, list_dir, status, schedule list и chat_settings get по умолчанию отвечают кратко (имя и значение, без пояснений); полная форма — параметром brief: false',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      },
+      {
+        key: 'economy.stats',
+        label: 'Считать сэкономленное',
+        type: 'boolean',
+        default: true,
+        help: 'Отчёт «Сколько сэкономила» в этом разделе и строка в статистике: символы, токены и оценка в $ по цене входа модели. Хранится в userData/economy/stats.json, на ledger не влияет',
+        agent: 'ask',
+        showIf: [{ key: 'economy.enabled', values: [true] }]
+      }
+    ]
+  },
+  {
     id: 'memory',
     title: 'Память',
     description: 'Что Deepe помнит о тебе между разговорами.',

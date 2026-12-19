@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { get } from './settings'
+import { briefMode, getTurnEconomy, noteSaved, smartTruncate } from './economy'
 import { maxBytes, maxFiles } from './attachments'
 import { copyOutFile, formatBytes, outTurnCount } from './outFiles'
 import { appControlDescription, appControlParameters, runAbility } from '../shared/abilities'
@@ -313,6 +314,21 @@ function resultLimit(): number {
 function truncate(text: string, limit = resultLimit()): string {
   if (text.length <= limit) return text
   return `${text.slice(0, limit)}\n\n… обрезано, всего ${text.length} символов`
+}
+
+/**
+ * Ответ инструмента с учётом «Экономии»: при smartTruncate режется по смыслу (хвост команды, строки списка,
+ * offset read_file) и записывает, сколько символов сэкономлено. Без экономии — как раньше, начало.
+ */
+function finishResult(name: string, args: Record<string, unknown>, text: string): string {
+  const eco = getTurnEconomy()
+  const limit = resultLimit()
+  if (eco && eco.smartTruncate) {
+    const r = smartTruncate(name, text, args, eco, limit)
+    if (r.saved > 0) noteSaved('truncate', r.saved)
+    return r.text
+  }
+  return truncate(text, limit)
 }
 
 function decodeEntities(text: string): string {
@@ -1464,10 +1480,13 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'list_dir',
-    description: 'Показать содержимое папки. Возвращает имена файлов и папок с размерами.',
+    description: 'Показать содержимое папки. Возвращает имена файлов и папок с размерами. При включённой «Экономии» отвечает кратко (имена, папки с «/»), полный вид — brief: false.',
     parameters: {
       type: 'object',
-      properties: { path: { type: 'string', description: 'Абсолютный путь к папке' } },
+      properties: {
+        path: { type: 'string', description: 'Абсолютный путь к папке' },
+        brief: { type: 'boolean', description: 'false: полный вид с размерами и пометками [папка]/[файл]' }
+      },
       required: ['path'],
       additionalProperties: false
     },
@@ -1477,6 +1496,13 @@ export const TOOLS: ToolDef[] = [
       if (!(await isReadable(path))) return `Доступ к папке запрещён настройками: ${path}`
       const entries = await fs.readdir(path, { withFileTypes: true })
       entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
+      const brief = briefMode(args)
+      if (brief) {
+        // кратко: только имена, без размеров; папка — с «/» в конце (и без лишних stat)
+        const names = entries.slice(0, 300).map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}`)
+        const more = entries.length > 300 ? `\n… и ещё ${entries.length - 300}` : ''
+        return finishResult('list_dir', args, `${path}\n${names.join('\n') || '(пусто)'}${more}`)
+      }
       const rows = await Promise.all(
         entries.slice(0, 300).map(async (entry) => {
           let size = ''
@@ -1492,7 +1518,7 @@ export const TOOLS: ToolDef[] = [
         })
       )
       const more = entries.length > 300 ? `\n… и ещё ${entries.length - 300}` : ''
-      return truncate(`${path}\n\n${rows.join('\n') || '(пусто)'}${more}`)
+      return finishResult('list_dir', args, `${path}\n\n${rows.join('\n') || '(пусто)'}${more}`)
     }
   },
   {
@@ -2675,7 +2701,7 @@ export async function runTool(name: string, rawArgs: string, signal?: AbortSigna
   const plugin = pluginTools().find((t) => t.name === name)
   if (plugin) {
     try {
-      return truncate(await pluginRunTool(name, args) ?? '')
+      return finishResult(name, args, await pluginRunTool(name, args) ?? '')
     } catch (err) {
       return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
     }
@@ -2683,7 +2709,7 @@ export async function runTool(name: string, rawArgs: string, signal?: AbortSigna
   // инструмент сервера MCP: вызов уходит программе или адресу сервера
   if (isMcpTool(name)) {
     try {
-      return truncate(await runMcpTool(name, args, signal, ctx))
+      return finishResult(name, args, await runMcpTool(name, args, signal, ctx))
     } catch (err) {
       return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
     }
@@ -2698,7 +2724,7 @@ export async function runTool(name: string, rawArgs: string, signal?: AbortSigna
   const opens = OPENS_WINDOWS.has(name)
   if (opens) noteDeepeAction()
   try {
-    return truncate(await tool.run(args, signal, ctx))
+    return finishResult(name, args, await tool.run(args, signal, ctx))
   } catch (err) {
     return `Ошибка инструмента ${name}: ${err instanceof Error ? err.message : String(err)}`
   } finally {

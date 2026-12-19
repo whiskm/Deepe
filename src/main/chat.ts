@@ -34,7 +34,22 @@ import { LESSON_HINT, learnEnabled, lessonsPrompt, memoryEnabled, memoryPrompt }
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
-import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOptions } from './history'
+import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOptions, type HistorySavings } from './history'
+import {
+  compressTurn,
+  economyConfig,
+  isSimpleReply,
+  lazyExtensions,
+  resolveEco,
+  setTurnEconomy,
+  takeSaved,
+  trimShots,
+  type EconomyConfig,
+  type LazyInput,
+  type PluginExtension
+} from './economy'
+import { recordEconomy } from './economyStats'
+import { pluginToolCatalog, pluginsView } from './plugins'
 import { sameAnswer } from '../shared/facts'
 import { chatTitleFrom } from './chatMarkdown'
 import { LoopWatch } from './loops'
@@ -1389,6 +1404,40 @@ export function thinkingEnabled(sessionId?: string): boolean {
   return Boolean(chatSetting<boolean>(sessionId, 'model.thinking'))
 }
 
+/** Своя настройка этого чата (плагин «Расширенные возможности»); undefined: не задана или плагин выключен. */
+function ownSetting(sessionId: string | undefined, key: string): string | number | boolean | undefined {
+  if (!sessionId || !extension) return undefined
+  try {
+    return extension.override(sessionId, key)
+  } catch (err) {
+    console.error('[chat] extension override failed', err)
+    return undefined
+  }
+}
+
+/** «Экономия»: общий тумблер, перекрытый настройкой чата (inherit/on/off). */
+export function economyOn(sessionId?: string): boolean {
+  const own = ownSetting(sessionId, 'economy.enabled')
+  if (own === 'on') return true
+  if (own === 'off') return false
+  return get<boolean>('economy.enabled') === true
+}
+
+/** Настройки «Экономии» для этого чата; null — выключена (или выключена в этом чате). */
+function economyFor(sessionId?: string): EconomyConfig | null {
+  if (!economyOn(sessionId)) return null
+  return { ...economyConfig((key) => get(key)), enabled: true }
+}
+
+/** Сводка старой части с учётом «Экономии» (tokens.summary). */
+function summaryOn(sessionId?: string): boolean {
+  const own = ownSetting(sessionId, 'tokens.summary')
+  const eco = economyFor(sessionId)
+  if (own !== undefined) return own !== false
+  if (eco) return eco.summary
+  return get<boolean>('tokens.summary') !== false
+}
+
 export function moodsEnabled(): boolean {
   return get<boolean>('character.reactToMessages') !== false
 }
@@ -1566,6 +1615,11 @@ export function removeSystemExtension(id: string): void {
 }
 
 export function systemPrompt(withMoods = moodsEnabled()): string {
+  return [systemPromptCore(withMoods), systemTail(withMoods)].filter(Boolean).join('\n')
+}
+
+/** Основная часть системной инструкции: характер, правила, инструменты, эмоции. Меняется редко (кэш DeepSeek). */
+function systemPromptCore(withMoods: boolean): string {
   const base = String(get<string>('model.systemPrompt') ?? '')
   // только дата: с минутами начало запроса менялось бы каждую минуту, и DeepSeek не брал бы его из кэша
   const today = new Date().toLocaleDateString('ru-RU', { dateStyle: 'full' })
@@ -1651,12 +1705,61 @@ export function systemPrompt(withMoods = moodsEnabled()): string {
       ].join('\n')
     )
   }
+  return parts.join('\n')
+}
+
+/** Правила плагинов с именами: для ленивого подключения («Экономия») нужно, к какому плагину относится текст. */
+function extensionEntries(): PluginExtension[] {
+  let installed: Array<{ id: string; name: string }> = []
+  let catalog: Array<{ plugin: string; name: string }> = []
+  try {
+    installed = pluginsView().installed.map((p) => ({ id: p.id, name: p.name }))
+  } catch {
+    /* плагины ещё не загружены */
+  }
+  try {
+    catalog = pluginToolCatalog().map((t) => ({ plugin: t.plugin, name: t.name }))
+  } catch {
+    /* ignore */
+  }
+  const out: PluginExtension[] = []
+  for (const [id, text] of systemExtensions) {
+    const plugin = id.startsWith('plugin:') ? id.slice('plugin:'.length) : id
+    const name = installed.find((p) => p.id === plugin)?.name ?? ''
+    const tools = catalog.filter((t) => t.plugin === plugin).map((t) => t.name)
+    out.push({ id, plugin, text, aliases: [plugin, name, ...tools].filter(Boolean) })
+  }
+  return out
+}
+
+/** Строка-подсказка вместо скрытых правил плагинов: какие плагины есть. */
+function omittedPluginsHint(omitted: PluginExtension[]): string {
+  const names = omitted.map((e) => e.aliases.find((a) => a !== e.plugin && !/^[a-z0-9_]+$/.test(a)) ?? e.plugin)
+  return `Установлены плагины: ${names.join(', ')}. Их правила подключаются, когда плагин упомянут в разговоре или вызван его инструмент.`
+}
+
+/**
+ * Хвост системной инструкции: что я помню, уроки и правила плагинов. Меняется чаще всего, поэтому
+ * при «Экономии» (cacheMoveMemory) переносится к последнему сообщению пользователя, а не в начало.
+ * lazy: правила плагинов подключаются только для упомянутых плагинов.
+ */
+function systemTail(withMoods: boolean, lazy?: LazyInput | null, hint = false, info?: { lazy?: number }): string {
+  const parts: string[] = []
   if (memoryEnabled()) parts.push(memoryPrompt(get<boolean>('memory.auto') !== false))
   if (learnEnabled()) parts.push(lessonsPrompt())
   if (systemExtensions.size > 0) {
-    parts.push(
-      `Дополнительные правила от плагинов (действуют, пока плагины включены):\n${[...systemExtensions.values()].join('\n')}`
-    )
+    if (lazy) {
+      const r = lazyExtensions(extensionEntries(), lazy)
+      if (r.included.length > 0) {
+        parts.push(`Дополнительные правила от плагинов (действуют, пока плагины включены):\n${r.included.map((e) => e.text).join('\n')}`)
+      }
+      if (r.omitted.length > 0 && hint) parts.push(omittedPluginsHint(r.omitted))
+      if (info) info.lazy = (info.lazy ?? 0) + r.saved
+    } else {
+      parts.push(
+        `Дополнительные правила от плагинов (действуют, пока плагины включены):\n${[...systemExtensions.values()].join('\n')}`
+      )
+    }
   }
   return parts.join('\n')
 }
@@ -1677,24 +1780,64 @@ export function sessionPrompt(sessionId: string): string {
 
 /** Настройки окна истории (раздел «Расход токенов»); sessionId: с настройками этого чата. */
 export function historyOptions(sessionId?: string): HistoryOptions {
-  const pastTools = chatSetting<string>(sessionId, 'tokens.pastTools')
+  const eco = economyFor(sessionId)
+  const ownPast = ownSetting(sessionId, 'tokens.pastTools')
+  const pastToolsRaw = ownPast !== undefined ? ownPast : eco ? eco.pastTools : get<string>('tokens.pastTools')
+  const ownReplies = ownSetting(sessionId, 'model.historyMessages')
+  const ownChars = ownSetting(sessionId, 'tokens.pastToolChars')
+  const replies = Number(resolveEco(ownReplies !== undefined ? Number(ownReplies) : undefined, eco ? eco.historyMessages : undefined, Number(get<number>('model.historyMessages') ?? 30)))
+  const pastToolChars = Number(resolveEco(ownChars !== undefined ? Number(ownChars) : undefined, eco ? eco.pastToolChars : undefined, Number(get<number>('tokens.pastToolChars') ?? 800)))
   return {
-    replies: Math.max(2, Number(chatSetting<number>(sessionId, 'model.historyMessages') ?? 30)),
-    pastTools: isPastTools(pastTools) ? pastTools : 'brief',
-    pastToolChars: Math.max(100, Number(get<number>('tokens.pastToolChars') ?? 800))
+    replies: Math.max(2, replies),
+    pastTools: isPastTools(pastToolsRaw) ? pastToolsRaw : 'brief',
+    pastToolChars: Math.max(100, pastToolChars),
+    dedupe: eco ? eco.dedupe : undefined,
+    dedupeMinChars: eco?.dedupeMinChars,
+    dedupeKeepShots: eco?.dedupeKeepShots
   }
 }
 
 /** Прошлая переписка без служебных пометок («Задача прервана») в окне истории: её видит модель. */
 export function conversation(all: StoredMessage[]): StoredMessage[] {
-  return historyFor(all, historyOptions(), 'none')
+  // без «Экономии»: «Погружение» и делегация её настройками не меняются
+  const pastTools = get<string>('tokens.pastTools')
+  return historyFor(
+    all,
+    {
+      replies: Math.max(2, Number(get<number>('model.historyMessages') ?? 30)),
+      pastTools: isPastTools(pastTools) ? pastTools : 'brief',
+      pastToolChars: Math.max(100, Number(get<number>('tokens.pastToolChars') ?? 800))
+    },
+    'none'
+  )
+}
+
+/** Сколько символов сэкономили меры при сборке запроса (для отчёта «Сколько сэкономила»). */
+export interface EconomyInfo {
+  dedupe?: number
+  compress?: number
+  lazy?: number
+}
+
+/** Дополнение к последнему сообщению пользователя перед ним (память, план, хвост инструкции). */
+function prependToLastUser(history: ChatMessage[], text: string): boolean {
+  if (!text.trim()) return true
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i]
+    if (m.role !== 'user' || typeof m.content !== 'string') continue
+    history[i] = { ...m, content: `${text}\n\n${m.content}` }
+    return true
+  }
+  return false
 }
 
 /**
  * Запрос к модели: системная инструкция, история и дополнительные сообщения хода (снимки).
  * sessionId: настройки и слои памяти этого чата (плагин «Расширенные возможности»); без него как раньше.
+ * info: сюда пишется, сколько символов сэкономила «Экономия» (если она включена).
  */
-export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string, sessionId?: string): ChatMessage[] {
+export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string, sessionId?: string, info?: EconomyInfo): ChatMessage[] {
+  const eco = economyFor(sessionId)
   const options = historyOptions(sessionId)
   let ext: ExtensionContext | null = null
   if (sessionId && extension) {
@@ -1704,7 +1847,19 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
       console.error('[chat] extension context failed', err)
     }
   }
-  const trimmed = ext ? historyFor(all, options, 'last-user', ext.fullStart) : historyFor(all, options, 'last-user')
+  const saved: HistorySavings = {}
+  let trimmed = ext ? historyFor(all, options, 'last-user', ext.fullStart, saved) : historyFor(all, options, 'last-user', undefined, saved)
+  if (info && saved.dedupe) info.dedupe = (info.dedupe ?? 0) + saved.dedupe
+  let extraList = extra
+  if (eco) {
+    if (eco.compressSteps) {
+      // только то, что уходит в API: сохранённая история и лента не меняются
+      const r = compressTurn(trimmed, { keepSteps: eco.keepSteps, every: eco.compressEvery })
+      trimmed = r.messages
+      if (info && r.saved > 0) info.compress = (info.compress ?? 0) + r.saved
+    }
+    if (eco.dedupe) extraList = trimShots(extraList, eco.dedupeKeepShots).messages
+  }
   const notices = background && background.sessionId === sessionId ? [] : pendingNotices.splice(0)
   const noticeLine = notices.length > 0 ? `\n\nЧто изменилось в системе с твоего прошлого ответа:\n${notices.map((n) => `- ${n}`).join('\n')}` : ''
   const withReasoning = thinkingEnabled(sessionId)
@@ -1717,28 +1872,47 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
       ? 'Сейчас идёт автоматический запуск по расписанию. Для schedule разрешены только list и history.'
       : 'Сейчас обычный запрос пользователя. Можно управлять расписанием через schedule, даже если в истории есть автоматические запуски.'
   ].join('\n') : ''
-  if (!ext) {
-    const head = [systemPrompt(), session].filter(Boolean).join('\n\n')
-    const system = `${summary ? `${head}\n\nКраткое содержание предыдущего разговора:\n${summary}` : head}${noticeLine}`
-    return [
-      { role: 'system', content: system },
-      ...sanitizeHistory(trimmed).map((m) => toApiMessage(m, withReasoning, withMood)),
-      ...extra
-    ]
-  }
-  // порядок для кэша DeepSeek: сначала то, что меняется реже всего
-  const parts = [systemPrompt(), session, ext.system, summary ? `Краткое содержание самой старой части разговора:\n${summary}` : '', ext.chronicle].filter(Boolean)
-  const history = [...ext.short, ...sanitizeHistory(trimmed)].map((m) => toApiMessage(m, withReasoning, withMood))
-  if (ext.state) {
-    // состояние чата (память и план) перед последним сообщением пользователя: в истории оно не хранится
-    for (let i = history.length - 1; i >= 0; i--) {
-      const m = history[i]
-      if (m.role !== 'user' || typeof m.content !== 'string') continue
-      history[i] = { ...m, content: `${ext.state}\n\n${m.content}` }
-      break
+  // «Экономия»: хвост инструкции (память, уроки, правила плагинов) и правила плагинов по надобности
+  let corePrompt = systemPrompt(withMood)
+  let tailText = ''
+  if (eco) {
+    let lastUserText = ''
+    let lastUserIndex = -1
+    for (let i = all.length - 1; i >= 0; i--) {
+      if (all[i].role === 'user' && !all[i].notice) {
+        lastUserText = all[i].content
+        lastUserIndex = i
+        break
+      }
+    }
+    const usedTools: string[] = []
+    for (let i = lastUserIndex + 1; i < all.length; i++) {
+      for (const c of all[i].tool_calls ?? []) usedTools.push(c.function.name)
+    }
+    const lazy: LazyInput | null = eco.lazyPluginRules ? { text: `${lastUserText}\n${ext?.state ?? ''}`, tools: usedTools } : null
+    const tailInfo: { lazy?: number } = {}
+    corePrompt = systemPromptCore(withMood)
+    tailText = systemTail(withMood, lazy, eco.lazyPluginHint, tailInfo)
+    if (info && tailInfo.lazy) info.lazy = (info.lazy ?? 0) + tailInfo.lazy
+    if (!eco.cacheMoveMemory) {
+      corePrompt = [corePrompt, tailText].filter(Boolean).join('\n')
+      tailText = ''
     }
   }
-  return [{ role: 'system', content: `${parts.join('\n\n')}${noticeLine}` }, ...history, ...extra]
+  if (!ext) {
+    const head = [corePrompt, session].filter(Boolean).join('\n\n')
+    const history = sanitizeHistory(trimmed).map((m) => toApiMessage(m, withReasoning, withMood))
+    const placed = tailText ? prependToLastUser(history, tailText) : true
+    const system = `${summary ? `${head}\n\nКраткое содержание предыдущего разговора:\n${summary}` : head}${placed ? '' : `\n\n${tailText}`}${noticeLine}`
+    return [{ role: 'system', content: system }, ...history, ...extraList]
+  }
+  // порядок для кэша DeepSeek: сначала то, что меняется реже всего
+  const parts = [corePrompt, session, ext.system, summary ? `Краткое содержание самой старой части разговора:\n${summary}` : '', ext.chronicle].filter(Boolean)
+  const history = [...ext.short, ...sanitizeHistory(trimmed)].map((m) => toApiMessage(m, withReasoning, withMood))
+  // состояние чата (память и план) и хвост инструкции перед последним сообщением пользователя: в истории они не хранятся
+  const insert = [tailText, ext.state].filter(Boolean).join('\n\n')
+  const placed = prependToLastUser(history, insert)
+  return [{ role: 'system', content: `${parts.join('\n\n')}${placed ? '' : `\n\n${insert}`}${noticeLine}` }, ...history, ...extraList]
 }
 
 export function friendlyError(err: unknown): string {
@@ -1801,7 +1975,7 @@ async function compactIfNeeded(
   signal: AbortSignal,
   approved: boolean
 ): Promise<void> {
-  if (chatSetting<boolean>(sessionId, 'tokens.summary') === false) return
+  if (!summaryOn(sessionId)) return
   // сводка тоже платный запрос: при исчерпанном лимите или до согласия на перерасход её нет
   const budget = checkBudget()
   if (!budget.allowed || (budget.needsApproval && !approved)) return
@@ -2385,15 +2559,21 @@ async function runLoop(
   const configuredSteps = Number(chatSetting<number>(sessionId, 'agent.maxSteps') ?? 20)
   const maxSteps = configuredSteps <= 0 ? Number.POSITIVE_INFINITY : Math.max(1, configuredSteps)
   const visionModel = String(get<string>('model.visionModel') ?? 'deepseek-flash')
-  // предел ответа инструмента из настроек этого чата действует до конца хода
-  const ownResult = chatSetting<number>(sessionId, 'tokens.toolResultChars')
-  setTurnResultLimit(ownResult !== get<number>('tokens.toolResultChars') ? Number(ownResult) : null)
+  // предел ответа инструмента: своя настройка чата → «Экономия» → общая; действует до конца хода
+  const eco = economyFor(sessionId)
+  const globalResult = Number(get<number>('tokens.toolResultChars') ?? 20000)
+  const ownResult = ownSetting(sessionId, 'tokens.toolResultChars')
+  const limit = ownResult !== undefined ? Number(ownResult) : eco ? eco.toolResultChars : globalResult
+  setTurnResultLimit(limit !== globalResult ? limit : null)
+  setTurnEconomy(eco)
   try {
     await runSteps(turn, model, apiKey, baseUrl, signal, images, maxSteps, visionModel)
   } finally {
     if (!turn.origin && !leaving) forgetProgress(chatDir())
     uncertain.clear()
     setTurnResultLimit(null)
+    setTurnEconomy(null)
+    takeSaved()
   }
 }
 
@@ -2478,7 +2658,11 @@ async function runSteps(
     const all = readSession(sessionId)
     const hasImages = extra.some((m) => Array.isArray(m.content))
     const summary = readIndex().find((r) => r.id === sessionId)?.summary
-    const messages = buildContext(all, extra, summary, sessionId)
+    const eco = economyFor(sessionId)
+    const info: EconomyInfo = {}
+    // старые снимки этого хода заменяются пометкой (сколько последних оставить — economy.dedupeKeepShots)
+    const callExtra = eco && eco.dedupe ? trimShots(extra, eco.dedupeKeepShots).messages : extra
+    const messages = buildContext(all, callExtra, summary, sessionId, info)
 
     const budget = checkBudget()
     if (!budget.allowed) {
@@ -2512,14 +2696,26 @@ async function runSteps(
       noticeOnce(turn, budget.warning)
     }
 
-    const usedModel = hasImages ? visionModel : model
+    // «Экономия»: простая реплика уходит на дешёвую модель без размышления (первый шаг, без картинок и задач)
+    const routeSimple = Boolean(
+      eco &&
+        eco.routing &&
+        eco.cheapModel &&
+        step === 0 &&
+        !hasImages &&
+        turn.origin !== 'schedule' &&
+        isSimpleReply(ask.text, { maxChars: eco.simpleMaxChars, hasFiles: ask.files.length > 0, hasTools: turnTools.length > 0 })
+    )
+    const routeModel = routeSimple && eco ? eco.cheapModel : ''
+    const noThink = routeSimple && Boolean(eco?.simpleNoThinking)
+    const usedModel = hasImages ? visionModel : routeModel || model
     let result: Awaited<ReturnType<typeof streamCompletion>> | null = null
     let emitted = false
     let mood: MoodStream | null = null
 
     const extTools = extension ? extension.tools() : []
     for (let attempt = 0; attempt < 3; attempt++) {
-      const effort = effortFor(hasImages, sessionId, autoSignals)
+      const effort = noThink ? undefined : effortFor(hasImages, sessionId, autoSignals)
       // тег эмоции в начале ответа вырезаем из потока, а реакцию включаем сразу, как он пришёл
       mood = new MoodStream(
         (text) => {
@@ -2534,11 +2730,11 @@ async function runSteps(
           baseUrl,
           apiKey,
           model: usedModel,
-          messages: experience.apply(messages, messages.length - extra.length),
+          messages: experience.apply(messages, messages.length - callExtra.length),
           tools: [...toolsSchema(selection(all)), ...extTools, ...experience.tools()],
           temperature: Number(chatSetting<number>(sessionId, 'model.temperature') ?? 0.7),
           maxTokens: maxTokensFor(effort, sessionId),
-          thinking: thinkingEnabled(sessionId),
+          thinking: noThink ? false : thinkingEnabled(sessionId),
           reasoningEffort: effort,
           signal,
           onDelta: (text) => {
@@ -2588,6 +2784,22 @@ async function runSteps(
     spent.cacheHit += Number(result.usage.prompt_cache_hit_tokens ?? 0)
     spent.costUsd += cost
     spent.calls += 1
+    // «Экономия»: сколько символов сэкономлено на этом запросе (отчёт «Сколько сэкономила»)
+    {
+      const fromTools = takeSaved()
+      if (eco && eco.stats) {
+        recordEconomy(
+          {
+            dedupe: info.dedupe ?? 0,
+            compress: info.compress ?? 0,
+            lazy: info.lazy ?? 0,
+            truncate: fromTools.truncate,
+            shots: 0
+          },
+          usedModel
+        )
+      }
+    }
     if (cost > 0) {
       recordSpend({
         ts: Date.now(),

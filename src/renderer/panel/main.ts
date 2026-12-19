@@ -14,6 +14,7 @@ import { LIMITS_SETTINGS_CSS, buildLimitsSettings } from './limits-settings'
 import { PLUGINS_VIEW_CSS, applyPluginsChange, closePluginOverlays, renderPlugins } from './plugins-view'
 import { EXTENDED_SETTINGS_CSS } from './extended-settings'
 import { SCHEDULE_CSS, buildScheduleSettings } from './schedule-settings'
+import { ECONOMY_SETTINGS_CSS, buildEconomySettings } from './economy-settings'
 import { CLICKS_SETTINGS_CSS, buildClicksSettings } from './clicks-settings'
 import { MCP_SETTINGS_CSS, buildMcpSettings, type McpSettingsHandle } from './mcp-settings'
 import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
@@ -25,7 +26,7 @@ import { plural } from '../../shared/plural'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + MCP_SETTINGS_CSS + SCHEDULE_CSS + CLICKS_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + MCP_SETTINGS_CSS + SCHEDULE_CSS + ECONOMY_SETTINGS_CSS + CLICKS_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName, recallLast } from '../shared/ui'
@@ -665,6 +666,7 @@ const SECTION_ICONS: Record<string, IconName> = {
   voice: 'mic',
   model: 'cpu',
   tokens: 'coins',
+  economy: 'chart',
   memory: 'bookmark',
   agent: 'shield',
   limits: 'gauge',
@@ -718,6 +720,7 @@ function navRow(opts: { icon: IconName; title: string; sub?: string; onOpen?: ()
 /** Что внутри раздела: первые поля через точку («Имя · Облик · Скин»). */
 function sectionSummary(section: SectionDef): string {
   if (section.id === 'limits') return 'Обычный чат · Неделя · Пароль'
+  if (section.id === 'economy') return 'Меры экономии · Пресеты · Сколько сэкономила'
   if (section.id === 'clicks') return 'Настройка кликов, горячих клавиш и счётчика'
   if (section.id === 'schedule') return 'Напоминания, повторяющиеся задачи и история запусков'
   if (section.id === 'mcp') return 'GitHub, Notion, Google Календарь и Gmail'
@@ -823,6 +826,12 @@ function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean
       },
       withHead
     )
+  }
+  if (section.id === 'economy' && !query) {
+    // поля раздела (тумблер, меры) + карточка «Сколько сэкономила» под ними
+    const wrap = el('div')
+    wrap.append(fieldsCard(section, fields, withHead, query), buildEconomySettings().root)
+    return wrap
   }
   return fieldsCard(section, fields, withHead, query)
 }
@@ -2153,12 +2162,13 @@ async function renderStats(): Promise<void> {
     }
   }
 
-  const [data, balance, activity, daily, heatmap] = await Promise.all([
+  const [data, balance, activity, daily, heatmap, economy] = await Promise.all([
     window.deepe.statsSummary(),
     window.deepe.getBalance(),
     window.deepe.statsActivity(),
     window.deepe.statsDaily(14),
-    window.deepe.statsHeatmap(28)
+    window.deepe.statsHeatmap(28),
+    window.deepe.economyStats().catch(() => null)
   ])
   // пока считали, пользователь мог уйти на другую вкладку
   if (token !== renderToken || currentView !== 'stats') return
@@ -2179,6 +2189,20 @@ async function renderStats(): Promise<void> {
     statCard('На экране сегодня', duration(activity.awakeMs), `${plural(activity.wakeups, 'пробуждение', 'пробуждения', 'пробуждений')} · ПК ${duration(activity.pilotMs)}`)
   )
   content.append(grid)
+
+  // «Экономия»: одна строка, сколько сэкономлено (подробно — Настройки → Экономия → «Сколько сэкономила»)
+  if (economy && values['economy.enabled'] === true && values['economy.stats'] !== false && economy.total.savedChars > 0) {
+    const { card: ecoCard } = sectionCard('Экономия: сэкономлено')
+    const ecoText = el('div', 'section-desc')
+    const chars = (n: number): string => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)} млн` : n >= 10_000 ? `${Math.round(n / 1000)} тыс.` : String(n))
+    const money = (v: number): string => (v >= 0.01 ? `$${v.toFixed(4)}` : `$${v.toFixed(6)}`)
+    ecoText.textContent =
+      `Сегодня ${money(economy.today.savedUsd)} (${chars(economy.today.savedChars)} симв.), ` +
+      `за месяц ${money(economy.thisMonth.savedUsd)} (${chars(economy.thisMonth.savedChars)} симв.), ` +
+      `всего ${money(economy.total.savedUsd)}. Подробно по мерам — Настройки → Экономия.`
+    ecoCard.append(ecoText)
+    content.append(ecoCard)
+  }
 
   const exportStatus = el('div', 'pw-msg')
   const exportBtn = el('button', 'tool-btn', 'Экспорт CSV')

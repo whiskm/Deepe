@@ -111,6 +111,8 @@ import { dropUpdateToken, getApiKey, hasApiKey, saveApiKey } from './secrets'
 import { computeState, checkBudget, hasPassword as hasLimitsPassword, initLimits, limitsEditable, resetCounters, setPassword, unlockLimits, type LimitState } from './limits'
 import { isLimitKey, limitText, resetText, type LimitId } from '../shared/limits'
 import { byModel, dailyTotals, exportCsv, hourlyHeatmap, modeBreakdown, monthStart, onSpend, recent, recordSpend, summary } from './ledger'
+import { briefMode } from './economy'
+import { readEconomyStats, resetEconomyStats } from './economyStats'
 import { attachShield, enterPilot, exitPilot, isPilotActive, isPilotPaused, onPanic, onPilotChange, shutdownPilot, setShieldFactory, togglePilot } from './pilot'
 import { input } from './input'
 import { lastForeground, onForeground, startForegroundWatcher, stopForegroundWatcher } from './watcher'
@@ -1822,7 +1824,7 @@ function placeText(b: Electron.Rectangle, d: Electron.Display): string {
   return row === 'посередине' && col === 'по центру' ? 'в центре' : `${row} ${col}`
 }
 
-async function statusText(): Promise<string> {
+async function statusText(brief = false): Promise<string> {
   const b = chibiBounds()
   const displays = orderedDisplays()
   const d = displayFor(b)
@@ -1831,6 +1833,21 @@ async function statusText(): Promise<string> {
   const spend = summary()
   const limits = computeState()
   const balance = await fetchBalance(false)
+  if (brief) {
+    // «Экономия» → краткие ответы инструментов: только главное, без окна, «Погружения», обновлений и памяти
+    return [
+      `Версия ${app.getVersion()}.`,
+      `Состояние: ${presenceRu}${isWalking() ? ', иду' : ''}${isPilotActive() ? ', управляю ПК' : ''}${working ? ', работаю над задачей' : ''}.`,
+      balance.ok
+        ? `Баланс DeepSeek: ${balance.total ?? '?'} ${balance.currency ?? ''}`.trimEnd() + '.'
+        : balance.error === 'no-key'
+          ? 'Баланс: нет API-ключа.'
+          : 'Баланс: не удалось узнать.',
+      `Траты: сегодня $${spend.today.cost.toFixed(4)}, за месяц $${spend.month.cost.toFixed(4)}.`,
+      limitsLine(limits),
+      'Полностью: status с brief: false.'
+    ].join('\n')
+  }
   const lines = [
     `Версия ${app.getVersion()}.`,
     `Состояние: ${presenceRu}${isWalking() ? ', иду' : ''}${isPilotActive() ? ', управляю ПК' : ''}${working ? ', работаю над задачей' : ''}.`,
@@ -1922,10 +1939,21 @@ function showIfText(f: FieldDef): string {
  * get_settings: каждая настройка с текущим значением, вариантами, пояснением и пометкой, кто её меняет.
  * Значения ключа и адреса API не показываем. Всё собирается из схемы, новые настройки попадают сюда сами.
  */
-function settingsText(section?: string): string {
+function settingsText(section?: string, brief = false): string {
   const ids = SETTINGS_SECTIONS.map((s) => s.id)
   if (section && !ids.includes(section)) return `Нет раздела ${section}. Разделы: ${ids.join(', ')}.`
   const sections = section ? SCHEMA.filter((s) => s.id === section) : SCHEMA
+  if (brief) {
+    // «Экономия» → краткие ответы инструментов: ключ = значение, без пояснений, вариантов и условий
+    const rows: string[] = []
+    for (const sec of sections) {
+      const parts = sec.fields
+        .filter((f) => f.type !== 'password' && f.key !== 'model.baseUrl')
+        .map((f) => `${f.key}=${formatValue(f, get(f.key))}`)
+      if (parts.length > 0) rows.push(`${sec.id}: ${parts.join('; ')}`)
+    }
+    return `Настройки (кратко; полная форма — get_settings с brief: false):\n${rows.join('\n')}`
+  }
   const lines: string[] = [
     'Пометки. «Меняешь сама через карточку»: set_setting, пользователь подтверждает в карточке. «Защитная»: так же, но нельзя, если в этом чате ты уже читала внешний текст (сайт, файл, вывод команды). «Только пользователь»: предложи открыть настройки (open_settings).'
   ]
@@ -2141,7 +2169,7 @@ function registerAbilityHandlers(): void {
       const sized = source !== 'agent' && args.key === 'character.scale' ? { ...args, key: scaleKeyFor(get('character.form')) } : args
       return applyChange(sized, source === 'agent' ? 'agent' : 'chat')
     },
-    get_settings: (args) => settingsText(typeof args.section === 'string' ? args.section : undefined),
+    get_settings: (args) => settingsText(typeof args.section === 'string' ? args.section : undefined, briefMode(args)),
     undo_settings: (args) => revertChanges(typeof args.key === 'string' && args.key ? args.key : undefined),
     settings_history: () => historyText(),
     new_chat: (_args, source) => {
@@ -2153,7 +2181,7 @@ function registerAbilityHandlers(): void {
       setTimeout(() => createSession(), 700)
       return 'Начинаю новый чат.'
     },
-    status: () => statusText(),
+    status: (args) => statusText(briefMode(args)),
     version: () => `Версия ${app.getVersion()}.`,
     check_update: async () => `Обновления: ${updateText(await checkUpdate(true))}.`,
     install_update: (_args, source) => {
@@ -3983,6 +4011,8 @@ function registerIpc(): void {
   routeSend('update:install', () => installUpdate())
 
   routeInvoke('stats:activity', () => activityStats())
+  routeInvoke('economy:stats', () => readEconomyStats())
+  routeInvoke('economy:reset', () => resetEconomyStats())
   routeInvoke('settings:export', () => exportSettingsFile())
   routeInvoke('settings:import', async () => {
     try {

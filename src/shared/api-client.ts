@@ -18,6 +18,7 @@ import type {
   ChatFolderResult,
   ChatView,
   DeepeApi,
+  EconomyStats,
   HeatmapData,
   LimitState,
   PanelView,
@@ -223,6 +224,8 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
       t.invoke('stats:export') as Promise<{ ok: boolean; path?: string; rows?: number; error?: string }>,
     statsActivity: () =>
       t.invoke('stats:activity') as Promise<{ awakeMs: number; pilotMs: number; wakeups: number }>,
+    economyStats: () => t.invoke('economy:stats') as Promise<EconomyStats>,
+    economyReset: () => t.invoke('economy:reset') as Promise<EconomyStats>,
     settingsExport: () => t.invoke('settings:export') as Promise<{ ok: boolean; path?: string; error?: string }>,
     settingsImport: () =>
       t.invoke('settings:import') as Promise<{

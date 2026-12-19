@@ -27,6 +27,7 @@
     "test:settings": "node --test scripts/check-settings-transfer.cjs",
     "test:mcp": "node --test scripts/check-mcp.cjs",
     "test:routes": "node --test scripts/check-routes.cjs",
+    "test:economy": "node --test scripts/check-economy.cjs",
     "test:immersion": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"tests/immersion/*.test.ts\"",
     "test:extended": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"tests/extended/*.test.ts\"",
     "test:welcome": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"tests/welcome/*.test.ts\"",
