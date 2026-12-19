@@ -300,14 +300,16 @@ async function loadText(path: string): Promise<{ decoded: DecodedText; size: num
 
 /** Предел ответа инструмента из настроек чата (плагин «Расширенные возможности»): только на время хода. */
 let turnResultLimit: number | null = null
+let baselineResultLimit: number | null = null
 
-export function setTurnResultLimit(limit: number | null): void {
+export function setTurnResultLimit(limit: number | null, baseline: number | null = limit): void {
+  baselineResultLimit = baseline
   turnResultLimit = limit !== null && Number.isFinite(limit) ? limit : null
 }
 
 /** Предел ответа инструмента для модели: настройка «Расход токенов → Ответ инструмента не длиннее». */
-function resultLimit(): number {
-  const n = Number(turnResultLimit ?? get<number>('tokens.toolResultChars') ?? MAX_RESULT)
+function resultLimit(override = turnResultLimit): number {
+  const n = Number(override ?? get<number>('tokens.toolResultChars') ?? MAX_RESULT)
   return Number.isFinite(n) ? Math.min(60000, Math.max(2000, n)) : MAX_RESULT
 }
 
@@ -325,10 +327,12 @@ function finishResult(name: string, args: Record<string, unknown>, text: string)
   const limit = resultLimit()
   if (eco && eco.smartTruncate) {
     const r = smartTruncate(name, text, args, eco, limit)
-    if (r.saved > 0) noteSaved('truncate', r.saved)
+    noteSaved('truncate', Math.min(text.length, resultLimit(baselineResultLimit)) - r.text.length)
     return r.text
   }
-  return truncate(text, limit)
+  const out = truncate(text, limit)
+  if (eco) noteSaved('truncate', Math.min(text.length, resultLimit(baselineResultLimit)) - out.length)
+  return out
 }
 
 function decodeEntities(text: string): string {
@@ -406,12 +410,22 @@ function runProcess(command: string, kind: ShellKind, cwd: string, timeoutMs: nu
     const child = spawnShell(command, kind, cwd)
     const out: Buffer[] = []
     const err: Buffer[] = []
+    const keepTail = getTurnEconomy()?.smartTruncate
     let size = 0
-    const collect = (into: Buffer[]) => (chunk: Buffer): void => {
-      // вывод сверх 2 МБ не хранится: модель всё равно видит только начало (truncate)
-      if (size >= MAX_OUTPUT) return
-      size += chunk.length
-      into.push(chunk)
+    const collect = (into: Buffer[]) => {
+      let retained = 0
+      return (chunk: Buffer): void => {
+        if (!keepTail) {
+          if (size >= MAX_OUTPUT) return
+          size += chunk.length
+          into.push(chunk)
+          return
+        }
+        // Не теряем конец stderr даже при переполнении stdout.
+        retained += chunk.length
+        into.push(chunk)
+        while (retained > MAX_OUTPUT / 2 && into.length > 1) retained -= into.shift()!.length
+      }
     }
     child.stdout?.on('data', collect(out))
     child.stderr?.on('data', collect(err))
@@ -432,7 +446,8 @@ function runProcess(command: string, kind: ShellKind, cwd: string, timeoutMs: nu
         parts.push(`остановлено по таймауту (${Math.round(timeoutMs / 1000)} с). Долгую команду или сервер запускай с background: true и читай вывод shell_job.`)
       } else if (failure) parts.push(`не удалось запустить: ${failure.message}`)
       else if (code !== 0) parts.push(`код выхода: ${code ?? 'ошибка'}`)
-      resolvePromise(truncate(parts.join('\n\n') || '(пустой вывод)'))
+      const output = parts.join('\n\n') || '(пустой вывод)'
+      resolvePromise(keepTail ? output : truncate(output))
     }
     child.on('error', (e) => done(null, e))
     child.on('close', (code) => done(code))
@@ -1501,7 +1516,7 @@ export const TOOLS: ToolDef[] = [
         // кратко: только имена, без размеров; папка — с «/» в конце (и без лишних stat)
         const names = entries.slice(0, 300).map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}`)
         const more = entries.length > 300 ? `\n… и ещё ${entries.length - 300}` : ''
-        return finishResult('list_dir', args, `${path}\n${names.join('\n') || '(пусто)'}${more}`)
+        return `${path}\n${names.join('\n') || '(пусто)'}${more}`
       }
       const rows = await Promise.all(
         entries.slice(0, 300).map(async (entry) => {
@@ -1518,7 +1533,7 @@ export const TOOLS: ToolDef[] = [
         })
       )
       const more = entries.length > 300 ? `\n… и ещё ${entries.length - 300}` : ''
-      return finishResult('list_dir', args, `${path}\n\n${rows.join('\n') || '(пусто)'}${more}`)
+      return `${path}\n\n${rows.join('\n') || '(пусто)'}${more}`
     }
   },
   {

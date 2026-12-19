@@ -1945,8 +1945,11 @@ function settingsText(section?: string, brief = false): string {
   const sections = section ? SCHEMA.filter((s) => s.id === section) : SCHEMA
   if (brief) {
     // «Экономия» → краткие ответы инструментов: ключ = значение, без пояснений, вариантов и условий
+    if (section === 'immersion') return immersionSettingsText()
     const rows: string[] = []
+    if (!section) rows.push(`immersion: ${getImmersionConfig().enabled ? 'включено' : 'выключено'} (подробно: section=immersion)`)
     for (const sec of sections) {
+      if (sec.id === 'limits') rows.push(limitsLine(computeState()) + (hasLimitsPassword() ? ' (защищено паролем)' : ''))
       const parts = sec.fields
         .filter((f) => f.type !== 'password' && f.key !== 'model.baseUrl')
         .map((f) => `${f.key}=${formatValue(f, get(f.key))}`)

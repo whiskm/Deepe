@@ -309,12 +309,12 @@ export const SCHEMA: SectionDef[] = [
       {
         id: 'strong',
         label: 'Сильная',
-        hint: 'Помнит 12 реплик, прошлые действия — только названия инструментов, ответ инструмента до 8 000 символов, шаги сворачиваются до 3 последних, простые реплики — на дешёвую модель без размышления. Заметно дешевле на длинных задачах',
+        hint: 'Помнит 12 реплик, прошлые результаты — до 400 символов с сохранением начала и конца, ответ инструмента до 8 000 символов, шаги сворачиваются до 3 последних, простые реплики — на дешёвую модель без размышления.',
         values: {
           'economy.enabled': true,
           'economy.historyMessages': 12,
           'economy.summary': true,
-          'economy.pastTools': 'none',
+          'economy.pastTools': 'brief',
           'economy.pastToolChars': 400,
           'economy.toolResultChars': 8000,
           'economy.dedupe': true,
@@ -428,7 +428,7 @@ export const SCHEMA: SectionDef[] = [
         max: 5,
         step: 1,
         default: 1,
-        help: 'Снимки экрана — самая дорогая часть запроса. Старые снимки этого хода заменяются пометкой, свежий остаётся. 0 — не оставлять ни одного (не советуем)',
+        help: 'Ограничивает снимки, которые Дипи делает сама. При 0 она не увидит даже свежий снимок. Приложенные вами изображения сохраняются.',
         agent: 'ask',
         showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.dedupe', values: [true] }]
       },
@@ -526,7 +526,7 @@ export const SCHEMA: SectionDef[] = [
           { value: 'deepseek-flash', label: 'deepseek-flash' },
           { value: 'deepseek-v4-pro', label: 'deepseek-v4-pro' }
         ],
-        help: 'Модель для простых реплик. Пусто — маршрутизация выключена, даже если тумблер выше включён',
+        help: 'Для приветствий и коротких бытовых реплик. Более дорогая модель не используется. Пусто — маршрутизация выключена.',
         agent: 'ask',
         showIf: [{ key: 'economy.enabled', values: [true] }, { key: 'economy.routing', values: [true] }]
       },

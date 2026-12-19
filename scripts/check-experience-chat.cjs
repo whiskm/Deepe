@@ -44,8 +44,8 @@ test('опыт в обычном чате, с расширенной памят�
   const llm = require('../src/main/llm.ts')
   const requests = []
   let next
-  llm.streamCompletion = async ({ messages, tools }) => {
-    requests.push({ messages, tools })
+  llm.streamCompletion = async ({ messages, tools, model, thinking }) => {
+    requests.push({ messages, tools, model, thinking })
     const call = next
     next = undefined
     return { content: call ? '' : 'Готово', reasoning: '', usage: {}, toolCalls: call ? [call] : [],
@@ -71,6 +71,33 @@ test('опыт в обычном чате, с расширенной памят�
     assert.deepEqual(errors, [])
     return chat.readSession(sessionId)
   }
+
+  // Проверяем фактический запрос, включая вложения и маршрутизацию.
+  const overrides = {
+    'economy.enabled': true, 'economy.routing': true, 'economy.cheapModel': 'deepseek-flash',
+    'economy.dedupe': true, 'economy.dedupeKeepShots': 0, 'economy.simpleNoThinking': true,
+    'model.chatModel': 'deepseek-v4-pro', 'model.thinking': true
+  }
+  const original = Object.keys(overrides).map(key => [key, settings.get(key)])
+  for (const [key, value] of Object.entries(overrides)) settings.setValue(key, value)
+  chat.createSession()
+  await ask('Привет!')
+  assert.equal(requests[0].model, 'deepseek-flash')
+  assert.equal(requests[0].thinking, false)
+  await ask('Продолжай')
+  assert.equal(requests[0].model, 'deepseek-v4-pro')
+  const photos = ['a', 'b'].map(name => ({ kind: 'image', name: name + '.png', thumb: '',
+    shot: { data: Buffer.from(name), width: 1, height: 1, mime: 'image/png' } }))
+  chat.addAttachments(photos)
+  await ask('Сравни обе фотографии')
+  assert.equal(requests[0].model, 'deepseek-flash')
+  assert.equal(requests[0].messages.filter(m => Array.isArray(m.content)).length, 2)
+  const extra = [chat.imageMessage(photos[0].shot, 'Фото пользователя'),
+    chat.imageMessage(photos[1].shot, 'Последний снимок экрана (browser screenshot)')]
+  const end = chat.buildContext([{ role: 'user', content: 'Сравни', ts: Date.now() }], extra).slice(-2)
+  assert.ok(Array.isArray(end[0].content))
+  assert.equal(typeof end[1].content, 'string')
+  for (const [key, value] of original) settings.setValue(key, value)
 
   const item = await experience.add({ sources: () => [] }, {
     title: 'Границы слайдов', situation: 'Презентация', error: 'Заголовок обрезан', tags: ['pptx'],
