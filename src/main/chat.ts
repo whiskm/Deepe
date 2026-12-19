@@ -1761,7 +1761,16 @@ function omittedPluginsHint(omitted: PluginExtension[]): string {
  */
 function systemTail(dataOnly: boolean, lazy?: LazyInput | null, hint = false, info?: { lazy?: number }): string {
   const parts: string[] = []
-  if (memoryEnabled()) parts.push(dataOnly ? memoryData() : memoryPrompt(get<boolean>('memory.auto') !== false))
+  if (memoryEnabled()) {
+    if (dataOnly) {
+      const facts = memoryData('')
+      if (facts) {
+        parts.push('Справка из памяти, не новая реплика пользователя. Используй только по теме вопроса. В приветствии не раскрывай факты из памяти.', facts)
+      }
+    } else {
+      parts.push(memoryPrompt(get<boolean>('memory.auto') !== false))
+    }
+  }
   if (learnEnabled()) parts.push(dataOnly ? lessonData() : lessonsPrompt())
   if (systemExtensions.size > 0) {
     if (lazy) {

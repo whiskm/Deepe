@@ -168,11 +168,24 @@ test('опыт в обычном чате, с расширенной памят�
   assert.ok(!requests[0].tools.some(t => t.function.name === 'experience_get'))
 
   chat.createSession()
+  let chatEconomy = 'inherit'
   chat.setChatExtension({
-    override: () => undefined, context: () => ({ fullStart: 0, system: '', short: [], chronicle: '', state: 'PLAN_ONLY' }),
+    override: (_, key) => key === 'economy.enabled' ? chatEconomy : undefined, context: () => ({ fullStart: 0, system: '', short: [], chronicle: '', state: 'PLAN_ONLY' }),
     tools: () => [], forgetPoint: () => null, internal: async () => null, review: async () => ({ verdict: 'skip' })
   })
   await ask('Сделай презентацию')
+  const current = chat.ensureSession().id
+  const beforeToggle = settings.get('economy.enabled')
+  for (const enabled of [false, true]) {
+    settings.setValue('economy.enabled', enabled)
+    for (chatEconomy of ['off', 'on', 'inherit']) {
+      const expected = chatEconomy === 'inherit' ? enabled : chatEconomy === 'on'
+      assert.equal(chat.economyOn(current), expected)
+      assert.equal(chat.historyOptions(current).dedupe, expected ? true : undefined)
+    }
+  }
+  chatEconomy = 'inherit'
+  settings.setValue('economy.enabled', beforeToggle)
   assert.match(requests[0].messages.at(-1).content, /HINT_ONLY_437.*PLAN_ONLY.*Сделай презентацию/s)
   chat.setChatExtension(null)
 

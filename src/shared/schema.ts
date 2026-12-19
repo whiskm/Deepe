@@ -309,13 +309,13 @@ export const SCHEMA: SectionDef[] = [
       {
         id: 'strong',
         label: 'Сильная',
-        hint: 'Помнит 12 реплик, прошлые результаты — до 400 символов с сохранением начала и конца, ответ инструмента до 8 000 символов, шаги сворачиваются до 3 последних, простые реплики — на дешёвую модель без размышления.',
+        hint: 'Помнит 12 реплик, прошлые результаты — до 800 символов с сохранением начала и конца, ответ инструмента до 8 000 символов, шаги сворачиваются до 3 последних, простые реплики — на дешёвую модель без размышления.',
         values: {
           'economy.enabled': true,
           'economy.historyMessages': 12,
           'economy.summary': true,
           'economy.pastTools': 'brief',
-          'economy.pastToolChars': 400,
+          'economy.pastToolChars': 800,
           'economy.toolResultChars': 8000,
           'economy.dedupe': true,
           'economy.dedupeMinChars': 300,

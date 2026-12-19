@@ -309,7 +309,7 @@ export function memoryRules(auto: boolean): string {
   return lines.join('\n')
 }
 
-export function memoryData(): string {
+export function memoryData(empty = 'Пока ты ничего не запомнила.'): string {
   const facts = memoryFacts()
   // память больше предела (сжатие отложено): в промпт идут самые свежие факты
   const shown: string[] = []
@@ -319,7 +319,7 @@ export function memoryData(): string {
     shown.unshift(`- ${f}`)
     size += f.length + 3
   }
-  return shown.length > 0 ? `Что ты помнишь:\n${shown.join('\n')}` : 'Пока ты ничего не запомнила.'
+  return shown.length > 0 ? `Что ты помнишь:\n${shown.join('\n')}` : empty
 }
 
 export function memoryPrompt(auto: boolean): string {
