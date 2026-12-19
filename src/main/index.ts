@@ -62,8 +62,9 @@ import {
   sessionProfileId,
   sessionsWithProfile,
   setSessionProfileId,
-  setChatExtension
-, updateMessageExperienceRating } from './chat'
+  setChatExtension,
+  updateMessageExperienceRating
+} from './chat'
 import {
   applyTemplateToNew,
   armExtended,

@@ -1,5 +1,5 @@
 import type { ChangesState, ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage, TurnSpent } from '../../shared/api'
-import type { ChatExperienceCardRef, ChatExperienceMeta, ExperienceCardSummary, ExperienceUserFeedbackRating } from '../../shared/experienceUi'
+import type { ChatExperienceCardRef, ChatExperienceMeta, ExperienceUserFeedbackRating } from '../../shared/experienceUi'
 import { ensureAttachmentStyles, fileTags } from './attachments'
 import { icon, setIcon, type IconName } from './icons'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
@@ -452,7 +452,7 @@ export class ChatLog {
       const metaAtStart = wrap.dataset.meta || JSON.stringify(exp)
       const startExp = JSON.parse(metaAtStart) as ChatExperienceMeta
       const ids = (Array.isArray(startExp.cards) ? startExp.cards : exp.cards ?? []).map(c => c.id)
-      let summaries: Record<string, ExperienceCardSummary | null> = {}
+      let summaries: Record<string, { title: string } | null> = {}
       try {
         summaries = await window.deepe.experienceSummaries(ids)
       } catch {
@@ -507,16 +507,19 @@ export class ChatLog {
             try {
               const res = await window.deepe.experienceFeedback({
                 cardId: ref.id,
-                cardRevision: sum.revision ?? ref.revision,
+                cardRevision: ref.revision,
                 sessionId: sid,
                 turnId: curExp.turnId || exp.turnId,
                 rating: nextRating,
                 comment: commentInput.value.trim() || undefined
               })
               if (res.ok) {
-                ref.userRating = nextRating
-                wrap.dataset.meta = JSON.stringify(curExp)
-                void loadPopover()
+                // Пока шёл запрос, могла прийти автоматическая оценка или смениться чат.
+                if (pill.isConnected && wrap.dataset.meta === metaAtStart) {
+                  ref.userRating = nextRating
+                  wrap.dataset.meta = JSON.stringify(curExp)
+                  void loadPopover()
+                }
               } else {
                 itemNote.textContent = res.error || 'Не удалось сохранить оценку.'
                 itemNote.classList.add('error')

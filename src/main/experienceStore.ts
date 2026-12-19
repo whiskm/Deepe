@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import {
   diffExperienceDraftFields,
   duplicateExperience,
+  experienceDuplicateIndex,
   EXPERIENCE_DRAFT_FIELDS,
   experienceDraft,
   ExperienceError,
@@ -300,6 +301,9 @@ export class ExperienceStore {
   private version = -1
   private pending = Promise.resolve()
   private generation = 0
+  // Только отзывы могут прийти раньше фоновой оценки без изменения самого способа.
+  // Любая другая запись создаёт новый объект и тем самым завершает цепочку.
+  private readonly feedbackBase = new WeakMap<Experience, number>()
 
   /** Отозвать подсказки уже начатого хода после правки, удаления или закрытия базы. */
   private replaceCache(items?: Map<string, Experience>): void {
@@ -552,6 +556,8 @@ export class ExperienceStore {
       ...experienceDraft(patch, before),
       revision: revision + 1,
       updatedAt: now,
+      feedbackSinceRevision: revision + 1,
+      userFeedback: { helped: 0, notHelped: 0, irrelevant: 0 },
       // Подтверждения старого решения не переносим на изменённый текст.
       successes: 0,
       failures: 0,
@@ -610,6 +616,8 @@ export class ExperienceStore {
         ...(cosmetic
           ? {}
           : {
+              feedbackSinceRevision: before.revision + 1,
+              userFeedback: { helped: 0, notHelped: 0, irrelevant: 0 },
               successes: 0,
               failures: 0,
               lastUsedAt: null,
@@ -767,6 +775,8 @@ export class ExperienceStore {
         ...(cosmetic
           ? {}
           : {
+              feedbackSinceRevision: before.revision + 1,
+              userFeedback: { helped: 0, notHelped: 0, irrelevant: 0 },
               successes: targetVersion.stats.successes,
               failures: targetVersion.stats.failures,
               appliedCount: targetVersion.stats.appliedCount,
@@ -958,7 +968,9 @@ export class ExperienceStore {
       else existingEntries.delete(feedbackKey)
 
       const summary: ExperienceUserFeedbackSummary = { helped: 0, notHelped: 0, irrelevant: 0 }
-      for (const fb of existingEntries.values()) {
+      const currentFeedback = [...existingEntries.values()].filter(fb =>
+        fb.cardRevision >= (before.feedbackSinceRevision ?? 1))
+      for (const fb of currentFeedback) {
         if (fb.rating === 'helped') summary.helped++
         else if (fb.rating === 'not_helped') summary.notHelped++
         else if (fb.rating === 'irrelevant') summary.irrelevant++
@@ -979,13 +991,13 @@ export class ExperienceStore {
           (fb.rating === 'helped' && before.failures >= 2 && before.successes === 0)
         return turnContradicts || historyContradicts
       }
-      const anyContradiction = [...existingEntries.values()].some(contradicts)
+      const anyContradiction = currentFeedback.some(contradicts)
       let needsReview = before.needsReview
       let reviewReason = before.reviewReason
-      if (anyContradiction) {
+      if (anyContradiction && !before.needsReview) {
         needsReview = true
         reviewReason = FEEDBACK_REVIEW_REASON
-      } else if (before.needsReview && before.reviewReason === FEEDBACK_REVIEW_REASON) {
+      } else if (!anyContradiction && before.needsReview && before.reviewReason === FEEDBACK_REVIEW_REASON) {
         needsReview = false
         reviewReason = null
       }
@@ -1043,6 +1055,7 @@ export class ExperienceStore {
 
       this.generation++
       items.set(next.id, next)
+      this.feedbackBase.set(next, this.feedbackBase.get(before) ?? before.revision)
       return { card: next, entry }
     }, () => trusted(ctx))
   }
@@ -1085,7 +1098,10 @@ export class ExperienceStore {
       const before = items.get(input.id)
       if (!before) return { status: 'missing' }
       if (before.archivedAt !== null) return { status: 'archived' }
-      if (before.revision !== input.revision) return { status: 'conflict' }
+      const base = this.feedbackBase.get(before) ?? before.revision
+      if (!Number.isInteger(input.revision) || input.revision < base || input.revision > before.revision) {
+        return { status: 'conflict' }
+      }
 
       const now = Math.max(input.at ?? Date.now(), before.updatedAt)
       const condition = sanitizeExperienceNote(input.condition, 160) ?? undefined
@@ -1123,6 +1139,28 @@ export class ExperienceStore {
         needsReview = false
         reviewReason = null
         signals = signals.filter(s => s.kind !== 'repeated_failures' && s.kind !== 'better_alternative')
+      }
+
+      // Если пользователь успел оценить ответ до завершения фонового разбора,
+      // проверяем расхождение и в обратном порядке поступления событий.
+      if (!needsReview && input.turnKey && tableExists(db, 'experience_feedback')) {
+        const key = hashEventKey(`${input.turnKey}\0${before.id}`)
+        const row = db.prepare('SELECT body FROM experience_feedback WHERE feedback_key = ?').get(key)
+        if (row) {
+          try {
+            if (!(row.body instanceof Uint8Array)) throw new Error()
+            const fb = JSON.parse(await this.options.decrypt(Buffer.from(row.body))) as ExperienceUserFeedbackEntry
+            if (fb.cardId !== before.id) throw new Error()
+            if (fb.cardRevision >= (before.feedbackSinceRevision ?? 1) &&
+                ((input.outcome === 'success' && fb.rating === 'not_helped') ||
+                 (input.outcome === 'failure' && fb.rating === 'helped'))) {
+              needsReview = true
+              reviewReason = FEEDBACK_REVIEW_REASON
+            }
+          } catch {
+            throw new ExperienceError('unreadable')
+          }
+        }
       }
 
       const next: Experience = {
@@ -1410,7 +1448,9 @@ export class ExperienceStore {
   ): Promise<ImportBatchResult> {
     return this.access(async (db, items) => {
       const now = Date.now()
+      if (!['skip', 'replace_unpinned', 'keep_both'].includes(strategy)) throw new ExperienceError('invalid')
       const working = new Map<string, Experience>(items)
+      const index = experienceDuplicateIndex(items.values())
       const toInsert: Array<{ item: Experience; body: Buffer }> = []
       const toUpdate: Array<{ before: Experience; item: Experience; body: Buffer }> = []
       let added = 0
@@ -1419,7 +1459,7 @@ export class ExperienceStore {
 
       for (const rec of records) {
         const draft = experienceDraft(rec.draft)
-        const dupId = duplicateExperience(working.values(), draft)
+        const dupId = index.find(draft)
         if (dupId) {
           const existing = working.get(dupId)!
           if (strategy === 'skip') {
@@ -1452,11 +1492,13 @@ export class ExperienceStore {
                 : null,
               userEditedFields: rec.userEdited ? sanitizeEditedFields(rec.userEditedFields) : [],
               previousStats: null,
+              feedbackSinceRevision: existing.revision + 1,
               userFeedback: { helped: 0, notHelped: 0, irrelevant: 0 }
             }
             const body = await this.options.encrypt(JSON.stringify(next))
             if (!body.length) throw new ExperienceError('encryption')
             toUpdate.push({ before: existing, item: next, body })
+            index.add(next)
             working.set(next.id, next)
             replaced++
             continue
@@ -1465,7 +1507,7 @@ export class ExperienceStore {
           const suffix = ' (импорт)'
           const baseTitle = draft.title.slice(0, Math.max(1, 100 - suffix.length))
           const renamedDraft = experienceDraft({ ...draft, title: `${baseTitle}${suffix}` })
-          if (duplicateExperience(working.values(), renamedDraft)) {
+          if (index.find(renamedDraft)) {
             skipped++
             continue
           }
@@ -1502,6 +1544,7 @@ export class ExperienceStore {
           const body = await this.options.encrypt(JSON.stringify(item))
           if (!body.length) throw new ExperienceError('encryption')
           toInsert.push({ item, body })
+          index.add(item)
           working.set(item.id, item)
           added++
           continue
@@ -1540,6 +1583,7 @@ export class ExperienceStore {
         const body = await this.options.encrypt(JSON.stringify(item))
         if (!body.length) throw new ExperienceError('encryption')
         toInsert.push({ item, body })
+        index.add(item)
         working.set(item.id, item)
         added++
       }
@@ -1558,7 +1602,10 @@ export class ExperienceStore {
         for (const { item, body } of toInsert) {
           insertStmt.run(item.id, item.revision, body)
         }
+        const clearFeedback = tableExists(db, 'experience_feedback')
+          ? db.prepare('DELETE FROM experience_feedback WHERE card_id = ?') : null
         for (const { before, item, body } of toUpdate) {
+          clearFeedback?.run(item.id)
           const ch = Number(updateStmt.run(item.revision, body, item.id, before.revision).changes)
           if (ch !== 1) throw new ExperienceError('conflict')
         }

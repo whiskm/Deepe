@@ -9,7 +9,7 @@ import {
   type StalenessSignal,
   type StalenessSignalKind
 } from './experienceScore'
-import { duplicateOf, normalizeFact } from './facts'
+import { duplicateOf, normalizeFact, numbersOf } from './facts'
 import { lessonRisk } from './lessons'
 
 export type {
@@ -95,6 +95,8 @@ export interface Experience extends ExperienceDraft {
   userEditedAt: number | null
   userEditedFields: string[]
   previousStats: ExperiencePreviousStats | null
+  /** Первая ревизия текущего способа. Старые отзывы остаются в истории. */
+  feedbackSinceRevision?: number
   userFeedback: ExperienceUserFeedbackSummary
 }
 
@@ -145,7 +147,9 @@ export function sanitizeExperienceNote(value: unknown, max = 200): string | null
   const clean = value.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' ').trim()
   if (!clean || /\p{Cc}/u.test(clean)) return null
   if (experienceRisk(clean)) return null
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
+  // После NFKC символ «…» занимает три позиции. Храним строку, допустимую и при чтении.
+  const result = clean.length > max ? `${clean.slice(0, max - 3).replace(/[\uD800-\uDBFF]$/, '')}...` : clean
+  return normalizeFact(result) ? result : null
 }
 
 function strings(raw: unknown, count: number, max: number): string[] {
@@ -407,8 +411,24 @@ export function readExperience(raw: unknown, id: unknown, revision: unknown): Ex
     userEditedAt,
     userEditedFields,
     previousStats,
+    ...(v.feedbackSinceRevision === undefined ? {} : { feedbackSinceRevision: integer(v.feedbackSinceRevision, 1) }),
     userFeedback
   }
+}
+
+/** Предварительный отбор при массовом импорте. Точное сравнение остаётся в duplicateExperience. */
+export function experienceDuplicateIndex(items: Iterable<Experience>) {
+  const buckets = new Map<string, Map<string, Experience>>()
+  const key = (c: ExperienceDraft) =>
+    JSON.stringify([c.kind, normalizeFact(c.title), numbersOf(c.kind === 'repair' ? c.error : c.situation)])
+  function add(c: Experience): void {
+    const k = key(c)
+    let bucket = buckets.get(k)
+    if (!bucket) buckets.set(k, bucket = new Map())
+    bucket.set(c.id, c)
+  }
+  for (const item of items) add(item)
+  return { add, find: (draft: ExperienceDraft) => duplicateExperience(buckets.get(key(draft))?.values() ?? [], draft) }
 }
 
 export function duplicateExperience(items: Iterable<Experience>, draft: ExperienceDraft, except?: string): string | undefined {

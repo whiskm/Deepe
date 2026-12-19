@@ -90,6 +90,8 @@ export interface ExperienceListQuery {
   sort?: 'updated' | 'confidence' | 'applied' | 'successes'
   page?: number
   pageSize?: number
+  /** Найти страницу указанной карточки после фильтрации и сортировки. */
+  focusId?: string
 }
 
 export interface ExperienceListPage {

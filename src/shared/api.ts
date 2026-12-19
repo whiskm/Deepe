@@ -6,7 +6,6 @@ import type { ExperienceProposal, ProposalStatus } from './experienceReview'
 import type {
   ChatExperienceMeta,
   ExperienceCardDetail,
-  ExperienceCardSummary,
   ExperienceEditResult,
   ExperienceExportResult,
   ExperienceFeedbackInput,
@@ -675,7 +674,7 @@ export interface DeepeApi {
   experienceOverview(): Promise<ExperienceOverview>
   experienceList(query?: ExperienceListQuery): Promise<ExperienceListPage>
   experienceGet(id: string): Promise<ExperienceCardDetail | null>
-  experienceSummaries(ids: string[]): Promise<Record<string, ExperienceCardSummary | null>>
+  experienceSummaries(ids: string[]): Promise<Record<string, { title: string } | null>>
   experienceEdit(id: string, revision: number, draft: Partial<ExperienceDraft>): Promise<ExperienceEditResult>
   experiencePin(id: string, revision: number, pinned: boolean): Promise<ExperienceEditResult>
   experienceArchive(id: string, revision: number, archived: boolean, reason?: string): Promise<ExperienceEditResult>

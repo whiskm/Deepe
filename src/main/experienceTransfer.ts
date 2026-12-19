@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from 'node:crypto'
 import {
-  duplicateExperience,
+  experienceDuplicateIndex,
   EXPERIENCE_DRAFT_FIELDS,
   experienceDraft,
   ExperienceError,
@@ -174,8 +174,10 @@ export function encryptExperienceExport(
     ciphertext: ciphertext.toString('base64')
   }
 
+  const buffer = Buffer.from(JSON.stringify(envelope, null, 2), 'utf8')
+  if (buffer.length > MAX_TRANSFER_BYTES) throw new Error('Экспорт превышает 10 МБ. Попробуйте исключить архив.')
   return {
-    buffer: Buffer.from(JSON.stringify(envelope, null, 2), 'utf8'),
+    buffer,
     count: items.length
   }
 }
@@ -267,6 +269,7 @@ export function previewExperienceImportData(
   }
 
   const now = Date.now()
+  const index = experienceDuplicateIndex(existingCards)
   const existingById = new Map(existingCards.map(c => [c.id, c]))
   const validItems: ImportCardRecord[] = []
   const warnings: string[] = []
@@ -310,7 +313,7 @@ export function previewExperienceImportData(
       continue
     }
 
-    const dupId = duplicateExperience(existingCards, draft)
+    const dupId = index.find(draft)
     if (dupId) {
       duplicates++
       const dup = existingById.get(dupId)

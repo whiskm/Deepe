@@ -3,7 +3,7 @@
 // отсутствие потери соседних сообщений. Без реального Electron и API.
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs')
+const { appendFileSync, mkdtempSync, readFileSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const Module = require('node:module')
@@ -35,6 +35,23 @@ test('chat: метаданные индикатора опыта обновля�
 
     require('../src/main/settings.ts').loadSettings()
     const chat = require('../src/main/chat.ts')
+    const exp = require('../src/main/experience.ts')
+    try {
+      const records = Array.from({ length: 30 }, (_, i) => ({
+        draft: { kind: 'success', title: 'Способ ' + i, situation: 'Задача ' + i, fix: 'Решение ' + i,
+          error: '', cause: '', attempts: [], tags: ['test'], check: 'Сверить результат' }
+      }))
+      await exp.experience.importBatch({ sources: () => [] }, records, 'skip')
+      const last = await exp.listExperiencePage({ page: 2 })
+      const target = last.items[4]
+      const opened = await exp.listExperiencePage({ focusId: target.id, page: 1 })
+      assert.equal(opened.page, 2)
+      assert.ok(opened.items.some(item => item.id === target.id))
+      const titles = await exp.getExperienceSummariesByIds([target.id])
+      assert.deepEqual(titles[target.id], { title: target.title })
+    } finally {
+      await exp.experience.close()
+    }
     const sessionId = 'stage5-chat'
     const cardId = 'ex-' + 'a'.repeat(32)
     const meta = {
@@ -63,6 +80,12 @@ test('chat: метаданные индикатора опыта обновля�
     messages = chat.readSession(sessionId)
     assert.equal(messages[0].experience.cards[0].userRating, null)
     assert.equal(messages[1].content, 'Следующий вопрос')
+
+    const path = join(profile, 'chat', `${sessionId}.jsonl`)
+    appendFileSync(path, '{"incomplete":')
+    assert.equal(chat.updateMessageExperienceRating(sessionId, '0:111', cardId, 'helped'), true)
+    assert.ok(readFileSync(path, 'utf8').endsWith('{"incomplete":'))
+    assert.equal(chat.updateMessageExperienceRating(sessionId, '0:111', 'unknown', 'helped'), false)
 
     // Несуществующий ход не переписывает файл и возвращает false.
     assert.equal(chat.updateMessageExperience(sessionId, '0:999', prev => prev), false)

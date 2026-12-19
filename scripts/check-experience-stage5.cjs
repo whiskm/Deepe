@@ -645,6 +645,7 @@ test('9. Импорт: инъекции в тегах и чужие userEditedFi
     assert.equal(afterReplace.successes, 0)
     assert.equal(afterReplace.appliedCount, 0)
     assert.equal(afterReplace.userFeedback.helped, 0)
+    assert.deepEqual(await env3.store.listFeedback(normal.id), [])
 
     // keep_both добавляет дубликат с отличимым названием, skip пропускает.
     const keepPrev = previewExperienceImportData(normalExport, 'StrongPass123!', await env3.store.listAll())
@@ -897,6 +898,64 @@ test('13. Ревизия: review-предложение не меняет кар
     // Дневная статистика получила факт ревизии.
     const daily = await env.store.readDailyStats()
     assert.ok(daily.some(b => b.reviews >= 1))
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('После импорта архивных записей с нестандартной причиной база открывается целиком', async () => {
+  const env = makeStore()
+  try {
+    const cards = ['!!!', 'а'.repeat(199) + '…'].map((archiveReason, i) => ({
+      ...sampleDraft(i + 10), archivedAt: Date.now(), archiveReason
+    }))
+    const { buffer } = encryptExperienceExport(cards, 'ExamplePass!', true)
+    const preview = previewExperienceImportData(buffer, 'ExamplePass!', [])
+    const result = await confirmExperienceImportData(preview.token, 'skip', env.store, ctx)
+    assert.equal(result.added, 2)
+    await env.reopen()
+    assert.equal((await env.store.list(true)).length, 2)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('После смены способа старые отзывы видны в истории, но не влияют на оценку новой версии', async () => {
+  const env = makeStore()
+  try {
+    const card = await env.store.add(ctx, sampleDraft(12))
+    const input = { cardId: card.id, cardRevision: card.revision, sessionId: 's', turnId: 'old', rating: 'helped' }
+    const first = await env.store.recordUserFeedback(ctx, input)
+    const renamed = await env.store.userEdit(ctx, card.id, first.card.revision, { title: 'Новое название' })
+    assert.equal(renamed.userFeedback.helped, 1)
+    const edited = await env.store.userEdit(ctx, card.id, renamed.revision, { fix: 'Обновить среду сборки' })
+    assert.equal(edited.userFeedback.helped, 0)
+    await env.reopen()
+    await env.store.recordUserFeedback(ctx, { ...input, rating: 'not_helped' })
+    const fresh = await env.store.recordUserFeedback(ctx, { ...input, turnId: 'new', cardRevision: edited.revision })
+    assert.deepEqual(fresh.card.userFeedback, { helped: 1, notHelped: 0, irrelevant: 0 })
+    assert.equal((await env.store.listFeedback(card.id)).length, 2)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('Ранний отзыв не отменяет автооценку того же хода, но изменение способа блокирует её', async () => {
+  const env = makeStore()
+  try {
+    const card = await env.store.add(ctx, sampleDraft(18))
+    const input = { cardId: card.id, cardRevision: card.revision, sessionId: 's', turnId: 'turn', rating: 'not_helped' }
+    await env.store.recordUserFeedback(ctx, input)
+    const outcome = { id: card.id, revision: card.revision, outcome: 'success', eventKey: 'result', turnKey: 's\0turn' }
+    const result = await env.store.recordOutcome(ctx, outcome)
+    assert.equal(result.status, 'recorded')
+    assert.equal(result.item.successes, 1)
+    assert.equal(result.item.needsReview, true)
+    const undo = await env.store.recordUserFeedback(ctx, { ...input, rating: null })
+    assert.equal(undo.card.needsReview, false)
+    await env.store.userEdit(ctx, card.id, undo.card.revision, { fix: 'Другой способ' })
+    const late = await env.store.recordOutcome(ctx, { ...outcome, revision: undo.card.revision, eventKey: 'late' })
+    assert.equal(late.status, 'conflict')
   } finally {
     await env.cleanup()
   }

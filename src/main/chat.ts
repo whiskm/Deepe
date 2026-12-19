@@ -3,7 +3,8 @@ import { commitStaged, dropStaged, imageAttachment, infoOf, maxChars, maxFiles, 
 import { removeWorkspace, workspacePath } from './workspace'
 import { addToTurn, beforeTurn, closesTurn, openTurn, type LiveEvent, type LiveTurn } from '../shared/liveTurn'
 import { app, nativeImage, shell } from 'electron'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { get } from './settings'
 import { inWorkspacesSync, installDir } from './access'
@@ -1208,23 +1209,29 @@ export function updateMessageExperience(
   turnId: string,
   updater: (prev: ChatExperienceMeta) => ChatExperienceMeta
 ): boolean {
-  const messages = readSession(sessionId)
+  const path = sessionPath(sessionId)
+  const tmp = `${path}.${randomUUID()}.tmp`
   let updatedMeta: ChatExperienceMeta | null = null
-  let changed = false
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    if (m.role === 'assistant' && m.experience?.turnId === turnId) {
+  try {
+    if (!existsSync(path)) return false
+    // Меняем только одну строку. Соседние записи, включая оборванный хвост, сохраняем как есть.
+    const lines = readFileSync(path, 'utf8').split('\n')
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes(turnId)) continue
+      let m: StoredMessage
+      try { m = JSON.parse(lines[i]) } catch { continue }
+      if (m?.role !== 'assistant' || m.experience?.turnId !== turnId) continue
       updatedMeta = updater(m.experience)
-      messages[i] = { ...m, experience: updatedMeta }
-      changed = true
+      if (updatedMeta === m.experience) return false
+      lines[i] = JSON.stringify({ ...m, experience: updatedMeta }) + (lines[i].endsWith('\r') ? '\r' : '')
       break
     }
-  }
-  if (!changed || !updatedMeta) return false
-  try {
-    const payload = messages.map((m) => JSON.stringify(m)).join('\n') + (messages.length ? '\n' : '')
-    writeFileSync(sessionPath(sessionId), payload, 'utf8')
+    if (!updatedMeta) return false
+    // Ошибка записи (например, при заполнении диска) не должна уничтожать историю чата.
+    writeFileSync(tmp, lines.join('\n'), { encoding: 'utf8', flag: 'wx' })
+    renameSync(tmp, path)
   } catch (err) {
+    try { unlinkSync(tmp) } catch { /* файл мог не создаться */ }
     console.error('[chat] cannot update message experience', err)
     return false
   }
@@ -1238,7 +1245,7 @@ export function updateMessageExperienceRating(
   cardId: string,
   rating: ExperienceUserFeedbackRating | null
 ): boolean {
-  return updateMessageExperience(sessionId, turnId, (prev) => ({
+  return updateMessageExperience(sessionId, turnId, (prev) => !prev.cards.some(c => c.id === cardId) ? prev : ({
     ...prev,
     cards: prev.cards.map((c) => (c.id === cardId ? { ...c, userRating: rating } : c))
   }))

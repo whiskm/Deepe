@@ -825,6 +825,7 @@ export function buildExperienceSettings(
   }
 
   function switchTab(tab: ExperienceTabId): void {
+    openDetailSeq++
     if (searchTimer) {
       clearTimeout(searchTimer)
       searchTimer = null
@@ -1435,7 +1436,7 @@ export function buildExperienceSettings(
       }
       const fbText = detail.feedback
         .slice(0, 5)
-        .map(f => `${fmtShortDate(f.updatedAt)} — ${labels[f.rating] ?? f.rating}${f.comment ? `: ${f.comment}` : ''}`)
+        .map(f => `${fmtShortDate(f.updatedAt)}${f.cardRevision < (c.feedbackSinceRevision ?? 1) ? ' (прежний способ)' : ''} — ${labels[f.rating] ?? f.rating}${f.comment ? `: ${f.comment}` : ''}`)
         .join('\n')
       addField('Отзывы пользователя', fbText)
     }
@@ -1766,7 +1767,9 @@ export function buildExperienceSettings(
   }
 
   async function renderCardsList(archivedMode: boolean): Promise<void> {
+    if (destroyed || activeTab !== (archivedMode ? 'archive' : 'knowledge')) return
     const queryObj = archivedMode ? archiveQuery : knowledgeQuery
+    const focusId = queryObj.focusId
     const token = ++tabLoadSeq
     const focused = document.activeElement
     const prevSearch = focused instanceof HTMLInputElement && focused.type === 'search' ? focused : null
@@ -1780,6 +1783,8 @@ export function buildExperienceSettings(
       return
     }
     if (destroyed || activeTab !== (archivedMode ? 'archive' : 'knowledge') || token !== tabLoadSeq) return
+    queryObj.page = page.page
+    delete queryObj.focusId
     const restoreSearchFocus = (): void => {
       if (!prevSearch) return
       const next = contentHost.querySelector<HTMLInputElement>('input[type="search"]')
@@ -2045,7 +2050,11 @@ export function buildExperienceSettings(
     }
 
     contentHost.replaceChildren(frag)
-    restoreSearchFocus()
+    if (focusId && openCardId === focusId) {
+      contentHost.querySelector('.exp-card.open')?.scrollIntoView({ block: 'start' })
+    } else {
+      restoreSearchFocus()
+    }
   }
 
   /* ------------------- Вкладка 3: «Предложения» ------------------- */
@@ -2427,13 +2436,16 @@ export function buildExperienceSettings(
   }
 
   async function openSpecificCard(cardId: string): Promise<void> {
+    const seq = ++openDetailSeq
     let detail: ExperienceCardDetail | null
     try {
       detail = await window.deepe.experienceGet(cardId)
     } catch {
+      if (destroyed || seq !== openDetailSeq) return
       setNotice('Не удалось открыть запись.', 'danger')
       return
     }
+    if (destroyed || seq !== openDetailSeq) return
     if (!detail) {
       setNotice('Запись не найдена или была удалена.', 'danger')
       return
@@ -2444,6 +2456,9 @@ export function buildExperienceSettings(
     editingCardId = null
     versionsOpenFor = null
     confirmDeleteFor = null
+    if (searchTimer) clearTimeout(searchTimer)
+    const query = isArch ? archiveQuery : knowledgeQuery
+    query.focusId = cardId
     activeTab = isArch ? 'archive' : 'knowledge'
     if (activeTab === 'knowledge') {
       knowledgeQuery.query = ''

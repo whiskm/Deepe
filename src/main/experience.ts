@@ -491,7 +491,8 @@ export async function listExperiencePage(query: ExperienceListQuery = {}): Promi
 
   const total = filtered.length
   const maxPage = Math.max(1, Math.ceil(total / pageSize))
-  const safePage = Math.min(page, maxPage)
+  const focusIndex = typeof raw.focusId === 'string' ? filtered.findIndex(c => c.id === raw.focusId) : -1
+  const safePage = focusIndex >= 0 ? Math.floor(focusIndex / pageSize) + 1 : Math.min(page, maxPage)
   const start = (safePage - 1) * pageSize
   const items = filtered.slice(start, start + pageSize).map(summarizeExperienceCard)
 
@@ -525,15 +526,15 @@ export async function getExperienceDetail(id: string): Promise<ExperienceCardDet
 }
 
 /** Компактные сводки карточек по списку ID (для поповера индикатора в чате). */
-export async function getExperienceSummariesByIds(ids: string[]): Promise<Record<string, ExperienceCardSummary | null>> {
-  const result: Record<string, ExperienceCardSummary | null> = {}
+export async function getExperienceSummariesByIds(ids: string[]): Promise<Record<string, { title: string } | null>> {
+  const result: Record<string, { title: string } | null> = {}
   const unique = [...new Set(ids.filter(id => typeof id === 'string' && /^ex-[a-f0-9]{32}$/.test(id)))].slice(0, 20)
   for (const id of unique) result[id] = null
   if (!learnEnabled() || !experience.hasDatabase() || unique.length === 0) return result
   const map = await experience.getMany(unique)
   for (const id of unique) {
     const item = map[id]
-    if (item) result[id] = summarizeExperienceCard(item)
+    if (item) result[id] = { title: item.title }
   }
   return result
 }
