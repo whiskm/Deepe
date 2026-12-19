@@ -638,14 +638,36 @@ export const SCHEMA: SectionDef[] = [
         ]
       },
       {
+        key: 'memory.weeklyReview',
+        label: 'Еженедельная ревизия опыта',
+        type: 'boolean',
+        default: true,
+        help: 'Раз в неделю проверяет базу опыта на дубликаты, противоречия и устаревшие решения. При включённом автообучении может уточнять спорные пары через API в рамках дневного лимита',
+        showIf: [{ key: 'memory.enabled', values: [true] }, { key: 'memory.learn', values: [true] }]
+      },
+      {
+        key: 'memory.showExperienceIndicator',
+        label: 'Показывать индикатор опыта в чате',
+        type: 'boolean',
+        default: true,
+        help: 'Компактная пометка под ответом Дипи, когда при подготовке ответа подбирались записи из базы опыта',
+        showIf: [{ key: 'memory.enabled', values: [true] }, { key: 'memory.learn', values: [true] }]
+      },
+      {
         key: 'memory.lessons',
-        label: 'Уроки из задач',
+        label: 'Уроки и личные наставления',
         type: 'textarea',
         default: '',
-        help: 'По уроку на строку, до 25 уроков. Можно править и удалять вручную. Старые уроки уходят первыми',
+        help: 'По правилу на строку, до 25 записей. Можно править и удалять вручную. Личные наставления не обходят разрешения и не создают карточки опыта автоматически',
         showIf: [{ key: 'memory.enabled', values: [true] }, { key: 'memory.learn', values: [true] }]
       }
     ]
+  },
+  {
+    id: 'experience',
+    title: 'Опыт',
+    description: 'Накопленный практический опыт Дипи, проверка качества, предложения и архив.',
+    fields: []
   },
   {
     id: 'agent',

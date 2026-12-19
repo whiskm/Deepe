@@ -23,6 +23,7 @@ import {
   type ReviewPairFinding
 } from '../shared/experienceReview'
 import { isUnsafeExperienceCard } from '../shared/experienceLearn'
+import type { ExperienceReviewProgress } from '../shared/experienceUi'
 import type { ExperienceStore } from './experienceStore'
 import type { SpendEntry } from './ledger'
 import { incompleteReason, streamCompletion, type CompletionResult, type StreamOptions } from './llm'
@@ -51,12 +52,15 @@ export interface ExperienceReviewerOptions {
   storeEnabled: () => boolean
   /** Включено ли автоматическое обучение (разрешает платные фоновые запросы к DeepSeek). */
   autoLearnEnabled: () => boolean
+  /** Включена ли автоматическая еженедельная ревизия по расписанию. */
+  weeklyReviewEnabled?: () => boolean
   apiConfig: () => { apiKey: string; baseUrl: string } | null
   checkMainBudget: (scope: 'chat' | 'immersion', reserveUsd: number) => { allowed: boolean; needsApproval?: boolean }
   dailyBudgetUsd: () => number
   spentTodayUsd: () => number
   recordSpend: (entry: SpendEntry) => void
   onLimitsUpdated?: () => void
+  onProgress?: (progress: ExperienceReviewProgress) => void
   isBusy?: () => boolean
   complete?: (opts: StreamOptions) => Promise<CompletionResult>
   model?: () => string
@@ -89,6 +93,10 @@ function defaultState(): ExperienceReviewState {
   }
 }
 
+function idleProgress(): ExperienceReviewProgress {
+  return { running: false, phase: 'idle', detail: '', startedAt: null }
+}
+
 function yieldEventLoop(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve))
 }
@@ -112,6 +120,8 @@ function mergeDraftHeuristic(primary: Experience, secondary: Experience): Experi
 }
 
 function pickPreferredTarget(a: Experience, b: Experience): [Experience, Experience] {
+  // Закреплённая карточка всегда остаётся основной и не может быть поглощена при слиянии.
+  if (a.pinned !== b.pinned) return a.pinned ? [a, b] : [b, a]
   if (b.confidence !== a.confidence) return b.confidence > a.confidence ? [b, a] : [a, b]
   if (b.successes !== a.successes) return b.successes > a.successes ? [b, a] : [a, b]
   return b.updatedAt > a.updatedAt ? [b, a] : [a, b]
@@ -127,13 +137,15 @@ function proposalSignature(p: Pick<ExperienceProposal, 'kind' | 'cardIds'>): str
  * Сначала выполняет быстрый локальный анализ всей активной базы (инвертированный индекс,
  * маркеры версий/ОС/кодов ошибок, статистика отказов, поиск альтернатив), а затем при
  * включённом автообучении и наличии бюджета уточняет отобранные пары небольшими пакетами
- * через DeepSeek. Никогда не отправляет базу целиком и не перезаписывает правки пользователя.
+ * через DeepSeek. Никогда не отправляет базу целиком, не перезаписывает правки пользователя
+ * и не архивирует/объединяет закреплённые карточки автоматически.
  */
 export class ExperienceReviewer {
   private epoch = 0
   private stopped = false
   private startupTimer: NodeJS.Timeout | null = null
   private intervalTimer: NodeJS.Timeout | null = null
+  private progress: ExperienceReviewProgress = idleProgress()
   private activeRun: {
     epoch: number
     controller: AbortController
@@ -164,6 +176,24 @@ export class ExperienceReviewer {
 
   private now(): number {
     return this.options.now ? this.options.now() : Date.now()
+  }
+
+  private setProgress(phase: ExperienceReviewProgress['phase'], detail: string, startedAt: number | null): void {
+    this.progress = {
+      running: phase !== 'idle',
+      phase,
+      detail,
+      startedAt
+    }
+    try {
+      this.options.onProgress?.({ ...this.progress })
+    } catch {
+      // Ошибка слушателя UI не должна прерывать ревизию.
+    }
+  }
+
+  getProgress(): ExperienceReviewProgress {
+    return { ...this.progress }
   }
 
   private alive(runEpoch: number, signal: AbortSignal): string | null {
@@ -231,6 +261,9 @@ export class ExperienceReviewer {
   async checkScheduled(): Promise<ReviewRunOutcome> {
     if (this.stopped) return { status: 'skipped', reason: 'shutdown', report: null }
     if (!this.options.storeEnabled()) return { status: 'skipped', reason: 'disabled', report: null }
+    if (this.options.weeklyReviewEnabled && !this.options.weeklyReviewEnabled()) {
+      return { status: 'skipped', reason: 'weekly_disabled', report: null }
+    }
     if (this.activeRun) return { status: 'already_running', reason: 'already_running', report: null }
     if (this.options.isBusy?.()) return { status: 'skipped', reason: 'busy', report: null }
     if (!this.options.store.hasDatabase()) return { status: 'skipped', reason: 'no_database', report: null }
@@ -278,6 +311,7 @@ export class ExperienceReviewer {
         if (this.activeRun?.controller === controller) {
           this.activeRun = null
         }
+        this.setProgress('idle', '', null)
       })
 
     this.activeRun = { epoch: runEpoch, controller, promise }
@@ -325,6 +359,8 @@ export class ExperienceReviewer {
       return { status: 'skipped', reason: 'not_due', report: null }
     }
 
+    this.setProgress('local', 'Подготовка и загрузка активных записей…', startedAt)
+
     // Фиксируем начало попытки (для восстановления после аварийного прерывания).
     const attemptState: ExperienceReviewState = {
       ...state,
@@ -360,6 +396,46 @@ export class ExperienceReviewer {
       errors: []
     }
 
+    const pushDuplicateProposal = (
+      a: Experience,
+      b: Experience,
+      relation: 'exact_duplicate' | 'semantic_duplicate',
+      reason: string,
+      source: 'local' | 'llm',
+      mergedDraft?: ExperienceDraft
+    ): ExperienceProposal => {
+      const [target, secondary] = pickPreferredTarget(a, b)
+      report.duplicates.push({ cardIds: [a.id, b.id], relation, reason })
+      if (secondary.pinned) {
+        // Обе карточки закреплены: объединять автоматически нельзя, создаём предложение на ручной пересмотр.
+        return {
+          id: 'prop-' + randomUUID().replaceAll('-', '').slice(0, 16),
+          kind: 'review',
+          status: 'pending',
+          createdAt: startedAt,
+          resolvedAt: null,
+          cardIds: [target.id, secondary.id],
+          cardRevisions: { [target.id]: target.revision, [secondary.id]: secondary.revision },
+          targetId: target.id,
+          reason: `${reason} Обе записи закреплены — сравните и при необходимости отредактируйте вручную.`,
+          source
+        }
+      }
+      return {
+        id: 'prop-' + randomUUID().replaceAll('-', '').slice(0, 16),
+        kind: 'merge',
+        status: 'pending',
+        createdAt: startedAt,
+        resolvedAt: null,
+        cardIds: [target.id, secondary.id],
+        cardRevisions: { [target.id]: target.revision, [secondary.id]: secondary.revision },
+        targetId: target.id,
+        reason,
+        suggestedDraft: mergedDraft ?? mergeDraftHeuristic(target, secondary),
+        source
+      }
+    }
+
     try {
       const activeCards = await this.options.store.list(false)
       const stopAfterList = this.alive(runEpoch, controller.signal)
@@ -369,11 +445,13 @@ export class ExperienceReviewer {
 
       if (activeCards.length === 0) {
         report.finishedAt = this.now()
+        this.setProgress('saving', 'Сохранение отчёта…', startedAt)
         await this.persistSuccess(ctx, runEpoch, controller.signal, state, report, [])
         return { status: 'completed', reason: 'empty', report }
       }
 
       // 1. Локальный анализ всей активной базы без вызовов API.
+      this.setProgress('local', `Локальный анализ записей (${activeCards.length})…`, startedAt)
       const local = runLocalReviewAnalysis(activeCards, startedAt)
       report.checkedCount = local.checkedCount
       report.differentContexts.push(...local.differentContextPairs)
@@ -382,26 +460,15 @@ export class ExperienceReviewer {
 
       // Точные дубликаты: формируем предложение объединения (не удаляем и не сливаем молча).
       for (const pair of local.exactDuplicates) {
-        const [target, source] = pickPreferredTarget(pair.a, pair.b)
-        const finding: ReviewPairFinding = {
-          cardIds: [pair.a.id, pair.b.id],
-          relation: 'exact_duplicate',
-          reason: 'Полный дубликат решения для одинаковых условий.'
-        }
-        report.duplicates.push(finding)
-        newProposals.push({
-          id: 'prop-' + randomUUID().replaceAll('-', '').slice(0, 16),
-          kind: 'merge',
-          status: 'pending',
-          createdAt: startedAt,
-          resolvedAt: null,
-          cardIds: [target.id, source.id],
-          cardRevisions: { [target.id]: target.revision, [source.id]: source.revision },
-          targetId: target.id,
-          reason: finding.reason,
-          suggestedDraft: mergeDraftHeuristic(target, source),
-          source: 'local'
-        })
+        newProposals.push(
+          pushDuplicateProposal(
+            pair.a,
+            pair.b,
+            'exact_duplicate',
+            'Полный дубликат решения для одинаковых условий.',
+            'local'
+          )
+        )
       }
 
       // 2. При включённом автообучении уточняем отобранные пары пакетами через DeepSeek.
@@ -413,7 +480,7 @@ export class ExperienceReviewer {
         .slice(0, REVIEW_BATCH_SIZE * MAX_REVIEW_LLM_BATCHES)
 
       const failingAssessments = local.assessments.filter(a =>
-        a.repeatedFailures && !a.autoArchive && !isUnsafeExperienceCard(a.card) &&
+        a.repeatedFailures && !(a.autoArchive && !a.card.pinned) && !isUnsafeExperienceCard(a.card) &&
         (!a.alternativeId || !cardById.get(a.alternativeId) || !isUnsafeExperienceCard(cardById.get(a.alternativeId)!)))
       const llmAnalyzedPairs = new Set<string>()
       const llmSignalsByCard = new Map<string, StalenessSignal[]>()
@@ -448,8 +515,10 @@ export class ExperienceReviewer {
           const timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS
           const complete = this.options.complete ?? streamCompletion
           const price = PRICES[model] ?? PRICES[DEFAULT_MODEL]
+          const cappedBatches = batches.slice(0, MAX_REVIEW_LLM_BATCHES)
 
-          for (const batch of batches.slice(0, MAX_REVIEW_LLM_BATCHES)) {
+          for (let bIdx = 0; bIdx < cappedBatches.length; bIdx++) {
+            const batch = cappedBatches[bIdx]
             await yieldEventLoop()
             const stopBatch = this.alive(runEpoch, controller.signal)
             if (stopBatch) {
@@ -459,6 +528,8 @@ export class ExperienceReviewer {
               report.errors.push('auto_learn_disabled')
               break
             }
+
+            this.setProgress('llm', `Семантическая проверка через модель (пакет ${bIdx + 1} из ${cappedBatches.length})…`, startedAt)
 
             const messages = buildReviewBatchPrompt(batch.pairs, batch.failing)
             const bytes = Buffer.byteLength(JSON.stringify(messages)) + 128
@@ -556,25 +627,9 @@ export class ExperienceReviewer {
               if (!cardA || !cardB) continue
 
               if (pair.relation === 'exact_duplicate' || pair.relation === 'semantic_duplicate') {
-                const [target, source] = pickPreferredTarget(cardA, cardB)
-                report.duplicates.push({
-                  cardIds: [cardA.id, cardB.id],
-                  relation: pair.relation,
-                  reason: pair.reason
-                })
-                newProposals.push({
-                  id: 'prop-' + randomUUID().replaceAll('-', '').slice(0, 16),
-                  kind: 'merge',
-                  status: 'pending',
-                  createdAt: startedAt,
-                  resolvedAt: null,
-                  cardIds: [target.id, source.id],
-                  cardRevisions: { [target.id]: target.revision, [source.id]: source.revision },
-                  targetId: target.id,
-                  reason: pair.reason,
-                  suggestedDraft: pair.mergedDraft ?? mergeDraftHeuristic(target, source),
-                  source: 'llm'
-                })
+                newProposals.push(
+                  pushDuplicateProposal(cardA, cardB, pair.relation, pair.reason, 'llm', pair.mergedDraft)
+                )
               } else if (pair.relation === 'different_context') {
                 report.differentContexts.push({
                   cardIds: [cardA.id, cardB.id],
@@ -650,22 +705,15 @@ export class ExperienceReviewer {
       for (const pair of local.semanticCandidates) {
         const key = pair.a.id < pair.b.id ? `${pair.a.id}:${pair.b.id}` : `${pair.b.id}:${pair.a.id}`
         if (llmAnalyzedPairs.has(key)) continue
-        const [target, source] = pickPreferredTarget(pair.a, pair.b)
-        const reason = 'Высокое сходство задачи и решения (локальный анализ); рекомендуется проверить и объединить.'
-        report.duplicates.push({ cardIds: [pair.a.id, pair.b.id], relation: 'semantic_duplicate', reason })
-        newProposals.push({
-          id: 'prop-' + randomUUID().replaceAll('-', '').slice(0, 16),
-          kind: 'merge',
-          status: 'pending',
-          createdAt: startedAt,
-          resolvedAt: null,
-          cardIds: [target.id, source.id],
-          cardRevisions: { [target.id]: target.revision, [source.id]: source.revision },
-          targetId: target.id,
-          reason,
-          suggestedDraft: mergeDraftHeuristic(target, source),
-          source: 'local'
-        })
+        newProposals.push(
+          pushDuplicateProposal(
+            pair.a,
+            pair.b,
+            'semantic_duplicate',
+            'Высокое сходство задачи и решения (локальный анализ); рекомендуется проверить и объединить.',
+            'local'
+          )
+        )
       }
 
       for (const pair of local.contradictionCandidates) {
@@ -691,7 +739,8 @@ export class ExperienceReviewer {
         })
       }
 
-      // 3. Применяем изменения приоритетов, признаков устаревания и обратимую автоархивацию.
+      // 3. Применяем изменения приоритетов, признаков устаревания и обратимую автоархивацию (кроме закреплённых).
+      this.setProgress('applying', 'Обновление приоритетов и признаков устаревания…', startedAt)
       for (const item of local.assessments) {
         await yieldEventLoop()
         const stopCard = this.alive(runEpoch, controller.signal)
@@ -704,17 +753,22 @@ export class ExperienceReviewer {
         for (const s of [...item.signals, ...extraSignals]) mergedSignalsMap.set(s.kind, s)
         const signals = [...mergedSignalsMap.values()]
 
+        // Закреплённые карточки никогда не архивируются автоматически: вместо архивации помечаются на пересмотр.
+        const effectiveAutoArchive = item.autoArchive && !item.card.pinned
+        const pinnedStaleFallback = item.autoArchive && item.card.pinned
         const hasContradiction = extraSignals.length > 0
-        const needsReview = !item.autoArchive && (item.needsReview || hasContradiction)
+        const needsReview = !effectiveAutoArchive && (item.needsReview || hasContradiction || pinnedStaleFallback)
         const reviewReason = needsReview
-          ? (item.reviewReason ?? extraSignals[0]?.detail ?? 'Требуется проверка актуальности решения')
+          ? (pinnedStaleFallback
+              ? (item.archiveReason ?? 'Закреплённая запись может устареть — проверьте актуальность.')
+              : (item.reviewReason ?? extraSignals[0]?.detail ?? 'Требуется проверка актуальности решения'))
           : null
 
         if (item.repeatedFailures) report.repeatedFailureIds.push(item.card.id)
         if (signals.length > 0) report.staleIds.push(item.card.id)
 
-        // Создаём локальное предложение на пересмотр проблемной карточки, если LLM его не создал.
-        if (item.repeatedFailures && !item.autoArchive &&
+        // Создаём локальное предложение на пересмотр проблемной (или закреплённой устаревшей) карточки.
+        if ((item.repeatedFailures || pinnedStaleFallback) && !effectiveAutoArchive &&
             !newProposals.some(p => (p.kind === 'improve' || p.kind === 'review') && p.cardIds.includes(item.card.id))) {
           const alt = item.alternativeId ? cardById.get(item.alternativeId) : undefined
           newProposals.push({
@@ -736,7 +790,7 @@ export class ExperienceReviewer {
         }
 
         const changed =
-          item.autoArchive ||
+          effectiveAutoArchive ||
           needsReview !== item.card.needsReview ||
           reviewReason !== item.card.reviewReason ||
           signals.length !== item.card.stalenessSignals.length ||
@@ -751,7 +805,7 @@ export class ExperienceReviewer {
             stalenessSignals: signals,
             needsReview,
             reviewReason,
-            archive: item.autoArchive
+            archive: effectiveAutoArchive
               ? { reason: item.archiveReason ?? 'Подтверждённая неактуальность', replacedById: item.alternativeId }
               : undefined,
             at: this.now()
@@ -809,6 +863,7 @@ export class ExperienceReviewer {
         ? 'partial'
         : 'completed'
 
+      this.setProgress('saving', 'Сохранение отчёта и предложений…', startedAt)
       await this.persistSuccess(ctx, runEpoch, controller.signal, state, report, newProposals)
       return { status: report.status, reason: 'ok', report }
     } catch (err) {
@@ -901,6 +956,7 @@ export class ExperienceReviewer {
     await this.options.store.writeMeta(ctx, META_KEY_PROPOSALS, mergedProposals)
     await this.options.store.writeMeta(ctx, META_KEY_REPORTS, mergedReports)
     await this.options.store.writeMeta(ctx, META_KEY_STATE, nextState)
+    await this.options.store.bumpDailyStat(ctx, report.finishedAt, { reviews: 1, costUsd: report.costUsd }).catch(() => {})
   }
 
   private finalizeAborted(
@@ -975,7 +1031,7 @@ export class ExperienceReviewer {
     }
   }
 
-  // --- Внутренний API для будущего раздела «Опыт» (этап 5) ---
+  // --- API еженедельной ревизии и предложений для раздела «Опыт» (этап 5) ---
 
   async getState(): Promise<ExperienceReviewState> {
     if (!this.options.storeEnabled() || !this.options.store.hasDatabase()) return defaultState()
@@ -1016,18 +1072,22 @@ export class ExperienceReviewer {
     const prop = proposals[idx]
     if (prop.status !== 'pending') return { status: 'conflict', proposal: prop }
 
+    const loaded = new Map<string, Experience>()
     for (const id of prop.cardIds) {
       const card = await this.options.store.get(id)
       if (!card || card.archivedAt !== null || card.revision !== prop.cardRevisions[id]) {
         return { status: 'conflict', proposal: prop }
       }
+      loaded.set(id, card)
     }
+
     let resultCard: Experience | undefined
     try {
       if (prop.kind === 'merge') {
         const targetId = prop.targetId ?? prop.cardIds[0]
         const sourceId = prop.cardIds.find(id => id !== targetId)
         if (!targetId || !sourceId || !prop.suggestedDraft) return { status: 'invalid', proposal: prop }
+        if (loaded.get(sourceId)?.pinned) return { status: 'conflict', proposal: prop }
         const targetRev = prop.cardRevisions[targetId]
         const sourceRev = prop.cardRevisions[sourceId]
         if (!targetRev || !sourceRev) return { status: 'invalid', proposal: prop }
@@ -1044,6 +1104,7 @@ export class ExperienceReviewer {
         const cardId = prop.cardIds[0]
         const rev = prop.cardRevisions[cardId]
         if (!cardId || !rev) return { status: 'invalid', proposal: prop }
+        if (loaded.get(cardId)?.pinned) return { status: 'conflict', proposal: prop }
         resultCard = await this.options.store.archive(ctx, cardId, rev, true, {
           reason: prop.reason,
           replacedById: prop.targetId ?? null
@@ -1056,7 +1117,7 @@ export class ExperienceReviewer {
         resultCard = await this.options.store.update(ctx, cardId, rev, prop.suggestedDraft)
       }
     } catch (err) {
-      if (err instanceof ExperienceError && (err.code === 'conflict' || err.code === 'missing' || err.code === 'duplicate')) {
+      if (err instanceof ExperienceError && (err.code === 'conflict' || err.code === 'missing' || err.code === 'duplicate' || err.code === 'pinned')) {
         return { status: err.code === 'missing' ? 'missing' : 'conflict', proposal: prop }
       }
       throw err
@@ -1066,6 +1127,22 @@ export class ExperienceReviewer {
     proposals[idx] = updated
     await this.options.store.writeMeta(ctx, META_KEY_PROPOSALS, proposals)
     return { status: 'applied', proposal: updated, ...(resultCard ? { resultCard } : {}) }
+  }
+
+  /** Отметить предложение на пересмотр/противоречие как разобранное пользователем (без автоправки). */
+  resolveProposal(proposalId: string): Promise<{ status: 'resolved' | 'missing'; proposal?: ExperienceProposal }> {
+    if (!this.options.storeEnabled()) return Promise.reject(new ExperienceError('disabled'))
+    return this.serialMeta(async () => {
+      const ctx = this.metaCtx(this.epoch)
+      const proposals = (await this.options.store.readMeta<ExperienceProposal[]>(META_KEY_PROPOSALS)) ?? []
+      const idx = proposals.findIndex(p => p.id === proposalId)
+      if (idx < 0) return { status: 'missing' }
+      if (proposals[idx].status !== 'pending') return { status: 'resolved', proposal: proposals[idx] }
+      const updated: ExperienceProposal = { ...proposals[idx], status: 'accepted', resolvedAt: this.now() }
+      proposals[idx] = updated
+      await this.options.store.writeMeta(ctx, META_KEY_PROPOSALS, proposals)
+      return { status: 'resolved', proposal: updated }
+    })
   }
 
   rejectProposal(proposalId: string): Promise<{ status: 'rejected' | 'missing'; proposal?: ExperienceProposal }> {
@@ -1080,6 +1157,19 @@ export class ExperienceReviewer {
       proposals[idx] = updated
       await this.options.store.writeMeta(ctx, META_KEY_PROPOSALS, proposals)
       return { status: 'rejected', proposal: updated }
+    })
+  }
+
+  /** Удаляет предложения ревизии, ссылающиеся на безвозвратно удалённую карточку. */
+  purgeCardProposals(cardId: string): Promise<void> {
+    if (!this.options.storeEnabled() || !this.options.store.hasDatabase()) return Promise.resolve()
+    return this.serialMeta(async () => {
+      const ctx = this.metaCtx(this.epoch)
+      const proposals = (await this.options.store.readMeta<ExperienceProposal[]>(META_KEY_PROPOSALS)) ?? []
+      const filtered = proposals.filter(p => !p.cardIds.includes(cardId))
+      if (filtered.length !== proposals.length) {
+        await this.options.store.writeMeta(ctx, META_KEY_PROPOSALS, filtered)
+      }
     })
   }
 }

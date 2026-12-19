@@ -63,7 +63,7 @@ import {
   sessionsWithProfile,
   setSessionProfileId,
   setChatExtension
-} from './chat'
+, updateMessageExperienceRating } from './chat'
 import {
   applyTemplateToNew,
   armExtended,
@@ -167,7 +167,36 @@ import { captureScreenNow, clickLoopGuard, clickRemember, describeDrag, describe
 import { closeBrowser } from './browser'
 import { stopAllJobs } from './jobs'
 import { animationCatalog, buildShowcase, pluginAnimationsList, registerPluginAnimation, registerPluginMood, unregisterPluginAnimation, unregisterPluginMood } from '../shared/animations'
-import { experience, shutdownExperienceLearning, shutdownExperienceReviewer, startExperienceReviewer } from './experience'
+import { isTrustedExperienceWindow as isTrustedExperienceWindowIn } from './experienceAccess'
+import {
+  acceptExperienceProposal,
+  archiveExperienceCard,
+  buildEncryptedExperienceExport,
+  cancelExperienceReview,
+  clearExperienceOnly,
+  confirmEncryptedExperienceImport,
+  deleteExperienceCard,
+  editExperienceCard,
+  experience,
+  getExperienceDetail,
+  getExperienceOverview,
+  getExperienceProposalsView,
+  getExperienceReportsView,
+  getExperienceSummariesByIds,
+  listExperiencePage,
+  onExperienceChanged,
+  onExperienceReviewProgress,
+  pinExperienceCard,
+  previewEncryptedExperienceImport,
+  rejectExperienceProposal,
+  resolveExperienceProposal,
+  restoreExperienceVersion,
+  runExperienceReview,
+  shutdownExperienceLearning,
+  shutdownExperienceReviewer,
+  startExperienceReviewer,
+  submitExperienceFeedback
+} from './experience'
 import { describeClickTrigger, findClickRule, hasClickRules, modsKey, modsOf, nextClickTarget, parseClickRules, type ClickCounterState, type ClickMod, type ClickMods, type ClickRule, type ClickRuleAction, type ClicksCatalog } from '../shared/clicks'
 import { factAfter, memoryFacts, onMemoryChange, replaceFact } from './memory'
 import { finishSetup, initWelcome, openWelcome, refreshTourCard, setCardHeight, tourHoldsPopup, tourOp, welcomeActive, welcomeEvent, welcomeSetupWindow, welcomeView } from './welcome'
@@ -397,9 +426,11 @@ function sendChatEvent(channel: string, payload: unknown): void {
   } else if (type === 'user' || type === 'done' || type === 'error') {
     broadcast('chat:event', { type: 'history', payload: {} })
   }
-  // плагины слышат события чата: chat:event (общее) и chat:<тип>
-  emitPluginEvent('chat:event', event)
-  if (type) emitPluginEvent(`chat:${type}`, payload)
+  // плагины слышат события чата: chat:event (общее) и chat:<тип> (кроме внутренних событий опыта)
+  if (type !== 'experience') {
+    emitPluginEvent('chat:event', event)
+    if (type) emitPluginEvent(`chat:${type}`, payload)
+  }
   if (type === 'tool') {
     // чтения одного ответа идут одновременно: поза последнего начатого шага, пока идёт хоть один
     const id = String(data.id ?? '')
@@ -4051,6 +4082,166 @@ function registerIpc(): void {
     }
   })
   routeInvoke('stats:export', () => exportStatsFile())
+
+  /* ---------- раздел «Опыт» (этап 5) ---------- */
+  // Административные операции опыта доступны только доверенным окнам самого Deepe (не плагинам и не телефону).
+  const isTrustedExperienceWindow = (ctx: { origin: string; sender: unknown }): boolean =>
+    isTrustedExperienceWindowIn(ctx, [panel, popup, mini])
+  const requireExperienceWindow = (ctx: { origin: string; sender: unknown }): void => {
+    if (!isTrustedExperienceWindow(ctx)) throw new Error('Доступ к управлению опытом разрешён только из окна Deepe.')
+  }
+
+  onExperienceChanged(() => {
+    for (const win of [panel, popup, mini]) {
+      if (win && !win.isDestroyed()) win.webContents.send('experience:changed')
+    }
+  })
+  onExperienceReviewProgress((progress) => {
+    for (const win of [panel, popup, mini]) {
+      if (win && !win.isDestroyed()) win.webContents.send('experience:reviewProgress', progress)
+    }
+  })
+
+  routeInvoke('experience:overview', (ctx) => {
+    requireExperienceWindow(ctx)
+    return getExperienceOverview()
+  })
+  routeInvoke('experience:list', (ctx, query: unknown) => {
+    requireExperienceWindow(ctx)
+    return listExperiencePage((query && typeof query === 'object' ? query : {}) as Parameters<typeof listExperiencePage>[0])
+  })
+  routeInvoke('experience:get', (ctx, id: unknown) => {
+    requireExperienceWindow(ctx)
+    return getExperienceDetail(String(id ?? ''))
+  })
+  routeInvoke('experience:summaries', (ctx, ids: unknown) => {
+    // Краткие заголовки для индикатора в чате разрешены и телефону (PHONE_RULES),
+    // но окна плагинов и прочие чужие отправители на ПК доступа не получают.
+    if (ctx.origin === 'pc' && !isTrustedExperienceWindow(ctx)) {
+      throw new Error('Доступ к опыту разрешён только из окна Deepe.')
+    }
+    return getExperienceSummariesByIds(Array.isArray(ids) ? ids.map(String) : [])
+  })
+  routeInvoke('experience:edit', (ctx, id: unknown, revision: unknown, draft: unknown) => {
+    requireExperienceWindow(ctx)
+    return editExperienceCard(
+      String(id ?? ''),
+      Number(revision),
+      (draft && typeof draft === 'object' ? draft : {}) as Parameters<typeof editExperienceCard>[2]
+    )
+  })
+  routeInvoke('experience:pin', (ctx, id: unknown, revision: unknown, pinned: unknown) => {
+    requireExperienceWindow(ctx)
+    return pinExperienceCard(String(id ?? ''), Number(revision), Boolean(pinned))
+  })
+  routeInvoke('experience:archive', (ctx, id: unknown, revision: unknown, archived: unknown, reason: unknown) => {
+    requireExperienceWindow(ctx)
+    return archiveExperienceCard(
+      String(id ?? ''),
+      Number(revision),
+      Boolean(archived),
+      reason === undefined ? undefined : String(reason)
+    )
+  })
+  routeInvoke('experience:delete', (ctx, id: unknown, revision: unknown) => {
+    requireExperienceWindow(ctx)
+    return deleteExperienceCard(String(id ?? ''), Number(revision))
+  })
+  routeInvoke('experience:restoreVersion', (ctx, id: unknown, revision: unknown, versionId: unknown) => {
+    requireExperienceWindow(ctx)
+    return restoreExperienceVersion(String(id ?? ''), Number(revision), String(versionId ?? ''))
+  })
+  routeInvoke('experience:feedback', async (ctx, input: unknown) => {
+    requireExperienceWindow(ctx)
+    const data = (input && typeof input === 'object' ? input : {}) as Parameters<typeof submitExperienceFeedback>[0]
+    const res = await submitExperienceFeedback(data)
+    if (res.ok && data.sessionId && data.turnId && data.cardId) {
+      updateMessageExperienceRating(data.sessionId, data.turnId, data.cardId, data.rating)
+    }
+    return res
+  })
+  routeInvoke('experience:proposals', (ctx, status: unknown) => {
+    requireExperienceWindow(ctx)
+    const valid = status === 'pending' || status === 'accepted' || status === 'rejected' ? status : undefined
+    return getExperienceProposalsView(valid)
+  })
+  routeInvoke('experience:acceptProposal', (ctx, proposalId: unknown) => {
+    requireExperienceWindow(ctx)
+    return acceptExperienceProposal(String(proposalId ?? ''))
+  })
+  routeInvoke('experience:resolveProposal', (ctx, proposalId: unknown) => {
+    requireExperienceWindow(ctx)
+    return resolveExperienceProposal(String(proposalId ?? ''))
+  })
+  routeInvoke('experience:rejectProposal', (ctx, proposalId: unknown) => {
+    requireExperienceWindow(ctx)
+    return rejectExperienceProposal(String(proposalId ?? ''))
+  })
+  routeInvoke('experience:reports', (ctx) => {
+    requireExperienceWindow(ctx)
+    return getExperienceReportsView()
+  })
+  routeInvoke('experience:runReview', async (ctx) => {
+    requireExperienceWindow(ctx)
+    const res = await runExperienceReview(true)
+    return { status: res.status, reason: res.reason }
+  })
+  routeSend('experience:cancelReview', (ctx) => {
+    if (!isTrustedExperienceWindow(ctx)) return
+    cancelExperienceReview()
+  })
+  routeInvoke('experience:clear', (ctx) => {
+    requireExperienceWindow(ctx)
+    return clearExperienceOnly()
+  })
+  routeInvoke('experience:export', async (ctx, password: unknown, includeArchived: unknown) => {
+    requireExperienceWindow(ctx)
+    try {
+      const { buffer, count } = await buildEncryptedExperienceExport(String(password ?? ''), Boolean(includeArchived))
+      const parent = panel && !panel.isDestroyed() ? panel : undefined
+      const stamp = new Date().toISOString().slice(0, 10)
+      const options: Electron.SaveDialogOptions = {
+        title: 'Экспорт базы опыта Deepe',
+        defaultPath: join(exportsDir(), `deepe-experience-${stamp}.deepe-exp`),
+        filters: [{ name: 'Зашифрованный опыт Deepe', extensions: ['deepe-exp', 'json'] }]
+      }
+      const picked = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options)
+      if (picked.canceled || !picked.filePath) return { ok: false, canceled: true }
+      writeFileSync(picked.filePath, buffer)
+      return { ok: true, count }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+  routeInvoke('experience:importPreview', async (ctx, password: unknown) => {
+    requireExperienceWindow(ctx)
+    try {
+      const parent = panel && !panel.isDestroyed() ? panel : undefined
+      const options: Electron.OpenDialogOptions = {
+        title: 'Импорт базы опыта Deepe',
+        defaultPath: exportsDir(),
+        filters: [{ name: 'Зашифрованный опыт Deepe', extensions: ['deepe-exp', 'json'] }],
+        properties: ['openFile']
+      }
+      const picked = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+      if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true }
+      const filePath = picked.filePaths[0]
+      const size = statSync(filePath).size
+      if (size > 10 * 1024 * 1024) {
+        return { ok: false, error: 'Файл превышает допустимый размер (10 МБ).' }
+      }
+      const raw = readFileSync(filePath)
+      return await previewEncryptedExperienceImport(raw, String(password ?? ''))
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+  routeInvoke('experience:importConfirm', (ctx, token: unknown, strategy: unknown) => {
+    requireExperienceWindow(ctx)
+    const safeStrategy =
+      strategy === 'keep_both' || strategy === 'replace_unpinned' ? strategy : 'skip'
+    return confirmEncryptedExperienceImport(String(token ?? ''), safeStrategy)
+  })
   // было ipcMain.handle, а preload шлёт send: кнопки «показать в папке» молчали
   routeSend('shell:showItem', (_ctx, filePath: string) => {
     if (typeof filePath === 'string' && filePath) shell.showItemInFolder(filePath)

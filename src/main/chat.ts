@@ -15,6 +15,7 @@ import { streamCompletion, incompleteReason, type ChatMessage, type ContentPart,
 import { readProgress, saveProgress, forgetProgress, resumePoint, type Progress } from './resume'
 import { outputPaths, produced } from './deliverables'
 import { cancelExperienceLearning, experienceForQuestion, learningGeneration, scheduleExperienceLearning, setExperienceLimitsListener } from './experience'
+import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
 import type { LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
 import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
@@ -106,6 +107,8 @@ interface StoredMessageBase {
   check?: 'ok' | 'fixed'
   /** у итогового ответа хода: в ходе менялись файлы, их можно откатить (src/main/checkpoints.ts) */
   changes?: { checkpoint: string; files: number }
+  /** компактные метаданные использованного опыта (только ID, ревизии и статусы, без текста карточек) */
+  experience?: ChatExperienceMeta
   ts: number
 }
 
@@ -1195,6 +1198,51 @@ export function readSession(id: string): StoredMessage[] {
   }
 }
 
+
+/**
+ * Асинхронно обновляет компактные метаданные индикатора опыта у уже сохранённого ответа Дипи
+ * без перезагрузки чата и изменения текста ответа.
+ */
+export function updateMessageExperience(
+  sessionId: string,
+  turnId: string,
+  updater: (prev: ChatExperienceMeta) => ChatExperienceMeta
+): boolean {
+  const messages = readSession(sessionId)
+  let updatedMeta: ChatExperienceMeta | null = null
+  let changed = false
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'assistant' && m.experience?.turnId === turnId) {
+      updatedMeta = updater(m.experience)
+      messages[i] = { ...m, experience: updatedMeta }
+      changed = true
+      break
+    }
+  }
+  if (!changed || !updatedMeta) return false
+  try {
+    const payload = messages.map((m) => JSON.stringify(m)).join('\n') + (messages.length ? '\n' : '')
+    writeFileSync(sessionPath(sessionId), payload, 'utf8')
+  } catch (err) {
+    console.error('[chat] cannot update message experience', err)
+    return false
+  }
+  emit('chat:experience', { sessionId, turnId, experience: updatedMeta })
+  return true
+}
+
+export function updateMessageExperienceRating(
+  sessionId: string,
+  turnId: string,
+  cardId: string,
+  rating: ExperienceUserFeedbackRating | null
+): boolean {
+  return updateMessageExperience(sessionId, turnId, (prev) => ({
+    ...prev,
+    cards: prev.cards.map((c) => (c.id === cardId ? { ...c, userRating: rating } : c))
+  }))
+}
 
 export function appendMessage(id: string, message: StoredMessage): void {
   try {
@@ -2922,6 +2970,26 @@ async function runSteps(
     if (result.toolCalls.length === 0 && review === 'fixing') {
       if (!sameAnswer(parsed.text, draft)) assistant.check = 'fixed'
     } else if (result.toolCalls.length === 0 && reviewOk) assistant.check = 'ok'
+
+    const turnId = `${turnStartIndex}:${assistant.ts}`
+    const presented = result.toolCalls.length === 0 ? experience.presented() : []
+    const willEvaluate =
+      result.toolCalls.length === 0 &&
+      !signal.aborted && !problem && !dropped && turn.origin !== 'schedule' &&
+      generation !== undefined && generation === learningGeneration() && turnStartIndex >= 0
+    if (presented.length > 0) {
+      assistant.experience = {
+        turnId,
+        status: willEvaluate ? 'pending' : 'ready',
+        cards: presented.map(p => ({
+          id: p.id,
+          revision: p.revision,
+          state: 'suggested',
+          exposure: p.exposure
+        }))
+      }
+    }
+
     appendMessage(sessionId, assistant)
     emit('chat:assistant', { sessionId, message: assistant, usage: result.usage })
     if (result.finishReason === 'length') {
@@ -2932,24 +3000,45 @@ async function runSteps(
 
     if (result.toolCalls.length === 0) {
       closeTurn(turn, 'chat:done', { usage: result.usage })
-      if (!signal.aborted && !problem && !dropped && turn.origin !== 'schedule' &&
-          generation !== undefined && generation === learningGeneration() && turnStartIndex >= 0) {
+      if (willEvaluate) {
         const snapshot = readSession(sessionId)
         const turnSlice = snapshot.slice(turnStartIndex)
         void scheduleExperienceLearning({
           sessionId,
-          turnId: `${turnStartIndex}:${assistant.ts}`,
+          turnId,
           mode: 'chat',
           question: ask.text,
           previousAssistant,
           answer: parsed.text,
           tools: extractLearningTools(turnSlice),
           sources: [...priorSources, ...externalSourcesOf(snapshot)],
-          presentedExperiences: experience.presented(),
+          presentedExperiences: presented,
           selfCheckFixed: assistant.check === 'fixed',
           reviewProblems: assistant.check === 'fixed' ? reviewProblems : undefined,
           origin: turn.origin,
           finishedAt: assistant.ts
+        }).then(res => {
+          if (presented.length === 0) return
+          const helpedSet = new Set(res.helpedIds)
+          const failedSet = new Set(res.failedIds)
+          const uncertainSet = new Set(res.uncertainIds)
+          updateMessageExperience(sessionId, turnId, prev => ({
+            ...prev,
+            status: 'ready',
+            cards: prev.cards.map(c => ({
+              ...c,
+              state: helpedSet.has(c.id)
+                ? 'helped'
+                : failedSet.has(c.id)
+                  ? 'failed'
+                  : uncertainSet.has(c.id)
+                    ? 'uncertain'
+                    : c.state
+            }))
+          }))
+        }).catch(() => {
+          if (presented.length === 0) return
+          updateMessageExperience(sessionId, turnId, prev => ({ ...prev, status: 'ready' }))
         })
       }
       return

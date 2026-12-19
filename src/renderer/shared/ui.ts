@@ -438,6 +438,12 @@ export function applyTheme(values: Record<string, string | number | boolean>, ar
   root.dataset.theme = theme
   // строка расхода под ответами Дипи (Расход токенов → Расход под ответом)
   root.dataset.usage = values['tokens.showUsage'] === false ? 'off' : 'on'
+  root.dataset.expIndicator =
+    values['memory.enabled'] === false ||
+    values['memory.learn'] === false ||
+    values['memory.showExperienceIndicator'] === false
+      ? 'off'
+      : 'on'
   const phone = onPhone()
   for (const part of TEXT_AREA_LIST) root.style.setProperty(`--fs-${part}`, String(textScale(values, part, phone)))
   root.style.setProperty('--font-scale', String(textScale(values, area, phone)))

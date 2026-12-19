@@ -33,6 +33,41 @@ export interface ExperienceDraft {
   tags: string[]
 }
 
+/** Историческая статистика предыдущей версии карточки до существенной ручной правки. */
+export interface ExperiencePreviousStats {
+  successes: number
+  failures: number
+  appliedCount: number
+  confidence: number
+  resetAt: number
+}
+
+/** Сводка пользовательских отзывов (хранится отдельно от автоматической оценки модели). */
+export interface ExperienceUserFeedbackSummary {
+  helped: number
+  notHelped: number
+  irrelevant: number
+}
+
+/** Зашифрованный снимок предыдущей версии карточки (ограниченная история версий). */
+export interface ExperienceVersionEntry {
+  versionId: string
+  cardId: string
+  revision: number
+  savedAt: number
+  by: 'user' | 'auto' | 'restore' | 'proposal'
+  changedFields: string[]
+  draft: ExperienceDraft
+  stats: {
+    successes: number
+    failures: number
+    appliedCount: number
+    confidence: number
+    lastUsedAt: number | null
+    lastSuccessAt: number | null
+  }
+}
+
 export interface Experience extends ExperienceDraft {
   mergedFrom?: string[]
   id: string
@@ -54,11 +89,18 @@ export interface Experience extends ExperienceDraft {
   archiveReason: string | null
   replacedById: string | null
   restoredAt: number | null
+  // --- Этап 5: пользовательские правки, закрепление, история версий, отзывы ---
+  pinned: boolean
+  userEdited: boolean
+  userEditedAt: number | null
+  userEditedFields: string[]
+  previousStats: ExperiencePreviousStats | null
+  userFeedback: ExperienceUserFeedbackSummary
 }
 
 export type ExperienceErrorCode =
   | 'invalid' | 'secret' | 'link' | 'duplicate' | 'disabled' | 'untrusted'
-  | 'missing' | 'conflict' | 'full' | 'encryption' | 'unreadable' | 'version' | 'storage'
+  | 'missing' | 'conflict' | 'full' | 'encryption' | 'unreadable' | 'version' | 'storage' | 'pinned'
 
 /** Ошибка не содержит исходного текста, даже если поле похоже на пароль. */
 export class ExperienceError extends Error {
@@ -112,7 +154,34 @@ function strings(raw: unknown, count: number, max: number): string[] {
   return Array.from(raw, item => text(item, max))
 }
 
-const fields = ['kind', 'title', 'situation', 'error', 'cause', 'attempts', 'fix', 'check', 'tags'] as const
+export const EXPERIENCE_DRAFT_FIELDS = ['kind', 'title', 'situation', 'error', 'cause', 'attempts', 'fix', 'check', 'tags'] as const
+const fields = EXPERIENCE_DRAFT_FIELDS
+const DRAFT_FIELD_SET: ReadonlySet<string> = new Set(fields)
+const COSMETIC_FIELDS: ReadonlySet<string> = new Set(['title', 'tags'])
+
+/** Список полей черновика, реально изменившихся между двумя версиями карточки. */
+export function diffExperienceDraftFields(before: ExperienceDraft, after: ExperienceDraft): string[] {
+  const changed: string[] = []
+  if (before.kind !== after.kind) changed.push('kind')
+  if (before.title !== after.title) changed.push('title')
+  if (before.situation !== after.situation) changed.push('situation')
+  if (before.error !== after.error) changed.push('error')
+  if (before.cause !== after.cause) changed.push('cause')
+  if (before.attempts.length !== after.attempts.length || before.attempts.some((a, i) => a !== after.attempts[i])) {
+    changed.push('attempts')
+  }
+  if (before.fix !== after.fix) changed.push('fix')
+  if (before.check !== after.check) changed.push('check')
+  if (before.tags.length !== after.tags.length || before.tags.some((t, i) => t !== after.tags[i])) {
+    changed.push('tags')
+  }
+  return changed
+}
+
+/** Косметическая правка (только название и/или теги) не обнуляет эффективность метода. */
+export function isCosmeticExperienceEdit(changedFields: readonly string[]): boolean {
+  return changedFields.length > 0 && changedFields.every(f => COSMETIC_FIELDS.has(f))
+}
 
 const STALENESS_KINDS: ReadonlySet<string> = new Set<StalenessSignalKind>([
   'repeated_failures',
@@ -200,9 +269,46 @@ function readStalenessSignals(raw: unknown, createdAt: number, updatedAt: number
   return out
 }
 
+function readPreviousStats(raw: unknown, createdAt: number, updatedAt: number): ExperiencePreviousStats | null {
+  if (raw === undefined || raw === null) return null
+  const o = object(raw)
+  const successes = integer(o.successes)
+  const failures = integer(o.failures)
+  const appliedCount = integer(o.appliedCount, successes + failures)
+  const resetAt = integer(o.resetAt, createdAt)
+  if (resetAt > updatedAt) invalid()
+  if (typeof o.confidence !== 'number' || !Number.isFinite(o.confidence) ||
+      o.confidence < SCORE_CONSTANTS.MIN_CONFIDENCE - 0.001 ||
+      o.confidence > SCORE_CONSTANTS.MAX_CONFIDENCE + 0.001) {
+    invalid()
+  }
+  return { successes, failures, appliedCount, confidence: o.confidence, resetAt }
+}
+
+function readUserFeedback(raw: unknown): ExperienceUserFeedbackSummary {
+  if (raw === undefined || raw === null) return { helped: 0, notHelped: 0, irrelevant: 0 }
+  const o = object(raw)
+  return {
+    helped: integer(o.helped),
+    notHelped: integer(o.notHelped),
+    irrelevant: integer(o.irrelevant)
+  }
+}
+
+function readUserEditedFields(raw: unknown): string[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.length > fields.length) invalid()
+  const out: string[] = []
+  for (const f of raw) {
+    if (typeof f !== 'string' || !DRAFT_FIELD_SET.has(f)) invalid()
+    if (!out.includes(f)) out.push(f)
+  }
+  return out
+}
+
 /**
  * Повторная проверка при чтении диска. Связываем зашифрованное содержимое с его строкой.
- * Поддерживает безопасную миграцию старых записей (этапы 1–3) без потери данных.
+ * Поддерживает безопасную миграцию старых записей (этапы 1–4) без потери данных.
  */
 export function readExperience(raw: unknown, id: unknown, revision: unknown): Experience {
   const v = object(raw)
@@ -245,11 +351,26 @@ export function readExperience(raw: unknown, id: unknown, revision: unknown): Ex
     : integer(v.restoredAt, createdAt)
   if ((restoredAt ?? 0) > updatedAt) invalid()
 
+  // Поля этапа 5: безопасно восстанавливаются по умолчанию для записей этапов 1–4.
+  const pinned = v.pinned === undefined
+    ? false
+    : (typeof v.pinned === 'boolean' ? v.pinned : invalid())
+  const userEdited = v.userEdited === undefined
+    ? false
+    : (typeof v.userEdited === 'boolean' ? v.userEdited : invalid())
+  const userEditedAt = v.userEditedAt === undefined || v.userEditedAt === null
+    ? null
+    : integer(v.userEditedAt, createdAt)
+  if ((userEditedAt ?? 0) > updatedAt) invalid()
+  const userEditedFields = readUserEditedFields(v.userEditedFields)
+  const previousStats = readPreviousStats(v.previousStats, createdAt, updatedAt)
+  const userFeedback = readUserFeedback(v.userFeedback)
+
   let confidence: number
   if (v.confidence === undefined) {
     confidence = computeExperienceConfidence({
       successes, failures, createdAt, updatedAt, lastUsedAt, lastSuccessAt,
-      recentOutcomes, stalenessSignals, needsReview, restoredAt
+      recentOutcomes, stalenessSignals, needsReview, restoredAt, userFeedback
     })
   } else {
     if (typeof v.confidence !== 'number' || !Number.isFinite(v.confidence) ||
@@ -280,7 +401,13 @@ export function readExperience(raw: unknown, id: unknown, revision: unknown): Ex
     reviewReason,
     archiveReason,
     replacedById,
-    restoredAt
+    restoredAt,
+    pinned,
+    userEdited,
+    userEditedAt,
+    userEditedFields,
+    previousStats,
+    userFeedback
   }
 }
 

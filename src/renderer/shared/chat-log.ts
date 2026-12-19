@@ -1,7 +1,9 @@
 import type { ChangesState, ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage, TurnSpent } from '../../shared/api'
+import type { ChatExperienceCardRef, ChatExperienceMeta, ExperienceCardSummary, ExperienceUserFeedbackRating } from '../../shared/experienceUi'
 import { ensureAttachmentStyles, fileTags } from './attachments'
 import { icon, setIcon, type IconName } from './icons'
 import { bindLinks, confirmDetails, mdToHtml, toolLabel, toolSummary } from './ui'
+import { onPhone } from './remote'
 import { wireChartTips } from './chart'
 import { maskApiKeyInText } from '../../shared/keys'
 import { plural } from '../../shared/plural'
@@ -374,6 +376,212 @@ export class ChatLog {
     row.classList.add('msg-with-usage')
     row.append(line)
     if (stick) this.scrollToBottom()
+  }
+
+  /* --------------------- индикатор опыта под ответом --------------------- */
+
+  /** Компактная пометка под ответом Дипи, когда подбирались карточки опыта (без текста карточек в истории). */
+  private attachExperience(row: HTMLDivElement | null, exp: ChatExperienceMeta | undefined): void {
+    if (!row || !exp) return
+    const existing = row.querySelector<HTMLDivElement>('.msg-exp')
+    if (!exp.cards || exp.cards.length === 0) {
+      existing?.remove()
+      return
+    }
+    if (existing) {
+      this.renderExperienceNode(existing, exp)
+      return
+    }
+    const wrap = document.createElement('div')
+    wrap.className = 'msg-exp'
+    wrap.dataset.turnId = exp.turnId
+    this.renderExperienceNode(wrap, exp)
+    // вставляем перед расходом, чтобы расход оставался последней строкой
+    const usage = row.querySelector('.msg-usage')
+    if (usage) row.insertBefore(wrap, usage)
+    else row.append(wrap)
+  }
+
+  private experienceLabel(exp: ChatExperienceMeta): string {
+    const suggested = exp.cards.length
+    if (exp.status === 'pending') {
+      return `Подобрано знаний: ${suggested} · оценка…`
+    }
+    const confirmed = exp.cards.filter(c => c.state === 'helped' || c.state === 'failed').length
+    return confirmed > 0
+      ? `Подобрано знаний: ${suggested} · Подтверждено применений: ${confirmed}`
+      : `Подобрано знаний: ${suggested}`
+  }
+
+  private experienceStateText(state: ChatExperienceCardRef['state']): string {
+    switch (state) {
+      case 'helped': return 'Помогло'
+      case 'failed': return 'Не помогло'
+      case 'uncertain': return 'Неопределённо'
+      case 'applied': return 'Применено'
+      default: return 'Подобрано'
+    }
+  }
+
+  private renderExperienceNode(wrap: HTMLDivElement, exp: ChatExperienceMeta): void {
+    const wasOpen = wrap.dataset.open === '1'
+    wrap.dataset.meta = JSON.stringify(exp)
+    wrap.replaceChildren()
+
+    const phone = onPhone()
+    const pill = document.createElement('button')
+    pill.type = 'button'
+    pill.className = 'msg-exp-pill'
+    pill.append(icon('sparkles', 12))
+    const span = document.createElement('span')
+    span.textContent = this.experienceLabel(exp)
+    pill.append(span)
+    pill.title = 'Нажмите, чтобы посмотреть подобранные записи опыта и оценить их полезность'
+
+    const popover = document.createElement('div')
+    popover.className = 'msg-exp-popover'
+    popover.hidden = !wasOpen
+
+    const loadPopover = async (): Promise<void> => {
+      popover.replaceChildren()
+      const loading = document.createElement('div')
+      loading.className = 'msg-exp-note'
+      loading.textContent = 'Загрузка списка записей…'
+      popover.append(loading)
+
+      const metaAtStart = wrap.dataset.meta || JSON.stringify(exp)
+      const startExp = JSON.parse(metaAtStart) as ChatExperienceMeta
+      const ids = (Array.isArray(startExp.cards) ? startExp.cards : exp.cards ?? []).map(c => c.id)
+      let summaries: Record<string, ExperienceCardSummary | null> = {}
+      try {
+        summaries = await window.deepe.experienceSummaries(ids)
+      } catch {
+        // Если база недоступна, показываем базовую информацию без падения.
+      }
+      if (wrap.dataset.open !== '1' || wrap.dataset.meta !== metaAtStart) return
+      popover.replaceChildren()
+
+      const curExp = JSON.parse(wrap.dataset.meta || '{}') as ChatExperienceMeta
+      const list = Array.isArray(curExp.cards) ? curExp.cards : (exp.cards ?? [])
+
+      for (const ref of list) {
+        const sum = summaries[ref.id] ?? null
+        const item = document.createElement('div')
+        item.className = 'msg-exp-item'
+
+        const top = document.createElement('div')
+        top.className = 'msg-exp-item-head'
+        const title = document.createElement('span')
+        title.className = 'msg-exp-item-title'
+        title.textContent = sum ? sum.title : 'Запись удалена или недоступна'
+        const badge = document.createElement('span')
+        badge.className = `msg-exp-state state-${ref.state}`
+        badge.textContent = this.experienceStateText(ref.state)
+        top.append(title, badge)
+        item.append(top)
+
+        const controls = document.createElement('div')
+        controls.className = 'msg-exp-controls'
+
+        if (sum && !phone) {
+          const itemNote = document.createElement('div')
+          itemNote.className = 'msg-exp-note'
+
+          const commentInput = document.createElement('input')
+          commentInput.type = 'text'
+          commentInput.className = 'msg-exp-comment'
+          commentInput.placeholder = 'Короткий комментарий (необязательно)'
+          commentInput.maxLength = 240
+
+          let sending = false
+          const sendRating = async (rating: ExperienceUserFeedbackRating): Promise<void> => {
+            if (sending) return
+            const nextRating: ExperienceUserFeedbackRating | null = ref.userRating === rating ? null : rating
+            const sid = this.sessionId || ''
+            if (!sid) {
+              itemNote.textContent = 'Не удалось определить чат для отзыва.'
+              itemNote.classList.add('error')
+              return
+            }
+            sending = true
+            try {
+              const res = await window.deepe.experienceFeedback({
+                cardId: ref.id,
+                cardRevision: sum.revision ?? ref.revision,
+                sessionId: sid,
+                turnId: curExp.turnId || exp.turnId,
+                rating: nextRating,
+                comment: commentInput.value.trim() || undefined
+              })
+              if (res.ok) {
+                ref.userRating = nextRating
+                wrap.dataset.meta = JSON.stringify(curExp)
+                void loadPopover()
+              } else {
+                itemNote.textContent = res.error || 'Не удалось сохранить оценку.'
+                itemNote.classList.add('error')
+              }
+            } catch {
+              itemNote.textContent = 'Не удалось сохранить оценку.'
+              itemNote.classList.add('error')
+            } finally {
+              sending = false
+            }
+          }
+
+          for (const [rKey, rLabel] of [
+            ['helped', 'Помогло'],
+            ['not_helped', 'Не помогло'],
+            ['irrelevant', 'Не относится']
+          ] as const) {
+            const btn = document.createElement('button')
+            btn.type = 'button'
+            btn.className = `msg-exp-rate${ref.userRating === rKey ? ' active' : ''}`
+            btn.textContent = rLabel
+            btn.title = ref.userRating === rKey ? 'Нажмите ещё раз, чтобы снять оценку' : rLabel
+            btn.addEventListener('click', () => void sendRating(rKey))
+            controls.append(btn)
+          }
+
+          const openBtn = document.createElement('button')
+          openBtn.type = 'button'
+          openBtn.className = 'msg-exp-open'
+          openBtn.textContent = 'Открыть в «Опыте»'
+          openBtn.addEventListener('click', () => {
+            window.deepe.openSettings(`experience:card:${ref.id}`)
+          })
+          controls.append(openBtn)
+          item.append(controls, commentInput, itemNote)
+        } else {
+          item.append(controls)
+        }
+
+        popover.append(item)
+      }
+      if (phone && list.some(ref => summaries[ref.id])) {
+        const note = document.createElement('div')
+        note.className = 'msg-exp-note'
+        note.textContent = 'Оценка и раздел «Опыт» доступны только на ПК.'
+        popover.append(note)
+      }
+    }
+
+    pill.addEventListener('click', () => {
+      const nextOpen = wrap.dataset.open !== '1'
+      wrap.dataset.open = nextOpen ? '1' : '0'
+      popover.hidden = !nextOpen
+      if (nextOpen) void loadPopover()
+    })
+
+    wrap.append(pill, popover)
+    if (wasOpen) void loadPopover()
+  }
+
+  private updateExperienceInPlace(turnId: string, exp: ChatExperienceMeta): void {
+    const node = this.el.querySelector<HTMLDivElement>(`.msg-exp[data-turn-id="${CSS.escape(turnId)}"]`)
+    if (!node) return
+    // Обновляем только индикатор на месте — без перезагрузки ленты и без прыжка скролла.
+    this.renderExperienceNode(node, exp)
   }
 
   /* ------------------------- откат правок файлов ------------------------- */
@@ -1169,6 +1377,7 @@ export class ChatLog {
         }
         this.attachOut(row, m.out ?? null)
         this.attachChanges(row, m.changes)
+        this.attachExperience(row, m.experience)
         this.attachSpent(row, m.spent)
       }
     }
@@ -1277,11 +1486,21 @@ export class ChatLog {
           this.changeStates[message.changes.checkpoint] ??= { restored: false, later: 0 }
           this.attachChanges(row, message.changes)
         }
+        if (message.role === 'assistant' && message.experience) {
+          this.attachExperience(row, message.experience)
+        }
         this.attachSpent(row, message.spent)
         if (message.role === 'assistant' && message.spent && message.spent.calls > 0) {
           this.spent = addSpent(this.spent, message.spent)
           this.opts.onSpent?.(this.spent)
         }
+        break
+      }
+      case 'experience': {
+        if (foreign) break
+        const turnId = typeof payload.turnId === 'string' ? payload.turnId : ''
+        const exp = payload.experience as ChatExperienceMeta | undefined
+        if (turnId && exp) this.updateExperienceInPlace(turnId, exp)
         break
       }
       case 'file': {

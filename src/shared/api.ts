@@ -1,6 +1,26 @@
 import type { VoiceAction, VoicePhase, VoiceSettings, VoiceStatus, VoiceTestResult } from './voice'
 import type { LimitId, LimitInfo } from './limits'
 import type { SectionDef } from './schema'
+import type { ExperienceDraft } from './experience'
+import type { ExperienceProposal, ProposalStatus } from './experienceReview'
+import type {
+  ChatExperienceMeta,
+  ExperienceCardDetail,
+  ExperienceCardSummary,
+  ExperienceEditResult,
+  ExperienceExportResult,
+  ExperienceFeedbackInput,
+  ExperienceFeedbackResult,
+  ExperienceImportPreview,
+  ExperienceImportResult,
+  ExperienceImportStrategy,
+  ExperienceListPage,
+  ExperienceListQuery,
+  ExperienceOverview,
+  ExperienceProposalView,
+  ExperienceReportsView,
+  ExperienceReviewProgress
+} from './experienceUi'
 import type { ShowcaseItem } from './animations'
 import type { ImmerseOp, ImmersionConfig, ImmersionLimits, ImmersionStatus, ModelInfo, ProfileOp, ProfileResult, RoleOp, RoleResult } from './immersion'
 import type { PluginOpResult, PluginUiView, PluginsView, PluginValue } from './plugins'
@@ -220,6 +240,8 @@ interface StoredChatMessageBase {
   check?: 'ok' | 'fixed'
   /** у итогового ответа хода: Дипи меняла файлы, точка отката и число путей */
   changes?: { checkpoint: string; files: number }
+  /** компактные метаданные использованного опыта (без текста карточек) */
+  experience?: ChatExperienceMeta
   ts: number
 }
 
@@ -648,4 +670,29 @@ export interface DeepeApi {
   pluginsViewCall(pluginId: string, viewId: string, method: string, data: JsonValue): Promise<{ ok: boolean; error?: string; data?: JsonValue }>
   /** сообщение плагина его HTML-окнам (host.ui.post) */
   onPluginsViewMessage(cb: (msg: { pluginId: string; view: string | null; message: JsonValue }) => void): void
+
+  // --- Раздел «Опыт» (этап 5) ---
+  experienceOverview(): Promise<ExperienceOverview>
+  experienceList(query?: ExperienceListQuery): Promise<ExperienceListPage>
+  experienceGet(id: string): Promise<ExperienceCardDetail | null>
+  experienceSummaries(ids: string[]): Promise<Record<string, ExperienceCardSummary | null>>
+  experienceEdit(id: string, revision: number, draft: Partial<ExperienceDraft>): Promise<ExperienceEditResult>
+  experiencePin(id: string, revision: number, pinned: boolean): Promise<ExperienceEditResult>
+  experienceArchive(id: string, revision: number, archived: boolean, reason?: string): Promise<ExperienceEditResult>
+  experienceDelete(id: string, revision: number): Promise<{ ok: boolean; error?: string }>
+  experienceRestoreVersion(id: string, revision: number, versionId: string): Promise<ExperienceEditResult>
+  experienceFeedback(input: ExperienceFeedbackInput): Promise<ExperienceFeedbackResult>
+  experienceProposals(status?: ProposalStatus): Promise<ExperienceProposalView[]>
+  experienceAcceptProposal(proposalId: string): Promise<{ status: string; proposal?: ExperienceProposal; error?: string }>
+  experienceResolveProposal(proposalId: string): Promise<{ status: string; proposal?: ExperienceProposal }>
+  experienceRejectProposal(proposalId: string): Promise<{ status: string; proposal?: ExperienceProposal }>
+  experienceReports(): Promise<ExperienceReportsView>
+  experienceRunReview(): Promise<{ status: string; reason: string }>
+  experienceCancelReview(): void
+  experienceClear(): Promise<{ ok: boolean; removed: number; error?: string }>
+  experienceExport(password: string, includeArchived: boolean): Promise<ExperienceExportResult>
+  experienceImportPreview(password: string): Promise<ExperienceImportPreview>
+  experienceImportConfirm(token: string, strategy: ExperienceImportStrategy): Promise<ExperienceImportResult>
+  onExperienceChanged(cb: () => void): void
+  onExperienceReviewProgress(cb: (progress: ExperienceReviewProgress) => void): void
 }

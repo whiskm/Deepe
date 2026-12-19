@@ -348,6 +348,34 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
       t.invoke('plugins:view-call', String(pluginId), String(viewId), String(method), data) as Promise<{ ok: boolean; error?: string; data?: JsonValue }>,
     onPluginsViewMessage: (cb) => {
       t.on('plugins:view-message', (msg: { pluginId: string; view: string | null; message: JsonValue }) => cb(msg))
+    },
+
+    experienceOverview: () => t.invoke('experience:overview') as ReturnType<DeepeApi['experienceOverview']>,
+    experienceList: (query) => t.invoke('experience:list', query ?? {}) as ReturnType<DeepeApi['experienceList']>,
+    experienceGet: (id) => t.invoke('experience:get', String(id)) as ReturnType<DeepeApi['experienceGet']>,
+    experienceSummaries: (ids) => t.invoke('experience:summaries', Array.isArray(ids) ? ids.map(String) : []) as ReturnType<DeepeApi['experienceSummaries']>,
+    experienceEdit: (id, revision, draft) => t.invoke('experience:edit', String(id), Number(revision), draft) as ReturnType<DeepeApi['experienceEdit']>,
+    experiencePin: (id, revision, pinned) => t.invoke('experience:pin', String(id), Number(revision), Boolean(pinned)) as ReturnType<DeepeApi['experiencePin']>,
+    experienceArchive: (id, revision, archived, reason) => t.invoke('experience:archive', String(id), Number(revision), Boolean(archived), reason === undefined ? undefined : String(reason)) as ReturnType<DeepeApi['experienceArchive']>,
+    experienceDelete: (id, revision) => t.invoke('experience:delete', String(id), Number(revision)) as ReturnType<DeepeApi['experienceDelete']>,
+    experienceRestoreVersion: (id, revision, versionId) => t.invoke('experience:restoreVersion', String(id), Number(revision), String(versionId)) as ReturnType<DeepeApi['experienceRestoreVersion']>,
+    experienceFeedback: (input) => t.invoke('experience:feedback', input) as ReturnType<DeepeApi['experienceFeedback']>,
+    experienceProposals: (status) => t.invoke('experience:proposals', status) as ReturnType<DeepeApi['experienceProposals']>,
+    experienceAcceptProposal: (proposalId) => t.invoke('experience:acceptProposal', String(proposalId)) as ReturnType<DeepeApi['experienceAcceptProposal']>,
+    experienceResolveProposal: (proposalId) => t.invoke('experience:resolveProposal', String(proposalId)) as ReturnType<DeepeApi['experienceResolveProposal']>,
+    experienceRejectProposal: (proposalId) => t.invoke('experience:rejectProposal', String(proposalId)) as ReturnType<DeepeApi['experienceRejectProposal']>,
+    experienceReports: () => t.invoke('experience:reports') as ReturnType<DeepeApi['experienceReports']>,
+    experienceRunReview: () => t.invoke('experience:runReview') as ReturnType<DeepeApi['experienceRunReview']>,
+    experienceCancelReview: () => t.send('experience:cancelReview'),
+    experienceClear: () => t.invoke('experience:clear') as ReturnType<DeepeApi['experienceClear']>,
+    experienceExport: (password, includeArchived) => t.invoke('experience:export', String(password), Boolean(includeArchived)) as ReturnType<DeepeApi['experienceExport']>,
+    experienceImportPreview: (password) => t.invoke('experience:importPreview', String(password)) as ReturnType<DeepeApi['experienceImportPreview']>,
+    experienceImportConfirm: (token, strategy) => t.invoke('experience:importConfirm', String(token), strategy) as ReturnType<DeepeApi['experienceImportConfirm']>,
+    onExperienceChanged: (cb) => {
+      t.on('experience:changed', () => cb())
+    },
+    onExperienceReviewProgress: (cb) => {
+      t.on('experience:reviewProgress', (progress: Parameters<typeof cb>[0]) => cb(progress))
     }
   }
 }

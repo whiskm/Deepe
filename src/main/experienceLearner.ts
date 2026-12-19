@@ -18,6 +18,7 @@ export interface LearningRunResult {
   status: 'saved' | 'updated' | 'skipped' | 'aborted' | 'error'
   reason: string
   sessionId: string
+  turnId?: string
   mode: LearningMode
   savedIds: string[]
   updatedIds: string[]
@@ -95,6 +96,7 @@ function emptyResult(
     status,
     reason,
     sessionId: input.sessionId,
+    ...(input.turnId ? { turnId: input.turnId } : {}),
     mode: input.mode,
     savedIds: [],
     updatedIds: [],
@@ -344,6 +346,7 @@ export class ExperienceLearner {
       status: 'skipped',
       reason: '',
       sessionId: input.sessionId,
+      ...(input.turnId ? { turnId: input.turnId } : {}),
       mode: input.mode,
       savedIds: [],
       updatedIds: [],
@@ -426,7 +429,7 @@ export class ExperienceLearner {
       }
     }
 
-    // 2. Сохраняем или обновляем новые карточки опыта (логика этапа 3).
+    // 2. Сохраняем или обновляем новые карточки опыта (логика этапа 3 + защита правок/закреплений этапа 5).
     if (parsed.decision === 'save' && parsed.items.length > 0) {
       const currentLessons = this.options.lessons()
       for (const item of parsed.items) {
@@ -447,9 +450,17 @@ export class ExperienceLearner {
 
         try {
           if (item.supersedesId) {
-            // Используем ревизию, которую видела модель. Чужую тему или карточку
-            // с подтверждёнными применениями автоматически не заменяем.
+            // Используем ревизию, которую видела модель. Карточку, исправленную пользователем,
+            // закреплённую или с подтверждёнными применениями, автоматически не перезаписываем.
             const existing = candidates.find(c => c.id === item.supersedesId)
+            if (existing?.userEdited) {
+              baseResult.rejected.push('user_edited')
+              continue
+            }
+            if (existing?.pinned) {
+              baseResult.rejected.push('pinned')
+              continue
+            }
             if (!existing || existing.archivedAt !== null || existing.successes > 0 ||
                 !duplicateExperience([existing], item.draft) || existing.fix === item.draft.fix) {
               baseResult.rejected.push('unsafe_update')
@@ -472,6 +483,19 @@ export class ExperienceLearner {
           baseResult.rejected.push('storage')
         }
       }
+    }
+
+    // 3. Компактная ежедневная агрегация активности обучения (только реальные события).
+    const appliedDelta = baseResult.helpedIds.length + baseResult.failedIds.length
+    if (baseResult.savedIds.length > 0 || appliedDelta > 0 || baseResult.uncertainIds.length > 0) {
+      await this.options.store.bumpDailyStat(ctx, input.finishedAt, {
+        created: baseResult.savedIds.length,
+        applied: appliedDelta,
+        helped: baseResult.helpedIds.length,
+        failed: baseResult.failedIds.length,
+        uncertain: baseResult.uncertainIds.length,
+        costUsd: baseResult.costUsd
+      }).catch(() => {})
     }
 
     if (baseResult.savedIds.length > 0) {
