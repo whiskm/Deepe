@@ -81,6 +81,54 @@ test('опыт в обычном чате, с расширенной памят�
   const original = Object.keys(overrides).map(key => [key, settings.get(key)])
   for (const [key, value] of Object.entries(overrides)) settings.setValue(key, value)
   chat.createSession()
+  const cacheKeys = ['economy.cacheMoveMemory', 'memory.enabled', 'memory.learn', 'memory.notes', 'agent.allowedDirs']
+  const savedCache = cacheKeys.map(k => [k, settings.get(k)])
+  settings.setValue('economy.cacheMoveMemory', true)
+  settings.setValue('memory.enabled', true)
+  settings.setValue('memory.learn', true)
+  const build = () => chat.buildContext([{ role: 'user', content: 'Вопрос', ts: 1 }])
+  settings.setValue('memory.notes', 'Тестовый факт QX71')
+  const steps = [{ role: 'user', content: 'Задача', ts: 1 }]
+  for (let i = 0; i < settings.get('economy.compressEvery') + 1; i++) {
+    const id = 'test-' + i
+    steps.push({ role: 'assistant', content: '', ts: 2, tool_calls: [{ id, type: 'function', function: { name: 'get_time', arguments: '{}' } }] },
+      { role: 'tool', content: 'x'.repeat(700), name: 'get_time', tool_call_id: id, ts: 3 })
+  }
+  const warm = { hits: 1000, folded: 0 }
+  const cold = { hits: 0, folded: 0 }
+  const context = cache => chat.buildContext(steps, [], undefined, undefined, {}, cache)
+  context(warm)
+  const immediate = context(cold)
+  assert.equal(cold.folded, warm.folded + 1)
+  cold.hits = 1000
+  assert.deepEqual(context(cold), immediate)
+  const before = build()
+  settings.setValue('memory.notes', 'Новый факт QX72')
+  const after = build()
+  assert.equal(before[0].content, after[0].content)
+  assert.match(after[0].content, /Память между чатами/)
+  assert.doesNotMatch(after[0].content, /QX72/)
+  assert.match(after.at(-1).content, /QX72/)
+  assert.doesNotMatch(JSON.stringify(after), /QX71/)
+  settings.setValue('agent.allowedDirs', 'D:\\CacheTest')
+  const changed = build()[0].content
+  assert.ok(changed.startsWith(after[0].content.slice(0, Math.floor(after[0].content.length * 0.9))))
+  assert.match(changed, /CacheTest/)
+  settings.setValue('memory.enabled', false)
+  assert.doesNotMatch(JSON.stringify(build()), /QX72|Память между чатами/)
+  settings.setValue('memory.enabled', true)
+  settings.setValue('economy.cacheMoveMemory', false)
+  assert.match(build()[0].content, /QX72/)
+  settings.setValue('economy.cacheMoveMemory', true)
+  next = { id: 'more-tools', type: 'function', function: { name: 'load_tools', arguments: '{"groups":["files"]}' } }
+  await ask('Проверь браузер')
+  assert.equal(requests.length, 2)
+  const first = requests[0].tools
+  assert.ok(first.some(t => t.function.name === 'browser'))
+  assert.deepEqual(requests[1].tools.slice(0, first.length), first)
+  assert.ok(requests[1].tools.slice(first.length).some(t => t.function.name === 'read_file'))
+  for (const [key, value] of savedCache) settings.setValue(key, value)
+  chat.createSession()
   await ask('Привет!')
   assert.equal(requests[0].model, 'deepseek-flash')
   assert.equal(requests[0].thinking, false)
@@ -120,11 +168,24 @@ test('опыт в обычном чате, с расширенной памят�
   assert.ok(!requests[0].tools.some(t => t.function.name === 'experience_get'))
 
   chat.createSession()
+  let chatEconomy = 'inherit'
   chat.setChatExtension({
-    override: () => undefined, context: () => ({ fullStart: 0, system: '', short: [], chronicle: '', state: 'PLAN_ONLY' }),
+    override: (_, key) => key === 'economy.enabled' ? chatEconomy : undefined, context: () => ({ fullStart: 0, system: '', short: [], chronicle: '', state: 'PLAN_ONLY' }),
     tools: () => [], forgetPoint: () => null, internal: async () => null, review: async () => ({ verdict: 'skip' })
   })
   await ask('Сделай презентацию')
+  const current = chat.ensureSession().id
+  const beforeToggle = settings.get('economy.enabled')
+  for (const enabled of [false, true]) {
+    settings.setValue('economy.enabled', enabled)
+    for (chatEconomy of ['off', 'on', 'inherit']) {
+      const expected = chatEconomy === 'inherit' ? enabled : chatEconomy === 'on'
+      assert.equal(chat.economyOn(current), expected)
+      assert.equal(chat.historyOptions(current).dedupe, expected ? true : undefined)
+    }
+  }
+  chatEconomy = 'inherit'
+  settings.setValue('economy.enabled', beforeToggle)
   assert.match(requests[0].messages.at(-1).content, /HINT_ONLY_437.*PLAN_ONLY.*Сделай презентацию/s)
   chat.setChatExtension(null)
 

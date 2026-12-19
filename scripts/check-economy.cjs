@@ -396,7 +396,7 @@ test('сильный пресет сохраняет код из описи, д�
   const preset = SCHEMA.find(s => s.id === 'economy').presets.find(p => p.id === 'strong')
   const cfg = eco.economyConfig(key => preset.values[key])
   const rows = []
-  const output = 'Код объекта: NORD-482.\n' + 'Коробка, упаковка, стеллаж.\n'.repeat(32)
+  const output = 'Код объекта: NORD-482.\n' + 'Коробка, упаковка, стеллаж.\n'.repeat(14) + 'Третья полка: ЯНТАРЬ-92.\n' + 'Упаковка. '.repeat(50)
   for (let n = 0; n < 5; n++) {
     const id = 'inv-' + n
     rows.push(user('Проверь опись ' + n), call(id, 'read_file'), result(id, output, 'read_file'), say('Проверено.'))
@@ -406,7 +406,45 @@ test('сильный пресет сохраняет код из описи, д�
   const found = view.filter(m => m.content.includes('NORD-482'))
   assert.equal(found.length, 1)
   assert.ok(found[0].content.length < output.length)
+  assert.match(found[0].content, /ЯНТАРЬ-92/)
   assert.equal(rows.filter(m => m.content.includes('NORD-482')).length, 5)
   const hidden = history.historyFor(rows, { ...cfg, replies: 12, pastTools: 'none' }, 'last-user')
   assert.ok(!hidden.some(m => m.content.includes('NORD-482')))
+})
+
+test('порядок схем сохраняется в пределах хода без устаревших инструментов и параметров', () => {
+  const order = eco.turnToolOrder()
+  const tool = (name, description = '') => ({ function: { name, description } })
+  const a = tool('a'), b = tool('b'), c = tool('c'), updated = tool('b', 'new')
+  assert.deepEqual(order([a, b]), [a, b])
+  assert.deepEqual(order([c, updated]), [updated, c])
+  assert.deepEqual(eco.turnToolOrder()([c, updated]), [c, updated])
+})
+
+test('длинный ход сохраняет префикс до следующей пачки и сразу сворачивает большой вывод', () => {
+  const o = { every: 6, keepSteps: 3, batchForCache: true }
+  const msgs = [user('задача')]
+  const add = (n = 500) => {
+    const id = String(msgs.length)
+    msgs.push(call(id), result(id, 'a'.repeat(n)))
+  }
+  for (let i = 0; i < 6; i++) add()
+  const first = eco.compressTurn(msgs, o)
+  assert.equal(first.compressed, 3)
+  add()
+  add()
+  const second = eco.compressTurn(msgs, o)
+  assert.deepEqual(second.messages.slice(0, first.messages.length), first.messages)
+  assert.equal(eco.compressTurn(msgs, { ...o, batchForCache: false }).compressed, 5)
+  assert.equal(eco.compressTurn(msgs, { ...o, alreadyFolded: 5 }).compressed, 5)
+  const large = msgs.map((m, i) => i === 8 ? { ...m, content: 'z'.repeat(3500) } : m)
+  assert.equal(eco.compressTurn(large, o).compressed, 4)
+  add(3500)
+  assert.equal(eco.compressTurn(msgs, o).compressed, 6)
+  add()
+  add()
+  add()
+  assert.equal(eco.compressTurn(msgs, o).compressed, 9)
+  const few = eco.compressTurn(msgs.slice(0, 13), { ...o, keepSteps: 9 })
+  assert.equal(few.compressed, 0)
 })

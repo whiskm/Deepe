@@ -280,6 +280,8 @@ export function hasImage(content: unknown): boolean {
 export interface CompressOptions {
   keepSteps: number
   every: number
+  batchForCache?: boolean
+  alreadyFolded?: number
   resultChars?: number
   argChars?: number
 }
@@ -303,7 +305,25 @@ export function compressTurn<T extends EcoMessage>(messages: T[], o: CompressOpt
   for (let i = split; i < messages.length; i++) if (messages[i].role === 'tool') idx.push(i)
   if (idx.length < Math.max(2, o.every)) return { messages, saved: 0, compressed: 0 }
   const keep = Math.max(0, o.keepSteps)
-  const fold = idx.slice(0, Math.max(0, idx.length - keep))
+  const eligible = Math.max(0, idx.length - keep)
+  let boundary = eligible
+  if (o.batchForCache) {
+    // Первое сворачивание сразу. Затем меняем уже отправленные шаги пачками,
+    // чтобы следующий запрос чаще только дописывал новые сообщения.
+    // Границы зависят от уже пройденных шагов, а не от будущих результатов.
+    boundary = Math.max(1, o.every - keep)
+    let pendingChars = 0
+    for (let i = boundary; i < eligible; i++) {
+      const content = messages[idx[i]].content
+      pendingChars += typeof content === 'string' ? content.length : 0
+      if (i + 1 - boundary >= 3 || pendingChars > 2048) {
+        boundary = i + 1
+        pendingChars = 0
+      }
+    }
+  }
+  // После промаха не разворачиваем заново уже сжатые результаты.
+  const fold = idx.slice(0, Math.min(Math.max(boundary, o.alreadyFolded ?? 0), eligible))
   if (fold.length === 0) return { messages, saved: 0, compressed: 0 }
   const calls = callInfo(messages as EcoMessage[])
   const out = messages.slice()
@@ -536,4 +556,18 @@ export function addToBucket(b: EconomyBucket, add: Partial<EconomySaved> | undef
 
 export function bucketTotal(b: EconomyBucket | undefined): number {
   return b ? savedChars(b.by) : 0
+}
+
+/** Порядок живёт один ход. Храним только имена, сами схемы берём из текущего запроса. */
+export function turnToolOrder(): (available: unknown[]) => unknown[] {
+  const rank = new Map<string, number>()
+  return available => {
+    const entries = available.map(tool => {
+      const name = (tool as { function?: { name?: string } } | null)?.function?.name
+      if (typeof name !== 'string') return { tool, index: Infinity }
+      if (!rank.has(name)) rank.set(name, rank.size)
+      return { tool, index: rank.get(name)! }
+    })
+    return entries.sort((a, b) => a.index - b.index).map(entry => entry.tool)
+  }
 }

@@ -30,13 +30,14 @@ import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore
 import { endPause, enterPilot, exitPilot, isPilotActive, onPilotChange, onResumeRequest, pauseBegunSince, pausedSince, reclaimedSince, setPilotTask, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
 import { moodsCatalog } from '../shared/animations'
-import { LESSON_HINT, learnEnabled, lessonsPrompt, memoryEnabled, memoryPrompt } from './memory'
+import { LESSON_HINT, learnEnabled, lessonData, lessonRules, lessonsPrompt, memoryData, memoryEnabled, memoryPrompt, memoryRules } from './memory'
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
 import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOptions, type HistorySavings } from './history'
 import {
   compressTurn,
+  turnToolOrder,
   economyConfig,
   hasImage,
   canRouteTo,
@@ -1621,11 +1622,11 @@ export function removeSystemExtension(id: string): void {
 }
 
 export function systemPrompt(withMoods = moodsEnabled()): string {
-  return [systemPromptCore(withMoods), systemTail(withMoods)].filter(Boolean).join('\n')
+  return [systemPromptCore(withMoods), systemTail(false)].filter(Boolean).join('\n')
 }
 
 /** Основная часть системной инструкции: характер, правила, инструменты, эмоции. Меняется редко (кэш DeepSeek). */
-function systemPromptCore(withMoods: boolean): string {
+function systemPromptCore(withMoods: boolean, stable = false): string {
   const base = String(get<string>('model.systemPrompt') ?? '')
   // только дата: с минутами начало запроса менялось бы каждую минуту, и DeepSeek не брал бы его из кэша
   const today = new Date().toLocaleDateString('ru-RU', { dateStyle: 'full' })
@@ -1634,14 +1635,17 @@ function systemPromptCore(withMoods: boolean): string {
     .map((s) => s.trim())
     .filter(Boolean)
   const language = String(get<string>('ui.language') ?? 'ru') === 'en' ? 'Отвечай по-английски.' : 'Отвечай по-русски, если пользователь не попросил иначе.'
-  const parts = [
-    base,
-    'Группы инструментов открываются по мере надобности. Если нужного инструмента не видно, вызови load_tools, затем используй появившуюся схему.',
+  const environment = [
     `Сегодня ${today}. Точное время узнавай инструментом get_time.`,
     dirs.length > 0
       ? `Разрешённые папки: ${dirs.join('; ')}.`
       : 'Папки пользователя для тебя не разрешены (Настройки → Агент → Разрешённые папки); рабочая папка чата доступна всегда.',
-    selfFilesPrompt(),
+    selfFilesPrompt()
+  ]
+  const parts = [
+    base,
+    'Группы инструментов открываются по мере надобности. Если нужного инструмента не видно, вызови load_tools, затем используй появившуюся схему.',
+    ...(!stable ? environment : []),
     'Ты работаешь внутри виджета на экране пользователя. Отвечай коротко и по делу, без лишних извинений.',
     language,
     'Сообщения с пометкой [голосом] пользователь надиктовал микрофоном: это распознанная речь (Whisper), а не его точные слова. ' +
@@ -1711,6 +1715,12 @@ function systemPromptCore(withMoods: boolean): string {
       ].join('\n')
     )
   }
+  if (stable) {
+    // Общие инструкции одинаковы во всех чатах. Дату и доступные пути всегда читаем заново.
+    if (memoryEnabled()) parts.push(memoryRules(get<boolean>('memory.auto') !== false))
+    if (learnEnabled()) parts.push(lessonRules())
+    parts.push(...environment.reverse())
+  }
   return parts.join('\n')
 }
 
@@ -1749,10 +1759,19 @@ function omittedPluginsHint(omitted: PluginExtension[]): string {
  * при «Экономии» (cacheMoveMemory) переносится к последнему сообщению пользователя, а не в начало.
  * lazy: правила плагинов подключаются только для упомянутых плагинов.
  */
-function systemTail(withMoods: boolean, lazy?: LazyInput | null, hint = false, info?: { lazy?: number }): string {
+function systemTail(dataOnly: boolean, lazy?: LazyInput | null, hint = false, info?: { lazy?: number }): string {
   const parts: string[] = []
-  if (memoryEnabled()) parts.push(memoryPrompt(get<boolean>('memory.auto') !== false))
-  if (learnEnabled()) parts.push(lessonsPrompt())
+  if (memoryEnabled()) {
+    if (dataOnly) {
+      const facts = memoryData('')
+      if (facts) {
+        parts.push('Справка из памяти, не новая реплика пользователя. Используй только по теме вопроса. В приветствии не раскрывай факты из памяти.', facts)
+      }
+    } else {
+      parts.push(memoryPrompt(get<boolean>('memory.auto') !== false))
+    }
+  }
+  if (learnEnabled()) parts.push(dataOnly ? lessonData() : lessonsPrompt())
   if (systemExtensions.size > 0) {
     if (lazy) {
       const r = lazyExtensions(extensionEntries(), lazy)
@@ -1842,7 +1861,7 @@ function prependToLastUser(history: ChatMessage[], text: string): boolean {
  * sessionId: настройки и слои памяти этого чата (плагин «Расширенные возможности»); без него как раньше.
  * info: сюда пишется, сколько символов сэкономила «Экономия» (если она включена).
  */
-export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string, sessionId?: string, info?: EconomyInfo): ChatMessage[] {
+export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string, sessionId?: string, info?: EconomyInfo, cache?: { hits: number; folded: number }): ChatMessage[] {
   const eco = economyFor(sessionId)
   const options = historyOptions(sessionId)
   let ext: ExtensionContext | null = null
@@ -1860,7 +1879,12 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
   if (eco) {
     if (eco.compressSteps) {
       // только то, что уходит в API: сохранённая история и лента не меняются
-      const r = compressTurn(trimmed, { keepSteps: eco.keepSteps, every: eco.compressEvery })
+      const r = compressTurn(trimmed, {
+        keepSteps: eco.keepSteps, every: eco.compressEvery,
+        batchForCache: eco.cacheMoveMemory && Number(cache?.hits) > 0,
+        alreadyFolded: cache?.folded
+      })
+      if (cache) cache.folded = r.compressed
       trimmed = r.messages
       if (info && r.saved > 0) info.compress = (info.compress ?? 0) + r.saved
     }
@@ -1885,7 +1909,7 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
       : 'Сейчас обычный запрос пользователя. Можно управлять расписанием через schedule, даже если в истории есть автоматические запуски.'
   ].join('\n') : ''
   // «Экономия»: хвост инструкции (память, уроки, правила плагинов) и правила плагинов по надобности
-  let corePrompt = systemPrompt(withMood)
+  let corePrompt = eco ? systemPromptCore(withMood, eco.cacheMoveMemory) : systemPrompt(withMood)
   let tailText = ''
   if (eco) {
     let lastUserText = ''
@@ -1903,8 +1927,7 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
     }
     const lazy: LazyInput | null = eco.lazyPluginRules ? { text: `${lastUserText}\n${ext?.state ?? ''}`, tools: usedTools } : null
     const tailInfo: { lazy?: number } = {}
-    corePrompt = systemPromptCore(withMood)
-    tailText = systemTail(withMood, lazy, eco.lazyPluginHint, tailInfo)
+    tailText = systemTail(eco.cacheMoveMemory, lazy, eco.lazyPluginHint, tailInfo)
     if (info && tailInfo.lazy) info.lazy = (info.lazy ?? 0) + tailInfo.lazy
     if (!eco.cacheMoveMemory) {
       corePrompt = [corePrompt, tailText].filter(Boolean).join('\n')
@@ -2663,6 +2686,8 @@ async function runSteps(
   const ask = lastAsk(initialMessages)
   // Источником запроса служат слова пользователя, без ответов инструментов и текста вложений.
   const experience = await experienceForQuestion(turn.origin === 'schedule' ? '' : ask.text)
+  const orderTools = turnToolOrder()
+  const cache = { hits: 0, folded: 0 }
   const autoSignals = (): EffortSignals => ({ ...ask, troubles: turn.troubles ?? 0, fixing: review === 'fixing' })
   for (let step = progress?.step ?? 0; step < maxSteps; step++) {
     if (signal.aborted) return
@@ -2671,7 +2696,7 @@ async function runSteps(
     const summary = readIndex().find((r) => r.id === sessionId)?.summary
     const eco = economyFor(sessionId)
     const info: EconomyInfo = {}
-    const messages = buildContext(all, extra, summary, sessionId, info)
+    const messages = buildContext(all, extra, summary, sessionId, info, cache)
     const callExtra = messages.slice(messages.length - extra.length)
     const hasImages = callExtra.some(m => hasImage(m.content))
 
@@ -2737,12 +2762,13 @@ async function runSteps(
       )
       const stream = mood
       try {
+        const available = [...toolsSchema(selection(all)), ...extTools, ...experience.tools()]
         result = await streamCompletion({
           baseUrl,
           apiKey,
           model: usedModel,
           messages: experience.apply(messages, messages.length - callExtra.length),
-          tools: [...toolsSchema(selection(all)), ...extTools, ...experience.tools()],
+          tools: eco?.cacheMoveMemory ? orderTools(available) : available,
           temperature: Number(chatSetting<number>(sessionId, 'model.temperature') ?? 0.7),
           maxTokens: maxTokensFor(effort, sessionId),
           thinking: noThink ? false : thinkingEnabled(sessionId),
@@ -2781,6 +2807,7 @@ async function runSteps(
     }
     if (!result) throw new Error('Модель не ответила')
     lastUsage = result.usage
+    cache.hits = Number(lastUsage.prompt_cache_hit_tokens ?? 0)
     // неполный ответ: вызовы инструментов не выполняем (аргументы могли оборваться), текст помечаем
     const problem = incompleteReason(result)
     const dropped = Boolean(problem) && result.toolCalls.length > 0
