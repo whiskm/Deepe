@@ -86,7 +86,7 @@ test('пресеты «Мягкая» и «Сильная»: все ключи �
   }
   const strong = eco.economyConfig((k) => (k in section.presets[1].values ? section.presets[1].values[k] : defaultOf(k)))
   assert.equal(strong.historyMessages, 12)
-  assert.equal(strong.pastTools, 'none')
+  assert.equal(strong.pastTools, 'brief')
   assert.equal(strong.toolResultChars, 8000)
   assert.equal(strong.keepSteps, 3)
   assert.equal(strong.routing, true)
@@ -390,4 +390,23 @@ test('сжатие не снимает границы внешнего текс�
   const out = eco.compressTurn(msgs, { every: 2, keepSteps: 1 })
   assert.ok(out.saved > 0)
   assert.match(out.messages[2].content, /^\[ВНЕШНИЙ ТЕКСТ.*\n.*\n\[КОНЕЦ ВНЕШНЕГО ТЕКСТА\]$/)
+})
+
+test('сильный пресет сохраняет код из описи, даже если он был только в выводе инструмента', () => {
+  const preset = SCHEMA.find(s => s.id === 'economy').presets.find(p => p.id === 'strong')
+  const cfg = eco.economyConfig(key => preset.values[key])
+  const rows = []
+  const output = 'Код объекта: NORD-482.\n' + 'Коробка, упаковка, стеллаж.\n'.repeat(32)
+  for (let n = 0; n < 5; n++) {
+    const id = 'inv-' + n
+    rows.push(user('Проверь опись ' + n), call(id, 'read_file'), result(id, output, 'read_file'), say('Проверено.'))
+  }
+  rows.push(user('Какой код объекта был в описи?'))
+  const view = history.historyFor(rows, { ...cfg, replies: cfg.historyMessages }, 'last-user')
+  const found = view.filter(m => m.content.includes('NORD-482'))
+  assert.equal(found.length, 1)
+  assert.ok(found[0].content.length < output.length)
+  assert.equal(rows.filter(m => m.content.includes('NORD-482')).length, 5)
+  const hidden = history.historyFor(rows, { ...cfg, replies: 12, pastTools: 'none' }, 'last-user')
+  assert.ok(!hidden.some(m => m.content.includes('NORD-482')))
 })
