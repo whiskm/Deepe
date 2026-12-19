@@ -38,6 +38,8 @@ import { clipText, historyFor, isPastTools, isReply, windowStart, type HistoryOp
 import {
   compressTurn,
   economyConfig,
+  hasImage,
+  canRouteTo,
   isSimpleReply,
   lazyExtensions,
   resolveEco,
@@ -1862,7 +1864,13 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
       trimmed = r.messages
       if (info && r.saved > 0) info.compress = (info.compress ?? 0) + r.saved
     }
-    if (eco.dedupe) extraList = trimShots(extraList, eco.dedupeKeepShots).messages
+    if (eco.dedupe) {
+      // Лимит относится только к снимкам инструментов. Фото пользователя нужны для сравнения.
+      extraList = trimShots(extraList, eco.dedupeKeepShots, m => {
+        const label = Array.isArray(m.content) ? m.content[0] : undefined
+        return label?.type === 'text' && (label.text === OLD_SHOT_NOTE || label.text.startsWith(SHOT_LABEL))
+      }).messages
+    }
   }
   const notices = background && background.sessionId === sessionId ? [] : pendingNotices.splice(0)
   const noticeLine = notices.length > 0 ? `\n\nЧто изменилось в системе с твоего прошлого ответа:\n${notices.map((n) => `- ${n}`).join('\n')}` : ''
@@ -2568,7 +2576,7 @@ async function runLoop(
   const globalResult = Number(get<number>('tokens.toolResultChars') ?? 20000)
   const ownResult = ownSetting(sessionId, 'tokens.toolResultChars')
   const limit = ownResult !== undefined ? Number(ownResult) : eco ? eco.toolResultChars : globalResult
-  setTurnResultLimit(limit !== globalResult ? limit : null)
+  setTurnResultLimit(limit !== globalResult ? limit : null, ownResult !== undefined ? Number(ownResult) : globalResult)
   setTurnEconomy(eco)
   try {
     await runSteps(turn, model, apiKey, baseUrl, signal, images, maxSteps, visionModel)
@@ -2660,13 +2668,12 @@ async function runSteps(
     if (signal.aborted) return
     if (progress) saveProgress(chatDir(), {...progress, step, outputs:outputPaths().slice(-100)})
     const all = readSession(sessionId)
-    const hasImages = extra.some((m) => Array.isArray(m.content))
     const summary = readIndex().find((r) => r.id === sessionId)?.summary
     const eco = economyFor(sessionId)
     const info: EconomyInfo = {}
-    // старые снимки этого хода заменяются пометкой (сколько последних оставить — economy.dedupeKeepShots)
-    const callExtra = eco && eco.dedupe ? trimShots(extra, eco.dedupeKeepShots).messages : extra
-    const messages = buildContext(all, callExtra, summary, sessionId, info)
+    const messages = buildContext(all, extra, summary, sessionId, info)
+    const callExtra = messages.slice(messages.length - extra.length)
+    const hasImages = callExtra.some(m => hasImage(m.content))
 
     const budget = checkBudget()
     if (!budget.allowed) {
@@ -2704,7 +2711,7 @@ async function runSteps(
     const routeSimple = Boolean(
       eco &&
         eco.routing &&
-        eco.cheapModel &&
+        canRouteTo(model, eco.cheapModel) &&
         step === 0 &&
         !hasImages &&
         turn.origin !== 'schedule' &&
@@ -2817,7 +2824,7 @@ async function runSteps(
         mode: 'chat',
         profile: 'shared',
         // уровень размышления: по средней стоимости таких вызовов «Погружение» резервирует бюджет
-        effort: effortFor(hasImages, sessionId, autoSignals) ?? chatEffortTag(hasImages)
+        effort: noThink ? 'none' : effortFor(hasImages, sessionId, autoSignals) ?? chatEffortTag(hasImages)
       })
       onLimitsChange(computeState())
     }
@@ -2839,7 +2846,7 @@ async function runSteps(
           baseUrl,
           signal,
           approved: turn.budgetApproved === true,
-          images: hasImages ? extra.filter((m) => Array.isArray(m.content)) : undefined
+          images: hasImages ? callExtra.filter((m) => Array.isArray(m.content)) : undefined
         },
         spent
       )

@@ -6,7 +6,7 @@
  * Всё выключено, пока economy.enabled = false (или чат сам отключил экономию): тогда ни одна функция
  * не вызывается и запросы идут как раньше.
  */
-import { estimateCost } from './pricing.ts'
+import { estimateCost, PRICES } from './pricing.ts'
 import type { PastTools } from './history'
 
 /** Минимальная форма сообщения: подходит и StoredMessage, и ChatMessage API. */
@@ -207,10 +207,10 @@ export interface DedupeOptions {
  * строкой «тот же результат, что в шаге N». Короткие ответы (< minChars) не трогаем. Картинки: в прошлых
  * сообщениях остаётся только последняя keepShots.
  */
-export function dedupePast<T extends EcoMessage>(messages: T[], o: DedupeOptions): { messages: T[]; saved: number } {
-  const calls = callInfo(messages)
+export function dedupePast<T extends EcoMessage>(messages: T[], o: DedupeOptions, originals: T[] = messages): { messages: T[]; saved: number } {
+  const calls = callInfo(originals)
   const out = messages.slice()
-  const seen = new Map<string, { step: number }>()
+  const seen = new Map<string, { step: number; content: string }>()
   const steps: number[] = []
   let step = 0
   for (let i = 0; i < out.length; i++) {
@@ -224,14 +224,17 @@ export function dedupePast<T extends EcoMessage>(messages: T[], o: DedupeOptions
     if (content.length < o.minChars) continue
     const call = m.tool_call_id ? calls.get(m.tool_call_id) : undefined
     const name = m.name ?? call?.name ?? ''
-    const key = `${name}|${call?.args ?? ''}|${hashText(content)}`
+    const source = originals[i].content
+    if (typeof source !== 'string') continue
+    const key = JSON.stringify([name, call?.args, hashText(source)])
     const found = seen.get(key)
-    if (found) {
+    if (found && found.content === source) {
       const note = `[Тот же результат, что в шаге ${found.step}: не повторяю, ответ совпадает.]`
-      saved += Math.max(0, content.length - note.length)
+      if (note.length >= content.length) continue
+      saved += content.length - note.length
       out[i] = { ...m, content: note }
     } else {
-      seen.set(key, { step: steps[i] ?? step })
+      seen.set(key, { step: steps[i] ?? step, content: source })
     }
   }
   // картинки прошлых сообщений: остаётся только последняя keepShots
@@ -254,12 +257,12 @@ export const SHOT_TRIMMED_NOTE =
   'Снимок экрана был сделан раньше в этой задаче. Картинка не повторяется (экономия): если она снова нужна, попроси новый снимок.'
 
 /** В extra хода остаются только последние keep картинок: старые заменяются пометкой. */
-export function trimShots<T extends EcoMessage>(extra: T[], keep: number): { messages: T[]; removed: number } {
+export function trimShots<T extends EcoMessage>(extra: T[], keep: number, eligible: (message: T) => boolean = () => true): { messages: T[]; removed: number } {
   let count = 0
   let removed = 0
   const out = extra.slice()
   for (let i = out.length - 1; i >= 0; i--) {
-    if (!hasImage(out[i].content)) continue
+    if (!eligible(out[i]) || !hasImage(out[i].content)) continue
     count += 1
     if (count <= keep) continue
     out[i] = { ...out[i], content: SHOT_TRIMMED_NOTE }
@@ -312,7 +315,11 @@ export function compressTurn<T extends EcoMessage>(messages: T[], o: CompressOpt
     const name = m.name ?? call?.name ?? 'tool'
     const args = clipOneLine(call?.args ?? '', argChars)
     const brief = clipOneLine(content, resultChars)
-    const line = `${name}(${args}) → ${brief}`
+    const line = content.startsWith('[ВНЕШНИЙ ТЕКСТ') && content.includes(']\n')
+      ? content.slice(0, content.indexOf(']\n') + 2) +
+        clipOneLine(content.slice(content.indexOf(']\n') + 2).replace(/\n\[КОНЕЦ ВНЕШНЕГО ТЕКСТА\]$/, ''), resultChars) +
+        '\n[КОНЕЦ ВНЕШНЕГО ТЕКСТА]'
+      : `${name}(${args}) → ${brief}`
     if (line.length >= content.length) continue
     saved += Math.max(0, content.length - line.length)
     out[i] = { ...m, content: line }
@@ -344,18 +351,17 @@ export interface TruncateResult {
  * - остальное: общий предел и подсказка продолжения.
  */
 export function smartTruncate(tool: string, text: string, args: Record<string, unknown>, cfg: Pick<EconomyConfig, 'codeChars' | 'listLines' | 'toolResultChars'>, limit = cfg.toolResultChars): TruncateResult {
-  if (LIST_TOOLS.has(tool)) {
+  if (LIST_TOOLS.has(tool) && args.brief !== false) {
     const lines = text.split('\n')
     if (lines.length > cfg.listLines) {
       const rest = lines.length - cfg.listLines
       const out = `${lines.slice(0, cfg.listLines).join('\n')}\n…и ещё ${rest} ${rest === 1 ? 'строка' : rest < 5 ? 'строки' : 'строк'}: уточни путь или фильтр (file_search с text/name)`
-      if (out.length < text.length) return { text: out, saved: text.length - out.length }
+      if (out.length <= limit && out.length < text.length) return { text: out, saved: text.length - out.length }
     }
     if (text.length <= limit) return { text, saved: 0 }
     const flat = `${text.slice(0, limit)}\n\n… обрезано, всего ${text.length} символов: уточни путь или фильтр`
     return { text: flat, saved: Math.max(0, text.length - flat.length) }
   }
-  if (text.length <= limit) return { text, saved: 0 }
   if (CODE_TOOLS.has(tool)) {
     const max = Math.min(limit, cfg.codeChars)
     if (text.length <= max) return { text, saved: 0 }
@@ -365,11 +371,13 @@ export function smartTruncate(tool: string, text: string, args: Record<string, u
     const out = `${note}${tail}`
     return { text: out, saved: Math.max(0, text.length - out.length) }
   }
+  if (text.length <= limit) return { text, saved: 0 }
   if (tool === 'read_file') {
     const head = text.slice(0, limit)
     const lines = head.split('\n').length
+    const numbered = / · строки \d+-\d+ из \d+$/.test(head.split('\n', 1)[0])
     const from = Math.max(1, Number(args.offset) || 1)
-    const out = `${head}\n\n… обрезано, всего ${text.length} символов. Продолжение: read_file с offset=${from + lines - 1}, или увеличь limit/maxChars`
+    const out = `${head}\n\n… обрезано, всего ${text.length} символов. Продолжение: read_file с offset=${from + Math.max(0, lines - (numbered ? 2 : 1))}, или увеличь limit/maxChars`
     return { text: out, saved: Math.max(0, text.length - out.length) }
   }
   const out = `${text.slice(0, limit)}\n\n… обрезано, всего ${text.length} символов (лимит ${limit}): сузь запрос (offset, фильтр, limit) или сохрани результат в файл и читай частями`
@@ -381,6 +389,13 @@ export function smartTruncate(tool: string, text: string, args: Record<string, u
 /** Слова, после которых реплика уже не «простая»: задача, вопрос на подумать, файлы, инструменты. */
 const TASK_RE =
   /(файл|папк|открой|найд|поищ|посчита|настрой|напиши|сделай|создай|провер|устан|скачай|запуст|исправ|перевед|отправ|прочитай|покаж|покажи|запомни|удали|переимен|конверт|сравн|проанализ|объясн|расскаж|почему|зачем|что такое|сколько|код\b|скрипт|функци|ошибк|таблиц|архив|письм|позвони|напомн|расписани|план\b|итог|отчёт|отчет|сводк|погружени|плагин|настройк|терминал|команд|реши|составь|собери|разбер|исследуй|сравни|перечисли|переведи|включи|выключи|поставь|измени)/i
+
+export function canRouteTo(model: string, candidate: string): boolean {
+  if (!Object.hasOwn(PRICES, model) || !Object.hasOwn(PRICES, candidate)) return false
+  const base = PRICES[model]
+  const next = PRICES[candidate]
+  return next.inputHit <= base.inputHit && next.inputMiss <= base.inputMiss && next.output <= base.output
+}
 
 export interface SimpleOptions {
   maxChars: number
@@ -403,7 +418,8 @@ export function isSimpleReply(text: string, o: SimpleOptions): boolean {
   const words = t.split(/\s+/).filter(Boolean)
   if (words.length > 14) return false
   if (TASK_RE.test(t)) return false
-  return true
+  // Короткая команда или уточнение могут продолжать сложную задачу.
+  return /^(?:привет(?:ик)?|здравствуй(?:те)?|доброе утро|добрый (?:день|вечер)|как (?:ты|дела)|который час|(?:большое )?спасибо(?:[ ,]+(?:большое|тебе|ты супер))?|благодарю|пока|до свидания|hi|hello|thanks|thank you|bye)[.!?,… ]*$/iu.test(t)
 }
 
 /* --------------------------- ленивые правила плагинов --------------------------- */

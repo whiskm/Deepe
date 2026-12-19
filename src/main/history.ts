@@ -166,9 +166,10 @@ export function historyFor(all: StoredMessage[], o: HistoryOptions, current: 'la
       }
     }
   }
-  let past = pastTurns(visible.slice(0, split), o)
+  const original = visible.slice(0, split)
+  let past = pastTurns(original, o)
   if (o.dedupe) {
-    const r = dedupePast(past, { minChars: o.dedupeMinChars ?? 300, keepShots: o.dedupeKeepShots ?? 1 })
+    const r = dedupePast(past, { minChars: o.dedupeMinChars ?? 300, keepShots: o.dedupeKeepShots ?? 1 }, o.pastTools === 'none' ? past : original)
     past = r.messages
     if (info) info.dedupe = (info.dedupe ?? 0) + r.saved
   }
