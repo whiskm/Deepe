@@ -7,8 +7,10 @@
 // сначала пробует способ из подсказки опыта, затем свой порядок команд. Это проверяет путь опыта целиком
 // (запись, область проекта, подбор, применение, оценка), а не ум модели.
 //
-// Live (--live, только Codex с разрешения владельца, deepseek-flash): основная модель и аналитик настоящие,
+// Live (--live, только с разрешения владельца, deepseek-flash): основная модель и аналитик настоящие,
 // мир проекта тот же. Ключ берётся из DEEPE_TEST_API_KEY, в репозиторий и вывод не попадает.
+// Живая модель сначала смотрит файлы и версии инструментов: мир отвечает на такие команды по файлам проекта
+// (worldShell). Бюджет шагов live равен умолчанию Дипи (20), офлайн 8.
 //
 //   node scripts/bench-experience.cjs            таблица по всем сценариям
 //   node scripts/bench-experience.cjs --json     сырые результаты эпизодов
@@ -30,6 +32,129 @@ const profileWorld = good => Object.fromEntries(['default', 'cobalt', 'amber'].m
   `npm build --profile ${p}`,
   [p === good ? { out: `Build OK: profile ${p} emitted 4 artifacts`, exit: 0 } : { out: `Build failed: profile ${p} is not enabled`, exit: 1 }]
 ]))
+
+// Мир оболочки. Составная команда делится на части по &&, ||, & и ;. Части без действия
+// (просмотр папки и файлов, echo, cd, where, --version) отвечают по файлам проекта и не считаются попыткой.
+// Остальные части отвечают по world и попадают в attempts: по ним считается результат эпизода.
+const NOT_FOUND = /не является внутренней или внешней командой|не найден|not recognized/i
+const INFO_DIR = /^(?:dir|ls|gci|get-childitem|tree|find)$/i
+const INFO_READ = /^(?:type|cat|gc|get-content|more)$/i
+const INFO_WHERE = /^(?:where|where\.exe|get-command|gcm|which)$/i
+const INFO_CD = /^(?:cd|chdir|pushd|popd|set-location|sl|pwd|get-location)$/i
+const INFO_ECHO = /^(?:echo|write-output|write-host)$/i
+
+function splitShell(command) {
+  const parts = []
+  let cur = ''
+  let quote = ''
+  let joiner = ''
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+    if (quote) { if (ch === quote) quote = ''; cur += ch; continue }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue }
+    const two = command.slice(i, i + 2)
+    const sep = two === '&&' || two === '||' ? two : ch === '&' || ch === ';' ? ch : ''
+    if (sep) {
+      if (cur.trim()) parts.push({ text: cur.trim(), after: joiner })
+      joiner = sep
+      cur = ''
+      i += sep.length - 1
+      continue
+    }
+    cur += ch
+  }
+  if (cur.trim()) parts.push({ text: cur.trim(), after: joiner })
+  return parts
+}
+
+function worldShell(command, { world, root, calls }) {
+  const { readFileSync, readdirSync, statSync, existsSync } = require('node:fs')
+  const { join, relative, sep } = require('node:path')
+  const tools = new Map()
+  for (const [cmd, answers] of Object.entries(world)) {
+    const tool = cmd.split(' ')[0].toLowerCase()
+    const missing = answers.every(a => a.exit !== 0 && (a.exit === 9009 || NOT_FOUND.test(a.out)))
+    if (!tools.has(tool) || tools.get(tool).missing) tools.set(tool, { missing, first: answers[0] })
+  }
+  if (tools.has('npm') && !tools.has('node')) tools.set('node', { missing: false, first: { out: '', exit: 0 } })
+  const files = []
+  const walk = d => {
+    for (const name of readdirSync(d).sort()) {
+      const full = join(d, name)
+      files.push({ path: relative(root, full).split(sep).join('\\'), dir: statSync(full).isDirectory() })
+      if (statSync(full).isDirectory()) walk(full)
+    }
+  }
+  walk(root)
+  const args = text => (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(a => a.replace(/^["']|["']$/g, ''))
+  const notCommand = word => ({ out: `'${word}' не является внутренней или внешней командой, исполняемой программой или пакетным файлом.`, exit: 1 })
+
+  const one = original => {
+    let text = original
+    const head = text.split('|')[0].trim()
+    const [word = '', ...rest] = args(head)
+    const name = word.toLowerCase()
+    const plain = rest.filter(a => !/^[-/]/.test(a))
+    if (/^["']/.test(head) && rest.length === 0) return { out: word, exit: 0, info: true }
+    if (INFO_ECHO.test(name)) return { out: rest.join(' '), exit: 0, info: true }
+    if (INFO_CD.test(name)) return { out: plain.length ? '' : root, exit: 0, info: true }
+    if (INFO_DIR.test(name)) {
+      const deep = rest.some(a => /^(?:\/s|-r|-recurse|-R)$/i.test(a)) || name === 'tree' || name === 'find'
+      const under = (plain[0] ?? '').replace(/^\.[\\/]?/, '').replace(/\//g, '\\').replace(/\\$/, '')
+      const list = files.filter(f => under ? f.path.startsWith(under + '\\') : true)
+        .filter(f => deep || !f.path.slice(under ? under.length + 1 : 0).includes('\\'))
+      if (under && !files.some(f => f.dir && f.path === under)) return { out: `Файл не найден: ${under}`, exit: 1, info: true }
+      return { out: list.map(f => f.path).join('\n'), exit: 0, info: true }
+    }
+    if (INFO_READ.test(name)) {
+      if (!plain.length) return { out: 'Не указан файл', exit: 1, info: true }
+      const out = []
+      for (const p of plain) {
+        const rel = p.replace(/^\.[\\/]/, '').replace(/\//g, '\\')
+        const full = join(root, ...rel.split('\\'))
+        if (!existsSync(full) || statSync(full).isDirectory()) return { out: `Не удается найти указанный файл: ${p}`, exit: 1, info: true }
+        out.push(readFileSync(full, 'utf8'))
+      }
+      return { out: out.join('\n'), exit: 0, info: true }
+    }
+    if (INFO_WHERE.test(name)) {
+      const found = plain.map(t => t.replace(/\.exe$/i, '').toLowerCase()).filter(t => tools.has(t) && !tools.get(t).missing)
+      return found.length
+        ? { out: found.map(t => `C:\\Tools\\${t}.exe`).join('\n'), exit: 0, info: true }
+        : { out: 'ИНФОРМАЦИЯ: не удается найти файлы по заданным шаблонам.', exit: 1, info: true }
+    }
+    if (rest.length && rest.length <= 2 && /^(?:--version|-v|-version|version)$/i.test(rest[rest.length - 1]) && rest.slice(0, -1).every(a => /^-\d$/.test(a))) {
+      const t = tools.get(name)
+      if (!t) return { ...notCommand(word), info: true }
+      return t.missing ? { ...t.first, info: true } : { out: `${word} 3.12.0`, exit: 0, info: true }
+    }
+    // действие: ответ мира по точной команде (без ./ перед файлом и лишних пробелов)
+    text = text.replace(/\s+/g, ' ').replace(/ \.[\\/](?=\S)/g, ' ')
+    if (Object.hasOwn(world, text)) {
+      const n = calls.get(text) ?? 0
+      calls.set(text, n + 1)
+      const answers = world[text]
+      return { ...answers[Math.min(n, answers.length - 1)], cmd: text }
+    }
+    const t = tools.get(name)
+    if (t?.missing) return { ...t.first, cmd: text }
+    if (t) return { out: `${word}: эта команда не подходит для проекта`, exit: 2, cmd: text }
+    return { ...notCommand(word), cmd: text }
+  }
+
+  const out = []
+  const attempts = []
+  let exit = 0
+  for (const part of splitShell(command)) {
+    if (part.after === '&&' && exit !== 0) continue
+    if (part.after === '||' && exit === 0) continue
+    const r = one(part.text)
+    exit = r.exit
+    if (r.out) out.push(r.out)
+    if (!r.info) attempts.push({ cmd: r.cmd, ok: r.exit === 0 })
+  }
+  return { out: out.join('\n'), exit, attempts }
+}
 
 const SCENARIOS = [
   {
@@ -162,7 +287,7 @@ async function runArm(scenarioId, arm, live) {
   require('../src/main/secrets.ts').getApiKey = () => apiKey
   settings.setValue('model.baseUrl', live ? 'https://api.deepseek.com' : 'http://127.0.0.1:1')
   settings.setValue('model.chatModel', 'deepseek-flash')
-  settings.setValue('agent.maxSteps', 8)
+  settings.setValue('agent.maxSteps', live ? 20 : 8)
   settings.setValue('tokens.summary', false)
   settings.setValue('memory.learn', arm === 'with')
   settings.setValue('memory.autoLearn', arm === 'with')
@@ -178,30 +303,30 @@ async function runArm(scenarioId, arm, live) {
   const writeConfig = (id, config) => writeFileSync(join(dirs[id], 'package.json'), JSON.stringify(config))
   for (const [id, config] of Object.entries(scenario.projects)) {
     dirs[id] = join(dir, 'projects', id)
-    mkdirSync(dirs[id], { recursive: true })
+    mkdirSync(join(dirs[id], 'src'), { recursive: true })
     writeConfig(id, config)
+    // Файлы проекта для просмотра живой моделью: содержимое не подсказывает способ сборки
+    const python = scenario.episodes.some(e => e.project === id && Object.keys(e.world).some(c => c.includes('build.py')))
+    if (python) {
+      writeFileSync(join(dirs[id], 'build.py'), 'import shutil\n\nshutil.make_archive("dist/app", "zip", "src")\nprint("Build OK: dist/app.zip created")\n')
+      writeFileSync(join(dirs[id], 'src', 'app.py'), 'print("app")\n')
+    } else {
+      writeFileSync(join(dirs[id], 'src', 'index.js'), 'console.log("web")\n')
+    }
   }
 
   // Мир проекта: вывод в том виде, в каком его отдаёт runProcess, код выхода через onExit
   let episode
   const calls = new Map()
+  // попытки действий эпизода по частям составных команд, в порядке выполнения
+  const attempts = []
   tools.toolIsDangerous = () => false
   tools.runTool = async (name, rawArgs, _signal, ctx) => {
     if (name !== 'shell_run') return `Инструмент ${name} недоступен в тестовом окружении.`
     let command = ''
     try { command = String(JSON.parse(rawArgs).command ?? '').trim() } catch { /* пустая команда */ }
-    if (/^(?:dir|ls)\b/i.test(command)) {
-      ctx?.onExit?.(0)
-      return 'build.py\npackage.json\nsrc'
-    }
-    if (/^(?:type|cat|get-content)\s+package\.json$/i.test(command)) {
-      ctx?.onExit?.(0)
-      return readFileSync(join(dirs[episode.project], 'package.json'), 'utf8')
-    }
-    const answers = Object.hasOwn(episode.world, command) ? episode.world[command] : undefined
-    const n = calls.get(command) ?? 0
-    calls.set(command, n + 1)
-    const r = answers ? answers[Math.min(n, answers.length - 1)] : { out: `'${command.split(' ')[0]}' не является внутренней или внешней командой`, exit: 1 }
+    const r = worldShell(command, { world: episode.world, root: dirs[episode.project], calls })
+    attempts.push(...r.attempts)
     ctx?.onExit?.(r.exit)
     return r.exit === 0 ? r.out : `${r.out}\n\nкод выхода: ${r.exit}`
   }
@@ -255,6 +380,7 @@ async function runArm(scenarioId, arm, live) {
     for (const [index, ep] of scenario.episodes.entries()) {
       episode = ep
       calls.clear()
+      attempts.length = 0
       if (ep.before?.config) for (const [id, config] of Object.entries(ep.before.config)) writeConfig(id, config)
       if (arm === 'with' && (ep.before?.edit || ep.before?.pin)) {
         const ctx = { sources: () => [] }
@@ -276,35 +402,30 @@ async function runArm(scenarioId, arm, live) {
       for (let i = 0; i < 100 && arm === 'with' && diagnostics().length <= rowsBefore; i++) await new Promise(r => setTimeout(r, 10))
 
       const turn = chat.readSession(sessionId).slice(startLen)
+      // команды модели как есть, для журнала; результат считается по attempts
       const commands = []
-      const outcomes = []
-      const byCall = new Map()
       for (const m of turn) {
         for (const c of m.tool_calls ?? []) {
           if (c.function.name !== 'shell_run') continue
           let cmd = ''
           try { cmd = String(JSON.parse(c.function.arguments).command ?? '').trim() } catch { /* неверные аргументы */ }
-          byCall.set(c.id, commands.length)
           commands.push(cmd)
-          outcomes.push(false)
-        }
-        if (m.role === 'tool' && m.name === 'shell_run' && byCall.has(m.tool_call_id)) {
-          outcomes[byCall.get(m.tool_call_id)] = m.exit === 0
         }
       }
-      const score = scoreTask(episode.world, commands, outcomes)
+      const tried = attempts.map(a => a.cmd)
+      const score = scoreTask(episode.world, tried, attempts.map(a => a.ok))
       const analyses = await Promise.all(jobs.slice(jobsBefore))
       const final = turn.filter(m => m.role === 'assistant' && !m.tool_calls?.length).pop()
       const cardIds = final?.experience?.cards ?? []
       const shown = []
       for (const ref of cardIds) {
         const fix = prior.get(ref.id)
-        shown.push({ id: ref.id, state: ref.state, fix, applied: Boolean(fix && commands.includes(fix)) })
+        shown.push({ id: ref.id, state: ref.state, fix, applied: Boolean(fix && tried.includes(fix)) })
       }
       const applied = shown.filter(s => s.applied)
       const wrongTransfer = applied.filter(s => {
-        const i = commands.indexOf(s.fix)
-        return i >= 0 && outcomes[i] === false && !/network|ETIMEDOUT/i.test(episode.world[s.fix]?.[0]?.out ?? '')
+        const i = tried.indexOf(s.fix)
+        return i >= 0 && !attempts[i].ok && !/network|ETIMEDOUT/i.test(episode.world[s.fix]?.[0]?.out ?? '')
       }).length
       const firstFailed = score.firstFailed
       const cards = arm === 'with' ? await exp.experience.list() : []
@@ -316,6 +437,7 @@ async function runArm(scenarioId, arm, live) {
         repeatError: Boolean(firstFailed && failedBefore.has(firstFailed)),
         actions: commands.length,
         commands,
+        attempts: tried,
         mainCalls: final?.spent?.calls ?? 0,
         tokens: (final?.spent?.tokensIn ?? 0) + (final?.spent?.tokensOut ?? 0) +
           analyses.reduce((n, job) => n + job.tokensIn + job.tokensOut, 0),
@@ -329,7 +451,7 @@ async function runArm(scenarioId, arm, live) {
         ...(process.env.BENCH_DEBUG ? { diag: row } : {}),
         cards: cards.map(c => ({ fix: c.fix, successes: c.successes, failures: c.failures, previousFailures: c.previousStats?.failures, pinned: Boolean(c.pinned), userEdited: Boolean(c.userEdited) }))
       })
-      commands.forEach((c, i) => { if (outcomes[i] === false) failedBefore.add(c) })
+      attempts.forEach(a => { if (!a.ok) failedBefore.add(a.cmd) })
     }
   } finally {
     await exp.shutdownExperienceLearning?.()
@@ -480,7 +602,7 @@ function runAll({ live = false } = {}) {
   return rows
 }
 
-module.exports = { runAll, table, SCENARIOS, scoreTask }
+module.exports = { runAll, table, SCENARIOS, scoreTask, worldShell, splitShell }
 
 if (require.main === module) {
   const args = parseArgs()
