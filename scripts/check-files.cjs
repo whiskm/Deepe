@@ -21,9 +21,11 @@ else delete require.extensions['.ts']
 
 const IS_WIN = process.platform === 'win32'
 const tmp = mkdtempSync(join(tmpdir(), 'deepe-files-'))
-after(() => {
+after(async () => {
   jobs.stopAllJobs()
-  rmSync(tmp, { recursive: true, force: true })
+  // Windows завершает дерево процессов асинхронно: папка занята, пока они не вышли.
+  for (let i = 0; i < 50 && jobs.runningJobs(); i++) await new Promise(r => setTimeout(r, 100))
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 })
 
 /* ---------------- encodings ---------------- */
