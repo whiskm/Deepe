@@ -1,5 +1,4 @@
-import { experienceRisk } from './experience'
-import { PROMPT_INJECTION, type LearningTurnInput } from './experienceLearn'
+import { isUnsafeExperienceTextExceptProfilePath, type LearningTurnInput } from './experienceLearn'
 
 /**
  * Обезличивание путей профиля в копии хода для фонового разбора «Опыта».
@@ -24,6 +23,8 @@ const ROOT = String.raw`(?:(?<![\p{L}\p{N}])[a-z]:[\\/]+(?:users|documents and s
 const SEPARATED = new RegExp(`${ROOT}([^\\\\/:*?"<>|\\r\\n,;()\\[\\]{}]{1,40}?)(?=[\\\\/])`, 'giu')
 // Имя без разделителя после него: однозначно только перед концом строки, кавычкой или знаком препинания.
 const BARE = new RegExp(`${ROOT}([^\\s\\\\/:*?"<>|,;()\\[\\]{}'\`]{1,40}?)(?=$|[\\r\\n"'\`,;)\\]}]|\\.(?:\\s|$)|\\s)`, 'giu')
+// Без флага g: test не хранит позицию между вызовами.
+const PATH_ANY = new RegExp(`${ROOT}`, 'iu')
 // Служебные имена профиля не личные: в остальном тексте их не трогаем.
 const GENERIC = new Set(['user', 'users', 'admin', 'administrator', 'public', 'default', 'guest', 'runner', 'root', 'home', 'all users', 'default user'])
 
@@ -31,6 +32,11 @@ export interface RedactedLearningInput {
   input: LearningTurnInput
   /** имена из путей профиля: ответ аналитика с ними отклоняется */
   names: string[]
+}
+
+/** Та же нормализация, что у фильтров: без неё имя с символом нулевой ширины прошло бы мимо замены. */
+function normal(value: string): string {
+  return value.normalize('NFKC').replace(/\p{Cf}/gu, '')
 }
 
 function clean(value: string): string {
@@ -55,10 +61,12 @@ function nameRegex(name: string): RegExp {
  * ссылку или внедрённую инструкцию, возвращается исходный ход без изменений: фильтр откажет.
  */
 export function redactProfilePaths(input: LearningTurnInput): RedactedLearningInput {
-  const texts = [input.question, input.answer, input.previousAssistant ?? '', ...(input.reviewProblems ?? []), ...input.tools.map(t => t.output)]
-  if (texts.some(t => { const c = clean(t); return Boolean(experienceRisk(c)) || PROMPT_INJECTION.test(c) })) {
-    return { input, names: [] }
-  }
+  const raw = [input.question, input.answer, input.previousAssistant ?? '', ...(input.reviewProblems ?? []), ...input.tools.map(t => t.output)]
+  // исходник проверяется всеми правилами, кроме пути: замена пути не должна скрыть секрет, флаг --token или длинную строку
+  if (raw.some(isUnsafeExperienceTextExceptProfilePath)) return { input, names: [] }
+  const texts = raw.map(normal)
+  // без пути профиля ход не меняется
+  if (!texts.some(t => PATH_ANY.test(t))) return { input, names: [] }
   const names = new Set<string>()
   for (const t of texts) for (const m of t.matchAll(SEPARATED)) names.add(m[1].trim())
   const known = (name: string) => [...names].some(n => n.toLowerCase() === name.toLowerCase())
@@ -88,7 +96,7 @@ export function redactProfilePaths(input: LearningTurnInput): RedactedLearningIn
   // первый проход собирает имена из всех частей хода, второй заменяет
   for (const t of texts) redact(t)
   const finish = (text: string): string => {
-    let out = redact(text)
+    let out = redact(normal(text))
     for (const name of personal()) out = out.replace(nameRegex(name), PROFILE_NAME)
     return out
   }
@@ -100,5 +108,9 @@ export function redactProfilePaths(input: LearningTurnInput): RedactedLearningIn
     ...(input.reviewProblems ? { reviewProblems: input.reviewProblems.map(finish) } : {}),
     tools: input.tools.map(t => ({ ...t, output: finish(t.output) }))
   }
-  return { input: copy, names: personal() }
+  const left = personal()
+  const parts = [copy.question, copy.answer, copy.previousAssistant ?? '', ...(copy.reviewProblems ?? []), ...copy.tools.map(t => t.output)]
+  // имя осталось после замены: копия ненадёжна, исходный ход получит отказ фильтра
+  if (parts.some(t => mentionsName(t, left))) return { input, names: [] }
+  return { input: copy, names: left }
 }

@@ -231,3 +231,75 @@ test('аналитик не может вернуть личный путь ил
   assert.equal(calls.length, replies.length)
   assert.deepEqual(await store.list(), [])
 })
+
+// Ревью Codex по #91: полнота проверки исходника, единая проверка входа и ответа, итоговый запрос.
+test('исходник проверяется всеми правилами, кроме пути: флаг --token и длинная строка не прячутся за заменой', async t => {
+  const store = realStore(t)
+  const { learner, calls } = learnerWith(store)
+  for (const question of [
+    'Собери C:\\Users\\--token abc\\work',
+    'Собери C:\\Users\\--password x\\work',
+    'Собери /home/ivan/' + 'A'.repeat(1020)
+  ]) {
+    const input = makeTurn({ question })
+    assert.equal(redactProfilePaths(input).input.question, question)
+    const r = await learner.schedule(input)
+    assert.equal(r.reason, 'unsafe_input', question.slice(0, 40))
+  }
+  assert.equal(calls.length, 0)
+})
+
+test('имя с символом нулевой ширины тоже убирается из запроса', async t => {
+  const store = realStore(t)
+  const { learner, calls } = learnerWith(store)
+  const r = await learner.schedule(makeTurn({ question: 'Собери в C:\\Users\\ivan\\work, Iv\u200Ban ждёт результат' }))
+  assert.equal(calls.length, 1, r.reason)
+  assert.ok(!/ivan/iu.test(calls[0].replace(/\p{Cf}/gu, '')))
+})
+
+test('условие оценки с путём или именем не сохраняется', async t => {
+  const store = realStore(t)
+  const ctx = { sources: () => ['вывод команды'] }
+  const card = await store.add(ctx, {
+    kind: 'repair', title: 'Сборка Python через py launcher', situation: 'Запуск скрипта сборки на Windows',
+    error: 'код выхода 9009 python открыл Microsoft Store', fix: 'Запускать скрипт через py build.py', tags: ['python', 'windows']
+  })
+  const show = c => [{ id: c.id, revision: c.revision, kind: c.kind, title: c.title, situation: c.situation,
+    error: c.error, fix: c.fix, check: c.check, tags: [...c.tags], exposure: 'hint' }]
+  let current = card
+  let n = 0
+  const conditions = ['C:\\Users\\anna\\work без python в PATH', 'у ivan без python в PATH']
+  const { learner, calls } = learnerWith(store, () => okCompletion({
+    decision: 'skip', reason: 'карточка помогла', entries: [],
+    evaluations: [{ id: card.id, revision: current.revision, state: 'helped', failureCause: 'unknown', evidence: 'Build OK: dist/app.zip created', condition: conditions[n++] }]
+  }))
+  for (let i = 0; i < conditions.length; i++) {
+    const r = await learner.schedule({
+      ...makeTurn({ question: `Запусти скрипт сборки Python в C:\\Users\\ivan\\work, ход ${i}`, turnId: 'turn-' + i }),
+      tools: [{ name: 'shell_run', output: 'Build OK: dist/app.zip created', failed: false }],
+      presentedExperiences: show(current)
+    })
+    assert.deepEqual(r.helpedIds, [card.id], JSON.stringify(r))
+    current = await store.get(card.id)
+  }
+  assert.equal(calls.length, 2)
+  const stored = JSON.stringify(await store.get(card.id)) + JSON.stringify(await store.list())
+  assert.ok(!/Users|anna|ivan/iu.test(stored))
+})
+
+test('итоговый запрос: существующая запись с путём или именем не уходит аналитику', async t => {
+  const store = realStore(t)
+  const ctx = { sources: () => ['вывод команды'] }
+  await store.add(ctx, {
+    kind: 'repair', title: 'Запуск скрипта сборки проекта в Python', situation: 'Сборка в C:\\Users\\ivan\\work',
+    error: 'код выхода 9009', fix: 'Запускать скрипт сборки через py build.py', tags: ['python']
+  })
+  await store.add(ctx, {
+    kind: 'repair', title: 'Запуск скрипта сборки Python у ivan', situation: 'Скрипт сборки проекта в Python',
+    error: 'код выхода 9009', fix: 'Запускать скрипт сборки командой py build.py', tags: ['python']
+  })
+  const { learner, calls } = learnerWith(store)
+  const r = await learner.schedule(makeTurn({ question: 'Запусти скрипт сборки проекта в Python в C:\\Users\\ivan\\work' }))
+  assert.equal(calls.length, 1, r.reason)
+  assert.ok(!/ivan|Users/iu.test(calls[0]), 'запись с путём или именем в запросе')
+})

@@ -255,10 +255,15 @@ function clip(text: string, max: number): string {
 }
 
 export function isUnsafeExperienceText(value: string): boolean {
+  return isUnsafeExperienceTextExceptProfilePath(value) ||
+    /(?:[a-z]:[\\/]users[\\/]|\/(?:home|Users)\/)/iu.test(value.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' '))
+}
+
+/** Все правила isUnsafeExperienceText, кроме пути профиля: проверка исходника перед обезличиванием. */
+export function isUnsafeExperienceTextExceptProfilePath(value: string): boolean {
   if (value.length > 32_768 || /\S{1024}/u.test(value)) return true
   const clean = value.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' ')
-  return Boolean(experienceRisk(clean)) || PROMPT_INJECTION.test(clean) ||
-    /(?:[a-z]:[\\/]users[\\/]|\/(?:home|Users)\/|--(?:password|api-key|token)\s)/iu.test(clean)
+  return Boolean(experienceRisk(clean)) || PROMPT_INJECTION.test(clean) || /--(?:password|api-key|token)\s/iu.test(clean)
 }
 
 /** Текст карточки опыта с признаками секретов, ссылок или внедрённых инструкций. */
