@@ -1,7 +1,8 @@
 import type { VoiceSettings } from '../shared/voice'
 import { clampSpan, pickSeconds, readSpan, writeSpan, type Span } from '../shared/duration'
 import { app } from 'electron'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { renameSync, unlinkSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { SettingsBundle } from '../shared/api'
 import { SCHEMA, allFields, defaultsFromSchema, fieldByKey } from '../shared/schema'
@@ -76,6 +77,24 @@ function migrate(stored: Values, fromVersion: number): Values {
 }
 
 let values: Values = {}
+
+// Старый ключ не входит в схему, bundle, экспорт или настройки плагинов.
+// Пока не проверена зашифрованная копия, обычное сохранение обязано сохранять исходник.
+const LEGACY_KEY = 'memory.lessons'
+let pendingLessons = ''
+
+export function legacyLessons(): string {
+  return pendingLessons
+}
+
+export function replaceLegacyLessons(expected: string, remaining: string): boolean {
+  if (pendingLessons !== expected) return false
+  if (expected === remaining) return true
+  if (!writeSettings(remaining)) return false
+  pendingLessons = remaining
+  return true
+}
+
 const changeListeners: Array<(key: string | null) => void> = []
 
 export function onSettingsChange(cb: (key: string | null) => void): () => void {
@@ -174,6 +193,8 @@ export function loadSettings(): Values {
   } catch (err) {
     console.error('[settings] cannot read settings, using defaults', err)
   }
+  const legacy = stored[LEGACY_KEY]
+  pendingLessons = typeof legacy === 'string' ? legacy : ''
   if (storedVersion < SETTINGS_VERSION) {
     // прежний файл — рядом, до перезаписи: так значения можно вернуть вручную
     if (existed) keepBackup(storedVersion)
@@ -211,6 +232,11 @@ export function importValues(raw: unknown, skip?: (key: string) => boolean): Imp
   const incoming = migrate(source as Values, version)
   let applied = 0
   let skipped = 0
+  const legacy = incoming[LEGACY_KEY]
+  if (typeof legacy === 'string' && legacy.trim() && !skip?.(LEGACY_KEY)) {
+    pendingLessons = [...new Set([pendingLessons, legacy].join('\n').split(/\r?\n/).filter(Boolean))].join('\n')
+    applied++
+  }
   for (const [key, value] of Object.entries(incoming)) {
     const def = fieldByKey(key)
     if (!def) continue
@@ -244,13 +270,25 @@ function keepBackup(version: number): void {
   }
 }
 
-export function saveSettings(): void {
+function writeSettings(legacy: string): boolean {
+  const path = settingsPath()
+  const tmp = `${path}.${randomUUID()}.tmp`
   try {
-    mkdirSync(dirname(settingsPath()), { recursive: true })
-    writeFileSync(settingsPath(), JSON.stringify({ version: SETTINGS_VERSION, values }, null, 2), 'utf8')
+    mkdirSync(dirname(path), { recursive: true })
+    const stored = legacy ? { ...values, [LEGACY_KEY]: legacy } : values
+    writeFileSync(tmp, JSON.stringify({ version: SETTINGS_VERSION, values: stored }, null, 2),
+      { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+    renameSync(tmp, path)
+    return true
   } catch (err) {
+    try { unlinkSync(tmp) } catch { /* сбой до создания файла */ }
     console.error('[settings] cannot write settings', err)
+    return false
   }
+}
+
+export function saveSettings(): void {
+  writeSettings(pendingLessons)
 }
 
 export function getValues(): Values {

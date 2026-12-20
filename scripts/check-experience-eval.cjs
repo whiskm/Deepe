@@ -115,7 +115,7 @@ test('Сценарий 1: из трёх показанных карточек п
   })
 
   // Проверяем, что ExperienceTurn отслеживает показанные карточки (hint + get), не меняя статистику.
-  const turn = await recallExperience(store, 'Запуск скрипта сборки Python', [])
+  const turn = await recallExperience(store, 'Запуск скрипта сборки Python')
   assert.equal(turn.presented().length, 3)
   assert.ok(turn.internal({ id: 'tc-get', type: 'function', function: { name: 'experience_get', arguments: JSON.stringify({ id: cardC.id }) } }))
   const presented = turn.presented()
@@ -132,7 +132,6 @@ test('Сценарий 1: из трёх показанных карточек п
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => spends.reduce((s, e) => s + e.costUsd, 0),

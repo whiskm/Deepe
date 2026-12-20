@@ -31,7 +31,7 @@ function card(item: Experience, full: boolean): string {
   return JSON.stringify({
     id: item.id,
     title: item.title,
-    situation: full || item.kind === 'success' ? item.situation : undefined,
+    situation: full || (item.kind === 'success' && item.situation !== item.fix) ? item.situation : undefined,
     error: item.error || undefined,
     fix: item.fix,
     successes: item.successes,
@@ -181,10 +181,10 @@ export class ExperienceTurn {
   }
 }
 
-export async function recallExperience(store: ExperienceStore, query: string, lessons: string[]): Promise<ExperienceTurn> {
+export async function recallExperience(store: ExperienceStore, query: string): Promise<ExperienceTurn> {
   if (query.trim()) {
     try {
-      const { items, current } = await store.search({ query, automatic: true, limit: 20, lessons })
+      const { items, current } = await store.search({ query, automatic: true, limit: 20 })
       return new ExperienceTurn(items, current)
     } catch {
       // Недоступное шифрование или повреждённый профиль не должны прерывать ответ Дипи.

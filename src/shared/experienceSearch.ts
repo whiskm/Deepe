@@ -1,6 +1,6 @@
 import type { Experience } from './experience'
 import { searchPriorityOffset } from './experienceScore'
-import { duplicateOf, hasWord, normalizeFact } from './facts'
+import { hasWord, normalizeFact } from './facts'
 
 export interface ExperienceQuery {
   query?: string
@@ -8,7 +8,6 @@ export interface ExperienceQuery {
   limit?: number
   /** Автоподбор требует совпадения с задачей, а не только с текстом решения. */
   automatic?: boolean
-  lessons?: string[]
   /** Управляемое время для детерминированного учёта свежести при тестировании. */
   now?: number
 }
@@ -85,7 +84,7 @@ function weight(t: Terms, word: string): number {
  * приоритета строго меньше минимального веса совпадения (1).
  */
 export function searchExperience(items: Iterable<Experience>, options: ExperienceQuery): Experience[] {
-  const { query = '', automatic = false, lessons = [] } = options
+  const { query = '', automatic = false } = options
   // В рабочем поиске вызывающий код не передаёт время; без значения по умолчанию
   // пассивный штраф за давность никогда не применялся бы к приоритету.
   const priorityNow = options.now ?? Date.now()
@@ -120,12 +119,5 @@ export function searchExperience(items: Iterable<Experience>, options: Experienc
     b.item.updatedAt - a.item.updatedAt ||
     a.item.id.localeCompare(b.item.id)
   )
-  // Сравнение с уроками нужно лишь до заполнения выдачи.
-  const hits: Experience[] = []
-  for (const { item } of ranked) {
-    if (lessons.length && duplicateOf(lessons, item.fix) >= 0) continue
-    hits.push(item)
-    if (hits.length === limit) break
-  }
-  return hits
+  return ranked.slice(0, limit).map(hit => hit.item)
 }
