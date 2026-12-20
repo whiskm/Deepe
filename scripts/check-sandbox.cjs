@@ -111,6 +111,10 @@ test('доступность: выключено, не Windows, старая Win
 
 /* ---------------- изоляция: только Windows с помощником ---------------- */
 
+if (REQUIRED) test('обязательный прогон требует Windows и помощника', () => {
+  assert.ok(IS_WIN && existsSync(HELPER))
+})
+
 const winOnly = { skip: !IS_WIN ? 'только Windows' : !existsSync(HELPER) && !REQUIRED ? 'нет помощника deepe-sandbox.exe' : false }
 
 // ping в контейнере без сети завершается сразу (Windows CI), поэтому задержки и долгие процессы
@@ -137,7 +141,7 @@ async function inCopy(name, command, limits = {}) {
 }
 
 test('Windows: тестовая команда проходит в копии, результат не попадает в оригинал', winOnly, async () => {
-  assert.ok(existsSync(HELPER), 'помощник не собран: ' + HELPER)
+  assert.ok(existsSync(HELPER), 'помощник не собран')
   const src = project('run-ok')
   const before = treeHash(src)
   const r = await sb.sandboxRun({ enabled: true, helper: HELPER, root: join(base, 'root-run'), source: src, command: 'test.cmd' })
@@ -177,7 +181,7 @@ test('Windows: чтение и запись вне копии запрещены
     assert.match(r.output, /DONE/)
     assert.ok(!r.output.includes(TOKEN), 'контейнер прочитал файл вне копии')
     assert.ok(!r.output.includes('test.cmd'), 'контейнер увидел список оригинала')
-    for (const p of [join(src, 'written.txt'), home + '.w', hostTemp, sibling]) assert.ok(!existsSync(p), 'запись вне копии: ' + p)
+    for (const p of [join(src, 'written.txt'), home + '.w', hostTemp, sibling]) assert.ok(!existsSync(p), 'запись вне копии')
     assert.throws(() => execFileSync('reg', ['query', regKey], { stdio: 'ignore' }), 'контейнер записал в HKCU')
     assert.equal(treeHash(src), before)
     // внутри копии запись разрешена
@@ -203,18 +207,34 @@ test('Windows: junction из копии наружу не даёт чтения'
   assert.ok(!r.output.includes(TOKEN))
 })
 
+function assertNetworkBlocked(r, allowed) {
+  assert.equal(r.ok, true)
+  assert.equal(r.timedOut, false)
+  assert.equal(r.limit, null)
+  assert.equal(r.truncated, false)
+  assert.ok(allowed.includes(r.exit), 'Не подтверждён отказ сети, код curl ' + r.exit)
+}
+
+test('ошибка помощника, таймаут и отсутствие curl не доказывают изоляцию', () => {
+  const blocked = { ok: true, exit: 7, timedOut: false, limit: null, truncated: false }
+  assertNetworkBlocked(blocked, [7])
+  for (const change of [{ ok: false }, { exit: null }, { exit: 9009 }, { exit: 0 }, { exit: 28 },
+    { timedOut: true }, { limit: 'cpu' }, { truncated: true }]) {
+    assert.throws(() => assertNetworkBlocked({ ...blocked, ...change }, [7]))
+  }
+})
+
 test('Windows: сети нет, включая локальный адрес', winOnly, async () => {
   let connections = 0
   const server = createServer(s => { connections++; s.end('HTTP/1.0 200 OK\r\n\r\n' + TOKEN) })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
   try {
-    const local = await inCopy('net-local', `curl.exe -s -m 5 http://127.0.0.1:${port}/`)
-    assert.equal(local.r.ok, true, JSON.stringify(local.r))
-    assert.notEqual(local.r.exit, 0)
+    const local = await inCopy('net-local', `curl.exe -q -s -m 5 http://127.0.0.1:${port}/`)
+    assertNetworkBlocked(local.r, [7])
     assert.ok(!local.r.output.includes(TOKEN))
-    const remote = await inCopy('net-remote', 'curl.exe -s -m 8 -o nul https://www.microsoft.com/')
-    assert.notEqual(remote.r.exit, 0)
+    const remote = await inCopy('net-remote', 'curl.exe -q -s -m 8 -o nul https://www.microsoft.com/')
+    assertNetworkBlocked(remote.r, [6, 7])
     assert.equal(connections, 0)
   } finally {
     server.close()
@@ -230,10 +250,15 @@ test('Windows: переменные окружения хоста не пере�
     assert.ok(!r.output.includes(TOKEN))
     assert.ok(!/^(?:APPDATA|USERNAME|GITHUB_TOKEN)=/im.test(r.output))
     // LOCALAPPDATA нужна CreateProcess. Контейнер может видеть только папку своего профиля.
-    const local = r.output.match(/^LOCALAPPDATA=(.*)$/im)
-    if (local) {
-      const own = ('\\Packages\\' + sb.containerName(copy.id)).toLowerCase()
-      assert.ok(local[1].trim().toLowerCase().includes(own), 'контейнер видит LOCALAPPDATA хоста: ' + local[1].trim())
+    assert.equal(r.exit, 0)
+    assert.equal(r.truncated, false)
+    const local = r.output.split(/\r?\n/).filter(line => /^LOCALAPPDATA=/i.test(line))
+    assert.ok(local.length <= 1)
+    if (local.length) {
+      const own = join(process.env.LOCALAPPDATA, 'Packages', sb.containerName(copy.id)).toLowerCase()
+      const path = local[0].slice('LOCALAPPDATA='.length).toLowerCase()
+      assert.ok(path === own || (path.startsWith(own + '\\') && !path.split('\\').includes('..')),
+        'LOCALAPPDATA вне профиля контейнера')
     }
   } finally {
     delete process.env.DEEPE_SANDBOX_CANARY
@@ -280,30 +305,6 @@ test('Windows: процессы, запущенные командой, заве
   await assertStopped(join(copy.copy, 'tick.txt'), 'дочерний процесс пережил команду')
 })
 
-test('Windows: диагностика запуска программ в контейнере (без проверок)', winOnly, async t => {
-  const diag = [
-    '@echo off', 'ver',
-    'findstr /? >nul', 'echo findstr=%errorlevel%',
-    'findstr /c:"VALUE" config.txt', 'echo findstr-file=%errorlevel%',
-    'type config.txt | findstr VALUE', 'echo findstr-pipe=%errorlevel%',
-    'icacls config.txt', 'icacls .',
-    '"%SystemRoot%\\System32\\findstr.exe" /? >nul', 'echo findstr-full=%errorlevel%',
-    'where findstr', 'echo where=%errorlevel%',
-    'cmd /d /c echo nested-ok', 'echo cmd=%errorlevel%',
-    'ping -n 1 127.0.0.1', 'echo ping=%errorlevel%',
-    'curl.exe --version', 'echo curl=%errorlevel%',
-    'reg query "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" /v CurrentBuild', 'echo reg=%errorlevel%',
-    'powershell -NoProfile -NonInteractive -Command "\'ps-ok\'"', 'echo ps=%errorlevel%',
-    'icacls "%SystemRoot%\\System32\\findstr.exe"', 'echo icacls=%errorlevel%',
-    'echo LOCALAPPDATA=%LOCALAPPDATA%', 'echo TEMP=%TEMP%'
-  ].join('\r\n') + '\r\n'
-  const src = project('diag', { 'diag.cmd': diag })
-  const copy = sb.prepareSandboxCopy(src, join(base, 'root-diag'))
-  assert.equal(copy.ok, true)
-  const r = await sb.runInCopy(HELPER, copy, 'diag.cmd', { ...sb.DEFAULT_LIMITS, wallSeconds: 60 })
-  for (const line of (r.ok ? r.output : JSON.stringify(r)).split(/\r?\n/)) if (line.trim()) t.diagnostic(line)
-})
-
 test('Windows: после сбоя помощника процессы завершены, копия и профиль удаляются', winOnly, async () => {
   const src = project('crash')
   const root = join(base, 'root-crash')
@@ -317,8 +318,10 @@ test('Windows: после сбоя помощника процессы заве�
     child.once('exit', () => resolve('exit'))
     child.once('error', () => resolve('error'))
   })
-  const ready = await Promise.race([stopped, new Promise(resolve => setTimeout(() => resolve('running'), 1000))])
-  assert.equal(ready, 'running', 'помощник завершился до имитации аварии')
+  const deadline = Date.now() + 15000
+  while (!sizeOf(join(copy.copy, 'tick.txt')) && Date.now() < deadline) {
+    if (await Promise.race([stopped, sleep(100).then(() => 'waiting')]) !== 'waiting') break
+  }
   const profile = join(process.env.LOCALAPPDATA, 'Packages', name.toLowerCase())
   const profileSeen = existsSync(profile)
   assert.ok(child.kill())
@@ -374,4 +377,77 @@ test('файлы с учётными данными исключаются не�
   assert.equal(result.ok, true)
   for (const name of ['notes.ini', '.env-backup', 'secret.txt']) assert.ok(!existsSync(join(result.copy, name)), name)
   assert.equal(readFileSync(join(result.copy, 'ordinary.md'), 'utf8'), 'hello')
+})
+
+test('помощник должен подтвердить версию, результат и полный формат ответа', async t => {
+  const copy = sb.prepareSandboxCopy(project('protocol'), join(base, 'protocol-root'))
+  const good = { version: 1, ok: true, exit: 0, timedOut: false, limit: null, seconds: 1,
+    peakMemoryMb: 8, truncated: false, output: 'b2s=' }
+  let response = good
+  const call = t.mock.method(require('node:child_process'), 'execFile', (_file, _args, _opts, cb) =>
+    cb(null, JSON.stringify(response)))
+  const run = (limits = {}) => sb.runInCopy(HELPER, copy, 'echo ok', { ...sb.DEFAULT_LIMITS, ...limits })
+  assert.equal((await run()).output, 'ok')
+  for (const change of [{ version: 2 }, { exit: undefined }, { exit: null }, { timedOut: true },
+    { exit: -1 }, { exit: 1.5 }, { seconds: '1' }, { peakMemoryMb: -1 }, { output: 'b2s=!' },
+    { output: Buffer.alloc(1025).toString('base64') }]) {
+    response = { ...good, ...change }
+    assert.equal((await run({ outputBytes: 1024 })).ok, false, Object.keys(change)[0])
+  }
+  response = null
+  assert.equal((await run()).ok, false)
+  response = { ...good, timedOut: true, exit: null }
+  assert.equal((await run()).timedOut, true)
+  const count = call.mock.callCount()
+  for (const limits of [{ wallSeconds: Infinity }, { cpuSeconds: 0 }, { memoryMb: 15 },
+    { processes: 1.5 }, { outputBytes: NaN }, { wallSeconds: 3601 }]) {
+    assert.equal((await run(limits)).ok, false)
+  }
+  assert.equal(call.mock.callCount(), count)
+})
+
+test('флаг запуска требует явного true, тестовые параметры платформы не управляют запуском', async () => {
+  assert.equal(sb.sandboxAvailability({ enabled: 'false', helper: HELPER }).reason, 'disabled')
+  if (!IS_WIN) {
+    const r = await sb.sandboxRun({ enabled: true, platform: 'win32', osRelease: '10.0.19045',
+      helper: process.execPath, source: join(base, 'absent'), root: join(base, 'unused'), command: 'echo ok' })
+    assert.equal(r.reason, 'platform')
+  }
+})
+
+test('подмена файла того же размера между проверкой и открытием отменяет копию', t => {
+  const fs = require('node:fs')
+  const src = project('replace-source')
+  const file = join(src, 'config.txt')
+  const root = join(base, 'root-replace')
+  const other = join(base, 'replacement.txt')
+  writeFileSync(other, 'VALUE=99\r\n')
+  const original = fs.lstatSync
+  let calls = 0
+  t.mock.method(fs, 'lstatSync', (path, ...args) => {
+    const stat = original(path, ...args)
+    if (path === file && ++calls === 2) fs.renameSync(other, file)
+    return stat
+  })
+  const result = sb.prepareSandboxCopy(src, root)
+  assert.equal(calls, 2)
+  assert.equal(result.ok, false)
+  assert.deepEqual(readdirSync(root), [])
+  assert.equal(readFileSync(file, 'utf8'), 'VALUE=99\r\n')
+})
+
+test('рост файла во время чтения отменяет копию и не расширяет буфер', t => {
+  const fs = require('node:fs')
+  const src = project('growing')
+  const file = join(src, 'config.txt')
+  const root = join(base, 'root-growing')
+  const original = fs.readSync
+  let reads = 0
+  t.mock.method(fs, 'readSync', (fd, data, offset, length, position) => {
+    if (++reads === 1) fs.appendFileSync(file, 'extra')
+    return original(fd, data, offset, length, position)
+  })
+  assert.equal(sb.prepareSandboxCopy(src, root).ok, false)
+  assert.equal(reads, 1)
+  assert.deepEqual(readdirSync(root), [])
 })
