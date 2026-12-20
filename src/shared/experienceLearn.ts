@@ -315,7 +315,9 @@ function failedStep(t: LearningToolStep): boolean {
 // Доказательством успеха служит только результат предметного инструмента после последней ошибки.
 function proofSteps(tools: LearningToolStep[]): LearningToolStep[] {
   let i = tools.length - 1
-  while (i >= 0 && !failedStep(tools[i])) i--
+  // Без кода ОС итог неизвестен. Не приписываем успех предыдущего шага
+  // незавершённой команде и не записываем ей неудачу за одно отсутствие кода.
+  while (i >= 0 && !failedStep(tools[i]) && (tools[i].name !== 'shell_run' || tools[i].exit === 0)) i--
   return tools.slice(i + 1).filter(t => SUBSTANTIVE_TOOLS.has(t.name) && t.output.trim().length >= 6 &&
     !isTransientError(t.output) && !/в фоне|в фоновом режиме/iu.test(t.output))
 }
@@ -555,10 +557,10 @@ function cleanStringArray(value: unknown): string[] | undefined {
 const COMMAND_ERROR = /\b(?:failed|error|failure|exit code[: ]+-?[1-9]\d*)\b|ошибк|не удалось|остановлено/iu
 
 function confirmedCommand(step: LearningToolStep): boolean {
-  if (step.name !== 'shell_run' || reportedFailure(step) || !safeCommand(step.command)) return false
+  if (step.name !== 'shell_run' || step.exit !== 0 || reportedFailure(step) || !safeCommand(step.command)) return false
   // В отчёте dotnet строка «0 Error(s)» не означает сбой. Проверяем только полный
   // итог сборки при коде 0, не игнорируя ошибки в остальной части вывода.
-  if (step.exit === 0 && /^dotnet build /i.test(step.command)) {
+  if (/^dotnet build /i.test(step.command)) {
     const summary = /\bBuild succeeded\.\s+\d+ Warning\(s\)\s+0 Error\(s\)(?=\s|$)/i
     if (summary.test(step.output)) {
       return !COMMAND_ERROR.test(step.output.replace(summary, ''))

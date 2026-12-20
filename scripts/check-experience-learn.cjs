@@ -75,7 +75,7 @@ function makeTurn(overrides = {}) {
     answer: 'Готово: скрипт успешно запустился через команду py build.py и собрал пакет без ошибок.',
     tools: [
       { name: 'shell_run', args: '{"cmd":"python build.py"}', output: 'Ошибка: код выхода: 9009 (python открыл Store)', failed: true },
-      { name: 'shell_run', args: '{"cmd":"py build.py"}', output: 'Build OK: dist/app.zip created', failed: false }
+      { name: 'shell_run', exit: 0, args: '{"cmd":"py build.py"}', output: 'Build OK: dist/app.zip created', failed: false }
     ],
     sources: ['вывод команды'],
     finishedAt: Date.now(),
@@ -1201,7 +1201,7 @@ test('сквозной путь: обычный чат (самопроверка
 test('проверенная команда сохраняет параметры, область проекта и один подтверждённый успех', async t => {
   const { store } = makeStore(t)
   const command = 'vela export --format csv --schema kappa42'
-  const step = { name: 'shell_run', command, failed: false, output: 'Export OK: report.csv, exit code 0' }
+  const step = { name: 'shell_run', exit: 0, command, failed: false, output: 'Export OK: report.csv, exit code 0' }
   const input = makeTurn({
     question: 'Выгрузи отчёт проекта Vela в CSV', answer: 'Готово',
     tools: [{ name: 'shell_run', failed: true, output: 'Ошибка: schema required' }, step]
@@ -1239,7 +1239,7 @@ test('проверенная команда сохраняет параметр�
 test('точное подтверждение исключает подмену, неоднозначность, ошибки и преждевременную атрибуцию', () => {
   const command = 'luma build --profile reef73'
   const card = { ...buildDraft, fix: command, id: 'a', revision: 1, exposure: 'hint', tags: [] }
-  const step = { name: 'shell_run', command, output: 'Build OK: dist/app.zip', failed: false, batch: 1 }
+  const step = { name: 'shell_run', exit: 0, command, output: 'Build OK: dist/app.zip', failed: false, batch: 1 }
   const check = (tools, cards = [card], evaluations = []) =>
     parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations }),
       makeTurn({ tools, presentedExperiences: cards }), new Set()).evaluations.some(e => e.state === 'helped')
@@ -1253,6 +1253,32 @@ test('точное подтверждение исключает подмену,
   assert.equal(check([step], [card], [{ id: 'a', revision: 2, state: 'suggested' }]), false)
   assert.equal(check([{ name: 'experience_get', callId: 'get', batch: 1, output: 'Card', failed: false }, step],
     [{ ...card, firstLookup: 'get' }]), false)
+})
+
+test('без кода ОС текст успеха не подтверждает сохранение или применение способа', async t => {
+  const command = 'npm test --config ci'
+  const card = { ...buildDraft, fix: command, id: 'ci', revision: 1, exposure: 'hint', tags: [] }
+  const step = { name: 'shell_run', command, output: 'Build OK, exit code: 0', failed: false }
+  const raw = JSON.stringify({
+    decision: 'save',
+    entries: [{ ...buildDraft, kind: 'success', error: '', fix: command, verified: true, evidence: 'Build OK' }],
+    evaluations: [{ id: card.id, revision: 1, state: 'helped', evidence: 'Build OK' }]
+  })
+  const { store } = makeStore(t)
+  let calls = 0
+  const learner = fixture(store, async () => { calls++; return okCompletion(JSON.parse(raw)) })
+  for (const tools of [[step], [{ ...step, exit: 0 }, step], [{ ...step, exit: null }], [{ ...step, exit: '0' }]]) {
+    const input = makeTurn({ tools, presentedExperiences: [card] })
+    const result = parseLearningResponse(raw, input, new Set())
+    assert.equal(result.items.length, 0)
+    assert.ok(!result.evaluations.some(e => ['helped', 'failed'].includes(e.state)))
+    assert.equal((await learner.schedule(input)).status, 'skipped')
+  }
+  assert.equal(calls, 0)
+  assert.deepEqual(await store.list(), [])
+  const retry = makeTurn({ tools: [step, { ...step, exit: 0 }], presentedExperiences: [card] })
+  assert.ok(parseLearningResponse(raw, retry, new Set()).evaluations.some(e => e.state === 'helped'))
+  await learner.shutdown()
 })
 
 test('код оболочки исключает ложную пользу и не мешает последующему исправлению', async t => {
@@ -1352,7 +1378,7 @@ test('Flash live: learns two verified versions and reuses only the matching one'
   const q = 'Почини локальную сборку проекта: запусти сборщик с правильным профилем и проверь артефакты.'
   const run = profile => {
     try {
-      return { name: 'shell_run', output: execFileSync(process.execPath, [script, profile], { encoding: 'utf8', timeout: 5000 }).trim(), failed: false }
+      return { name: 'shell_run', exit: 0, output: execFileSync(process.execPath, [script, profile], { encoding: 'utf8', timeout: 5000 }).trim(), failed: false }
     } catch (err) {
       assert.equal(err.status, 1)
       return { name: 'shell_run', output: String(err.stdout).trim(), failed: true }

@@ -77,7 +77,7 @@ function makeTurn(overrides = {}) {
     answer: 'Готово: скрипт успешно запустился через команду py build.py и собрал пакет без ошибок.',
     tools: [
       { name: 'shell_run', output: 'Ошибка: код выхода: 9009 (python открыл Store)', failed: true },
-      { name: 'shell_run', output: 'Build OK: dist/app.zip created', failed: false }
+      { name: 'shell_run', exit: 0, output: 'Build OK: dist/app.zip created', failed: false }
     ],
     sources: ['вывод команды'],
     finishedAt: Date.now(),
@@ -112,7 +112,7 @@ function profileTurn(path, mode = 'chat') {
     answer: `Готово: в ${path}work скрипт запустился через py build.py и собрал пакет без ошибок.`,
     tools: [
       { ...failure, output: `Ошибка в ${path}work: код выхода: 9009 (python открыл Store)` },
-      { name: 'shell_run', output: `Build OK: ${path}work\\dist\\app.zip created`, failed: false, command: `py ${path}work\\build.py` }
+      { name: 'shell_run', exit: 0, output: `Build OK: ${path}work\\dist\\app.zip created`, failed: false, command: `py ${path}work\\build.py` }
     ]
   })
 }
@@ -276,7 +276,7 @@ test('условие оценки с путём или именем не сох�
   for (let i = 0; i < conditions.length; i++) {
     const r = await learner.schedule({
       ...makeTurn({ question: `Запусти скрипт сборки Python в C:\\Users\\ivan\\work, ход ${i}`, turnId: 'turn-' + i }),
-      tools: [{ name: 'shell_run', output: 'Build OK: dist/app.zip created', failed: false }],
+      tools: [{ name: 'shell_run', exit: 0, output: 'Build OK: dist/app.zip created', failed: false }],
       presentedExperiences: show(current)
     })
     assert.deepEqual(r.helpedIds, [card.id], JSON.stringify(r))

@@ -125,8 +125,11 @@ test('происхождение текста: отказ при перенос�
   tools.toolIsDangerous = () => false
   const realRunTool = tools.runTool
   // Инструмент памяти настоящий: метки фактов пишет он сам.
-  tools.runTool = async (name, ...rest) =>
-    name === 'memory' ? realRunTool(name, ...rest) : name === 'list_dir' ? MARKER + '.txt\nsrc' : 'Tests OK: 12 passed'
+  tools.runTool = async (name, ...rest) => {
+    if (name === 'memory') return realRunTool(name, ...rest)
+    if (name === 'shell_run') rest[2]?.onExit?.(0)
+    return name === 'list_dir' ? MARKER + '.txt\nsrc' : 'Tests OK: 12 passed'
+  }
 
   let done
   chat.initChat(event => {

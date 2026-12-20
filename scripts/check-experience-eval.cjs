@@ -161,7 +161,7 @@ test('Сценарий 1: из трёх показанных карточек п
     mode: 'chat',
     question: 'Запусти скрипт сборки Python',
     answer: 'Сборка выполнена через py build.py.',
-    tools: [{ name: 'shell_run', output: 'Build OK: dist/app.zip created', failed: false }],
+    tools: [{ name: 'shell_run', exit: 0, output: 'Build OK: dist/app.zip created', failed: false }],
     sources: ['вывод команды'],
     presentedExperiences: presented,
     finishedAt: Date.now()
@@ -250,7 +250,7 @@ test('Сценарий 1: из трёх показанных карточек п
     turnId: 'turn-4',
     tools: [
       { name: 'shell_run', output: 'EACCES permission denied on /root/out', failed: true },
-      { name: 'shell_run', output: 'Fallback OK: wrote to temp dir', failed: false }
+      { name: 'shell_run', exit: 0, output: 'Fallback OK: wrote to temp dir', failed: false }
     ],
     presentedExperiences: [toPresented(afterA)]
   })
@@ -803,7 +803,7 @@ test('Сквозной путь через sendMessage: показанные к�
   }, () => {})
 
   tools.toolIsDangerous = () => false
-  tools.runTool = async () => 'Build OK: dist/pkg.zip'
+  tools.runTool = async (_name, _args, _signal, ctx) => { ctx?.onExit?.(0); return 'Build OK: dist/pkg.zip' }
 
   let bgSeenPayload = null
   const llmQueue = [
