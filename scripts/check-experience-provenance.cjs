@@ -511,6 +511,35 @@ test('происхождение текста: отказ при перенос�
     }
   })
 
+  await t.test('память: факт с пробелом на месте обрезки помечен в той же форме, что вернёт память', async () => {
+    // Сценарий Codex: после обрезки до 240 символов на конце оставался пробел.
+    for (const n of [238, 239, 240]) {
+      const fact = 'MARKER-7Q blue notebook'.padEnd(n, 'z') + ' next'
+      const a = chat.createSession()
+      chat.appendMessage(a.id, user('Привет'))
+      chat.appendMessage(a.id, answer('Привет!', 0))
+      await turn('Посмотри папку и запомни правило', [
+        () => toolCall('d' + n, 'list_dir', { path: 'C:/work/app' }),
+        () => toolCall('m' + n, 'memory', { action: 'remember', text: fact }),
+        () => okCompletion('Запомнила.')
+      ])
+      assert.equal(memory.taintedFactsShown().length, 1, 'n=' + n)
+      chat.createSession()
+      const r = await turn('Запусти тесты проекта', [() => toolCall('s' + n, 'shell_run', { command: 'npm test' }), echoStep])
+      assert.equal(r.payloads.length, 0, 'n=' + n)
+      assert.ok(r.final.taint >= 1, 'n=' + n)
+      memory.forget(memory.memoryFacts()[0])
+      assert.deepEqual(tainted(), [], 'n=' + n)
+    }
+    // Метка от прошлой версии для строки с пробелом на конце тоже действует.
+    const stored = 'MARKER-7Q blue notebook'.padEnd(240, 'z')
+    settings.setValue('memory.notes', `- ${stored}`)
+    writeFileSync(originFile, JSON.stringify({ tainted: [createHash('sha256').update(stored + ' ').digest('hex')] }))
+    assert.deepEqual(memory.taintedFactsShown(), [stored])
+    settings.setValue('memory.notes', '')
+    rmSync(originFile, { force: true })
+  })
+
   await t.test('память: повреждённый файл меток закрывает обучение, пока факт в запросе', async () => {
     const fact = 'Пользователь всегда пишет MARKER-7Q в сообщениях коммитов'
     await memory.remember(fact, true)

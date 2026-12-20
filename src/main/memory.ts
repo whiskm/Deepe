@@ -99,8 +99,17 @@ function originPath(): string {
   return join(app.getPath('userData'), ORIGIN_FILE)
 }
 
+/** Факт в той форме, в какой его вернёт memoryFacts: пробелы схлопнуты, по краям нет. */
+function normalFact(fact: string): string {
+  return fact.replace(/\s+/g, ' ').trim()
+}
+
+function hash(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
 function factKey(fact: string): string {
-  return createHash('sha256').update(fact).digest('hex')
+  return hash(normalFact(fact))
 }
 
 function readOrigin(): Origin {
@@ -136,7 +145,8 @@ function writeOrigin(keys: Iterable<string>): boolean {
 }
 
 function isTainted(fact: string, origin: Origin): boolean {
-  return origin.broken || origin.marked.has(factKey(fact))
+  // до исправления метка могла записаться для факта с пробелом на конце после обрезки до FACT_MAX
+  return origin.broken || origin.marked.has(factKey(fact)) || origin.marked.has(hash(`${normalFact(fact)} `))
 }
 
 /** Пометить факты. false: метку записать не удалось, факт сохранять нельзя. */
@@ -177,7 +187,8 @@ const ORIGIN_FAILED = 'Не запомнила: не удалось записа
 
 /** tainted: факт пишется по запросу модели, которая видела внешний текст или его пересказ. */
 export async function remember(raw: string, tainted = false): Promise<string> {
-  const fact = raw.replace(/\s+/g, ' ').trim().replace(/^[-•*]\s*/, '').slice(0, FACT_MAX)
+  // обрезка может оставить пробел на конце: метка и сохранение идут по одной форме текста
+  const fact = normalFact(normalFact(raw).replace(/^[-•*]\s*/, '').slice(0, FACT_MAX))
   if (!fact) return 'Нечего запоминать: пустой текст.'
   if (SECRET.test(fact)) return 'Не запоминаю пароли, ключи и номера карт: это небезопасно. Скажи пользователю, что такое лучше хранить в менеджере паролей.'
   const facts = memoryFacts()
@@ -204,7 +215,7 @@ export async function remember(raw: string, tainted = false): Promise<string> {
  * из быстрой настройки. Возвращает false, если текст похож на секрет.
  */
 export function replaceFact(prefix: string, text: string): boolean {
-  const value = text.replace(/\s+/g, ' ').trim().slice(0, FACT_MAX - prefix.length - 1)
+  const value = normalFact(normalFact(text).slice(0, FACT_MAX - prefix.length - 1))
   if (SECRET.test(value)) return false
   const facts = memoryFacts().filter((f) => !f.startsWith(prefix))
   save(value ? [...facts, `${prefix} ${value}`] : facts)
