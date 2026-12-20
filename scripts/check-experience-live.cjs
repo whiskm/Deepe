@@ -59,7 +59,7 @@ app.whenReady().then(async () => {
     spentTodayUsd: () => 0, recordSpend: () => {},
     complete: async () => ({
       content: JSON.stringify({ decision: 'save', entries: [
-        { ...draft, title, verified: true, evidence: 'Проверка пройдена' }
+        { ...draft, title, verified: true, evidence: 'шаг 2: код выхода 0' }
       ] }), toolCalls: [], usage: {}, finishReason: 'stop'
     })
   })
