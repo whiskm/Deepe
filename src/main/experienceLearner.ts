@@ -8,6 +8,7 @@ import {
   learningSearchQuery,
   parseLearningResponse,
   reportedFailure,
+  repeatedRepair,
   type LearningMode,
   type LearningTurnInput
 } from '../shared/experienceLearn'
@@ -498,11 +499,21 @@ export class ExperienceLearner {
             const failed = existing && failedRevisions.get(existing.id)
             const recordedFailure = failed && failed.before === existing?.revision ? failed : undefined
             if (!existing || existing.archivedAt !== null || (existing.successes > 0 && !recordedFailure) ||
-                !duplicateExperience([existing], { ...item.draft, scope: input.scope }) || existing.fix === item.draft.fix) {
+                existing.fix === item.draft.fix) {
               baseResult.rejected.push('unsafe_update')
               continue
             }
-            const updated = await this.options.store.reviseLearnedMethod(ctx, existing.id, recordedFailure?.after ?? existing.revision, item.draft)
+            let draft = item.draft
+            if (!duplicateExperience([existing], { ...draft, scope: input.scope })) {
+              const evaluation = recordedFailure && parsed.evaluations.find(ev => ev.id === existing.id)
+              const repair = evaluation && repeatedRepair(existing, item, input, evaluation)
+              if (!repair || !duplicateExperience([existing], { ...repair, scope: input.scope })) {
+                baseResult.rejected.push('unsafe_update')
+                continue
+              }
+              draft = repair
+            }
+            const updated = await this.options.store.reviseLearnedMethod(ctx, existing.id, recordedFailure?.after ?? existing.revision, draft)
             baseResult.updatedIds.push(updated.id)
           } else {
             const added = await this.options.store.add(ctx, item.draft, input.scope)

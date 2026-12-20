@@ -26,6 +26,7 @@ const { resolveExperienceScope } = require('../src/main/experienceScope.ts')
 const { recallExperience } = require('../src/main/experienceContext.ts')
 const {
   learningCommand,
+  repeatedRepair,
   evaluateLearningWorthiness,
   parseLearningResponse,
   hasUntrustedExperienceSources
@@ -729,6 +730,34 @@ const buildDraft = {
   kind: 'repair', title: 'Сборка проекта', situation: 'Сборка проекта',
   error: 'Ошибка запуска сборщика', fix: 'Запускать через py'
 }
+test('замена параметра требует двух подтверждённых ошибок и проверенного успеха в том же проекте', () => {
+  const step = (profile, batch, exit) => ({
+    name: 'shell_run', command: 'npm build --profile ' + profile, batch, exit, failed: exit !== 0,
+    output: exit ? 'Build failed: profile ' + profile + ' is not enabled' : 'Build OK: profile ' + profile
+  })
+  const old = step('cobalt', 1, 1)
+  const initial = step('default', 2, 1)
+  const win = step('amber', 3, 0)
+  const scope = 'a'.repeat(64)
+  const card = { ...buildDraft, scope, id: 'card', revision: 2, archivedAt: null, error: initial.output, fix: old.command }
+  const item = { supersedesId: card.id, evidence: win.output, draft: { ...buildDraft, error: old.output, fix: win.command } }
+  const ev = { id: card.id, revision: 2, state: 'failed', failureCause: 'solution', evidence: old.output }
+  const input = makeTurn({ scope, tools: [old, initial, win] })
+  assert.deepEqual(repeatedRepair(card, item, input, ev), { ...item.draft, error: card.error })
+  for (const change of [
+    { pinned: true }, { userEdited: true }, { fromLessons: true }, { archivedAt: 1 },
+    { scope: 'b'.repeat(64) }, { revision: 3 }, { situation: 'Другая задача' }
+  ]) assert.equal(repeatedRepair({ ...card, ...change }, item, input, ev), undefined)
+  for (const tools of [
+    [old, win], [initial, win], [old, { ...initial, batch: 3 }, win],
+    [old, { ...initial, command: 'npm test --profile default' }, win],
+    [old, initial, { ...win, exit: undefined }], [old, initial, { ...win, exit: 1 }],
+    [old, initial, { ...win, output: 'Build OK: profile amber, network ETIMEDOUT' }],
+    [old, initial, { ...win, command: 'npm build --config amber' }]
+  ]) assert.equal(repeatedRepair(card, item, { ...input, tools }, ev), undefined)
+  assert.equal(repeatedRepair(card, item, input, { ...ev, failureCause: 'network' }), undefined)
+})
+
 function saveBuild(extra = {}) {
   return okCompletion({ decision: 'save', entries: [
     { ...buildDraft, verified: true, evidence: 'Build OK', ...extra }

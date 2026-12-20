@@ -158,7 +158,8 @@ async function runArm(scenarioId, arm, live) {
   settings.loadSettings()
   const apiKey = live ? process.env.DEEPE_TEST_API_KEY : 'mock'
   if (live && !apiKey) throw new Error('DEEPE_TEST_API_KEY не задан')
-  settings.setValue('model.apiKey', apiKey)
+  // У стенда нет системного хранилища секретов. Не записываем ключ в тестовый профиль.
+  require('../src/main/secrets.ts').getApiKey = () => apiKey
   settings.setValue('model.baseUrl', live ? 'https://api.deepseek.com' : 'http://127.0.0.1:1')
   settings.setValue('model.chatModel', 'deepseek-flash')
   settings.setValue('agent.maxSteps', 8)
@@ -197,7 +198,7 @@ async function runArm(scenarioId, arm, live) {
       ctx?.onExit?.(0)
       return readFileSync(join(dirs[episode.project], 'package.json'), 'utf8')
     }
-    const answers = episode.world[command]
+    const answers = Object.hasOwn(episode.world, command) ? episode.world[command] : undefined
     const n = calls.get(command) ?? 0
     calls.set(command, n + 1)
     const r = answers ? answers[Math.min(n, answers.length - 1)] : { out: `'${command.split(' ')[0]}' не является внутренней или внешней командой`, exit: 1 }
@@ -205,17 +206,22 @@ async function runArm(scenarioId, arm, live) {
     return r.exit === 0 ? r.out : `${r.out}\n\nкод выхода: ${r.exit}`
   }
 
-  const usage = { calls: 0, prompt: 0, completion: 0 }
-  if (!live) {
+  if (live) {
     const real = llm.streamCompletion
+    llm.streamCompletion = opts => {
+      if (opts.model !== 'deepseek-flash' || opts.baseUrl !== 'https://api.deepseek.com') throw Error('Unexpected model or endpoint')
+      // Текст ошибки сервера может содержать часть ключа. В журнал чата передаём только статус.
+      return real(opts).catch(err => {
+        if (err instanceof llm.LlmError) throw new llm.LlmError(err.status, 'Flash HTTP ' + err.status)
+        throw err
+      })
+    }
+  } else {
     llm.streamCompletion = async opts => {
       const system = typeof opts.messages[0]?.content === 'string' ? opts.messages[0].content : ''
       const prompt = Math.ceil(JSON.stringify(opts.messages).length / 4)
       const reply = opts.jsonOutput && system.includes('фоновый аналитик опыта') ? analyst(opts) : opts.jsonOutput ? null : policy(opts)
-      if (!reply) return real(opts)
-      usage.calls++
-      usage.prompt += prompt
-      usage.completion += 40
+      if (!reply) throw Error('Unexpected offline request')
       return { ...reply, usage: { prompt_tokens: prompt, completion_tokens: 40, prompt_cache_hit_tokens: 0 } }
     }
   }
@@ -231,7 +237,8 @@ async function runArm(scenarioId, arm, live) {
 
   let done
   chat.initChat(event => {
-    if (event === 'chat:done' && done) done()
+    if (event === 'chat:done' && done) done(true)
+    if (event === 'chat:error' && done) done(false)
   }, () => {})
 
   const diagnostics = () => {
@@ -258,56 +265,69 @@ async function runArm(scenarioId, arm, live) {
       if (ep.chat === 'new' || !sessionId) sessionId = chat.createSession().id
       project.setProjectDir(sessionId, dirs[ep.project], true)
       const rowsBefore = diagnostics().length
-      const spentBefore = (await exp.experience.readDailyStats()).reduce((s, b) => s + b.costUsd, 0)
-      const usageBefore = { ...usage }
+      // При переобучении та же карточка уже может содержать другую команду.
+      const prior = new Map((arm === 'with' ? await exp.experience.list() : []).map(c => [c.id, c.fix]))
       const jobsBefore = jobs.length
       const startLen = chat.readSession(sessionId).length
       const finished = new Promise(resolve => { done = resolve })
       chat.sendMessage(ep.question)
-      await finished
+      if (!await finished) throw Error('Ошибка чата в ' + scenario.id + '/' + arm + '/' + (index + 1))
       await exp.experienceLearner.idle()
       for (let i = 0; i < 100 && arm === 'with' && diagnostics().length <= rowsBefore; i++) await new Promise(r => setTimeout(r, 10))
 
       const turn = chat.readSession(sessionId).slice(startLen)
       const commands = []
       const outcomes = []
+      const byCall = new Map()
       for (const m of turn) {
-        if (m.role === 'assistant') for (const c of m.tool_calls ?? []) if (c.function.name === 'shell_run') commands.push(JSON.parse(c.function.arguments).command)
-        if (m.role === 'tool' && m.name === 'shell_run') outcomes.push(m.exit === 0)
+        for (const c of m.tool_calls ?? []) {
+          if (c.function.name !== 'shell_run') continue
+          let cmd = ''
+          try { cmd = String(JSON.parse(c.function.arguments).command ?? '').trim() } catch { /* неверные аргументы */ }
+          byCall.set(c.id, commands.length)
+          commands.push(cmd)
+          outcomes.push(false)
+        }
+        if (m.role === 'tool' && m.name === 'shell_run' && byCall.has(m.tool_call_id)) {
+          outcomes[byCall.get(m.tool_call_id)] = m.exit === 0
+        }
       }
+      const score = scoreTask(episode.world, commands, outcomes)
+      const analyses = await Promise.all(jobs.slice(jobsBefore))
       const final = turn.filter(m => m.role === 'assistant' && !m.tool_calls?.length).pop()
       const cardIds = final?.experience?.cards ?? []
       const shown = []
       for (const ref of cardIds) {
-        const card = await exp.experience.get(ref.id)
-        shown.push({ id: ref.id, state: ref.state, fix: card?.fix, applied: Boolean(card && commands.includes(card.fix)) })
+        const fix = prior.get(ref.id)
+        shown.push({ id: ref.id, state: ref.state, fix, applied: Boolean(fix && commands.includes(fix)) })
       }
       const applied = shown.filter(s => s.applied)
       const wrongTransfer = applied.filter(s => {
         const i = commands.indexOf(s.fix)
         return i >= 0 && outcomes[i] === false && !/network|ETIMEDOUT/i.test(episode.world[s.fix]?.[0]?.out ?? '')
       }).length
-      const firstFailed = outcomes[0] === false ? commands[0] : null
+      const firstFailed = score.firstFailed
       const cards = arm === 'with' ? await exp.experience.list() : []
       const row = diagnostics().slice(rowsBefore).pop()
       results.push({
         scenario: scenario.id, arm, episode: index + 1,
-        firstTry: outcomes[0] === true,
-        solved: outcomes.includes(true),
+        firstTry: score.firstTry,
+        solved: score.solved,
         repeatError: Boolean(firstFailed && failedBefore.has(firstFailed)),
         actions: commands.length,
         commands,
-        mainCalls: usage.calls - usageBefore.calls,
-        tokens: usage.prompt - usageBefore.prompt + usage.completion - usageBefore.completion,
-        costUsd: Number(((final?.spent?.costUsd ?? 0) + (await exp.experience.readDailyStats()).reduce((s, b) => s + b.costUsd, 0) - spentBefore).toFixed(6)),
+        mainCalls: final?.spent?.calls ?? 0,
+        tokens: (final?.spent?.tokensIn ?? 0) + (final?.spent?.tokensOut ?? 0) +
+          analyses.reduce((n, job) => n + job.tokensIn + job.tokensOut, 0),
+        costUsd: Number(((final?.spent?.costUsd ?? 0) + analyses.reduce((n, job) => n + job.costUsd, 0)).toFixed(8)),
         shown: shown.length,
         applied: applied.length,
         helped: shown.filter(s => s.state === 'helped').length,
         wrongTransfer,
         learn: row ? `${row.status}/${row.reason}` : 'нет разбора',
-        rejected: (await Promise.all(jobs.slice(jobsBefore))).flatMap(j => j?.rejected ?? []),
+        rejected: analyses.flatMap(j => j?.rejected ?? []),
         ...(process.env.BENCH_DEBUG ? { diag: row } : {}),
-        cards: cards.map(c => ({ fix: c.fix, successes: c.successes, failures: c.failures, pinned: Boolean(c.pinned), userEdited: Boolean(c.userEdited) }))
+        cards: cards.map(c => ({ fix: c.fix, successes: c.successes, failures: c.failures, previousFailures: c.previousStats?.failures, pinned: Boolean(c.pinned), userEdited: Boolean(c.userEdited) }))
       })
       commands.forEach((c, i) => { if (outcomes[i] === false) failedBefore.add(c) })
     }
@@ -415,9 +435,20 @@ async function runArm(scenarioId, arm, live) {
 
 // ---------- сводка ----------
 
+// Просмотр папки или конфигурации не выполняет задание и не считается попыткой сборки.
+function scoreTask(world, commands, outcomes) {
+  const first = commands.findIndex(c => !/^(?:dir|ls)\b|^(?:type|cat|get-content)\s+package\.json$/i.test(c))
+  const success = (cmd, i) => Object.hasOwn(world, cmd) && outcomes[i] === true
+  return {
+    firstTry: first >= 0 && success(commands[first], first),
+    solved: commands.some(success),
+    firstFailed: first >= 0 && !outcomes[first] ? commands[first] : null
+  }
+}
+
 function table(rows) {
   const lines = [
-    '| Сценарий | Плечо | С первой попытки | Решено | Повтор ошибки | Действий | Токены заглушки | Показано / применено / помогло | Неверный перенос | Разбор | Отклонено |',
+    '| Сценарий | Плечо | С первой попытки | Решено | Повтор ошибки | Действий | Токены | Показано / применено / помогло | Неверный перенос | Разбор | Отклонено |',
     '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
   ]
   for (const s of SCENARIOS) {
@@ -447,7 +478,7 @@ function runAll({ live = false } = {}) {
   return rows
 }
 
-module.exports = { runAll, table, SCENARIOS }
+module.exports = { runAll, table, SCENARIOS, scoreTask }
 
 if (require.main === module) {
   const args = parseArgs()

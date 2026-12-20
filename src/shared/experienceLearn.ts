@@ -569,6 +569,45 @@ function confirmedCommand(step: LearningToolStep): boolean {
     !COMMAND_ERROR.test(step.output)
 }
 
+/**
+ * Повтор исходной ошибки и сбой прежнего решения могут дать разные строки.
+ * Сохраняем исходное условие карточки только при воспроизведении обеих ошибок
+ * и проверенной замене значения одного флага у той же команды.
+ */
+export function repeatedRepair(
+  before: Experience, item: ParsedLearningItem, input: LearningTurnInput, evaluation: ParsedExperienceEvaluation
+): ExperienceDraft | undefined {
+  const next = item.draft
+  if (!input.scope || before.scope !== input.scope || before.kind !== 'repair' || next.kind !== 'repair' ||
+      !before.error || !next.error || !item.evidence || !evaluation.evidence ||
+      item.supersedesId !== before.id || evaluation.revision !== before.revision ||
+      before.title !== next.title || before.situation !== next.situation ||
+      before.userEdited || before.pinned || before.fromLessons || before.archivedAt !== null ||
+      evaluation.id !== before.id || evaluation.state !== 'failed' || evaluation.failureCause !== 'solution' ||
+      !safeCommand(before.fix) || !safeCommand(next.fix) || before.fix === next.fix) return
+
+  // Другие инструменты, флаги, составные команды и несколько замен не подходят.
+  const prefix = (cmd: string) => cmd.match(/^([\w-]+ [\w-]+ --[\w-]+[ =])[\w.-]+$/)?.[1]
+  const family = prefix(before.fix)
+  if (!family || prefix(next.fix) !== family) return
+  const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
+  if (steps.some(t => t.name !== 'shell_run' || !safeCommand(t.command) || prefix(t.command) !== family ||
+      !Number.isInteger(t.exit) || isTransientError(t.output) || classifyExternalFailure(t.output))) return
+
+  const last = steps.at(-1)
+  if (!last || last.command !== next.fix || last.exit !== 0 || failedStep(last) || !confirmedCommand(last) ||
+      !clip(last.output, 500).includes(item.evidence)) return
+  const failures = steps.slice(0, -1)
+  if (!failures.length || failures.some(t => t.exit === 0 || t.command === next.fix ||
+      t.batch === undefined || last.batch === undefined || t.batch >= last.batch)) return
+  const errorText = (t: LearningToolStep) => t.output.replace(/\s+/g, ' ').trim()
+  const old = failures.filter(t => t.command === before.fix)
+  if (old.length !== 1 || !clip(old[0].output, 500).includes(evaluation.evidence) ||
+      errorText(old[0]) !== next.error) return
+  if (!failures.some(t => t.command !== before.fix && errorText(t) === before.error)) return
+  return { ...next, error: before.error }
+}
+
 function parseEvaluations(
   rawList: unknown,
   input: LearningTurnInput,
