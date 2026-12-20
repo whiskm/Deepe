@@ -254,9 +254,22 @@ function clip(text: string, max: number): string {
   return `${clean.slice(0, Math.max(1, max - 1))}…`
 }
 
+/**
+ * Корень профиля: C:\Users\, C:\\Users\\ (экранированный), C:\Documents and Settings\, /home/, /Users/, /c/Users/.
+ * Один детектор для обезличивания (experienceRedact) и для фильтра: всё, что распознаёт замена,
+ * распознаёт и проверка. Разделителей может быть несколько подряд: так выглядит путь внутри JSON.
+ */
+export const PROFILE_ROOT = String.raw`(?:[a-z]:[\\/]+(?:users|documents\s+and\s+settings)|(?:\/[a-z])?\/(?:home|users))[\\/]+`
+// Без флага g: test не хранит позицию между вызовами.
+const PROFILE_ROOT_ANY = new RegExp(PROFILE_ROOT, 'iu')
+
+/** В тексте есть корень профиля. Текст нормализуется так же, как в фильтре. */
+export function hasProfileRoot(value: string): boolean {
+  return PROFILE_ROOT_ANY.test(value.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' '))
+}
+
 export function isUnsafeExperienceText(value: string): boolean {
-  return isUnsafeExperienceTextExceptProfilePath(value) ||
-    /(?:[a-z]:[\\/]users[\\/]|\/(?:home|Users)\/)/iu.test(value.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' '))
+  return isUnsafeExperienceTextExceptProfilePath(value) || hasProfileRoot(value)
 }
 
 /** Все правила isUnsafeExperienceText, кроме пути профиля: проверка исходника перед обезличиванием. */

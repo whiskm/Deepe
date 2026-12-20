@@ -1,4 +1,4 @@
-import { isUnsafeExperienceTextExceptProfilePath, type LearningTurnInput } from './experienceLearn'
+import { hasProfileRoot, isUnsafeExperienceTextExceptProfilePath, PROFILE_ROOT, type LearningTurnInput } from './experienceLearn'
 
 /**
  * Обезличивание путей профиля в копии хода для фонового разбора «Опыта».
@@ -11,20 +11,19 @@ import { isUnsafeExperienceTextExceptProfilePath, type LearningTurnInput } from 
  *   замена пути не должна скрыть секрет внутри или рядом с ним;
  * - имя без завершающего разделителя («C:\Users\Иван Петров» в конце фразы) неоднозначно:
  *   такой путь остаётся как есть, и ход получает обычный отказ unsafe_input;
+ * - корень профиля ищет тот же детектор, что и фильтр (PROFILE_ROOT): любой оставшийся корень закрывает разбор;
  * - результат проверяется повторно тем же фильтром, что и любой ход (evaluateLearningWorthiness).
  * Заменители не являются переменными окружения: модель не может выполнить их как путь.
  */
 export const PROFILE_DIR = '[папка профиля]'
 export const PROFILE_NAME = '[пользователь]'
 
-// /c/Users/… из Git Bash тоже профиль: перед /Users буква диска, поэтому без проверки границы
-const ROOT = String.raw`(?:(?<![\p{L}\p{N}])[a-z]:[\\/]+(?:users|documents and settings)|(?:\/[a-z])?\/(?:home|users))[\\/]+`
+// Общий с фильтром детектор: замена не распознаёт форм, которых не видит проверка, и наоборот.
+const ROOT = PROFILE_ROOT
 // Имя завершается разделителем пути: граница однозначна, допустимы пробелы и кириллица.
 const SEPARATED = new RegExp(`${ROOT}([^\\\\/:*?"<>|\\r\\n,;()\\[\\]{}]{1,40}?)(?=[\\\\/])`, 'giu')
 // Имя без разделителя после него: однозначно только перед концом строки, кавычкой или знаком препинания.
 const BARE = new RegExp(`${ROOT}([^\\s\\\\/:*?"<>|,;()\\[\\]{}'\`]{1,40}?)(?=$|[\\r\\n"'\`,;)\\]}]|\\.(?:\\s|$)|\\s)`, 'giu')
-// Без флага g: test не хранит позицию между вызовами.
-const PATH_ANY = new RegExp(`${ROOT}`, 'iu')
 // Служебные имена профиля не личные: в остальном тексте их не трогаем.
 const GENERIC = new Set(['user', 'users', 'admin', 'administrator', 'public', 'default', 'guest', 'runner', 'root', 'home', 'all users', 'default user'])
 
@@ -66,7 +65,7 @@ export function redactProfilePaths(input: LearningTurnInput): RedactedLearningIn
   if (raw.some(isUnsafeExperienceTextExceptProfilePath)) return { input, names: [] }
   const texts = raw.map(normal)
   // без пути профиля ход не меняется
-  if (!texts.some(t => PATH_ANY.test(t))) return { input, names: [] }
+  if (!texts.some(hasProfileRoot)) return { input, names: [] }
   const names = new Set<string>()
   for (const t of texts) for (const m of t.matchAll(SEPARATED)) names.add(m[1].trim())
   const known = (name: string) => [...names].some(n => n.toLowerCase() === name.toLowerCase())
@@ -110,7 +109,8 @@ export function redactProfilePaths(input: LearningTurnInput): RedactedLearningIn
   }
   const left = personal()
   const parts = [copy.question, copy.answer, copy.previousAssistant ?? '', ...(copy.reviewProblems ?? []), ...copy.tools.map(t => t.output)]
-  // имя осталось после замены: копия ненадёжна, исходный ход получит отказ фильтра
-  if (parts.some(t => mentionsName(t, left))) return { input, names: [] }
+  // имя или корень профиля остались после замены (неоднозначное окончание имени):
+  // копия ненадёжна, исходный ход получит отказ фильтра
+  if (parts.some(t => hasProfileRoot(t) || mentionsName(t, left))) return { input, names: [] }
   return { input: copy, names: left }
 }

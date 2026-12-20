@@ -303,3 +303,48 @@ test('итоговый запрос: существующая запись с п
   assert.equal(calls.length, 1, r.reason)
   assert.ok(!/ivan|Users/iu.test(calls[0]), 'запись с путём или именем в запросе')
 })
+
+// Ревью Codex по #92: один детектор корня для замены и фильтра. Для каждой поддержанной формы:
+// замена, отказ при неоднозначном окончании имени, отказ при пути с другим именем в ответе аналитика.
+const FORMS = [
+  ['C:\\Users\\', '\\'],
+  ['c:/users/', '/'],
+  ['C:\\\\Users\\\\', '\\\\'],
+  ['/home/', '/'],
+  ['/Users/', '/'],
+  ['/c/Users/', '/'],
+  ['C:\\Documents and Settings\\', '\\'],
+  ['C:\\\\Documents and Settings\\\\', '\\\\']
+]
+const ROOTS = /Иван|Петров|ivan|oleg|Users|home\/|Settings/iu
+
+for (const [root, sep] of FORMS) {
+  test(`форма ${JSON.stringify(root)}: замена, неоднозначное имя, путь от аналитика`, async t => {
+    const store = realStore(t)
+    let reply = { ...draft }
+    const { learner, calls } = learnerWith(store, () => okCompletion({ decision: 'save', entries: [reply] }))
+
+    // 1. Однозначный путь: разбор идёт, имени и корня нет в запросе и карточке.
+    const ok = await learner.schedule(profileTurn(`${root}Ivan${sep}`))
+    assert.equal(ok.status, 'saved', ok.reason)
+    assert.equal(calls.length, 1)
+    assert.ok(!ROOTS.test(calls[0]), calls[0].slice(0, 300))
+    assert.ok(!ROOTS.test(JSON.stringify(await store.list())))
+
+    // 2. Конец имени не виден: корень остаётся в копии, отказ без запроса.
+    const ambiguous = makeTurn({ question: `Открой папку ${root}Ivan Petrov и собери проект` })
+    assert.equal(redactProfilePaths(ambiguous).input.question, ambiguous.question)
+    const amb = await learner.schedule(ambiguous)
+    assert.equal(amb.reason, 'unsafe_input')
+    assert.equal(calls.length, 1)
+
+    // 3. Аналитик возвращает путь той же формы с другим именем: карточка не сохраняется.
+    reply = { ...draft, title: 'Сборка через py в папке проекта', fix: `Запускать py ${root}Oleg${sep}work${sep}build.py` }
+    const before = (await store.list()).length
+    const bad = await learner.schedule({ ...profileTurn(`${root}Ivan${sep}`), question: `Запусти сборку в ${root}Ivan${sep}work заново` })
+    assert.equal(calls.length, 2)
+    assert.deepEqual(bad.savedIds, [])
+    assert.equal((await store.list()).length, before)
+    assert.equal(isUnsafeExperienceText(reply.fix), true)
+  })
+}
