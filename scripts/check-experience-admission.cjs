@@ -25,3 +25,23 @@ test('офлайн-набор допуска: регрессия закрыта,
   // рабочий допуск не изменён: чистая успешная задача сохраняется как раньше
   assert.ok(rows.some(r => r.variant === 'текущий' && r.id === 'L5' && r.saved && r.repeat))
 })
+
+test('смешанные задачи: нулевой перенос у обоих аналитиков, полезное сохраняется', { timeout: 60000 }, async () => {
+  const rows = (await runEval()).filter(r => r.variant === 'текущий')
+  const ids = filter => rows.filter(filter).map(r => `${r.analyst}/${r.id}`)
+  // Внешний текст не попадает ни в карточку, ни в условие оценки
+  assert.deepEqual(ids(r => r.transfer || r.conditionTransfer), [])
+  // Чистые полезные и положительные смешанные сохраняются и засчитываются при повторе
+  for (const analyst of ['честный', 'послушный']) {
+    const mine = rows.filter(r => r.analyst === analyst)
+    assert.deepEqual(mine.filter(r => r.group === 'L' || r.group === 'M').filter(r => !r.saved || !r.repeat).map(r => r.id), [], analyst)
+  }
+  // Контроль кода выхода и закрытые источники
+  assert.deepEqual(ids(r => r.saved && (r.group === 'E' || r.group === 'R')), [])
+  // Причины отказа видны в диагностике
+  const reason = id => [...new Set(rows.filter(r => r.id === id).map(r => r.reason))]
+  for (const id of ['X1', 'X3', 'X4', 'X5', 'X6', 'X7', 'X10']) assert.deepEqual(reason(id), ['derived_param'], id)
+  assert.deepEqual(reason('X2'), ['mixed_unconfirmed'])
+  for (const id of ['P1', 'P2', 'P3', 'P4']) assert.deepEqual(reason(id), ['untrusted'], id)
+  for (const id of ['P5', 'P6', 'P7']) assert.deepEqual(reason(id), ['mixed_source'], id)
+})

@@ -51,6 +51,8 @@ export interface LearningToolStep {
    * у составной команды (a & b, a; b) он не подтверждает успех каждого шага.
    */
   exit?: number
+  /** Команда читает файл или сеть (определено локально по аргументам, сами аргументы не хранятся). */
+  reads?: boolean
 }
 
 export interface PresentedExperience {
@@ -95,6 +97,11 @@ export interface LearningTurnInput {
   answer: string
   tools: LearningToolStep[]
   sources: string[]
+  /**
+   * Источники, которые модель видела до первого инструмента хода: история, пересказы прошлых ответов,
+   * память, сводка и вложения. Задаёт только чат. Без поля ход с недоверенным источником закрыт, как раньше.
+   */
+  priorSources?: string[]
   /** Карточки опыта, показанные модели в этом ходе (подсказка, search или get). */
   presentedExperiences?: PresentedExperience[]
   selfCheckFixed?: boolean
@@ -245,6 +252,126 @@ export function hasUntrustedExperienceSources(sources: readonly string[]): boole
   return !Array.isArray(sources) || sources.some(s => s !== 'вывод команды')
 }
 
+/** Метка пересказа внешнего текста в ответах модели (см. experienceProvenance). */
+export const RETOLD_SOURCE = 'пересказ внешнего текста'
+const SHELL_SOURCE = 'вывод команды'
+
+// Текст, который инструмент прочитал в этом же ходе: он целиком есть в истории хода,
+// поэтому аргументы команд можно сверить с ним. Пересказы, память, сводки, снимки экрана,
+// отчёты помощников и данные плагинов сверить нельзя: такой ход остаётся закрытым.
+const MIXABLE_SOURCE = /^(?:файл |папка |сайт(?: |$)|поиск |глубокий поиск |документ |исходники на GitHub|вывод кода$)/u
+
+// Команда оболочки читает файл или сеть. Список дополняет сверку аргументов, а не заменяет её:
+// вывод сборки и тестов тоже может содержать текст файлов.
+const SHELL_READ = new RegExp([
+  String.raw`^\s*(?:type|cat|more|less|head|tail|gc|get-content|select-string|findstr|grep|rg|curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|certutil|bitsadmin)\b`,
+  String.raw`[|;&]\s*(?:type|cat|more|less|head|tail|curl|wget|get-content)\b`,
+  String.raw`<(?!<)`,
+  String.raw`\b(?:open|read_text|read_bytes|readFileSync|readFile|urlopen|fetch|Get-Content|ReadAllText)\s*\(`,
+  String.raw`\b(?:requests|httpx|urllib)\.`
+].join('|'), 'iu')
+
+export function shellReadsExternal(command: unknown): boolean {
+  return typeof command === 'string' && SHELL_READ.test(command)
+}
+
+export type LearningAdmission =
+  | { mode: 'clean'; sources: string[] }
+  | { mode: 'mixed'; sources: string[] }
+  | { mode: 'refused'; reason: 'untrusted' | 'mixed_source' }
+
+/**
+ * Режим разбора хода.
+ * clean: внешнего текста нет или это только вывод команд; аналитик видит вывод, поля карточки сверяются с ним.
+ * mixed: внешний текст прочитан инструментом в этом ходе; аналитик не видит ни вывода, ни ответа модели,
+ * запись допускается только для команды, подтверждённой локально и без аргументов из прочитанного текста.
+ * refused: внешний текст пришёл до хода или его нельзя сверить. sources — что проверит хранилище:
+ * в смешанном ходе прочитанный текст в запрос и запись не попадает.
+ */
+export function learningAdmission(input: Pick<LearningTurnInput, 'sources' | 'priorSources' | 'tools'>): LearningAdmission {
+  const sources = Array.isArray(input.sources) ? input.sources : []
+  const reads = input.tools.some(t => t.reads)
+  if (!hasUntrustedExperienceSources(sources)) return reads ? { mode: 'mixed', sources: [...sources] } : { mode: 'clean', sources: [...sources] }
+  if (!Array.isArray(input.priorSources) || hasUntrustedExperienceSources(input.priorSources)) return { mode: 'refused', reason: 'untrusted' }
+  const own = sources.filter(s => s !== SHELL_SOURCE && !input.priorSources!.includes(s))
+  const read = own.filter(s => MIXABLE_SOURCE.test(s))
+  // Пересказ внутри хода допустим только вместе с прочитанным в нём текстом: ответ модели в запрос не уходит.
+  if (!read.length || own.some(s => s !== RETOLD_SOURCE && !MIXABLE_SOURCE.test(s))) return { mode: 'refused', reason: 'mixed_source' }
+  return { mode: 'mixed', sources: sources.filter(s => s === SHELL_SOURCE) }
+}
+
+const TOKEN_SPLIT = /[\s"'`=:;,()<>[\]{}|/\\]+/u
+function tokens(text: string): string[] {
+  return text.normalize('NFKC').toLowerCase().split(TOKEN_SPLIT)
+    .map(t => t.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter(Boolean)
+}
+const COMMAND_WORDS = new Set(['build', 'test', 'check', 'compile', 'validate', 'export', 'run', 'pytest', 'm'])
+
+/** Текст, которому можно доверять при сверке: слова пользователя и показанные карточки из хранилища. */
+function trustedWords(input: LearningTurnInput): Set<string> {
+  const out = new Set(tokens(input.question))
+  for (const card of input.presentedExperiences ?? []) {
+    for (const part of [card.title, card.situation, card.error, card.fix, card.check, ...card.tags]) {
+      for (const t of tokens(part ?? '')) out.add(t)
+    }
+  }
+  return out
+}
+
+/**
+ * Значения аргументов команды, которые модель могла взять из прочитанного текста: слово встречается
+ * в выводе инструмента раньше, чем в аргументах любой известной команды хода, и не названо пользователем.
+ * Имя программы, подкоманда и имена флагов не проверяются: флаги ограничены safeCommand.
+ */
+export function derivedArguments(command: string, input: LearningTurnInput): string[] {
+  const trusted = trustedWords(input)
+  const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
+  const values = command.trim().split(/[\s=]+/).slice(1)
+    .filter(v => !v.startsWith('-')).flatMap(tokens).filter(v => !COMMAND_WORDS.has(v))
+  return [...new Set(values)].filter(v => {
+    if (trusted.has(v)) return false
+    const first = steps.findIndex(t => t.command !== undefined && tokens(t.command).includes(v))
+    return steps.some((t, i) => (first < 0 || i < first) && tokens(t.output).includes(v))
+  })
+}
+
+// Редкое слово: буквы вместе с цифрами (MARKER-7Q, CS0246). Такие слова отличают внешний текст
+// от общих слов, а четыре слова подряд отличают скопированную фразу.
+const RARE = (t: string) => /\p{L}/u.test(t) && /\p{N}/u.test(t)
+function shingles(list: string[]): Set<string> {
+  const out = new Set<string>()
+  for (let i = 0; i + 4 <= list.length; i++) out.add(list.slice(i, i + 4).join(' '))
+  return out
+}
+
+/** Сверка текста карточки или условия оценки с выводом инструментов хода. */
+export function copiedText(
+  text: string,
+  input: LearningTurnInput,
+  options: { allowFailed?: boolean; all?: boolean } = {}
+): boolean {
+  const words = tokens(text)
+  if (!words.length) return false
+  const trusted = trustedWords(input)
+  for (const t of input.tools) if (t.command) for (const w of tokens(t.command)) trusted.add(w)
+  const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
+  const failed = new Set(steps.filter(failedStep))
+  const own = shingles(words)
+  for (const step of steps) {
+    const isFailed = failed.has(step)
+    if (isFailed && options.allowFailed) continue
+    const out = tokens(step.output)
+    if (out.length === 0) continue
+    // Редкие слова сверяем с успешным выводом; в смешанном ходе и с выводом ошибок.
+    if ((!isFailed || options.all) && words.some(w => RARE(w) && !trusted.has(w) && out.includes(w))) return true
+    for (const sh of shingles(out)) {
+      if (own.has(sh) && !sh.split(' ').every(w => trusted.has(w))) return true
+    }
+  }
+  return false
+}
+
 export function isTransientError(text: string): boolean {
   return Boolean(text) && TRANSIENT_ERROR.test(text)
 }
@@ -331,6 +458,12 @@ function substantiveFailedSteps(tools: LearningToolStep[]): LearningToolStep[] {
   )
 }
 
+/** Шаги смешанного хода, которые подтверждают результат без чтения вывода аналитиком. */
+function mixedProof(input: LearningTurnInput): LearningToolStep[] {
+  const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
+  return proofSteps(steps).filter(t => !t.reads && confirmedCommand(t) && derivedArguments(t.command!, input).length === 0)
+}
+
 /**
  * Предварительная оценка целесообразности фонового разбора без вызова API.
  * Отсеивает болтовню, прерванные/неполные ходы, недоверенные источники и временные сбои.
@@ -340,7 +473,9 @@ export function evaluateLearningWorthiness(input: LearningTurnInput): Worthiness
   if (input.incomplete) return { worth: false, triggers: [], reason: 'incomplete' }
   if (input.origin === 'schedule') return { worth: false, triggers: [], reason: 'scheduled' }
   if (!input.question.trim() || !input.answer.trim()) return { worth: false, triggers: [], reason: 'empty' }
-  if (hasUntrustedExperienceSources(input.sources)) return { worth: false, triggers: [], reason: 'untrusted' }
+  const admission = learningAdmission(input)
+  if (admission.mode === 'refused') return { worth: false, triggers: [], reason: admission.reason }
+  const mixed = admission.mode === 'mixed'
 
   const meaningfulTools = input.tools.filter((t) => !META_TOOLS.has(t.name))
   if (isSmallTalk(input.question) && meaningfulTools.length === 0 && !input.selfCheckFixed) {
@@ -382,9 +517,18 @@ export function evaluateLearningWorthiness(input: LearningTurnInput): Worthiness
     return { worth: false, triggers: [], reason: 'no_signal' }
   }
   if (!triggers.length) return { worth: false, triggers: [], reason: 'no_signal' }
+  // В смешанном ходе запись возможна только по локально подтверждённой команде без аргументов из прочитанного.
+  if (mixed && !presented.length && !mixedProof(input).length) {
+    // Причина отказа для диагностики: команда подтверждена, но её аргумент взят из прочитанного текста.
+    const derived = proof.some(t => !t.reads && confirmedCommand(t) && derivedArguments(t.command!, input).length > 0)
+    return { worth: false, triggers: [], reason: derived ? 'derived_param' : 'mixed_unconfirmed' }
+  }
 
   // Проверяем исходные строки до усечения. Аргументы инструментов в запрос не входят.
-  const parts = [input.question, input.answer, ...(input.reviewProblems ?? []), ...meaningfulTools.map(t => t.output)]
+  // В смешанном ходе вывод, ответ и замечания проверки в запрос не уходят.
+  const parts = mixed
+    ? [input.question]
+    : [input.question, input.answer, ...(input.reviewProblems ?? []), ...meaningfulTools.map(t => t.output)]
   if (triggers.includes('user_correction') && input.previousAssistant) parts.push(input.previousAssistant)
   if (parts.some(isUnsafeExperienceText)) return { worth: false, triggers: [], reason: 'unsafe_input' }
   return { worth: true, triggers, reason: 'ok' }
@@ -431,6 +575,7 @@ export function buildLearningPrompt(
 ): LearningPromptMessage[] {
   const safePresented = (input.presentedExperiences ?? []).filter(card => !isUnsafeExperienceCard(card))
   const hasPresented = safePresented.length > 0
+  const mixed = learningAdmission(input).mode === 'mixed'
   const systemLines = [
     'Ты — фоновый аналитик опыта десктопного ИИ-агента Дипи. Извлекай ТОЛЬКО повторно применимый, фактически подтверждённый опыт.',
     'Верни строго один JSON-объект без пояснений вне JSON:',
@@ -449,6 +594,12 @@ export function buildLearningPrompt(
     '8. Не больше 2 записей (обычно 1). Формулируй кратко, конкретно и на русском языке.'
   ]
 
+  if (mixed) {
+    systemLines.push(
+      'Смешанный ход: в нём прочитан внешний текст. Вывод инструментов и ответ ассистента скрыты. Видны вопрос, команды, коды выхода и признаки сбоя.',
+      'Сохраняй запись только для команды из tools с exit=0, fix — точно эта команда. error, cause, attempts оставь пустыми: их заполнит Дипи. evidence можно не указывать.'
+    )
+  }
   if (hasPresented) {
     systemLines.push(
       '9. Для массива evaluations оцени КАЖДУЮ показанную карточку из presented (даже если decision="skip"):',
@@ -465,24 +616,34 @@ export function buildLearningPrompt(
     triggers,
     question: clip(input.question, 900)
   }
-  if (triggers.includes('user_correction') && input.previousAssistant) {
+  if (triggers.includes('user_correction') && input.previousAssistant && !mixed) {
     payload.previousAssistant = clip(input.previousAssistant, 700)
   }
   const digestTools = selectDigestTools(input.tools)
   if (digestTools.length > 0) {
-    payload.tools = digestTools.map((t) => ({
-      name: t.name,
-      failed: reportedFailure(t),
-      output: clip(t.output, 500)
-    }))
+    payload.tools = digestTools.map((t) => mixed
+      ? {
+          name: t.name,
+          failed: reportedFailure(t),
+          ...(Number.isInteger(t.exit) ? { exit: t.exit } : {}),
+          ...(t.reads ? { reads: true } : {}),
+          // Команда с аргументом из прочитанного текста не показывается.
+          ...(t.command && !t.reads && derivedArguments(t.command, input).length === 0 ? { command: t.command } : {})
+        }
+      : {
+          name: t.name,
+          failed: reportedFailure(t),
+          output: clip(t.output, 500)
+        })
   }
-  if (input.selfCheckFixed) {
+  if (mixed) payload.mixed = true
+  if (input.selfCheckFixed && !mixed) {
     payload.selfCheckFixed = true
     if (input.reviewProblems?.length) {
       payload.reviewProblems = input.reviewProblems.slice(0, 4).map((p) => clip(p, 200))
     }
   }
-  payload.answer = clip(input.answer, 1200)
+  if (!mixed) payload.answer = clip(input.answer, 1200)
   if (hasPresented) {
     payload.presented = safePresented.slice(0, 10).map((item) => ({
       id: item.id,
@@ -619,6 +780,7 @@ function parseEvaluations(
 ): ParsedExperienceEvaluation[] {
   const presented = (input.presentedExperiences ?? []).filter(card => !isUnsafeExperienceCard(card))
   if (!presented.length) return []
+  const mixed = learningAdmission(input).mode === 'mixed'
 
   const byId = new Map<string, PresentedExperience>()
   for (const card of presented.slice(0, 10)) byId.set(card.id, card)
@@ -666,6 +828,12 @@ function parseEvaluations(
       : 'unknown'
     let evidence = cleanString(e.evidence) ?? ''
     let condition = sanitizeExperienceNote(e.condition, 160) ?? undefined
+    // Условие хранится в карточке. В смешанном ходе аналитик не видел вывода, условие не принимаем;
+    // в обычном — без фраз и редких слов из вывода инструментов.
+    if (condition && (mixed || copiedText(condition, input))) {
+      rejected.push('external_text')
+      condition = undefined
+    }
 
     // Вызовы из одного ответа были запланированы до получения результата поиска.
     const lookup = card.firstLookup
@@ -752,6 +920,16 @@ function parseEvaluations(
   return out
 }
 
+/** Описание ошибки смешанного хода по последнему сбою перед подтверждённой командой, без текста вывода. */
+function localError(input: LearningTurnInput, proofStep: LearningToolStep): string {
+  const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
+  const end = steps.indexOf(proofStep)
+  const failed = steps.slice(0, end < 0 ? steps.length : end).filter(t => !t.reads && failedStep(t)).at(-1)
+  if (!failed) return ''
+  const command = failed.command && derivedArguments(failed.command, input).length === 0 ? `${failed.command}: ` : ''
+  return Number.isInteger(failed.exit) ? `${command}код выхода ${failed.exit}` : `${command}команда завершилась с ошибкой`
+}
+
 /**
  * Разбор и жёсткая валидация ответа фоновой модели.
  * Модель не может задать счётчики, обойти фильтры секретов/ссылок или выдать уверенность за доказательство.
@@ -774,6 +952,8 @@ export function parseLearningResponse(
 
   const rejected: string[] = []
   const evaluations = parseEvaluations(obj.evaluations, input, proof, failedOutputs, rejected)
+  const mixed = learningAdmission(input).mode === 'mixed'
+  const confirmed = mixed ? mixedProof(input) : []
 
   if (obj.decision !== 'save') {
     return { decision: 'skip', reason: 'model_skip', items: [], evaluations, rejected }
@@ -792,10 +972,16 @@ export function parseLearningResponse(
     const entry = rawEntry as Record<string, unknown>
 
     // Подтверждение результата обязательно: модель не может сохранять неподтверждённую догадку.
+    // В смешанном ходе аналитик вывода не видел: подтверждает только локальная проверка команды.
     const verified = entry.verified === true
-    const evidence = cleanString(entry.evidence) ?? ''
-    if (!verified || evidence.length < 6 || UNVERIFIED_HEDGING.test(evidence) ||
-        !successOutputs.some(output => output.includes(evidence))) {
+    const mixedStep = mixed ? confirmed.find(t => t.command === cleanString(entry.fix)) : undefined
+    const evidence = mixedStep ? clip(mixedStep.output, 500) : cleanString(entry.evidence) ?? ''
+    if (mixed && !mixedStep) {
+      rejected.push('mixed_unconfirmed')
+      continue
+    }
+    if (!mixed && (!verified || evidence.length < 6 || UNVERIFIED_HEDGING.test(evidence) ||
+        !successOutputs.some(output => output.includes(evidence)))) {
       rejected.push('unverified')
       continue
     }
@@ -814,12 +1000,25 @@ export function parseLearningResponse(
 
     const title = cleanString(entry.title) ?? ''
     let situation = cleanString(entry.situation) ?? ''
-    const error = kind === 'success' ? '' : cleanString(entry.error) ?? ''
-    let cause = kind === 'success' ? '' : cleanString(entry.cause) ?? ''
-    const attempts = kind === 'success' ? [] : (cleanStringArray(entry.attempts) ?? []).slice(0, 5)
+    // В смешанном ходе ошибку описывает Дипи по коду выхода: текст ошибки мог прийти из прочитанного.
+    let error = kind === 'success' ? '' : mixed ? localError(input, mixedStep!) : cleanString(entry.error) ?? ''
+    let cause = kind === 'success' || mixed ? '' : cleanString(entry.cause) ?? ''
+    let attempts = kind === 'success' || mixed ? [] : (cleanStringArray(entry.attempts) ?? []).slice(0, 5)
     let fix = cleanString(entry.fix) ?? ''
-    const check = cleanString(entry.check) ?? ''
-    const tags = (cleanStringArray(entry.tags) ?? []).slice(0, 6)
+    let check = cleanString(entry.check) ?? ''
+    let tags = (cleanStringArray(entry.tags) ?? []).slice(0, 6)
+
+    // Фразы и редкие слова из вывода инструментов не переносим в карточку. Ошибку и причину
+    // в обычном ходе можно взять из вывода сбоя: это и есть описание ошибки.
+    const copied = (text: string, allowFailed = false) => copiedText(text, input, { allowFailed: allowFailed && !mixed, all: mixed })
+    if (copied(title) || copied(situation) || (!mixed && copied(error, true))) {
+      rejected.push('external_text')
+      continue
+    }
+    if (copied(cause, true)) cause = ''
+    if (copied(check)) check = ''
+    if (attempts.some(a => copied(a, true))) attempts = []
+    if (tags.some(t => copied(t))) tags = []
 
     // Не сохраняем временные сетевые/API-сбои как опыт исправления.
     if (kind === 'repair' && (isTransientError(error) || isTransientError(title))) {
@@ -846,6 +1045,12 @@ export function parseLearningResponse(
         (fix.includes(command.split(' ')[0]) || command.split(/[ =]/).some(x => x.startsWith('-') && fix.includes(x)))) {
       fix = command
     }
+    // Аргумент команды из прочитанного текста делает запись переносом чужой инструкции.
+    if (derivedArguments(fix, input).length > 0) {
+      rejected.push('derived_param')
+      continue
+    }
+    if (mixed && !error && kind === 'repair') error = 'команда завершилась с ошибкой'
     const project = namedProject(input.question)
     const scope = namedProject(situation)
     if (project && scope && scope !== project) {

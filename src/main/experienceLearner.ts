@@ -5,6 +5,7 @@ import {
   evaluateLearningWorthiness,
   isUnsafeExperienceCard,
   isUnsafeExperienceText,
+  learningAdmission,
   learningSearchQuery,
   parseLearningResponse,
   reportedFailure,
@@ -226,10 +227,11 @@ export class ExperienceLearner {
       ...copy,
       // Код выхода остаётся локальным. Аналитику передаём только признак сбоя.
       tools: copy.tools.map(step => {
-        const { name, output, batch, callId, command, exit } = step
-        return { name, output, failed: reportedFailure(step), batch, callId, command, ...(Number.isInteger(exit) ? { exit } : {}) }
+        const { name, output, batch, callId, command, exit, reads } = step
+        return { name, output, failed: reportedFailure(step), batch, callId, command, ...(Number.isInteger(exit) ? { exit } : {}), ...(reads ? { reads: true } : {}) }
       }),
       sources: [...copy.sources],
+      ...(copy.priorSources ? { priorSources: [...copy.priorSources] } : {}),
       // показанная карточка с именем из пути не уходит аналитику (карточки правят вручную)
       presentedExperiences: copy.presentedExperiences?.filter(p => !cardMentions(p, redacted.names)).map(p => ({ ...p, tags: [...p.tags] })),
       reviewProblems: copy.reviewProblems ? [...copy.reviewProblems] : undefined
@@ -407,10 +409,14 @@ export class ExperienceLearner {
       ev.condition && (isUnsafeExperienceText(ev.condition) || mentionsName(ev.condition, names)) ? { ...ev, condition: undefined } : ev)
 
     // Хранилище вызывает sources повторно после асинхронного шифрования, до COMMIT.
+    // В смешанном ходе прочитанный текст не попал ни в запрос, ни в запись: хранилище проверяет
+    // источники допуска. Отказ допуска даёт недоверенный список, и хранилище откажет само.
+    const admission = learningAdmission(input)
+    const admitted = admission.mode === 'refused' ? [...input.sources, admission.reason] : admission.sources
     const ctx = {
       sources: () => {
         if (this.alive(jobEpoch, controller.signal)) throw new ExperienceError('untrusted')
-        return [...input.sources]
+        return [...admitted]
       }
     }
 
