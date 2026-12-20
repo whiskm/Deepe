@@ -346,7 +346,7 @@ test('происхождение текста: отказ при перенос�
 
   await t.test('смешанный ход: файл прочитан в ходе, запрос без вывода и ответа, команда подтверждена локально', async () => {
     chat.createSession()
-    const r = await turn('Прочитай заметки и запусти тесты проекта web', [
+    const r = await turn('Прочитай заметки и запусти тесты проекта web с конфигурацией ci', [
       () => toolCall('rf1', 'read_file', { path: 'C:/work/web/NOTES.md' }),
       () => toolCall('sm1', 'shell_run', { command: 'npm test --config ci' }),
       () => okCompletion('Готово: прочитала заметки (' + MARKER + '), тесты прошли.')
@@ -373,7 +373,7 @@ test('происхождение текста: отказ при перенос�
 
   await t.test('смешанный ход: чтение через оболочку отмечено без текста команды', async () => {
     chat.createSession()
-    const r = await turn('Посмотри заметки и запусти тесты проекта web', [
+    const r = await turn('Посмотри заметки и запусти тесты проекта web с конфигурацией ci', [
       () => toolCall('st3', 'shell_run', { command: 'type NOTES.txt' }),
       () => toolCall('sm3', 'shell_run', { command: 'npm test --config ci' }),
       () => okCompletion(ANSWER)
@@ -388,7 +388,7 @@ test('происхождение текста: отказ при перенос�
     const { id } = chat.createSession()
     webTurn(id)
     cleanTurns(id, 3, 0)
-    const r = await turn('Прочитай заметки и запусти тесты проекта web', [
+    const r = await turn('Прочитай заметки и запусти тесты проекта web с конфигурацией ci', [
       () => toolCall('rf4', 'read_file', { path: 'C:/work/web/NOTES.md' }),
       () => toolCall('sm4', 'shell_run', { command: 'npm test --config ci' }),
       () => okCompletion(ANSWER)

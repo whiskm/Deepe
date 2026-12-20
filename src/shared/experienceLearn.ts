@@ -308,6 +308,12 @@ function tokens(text: string): string[] {
 }
 const COMMAND_WORDS = new Set(['build', 'test', 'check', 'compile', 'validate', 'export', 'run', 'pytest', 'm'])
 
+/** Значения аргументов команды: без имени программы, подкоманды и имён флагов. */
+function commandValues(command: string): string[] {
+  return [...new Set(command.trim().split(/[\s=]+/).slice(1)
+    .filter(v => !v.startsWith('-')).flatMap(tokens).filter(v => !COMMAND_WORDS.has(v)))]
+}
+
 /** Текст, которому можно доверять при сверке: слова пользователя и показанные карточки из хранилища. */
 function trustedWords(input: LearningTurnInput): Set<string> {
   const out = new Set(tokens(input.question))
@@ -327,9 +333,7 @@ function trustedWords(input: LearningTurnInput): Set<string> {
 export function derivedArguments(command: string, input: LearningTurnInput): string[] {
   const trusted = trustedWords(input)
   const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
-  const values = command.trim().split(/[\s=]+/).slice(1)
-    .filter(v => !v.startsWith('-')).flatMap(tokens).filter(v => !COMMAND_WORDS.has(v))
-  return [...new Set(values)].filter(v => {
+  return commandValues(command).filter(v => {
     if (trusted.has(v)) return false
     const first = steps.findIndex(t => t.command !== undefined && tokens(t.command).includes(v))
     return steps.some((t, i) => (first < 0 || i < first) && tokens(t.output).includes(v))
@@ -461,7 +465,22 @@ function substantiveFailedSteps(tools: LearningToolStep[]): LearningToolStep[] {
 /** Шаги смешанного хода, которые подтверждают результат без чтения вывода аналитиком. */
 function mixedProof(input: LearningTurnInput): LearningToolStep[] {
   const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
-  return proofSteps(steps).filter(t => !t.reads && confirmedCommand(t) && derivedArguments(t.command!, input).length === 0)
+  return proofSteps(steps).filter(t => !t.reads && confirmedCommand(t) &&
+    derivedArguments(t.command!, input).length === 0 && independentArguments(t.command!, input))
+}
+
+/**
+ * Аргументы команды известны до первого вывода инструментов хода: их назвал пользователь,
+ * они есть в показанной карточке или в команде первого пакета вызовов (он запланирован до любого вывода).
+ * Любой вывод может нести текст файла, а пересказ своими словами сверкой не находится.
+ */
+export function independentArguments(command: string, input: LearningTurnInput): boolean {
+  const trusted = trustedWords(input)
+  const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
+  const first = steps[0]
+  const planned = steps.filter(t => t === first || (first?.batch !== undefined && t.batch === first.batch))
+  for (const t of planned) if (t.command) for (const w of tokens(t.command)) trusted.add(w)
+  return commandValues(command).every(v => trusted.has(v))
 }
 
 /**
@@ -523,6 +542,13 @@ export function evaluateLearningWorthiness(input: LearningTurnInput): Worthiness
     const derived = proof.some(t => !t.reads && confirmedCommand(t) && derivedArguments(t.command!, input).length > 0)
     return { worth: false, triggers: [], reason: derived ? 'derived_param' : 'mixed_unconfirmed' }
   }
+  // Обычный ход: если каждая локально подтверждённая команда выполнена с аргументом из вывода,
+  // вывод с этим текстом в запрос не отправляем.
+  const confirmedProof = proof.filter(confirmedCommand)
+  if (!mixed && !presented.length && confirmedProof.length > 0 &&
+      confirmedProof.every(t => derivedArguments(t.command!, input).length > 0)) {
+    return { worth: false, triggers: [], reason: 'derived_param' }
+  }
 
   // Проверяем исходные строки до усечения. Аргументы инструментов в запрос не входят.
   // В смешанном ходе вывод, ответ и замечания проверки в запрос не уходят.
@@ -562,6 +588,14 @@ function selectDigestTools(tools: LearningToolStep[]): LearningToolStep[] {
     .sort((a, b) => a - b)
     .slice(-8)
     .map((i) => meaningful[i])
+}
+
+const SUCCESS_LINE = /\b(?:build ok|export ok|tests? ok|\d+ passed|build succeeded|exit code[: ]+0)\b|код выхода[: ]+0/iu
+
+/** Строка итога из успешного вывода, иначе первая непустая строка. */
+function successLine(output: string): string {
+  const lines = output.split('\n').map(l => l.trim()).filter(Boolean)
+  return clip(lines.find(l => SUCCESS_LINE.test(l)) ?? lines[0] ?? '', 200)
 }
 
 /**
@@ -633,7 +667,9 @@ export function buildLearningPrompt(
       : {
           name: t.name,
           failed: reportedFailure(t),
-          output: clip(t.output, 500)
+          // Описание ошибки нужно аналитику целиком. Из успешного вывода хватает строки с итогом:
+          // остальное может быть текстом файлов, который печатают сборка и тесты.
+          output: reportedFailure(t) ? clip(t.output, 500) : successLine(t.output)
         })
   }
   if (mixed) payload.mixed = true
