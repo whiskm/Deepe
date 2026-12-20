@@ -20,20 +20,28 @@ export const RETOLD_SOURCE = 'пересказ внешнего текста'
 /** Источник для фильтра обучения: сводка ранней части чата построена из внешнего текста. */
 export const SUMMARY_SOURCE = 'сводка с внешним текстом'
 
+/**
+ * Версия расчёта метки. #84 записывал 0 у пересказов (метка ослабевала по шагам),
+ * поэтому нулю без текущей версии не доверяем.
+ */
+export const PROVENANCE_VERSION = 2
+
 export interface ProvenanceMessage {
   role: string
   notice?: boolean
   taint?: Taint
+  taintVersion?: number
   immersion?: { kind: string }
 }
 
 type SourcesOf<M> = (messages: M[]) => string[]
 
 /**
- * Метки всех сообщений за один проход. Новые ответы хранят метку сами. Для ответов без поля
- * (сохранены до этой версии или другим путём) оценка с запасом:
+ * Метки всех сообщений за один проход. Новые ответы хранят метку и версию расчёта.
+ * Ненулевой метке доверяем всегда: она может только завысить осторожность.
+ * Для ответов без метки или с нулём старой версии оценка с запасом:
  * 2, если внешний текст был в его ходе или это ответ «Погружения» (цепочка шагов не хранится в истории);
- * 1, если внешний текст был раньше в чате; иначе 0. У остальных сообщений 0.
+ * 1, если раньше в чате был внешний текст или ответ с меткой; иначе 0. У остальных сообщений 0.
  */
 export function answerTaints<M extends ProvenanceMessage>(all: M[], sourcesOf: SourcesOf<M>): Taint[] {
   const out: Taint[] = []
@@ -47,10 +55,11 @@ export function answerTaints<M extends ProvenanceMessage>(all: M[], sourcesOf: S
     const own = hasUntrustedExperienceSources(sourcesOf([m]))
     let t: Taint = 0
     if (m.role === 'assistant' && !m.notice) {
-      if (m.taint === 0 || m.taint === 1 || m.taint === 2) t = m.taint
+      if (m.taint === 1 || m.taint === 2) t = m.taint
+      else if (m.taint === 0 && m.taintVersion === PROVENANCE_VERSION) t = 0
       else t = m.immersion || inTurn || own ? 2 : before ? 1 : 0
     }
-    inTurn ||= own
+    inTurn ||= own || t > 0
     out.push(t)
   }
   return out

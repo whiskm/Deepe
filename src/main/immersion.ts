@@ -53,7 +53,7 @@ import { scopedExperienceForQuestion, learningGeneration, scheduleExperienceLear
 import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
 import { hasUntrustedExperienceSources } from '../shared/experienceLearn'
-import { contextProvenance, type Taint } from '../shared/experienceProvenance'
+import { contextProvenance, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
 import type { ExperienceTurn } from './experienceContext'
 import { selection } from './toolCatalog'
 import { collectOutputs } from './tools'
@@ -1597,6 +1597,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
         out: task.out.length > 0 ? [...task.out] : null,
         immersion: { taskId: task.record.id, number: task.record.number, kind: 'final' },
         taint: taskTaint(task),
+        taintVersion: PROVENANCE_VERSION,
         ts: Date.now()
       }
       // ведущая меняла файлы: под ответом кнопка «Откатить», как в обычном чате
@@ -1715,6 +1716,7 @@ function pause(task: Task, turn: TurnState, ask: ToolCall): void {
     out: null,
     immersion: { taskId: task.record.id, number: task.record.number, kind: 'question' },
     taint: taskTaint(task),
+    taintVersion: PROVENANCE_VERSION,
     ts: Date.now()
   }
   appendMessage(task.record.sessionId, message)

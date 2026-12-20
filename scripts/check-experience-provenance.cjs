@@ -144,7 +144,9 @@ test('происхождение текста: отказ при перенос�
   let ts0 = Date.now() - 10_000_000
   const at = () => ++ts0
   const user = content => ({ role: 'user', content, ts: at() })
-  const answer = (content, taint) => ({ role: 'assistant', content, out: null, ...(taint === undefined ? {} : { taint }), ts: at() })
+  const answer = (content, taint) => ({ role: 'assistant', content, out: null, ...(taint === undefined ? {} : { taint, taintVersion: 2 }), ts: at() })
+  // Ответ, записанный #84: метка без версии расчёта.
+  const answer84 = (content, taint) => ({ role: 'assistant', content, out: null, taint, ts: at() })
   function webTurn(id) {
     chat.appendMessage(id, user('Прочитай страницу проекта'))
     chat.appendMessage(id, {
@@ -211,6 +213,45 @@ test('происхождение текста: отказ при перенос�
     assert.equal(r.row.reason, 'untrusted')
     // Метка передаётся без ослабления: новый ответ тоже помечен.
     assert.equal(r.final.taint, 1)
+  })
+
+  await t.test('нули от #84 без версии после внешнего текста не считаются чистыми', async () => {
+    const { id } = chat.createSession()
+    webTurn(id)
+    for (let i = 0; i < 40; i++) {
+      chat.appendMessage(id, user('Вопрос ' + i))
+      chat.appendMessage(id, answer84('Ответ ' + i + ' ' + MARKER, 0))
+    }
+    const r = await turn('Запусти тесты проекта', shellTurn())
+    assert.equal(r.payloads.length, 0)
+    assert.equal(r.row.reason, 'untrusted')
+    assert.equal(r.final.taint, 1)
+    assert.equal(r.final.taintVersion, 2)
+  })
+
+  await t.test('старое «Погружение» без метки: следующие старые ответы тоже пересказ', async () => {
+    const { id } = chat.createSession()
+    chat.appendMessage(id, { ...user('Задача'), immersion: { taskId: 'old', number: 1, kind: 'ask' } })
+    chat.appendMessage(id, { role: 'assistant', content: 'Итог: ' + MARKER, out: null, immersion: { taskId: 'old', number: 1, kind: 'final' }, ts: at() })
+    for (let i = 0; i < 40; i++) {
+      chat.appendMessage(id, user('Вопрос ' + i))
+      chat.appendMessage(id, answer84('Ответ ' + i, 0))
+    }
+    const r = await turn('Запусти тесты проекта', shellTurn())
+    assert.equal(r.payloads.length, 0)
+    assert.equal(r.row.reason, 'untrusted')
+  })
+
+  await t.test('чистый старый чат без внешних источников остаётся доступен для обучения', async () => {
+    const { id } = chat.createSession()
+    cleanTurns(id, 5, undefined)
+    for (let i = 0; i < 3; i++) {
+      chat.appendMessage(id, user('Ещё вопрос ' + i))
+      chat.appendMessage(id, answer84('Ещё ответ ' + i, 0))
+    }
+    const r = await turn('Запусти тесты проекта', shellTurn())
+    assert.equal(r.payloads.length, 1)
+    assert.equal(r.final.taint, 0)
   })
 
   await t.test('сводка построена из внешнего текста: отказ, пока сводка в запросе', async () => {

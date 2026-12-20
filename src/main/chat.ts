@@ -18,7 +18,7 @@ import { outputPaths, produced } from './deliverables'
 import { cancelExperienceLearning, scopedExperienceForQuestion, learningGeneration, scheduleExperienceLearning, setExperienceLimitsListener } from './experience'
 import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
-import { contextProvenance, RETOLD_SOURCE, answerTaints, type Taint } from '../shared/experienceProvenance'
+import { contextProvenance, RETOLD_SOURCE, answerTaints, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
 import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
 import { hasUntrustedExperienceSources, learningCommand, type LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
@@ -115,6 +115,8 @@ interface StoredMessageBase {
   experience?: ChatExperienceMeta
   /** у ответа Дипи: метка пересказа внешнего текста (src/shared/experienceProvenance.ts) */
   taint?: Taint
+  /** версия расчёта метки (PROVENANCE_VERSION) */
+  taintVersion?: number
   ts: number
 }
 
@@ -3006,6 +3008,7 @@ async function runSteps(
       // файлы — только у итогового ответа хода; у промежуточных шагов out = null
       out: result.toolCalls.length === 0 && turnOut.length > 0 ? [...turnOut] : null,
       taint: seenTaint,
+      taintVersion: PROVENANCE_VERSION,
       ts: Date.now()
     }
     const moodName = mood?.mood ?? parsed.mood
