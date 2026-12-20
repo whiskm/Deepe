@@ -3,6 +3,8 @@ import { duplicateExperience, namedProject, ExperienceError, type Experience } f
 import {
   buildLearningPrompt,
   evaluateLearningWorthiness,
+  isUnsafeExperienceCard,
+  isUnsafeExperienceText,
   learningSearchQuery,
   parseLearningResponse,
   type LearningMode,
@@ -222,7 +224,8 @@ export class ExperienceLearner {
       ...copy,
       tools: copy.tools.map(({ name, output, failed, batch, callId, command }) => ({ name, output, failed, batch, callId, command })),
       sources: [...copy.sources],
-      presentedExperiences: copy.presentedExperiences?.map(p => ({ ...p, tags: [...p.tags] })),
+      // показанная карточка с именем из пути не уходит аналитику (карточки правят вручную)
+      presentedExperiences: copy.presentedExperiences?.filter(p => !cardMentions(p, redacted.names)).map(p => ({ ...p, tags: [...p.tags] })),
       reviewProblems: copy.reviewProblems ? [...copy.reviewProblems] : undefined
     }
 
@@ -274,7 +277,8 @@ export class ExperienceLearner {
         limit: 5
       })
       const project = namedProject(input.question)
-      candidates = found.items.filter(item => !projectMismatch(project, item))
+      // существующие записи тоже уходят аналитику: без путей, секретов и имени из пути
+      candidates = found.items.filter(item => !projectMismatch(project, item) && !isUnsafeExperienceCard(item) && !cardMentions(item, names))
     } catch (err) {
       return emptyResult(input, 'skipped', err instanceof ExperienceError ? err.code : 'storage')
     }
@@ -286,6 +290,8 @@ export class ExperienceLearner {
     const model = this.options.model?.() || DEFAULT_MODEL
     const timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     const messages = buildLearningPrompt(input, triggers, candidates)
+    // Итоговый запрос проверяется целиком, по строкам после разбора JSON: в JSON обратные косые черты удвоены.
+    if (unsafeRequest(messages, names)) return emptyResult(input, 'skipped', 'unsafe_input')
     // Оценка с запасом после асинхронного поиска. Считаем байты UTF-8 вместо токенов,
     // полный ответ и пиковый тариф без кэша.
     const price = PRICES[model] ?? PRICES[DEFAULT_MODEL]
@@ -389,8 +395,10 @@ export class ExperienceLearner {
         if (leak) baseResult.rejected.push('unsafe')
         return !leak
       })
-      parsed.evaluations = parsed.evaluations.map(ev => (ev.condition && mentionsName(ev.condition, names) ? { ...ev, condition: undefined } : ev))
     }
+    // условие оценки сохраняется в карточке: та же проверка, что у полей записи
+    parsed.evaluations = parsed.evaluations.map(ev =>
+      ev.condition && (isUnsafeExperienceText(ev.condition) || mentionsName(ev.condition, names)) ? { ...ev, condition: undefined } : ev)
 
     // Хранилище вызывает sources повторно после асинхронного шифрования, до COMMIT.
     const ctx = {
@@ -532,4 +540,34 @@ export class ExperienceLearner {
     }
     return { ...baseResult, status: 'skipped', reason: parsed.decision === 'save' ? (baseResult.rejected[0] || 'nothing_saved') : parsed.reason }
   }
+}
+
+type CardText = { title?: string; situation?: string; error?: string; cause?: string; fix?: string; check?: string; attempts?: string[]; tags?: string[] }
+
+function cardMentions(card: CardText, names: readonly string[]): boolean {
+  if (names.length === 0) return false
+  return [card.title, card.situation, card.error, card.cause, card.fix, card.check, ...(card.attempts ?? []), ...(card.tags ?? [])]
+    .some(t => typeof t === 'string' && mentionsName(t, names))
+}
+
+function strings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === 'string') out.push(value)
+  else if (Array.isArray(value)) for (const v of value) strings(v, out)
+  else if (value && typeof value === 'object') for (const v of Object.values(value)) strings(v, out)
+  return out
+}
+
+/** Запрос аналитику после добавления карточек: путь, секрет или имя из пути в любой строке. */
+function unsafeRequest(messages: Array<{ role: string; content: string }>, names: readonly string[]): boolean {
+  const user = messages.filter(m => m.role === 'user')
+  for (const m of user) {
+    let data: unknown
+    try {
+      data = JSON.parse(m.content)
+    } catch {
+      data = m.content
+    }
+    if (strings(data).some(t => isUnsafeExperienceText(t) || mentionsName(t, names))) return true
+  }
+  return false
 }
