@@ -1107,6 +1107,20 @@ test('сквозной путь: обычный чат (самопроверка
   assert.equal(bgCalls, 2)
   assert.ok(!JSON.stringify(diagnostics()).includes('PRIVATE'))
 
+  // «Погружение»: в истории только ответ-пересказ прошлой задачи, без сырого внешнего текста.
+  // Диагностика и допуск считают прошлые источники одинаково.
+  const retold = chat.createSession()
+  chat.appendMessage(retold.id, { role: 'user', content: 'Прошлая задача', ts: Date.now() })
+  chat.appendMessage(retold.id, { role: 'assistant', content: 'Итог по сайту', out: null, taint: 2, ts: Date.now() })
+  chat.setTurnDelegate({ prepare: immersionDelegate, stopIdle: () => false })
+  await immersionStore.setImmersionEnabled(true)
+  await ask('Спроектируй план резервного копирования без простоя')
+  await immersionStore.setImmersionEnabled(false)
+  chat.setTurnDelegate(null)
+  await waitFor(() => diagnostics().length >= 5)
+  assert.deepEqual([diagnostics()[4].mode, diagnostics()[4].reason, diagnostics()[4].historyOnly], ['immersion', 'untrusted', true])
+  assert.equal(bgCalls, 2)
+
   // 3. Очистка памяти через clearMemory() очищает и хранилище опыта
   const clearMsg = await memory.clearMemory()
   assert.match(clearMsg, /записей опыта 2/)
