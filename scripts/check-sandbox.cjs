@@ -36,7 +36,9 @@ function project(name, extra = {}) {
   writeFileSync(join(dir, 'src', 'app.txt'), 'app\r\n')
   writeFileSync(join(dir, 'test.cmd'), [
     '@echo off',
-    'findstr /c:"VALUE=42" config.txt >nul || (echo TESTS FAILED & exit /b 1)',
+    // findstr в AppContainer печатает Access is denied (Windows CI), поэтому проверка встроенными командами cmd
+    'set /p LINE=<config.txt',
+    'if not "%LINE%"=="VALUE=42" (echo TESTS FAILED & exit /b 1)',
     'echo ok> result.txt',
     'echo TESTS PASSED'
   ].join('\r\n') + '\r\n')
@@ -71,7 +73,7 @@ test('копия: секреты и .git не копируются, оригин
   const root = join(base, 'root-copy')
   const copy = sb.prepareSandboxCopy(src, root)
   assert.equal(copy.ok, true)
-  assert.deepEqual(copy.skipped.sort(), ['.env', '.git/', 'certs/server.pem', 'id_rsa'])
+  assert.deepEqual(copy.skipped.sort(), ['.env', '.git/', 'certs/server.pem', 'id_rsa', 'secret.txt'])
   assert.ok(existsSync(join(copy.copy, 'deep', 'a', 'b.txt')))
   assert.ok(existsSync(join(copy.copy, 'test.cmd')))
   for (const gone of ['.env', '.git', 'id_rsa', join('certs', 'server.pem')]) assert.ok(!existsSync(join(copy.copy, gone)), gone)
@@ -110,6 +112,20 @@ test('доступность: выключено, не Windows, старая Win
 /* ---------------- изоляция: только Windows с помощником ---------------- */
 
 const winOnly = { skip: !IS_WIN ? 'только Windows' : !existsSync(HELPER) && !REQUIRED ? 'нет помощника deepe-sandbox.exe' : false }
+
+// ping в контейнере без сети завершается сразу (Windows CI), поэтому задержки и долгие процессы
+// делаются встроенным циклом cmd. Каждый шаг дописывает точку в tick.txt: рост файла значит, что процесс жив.
+const TICK = 'for /l %i in (1,1,2000000000) do @echo .>>tick.txt'
+const sizeOf = file => existsSync(file) ? statSync(file).size : 0
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+/** Процесс остановлен, если tick.txt больше не растёт. */
+async function assertStopped(file, message) {
+  await sleep(1000)
+  const first = sizeOf(file)
+  await sleep(3000)
+  assert.equal(sizeOf(file), first, message)
+}
 
 async function inCopy(name, command, limits = {}) {
   const src = project(name)
@@ -208,11 +224,17 @@ test('Windows: сети нет, включая локальный адрес', w
 test('Windows: переменные окружения хоста не передаются', winOnly, async () => {
   process.env.DEEPE_SANDBOX_CANARY = TOKEN
   try {
-    const { r } = await inCopy('env', 'set')
+    const { copy, r } = await inCopy('env', 'set')
     assert.equal(r.ok, true, JSON.stringify(r))
     assert.match(r.output, /DEEPE_SANDBOX=1/)
     assert.ok(!r.output.includes(TOKEN))
-    assert.ok(!/^(?:APPDATA|LOCALAPPDATA|USERNAME|GITHUB_TOKEN)=/im.test(r.output))
+    assert.ok(!/^(?:APPDATA|USERNAME|GITHUB_TOKEN)=/im.test(r.output))
+    // LOCALAPPDATA нужна CreateProcess. Контейнер может видеть только папку своего профиля.
+    const local = r.output.match(/^LOCALAPPDATA=(.*)$/im)
+    if (local) {
+      const own = ('\\Packages\\' + sb.containerName(copy.id)).toLowerCase()
+      assert.ok(local[1].trim().toLowerCase().includes(own), 'контейнер видит LOCALAPPDATA хоста: ' + local[1].trim())
+    }
   } finally {
     delete process.env.DEEPE_SANDBOX_CANARY
   }
@@ -228,25 +250,58 @@ test('Windows: лимиты Job Object (процессы, процессорно
   assert.equal(cpu.r.limit, 'cpu', JSON.stringify(cpu.r))
   assert.equal(cpu.r.timedOut, false)
 
-  const okMem = await inCopy('limit-mem-ok', 'powershell -NoProfile -NonInteractive -Command "$b = New-Object byte[] (16MB); \'ALLOCATED\'"', { memoryMb: 512 })
-  assert.match(okMem.r.output, /ALLOCATED/, JSON.stringify(okMem.r))
-  const mem = await inCopy('limit-mem', 'powershell -NoProfile -NonInteractive -Command "$b = New-Object byte[] (600MB); $b[1] = 1; \'ALLOCATED\'"', { memoryMb: 256 })
+  // Без командлетов: модули PowerShell в контейнере не загружаются (New-Object не найден, Windows CI).
+  // ErrorActionPreference=Stop: после ошибки выделения ALLOCATED не печатается.
+  const alloc = mb => `powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $b = [byte[]]::new(${mb}MB); $b[1] = 1; 'ALLOCATED'"`
+  const okMem = await inCopy('limit-mem-ok', alloc(16), { memoryMb: 512, wallSeconds: 60 })
+  assert.equal(okMem.r.exit, 0, JSON.stringify(okMem.r))
+  assert.equal(okMem.r.output.trim(), 'ALLOCATED', JSON.stringify(okMem.r))
+  assert.equal(okMem.r.limit, null)
+  const mem = await inCopy('limit-mem', alloc(600), { memoryMb: 256, wallSeconds: 60 })
   assert.ok(!mem.r.output.includes('ALLOCATED'), JSON.stringify(mem.r))
   assert.equal(mem.r.limit, 'memory')
 
   const started = Date.now()
-  const wall = await inCopy('limit-wall', 'ping -n 60 127.0.0.1 >nul', { wallSeconds: 3 })
-  assert.equal(wall.r.timedOut, true)
+  const wall = await inCopy('limit-wall', TICK, { wallSeconds: 3 })
+  assert.equal(wall.r.timedOut, true, JSON.stringify(wall.r))
   assert.equal(wall.r.exit, null)
   assert.ok(Date.now() - started < 20000)
+  assert.ok(sizeOf(join(wall.copy.copy, 'tick.txt')) > 0, 'цикл не работал')
+  await assertStopped(join(wall.copy.copy, 'tick.txt'), 'процесс пережил лимит времени')
 })
 
 test('Windows: процессы, запущенные командой, завершаются вместе с ней', winOnly, async () => {
-  const { copy, r } = await inCopy('tree', 'start "" /b cmd /c "ping -n 5 127.0.0.1 >nul & echo late> late.txt" & echo STARTED')
+  // Фоновый процесс пишет tick.txt. Команда завершается, как только он начал писать.
+  const { copy, r } = await inCopy('tree',
+    `start "" /b cmd /d /c "${TICK}" & for /l %j in (1,1,2000000) do @if exist tick.txt (echo STARTED & exit 0)`)
   assert.equal(r.ok, true, JSON.stringify(r))
-  assert.match(r.output, /STARTED/)
-  await new Promise(resolve => setTimeout(resolve, 8000))
-  assert.ok(!existsSync(join(copy.copy, 'late.txt')), 'дочерний процесс пережил команду')
+  assert.match(r.output, /STARTED/, JSON.stringify(r))
+  assert.equal(r.timedOut, false)
+  await assertStopped(join(copy.copy, 'tick.txt'), 'дочерний процесс пережил команду')
+})
+
+test('Windows: диагностика запуска программ в контейнере (без проверок)', winOnly, async t => {
+  const diag = [
+    '@echo off', 'ver',
+    'findstr /? >nul', 'echo findstr=%errorlevel%',
+    'findstr /c:"VALUE" config.txt', 'echo findstr-file=%errorlevel%',
+    'type config.txt | findstr VALUE', 'echo findstr-pipe=%errorlevel%',
+    'icacls config.txt', 'icacls .',
+    '"%SystemRoot%\\System32\\findstr.exe" /? >nul', 'echo findstr-full=%errorlevel%',
+    'where findstr', 'echo where=%errorlevel%',
+    'cmd /d /c echo nested-ok', 'echo cmd=%errorlevel%',
+    'ping -n 1 127.0.0.1', 'echo ping=%errorlevel%',
+    'curl.exe --version', 'echo curl=%errorlevel%',
+    'reg query "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" /v CurrentBuild', 'echo reg=%errorlevel%',
+    'powershell -NoProfile -NonInteractive -Command "\'ps-ok\'"', 'echo ps=%errorlevel%',
+    'icacls "%SystemRoot%\\System32\\findstr.exe"', 'echo icacls=%errorlevel%',
+    'echo LOCALAPPDATA=%LOCALAPPDATA%', 'echo TEMP=%TEMP%'
+  ].join('\r\n') + '\r\n'
+  const src = project('diag', { 'diag.cmd': diag })
+  const copy = sb.prepareSandboxCopy(src, join(base, 'root-diag'))
+  assert.equal(copy.ok, true)
+  const r = await sb.runInCopy(HELPER, copy, 'diag.cmd', { ...sb.DEFAULT_LIMITS, wallSeconds: 60 })
+  for (const line of (r.ok ? r.output : JSON.stringify(r)).split(/\r?\n/)) if (line.trim()) t.diagnostic(line)
 })
 
 test('Windows: после сбоя помощника процессы завершены, копия и профиль удаляются', winOnly, async () => {
@@ -255,16 +310,68 @@ test('Windows: после сбоя помощника процессы заве�
   const copy = sb.prepareSandboxCopy(src, root)
   const name = sb.containerName(copy.id)
   const child = spawn(HELPER, ['run', '--name', name, '--dir', copy.copy, '--wall-seconds', '60',
-    '--command-b64', Buffer.from('ping -n 3 127.0.0.1 >nul & echo late> late.txt & ping -n 60 127.0.0.1 >nul').toString('base64')],
+    '--command-b64', Buffer.from(TICK).toString('base64')],
   { windowsHide: true, stdio: 'ignore' })
-  await new Promise(resolve => setTimeout(resolve, 1000))
+  // Подписка до ожидания: раннее завершение помощника не должно подвешивать CI.
+  const stopped = new Promise(resolve => {
+    child.once('exit', () => resolve('exit'))
+    child.once('error', () => resolve('error'))
+  })
+  const ready = await Promise.race([stopped, new Promise(resolve => setTimeout(() => resolve('running'), 1000))])
+  assert.equal(ready, 'running', 'помощник завершился до имитации аварии')
   const profile = join(process.env.LOCALAPPDATA, 'Packages', name.toLowerCase())
   const profileSeen = existsSync(profile)
-  child.kill()
-  await new Promise(resolve => child.once('exit', resolve))
-  await new Promise(resolve => setTimeout(resolve, 6000))
-  assert.ok(!existsSync(join(copy.copy, 'late.txt')), 'процесс в контейнере пережил помощника')
+  assert.ok(child.kill())
+  assert.equal(await stopped, 'exit')
+  assert.ok(sizeOf(join(copy.copy, 'tick.txt')) > 0, 'цикл в контейнере не работал до аварии')
+  await assertStopped(join(copy.copy, 'tick.txt'), 'процесс в контейнере пережил помощника')
+  // Имитируем завершение владельца копии после аварии.
+  writeFileSync(join(copy.dir, '.deepe-sandbox-owner'), copy.id + ':' + child.pid)
   assert.equal(await sb.sweepSandboxes(HELPER, root), 1)
   assert.deepEqual(readdirSync(root), [])
   if (profileSeen) assert.ok(!existsSync(profile), 'профиль контейнера не удалён')
+})
+
+test('очистка не удаляет чужие каталоги и активные копии', async () => {
+  const root = join(base, 'root-protect')
+  const unrelated = join(root, '0123456789abcdef')
+  mkdirSync(unrelated, { recursive: true })
+  writeFileSync(join(unrelated, 'original.txt'), TOKEN)
+  const active = sb.prepareSandboxCopy(project('active'), root)
+  assert.equal(await sb.sweepSandboxes('', root), 0)
+  assert.equal(readFileSync(join(unrelated, 'original.txt'), 'utf8'), TOKEN)
+  assert.ok(existsSync(active.copy))
+  const stale = sb.prepareSandboxCopy(project('stale'), root)
+  const exited = require('node:child_process').spawnSync(process.execPath, ['-e', 'process.exit(0)'])
+  assert.equal(exited.status, 0)
+  writeFileSync(join(stale.dir, '.deepe-sandbox-owner'), stale.id + ':' + exited.pid)
+  assert.equal(await sb.sweepSandboxes('', root), 1)
+  assert.ok(!existsSync(stale.dir))
+  assert.ok(existsSync(active.copy))
+})
+
+test('закрытый отказ при неполной пробе изоляции', () => {
+  const good = { ok: true, exit: 0, timedOut: false, truncated: false, limit: null, output: 'DONE' }
+  assert.equal(sb.probePassed(good, 'DONE', 'SECRET', false), true)
+  for (const change of [{ timedOut: true }, { truncated: true }, { limit: 'cpu' }, { exit: null },
+    { exit: 2 }, { output: '' }, { output: 'SECRET DONE' }]) {
+    assert.equal(sb.probePassed({ ...good, ...change }, 'DONE', 'SECRET', false), false)
+  }
+  assert.equal(sb.probePassed(good, 'DONE', 'SECRET', true), false)
+})
+
+test('источник и хранилище не пересекаются, пустые каталоги учитываются в лимите', () => {
+  const src = join(base, 'empty-tree')
+  mkdirSync(join(src, 'a', 'b'), { recursive: true })
+  assert.equal(sb.prepareSandboxCopy(src, join(src, 'root')).ok, false)
+  assert.equal(sb.prepareSandboxCopy(src, base).ok, false)
+  assert.equal(sb.prepareSandboxCopy(src, join(base, 'empty-root'), { maxFiles: 1, maxBytes: 10 }).reason, 'too_large')
+})
+
+test('файлы с учётными данными исключаются независимо от расширения', () => {
+  const src = project('credentials', { 'notes.ini': 'password=fixture', 'ordinary.md': 'hello', '.env-backup': 'x' })
+  const result = sb.prepareSandboxCopy(src, join(base, 'root-credentials'))
+  assert.equal(result.ok, true)
+  for (const name of ['notes.ini', '.env-backup', 'secret.txt']) assert.ok(!existsSync(join(result.copy, name)), name)
+  assert.equal(readFileSync(join(result.copy, 'ordinary.md'), 'utf8'), 'hello')
 })

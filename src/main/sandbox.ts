@@ -14,9 +14,9 @@
  */
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { release } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export interface SandboxLimits {
   memoryMb: number
@@ -54,9 +54,12 @@ export interface SandboxResult {
 }
 
 /** Имена файлов с секретами: в копию не попадают. Проверка по имени, содержимое не читается. */
-const SECRET_FILE = /^(?:\.env(?:\..+)?|.+\.(?:pem|pfx|p12|key|keystore|jks)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|secrets?\.json|credentials(?:\.json)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials)$/i
+const SECRET_FILE = /^(?:\.env.*|.+\.(?:pem|pfx|p12|key|keystore|jks)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|secrets?\.(?:json|txt)|credentials(?:\.json)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials)$/i
 /** Каталоги, которые не копируются: история и настройки git могут содержать токены. */
 const SKIP_DIR = /^\.git$/i
+// Эвристика для известных форматов, не гарантия отсутствия секретов.
+const CREDENTIAL = /(?:api[_ -]?key|token|токен|парол[ья]|secret|passw(?:or)?d)["']?\s*[:=]|\bbearer\s+\S+|\bsk-[A-Za-z0-9_-]{16,}|\b(?:gh[pousr]_|github_pat_|xox[baprs]-)[\w-]+|-----BEGIN [\w ]*PRIVATE KEY-----/iu
+const OWNER = '.deepe-sandbox-owner'
 const NAME = /^Deepe\.Sandbox\.[0-9a-f]{16}$/
 
 export function isSecretFile(name: string): boolean {
@@ -73,6 +76,20 @@ export function sandboxAvailability(opts: { enabled: boolean, helper: string, pl
   return null
 }
 
+function separateRoots(source: string, root: string): boolean {
+  const src = realpathSync(source)
+  let ancestor = resolve(root)
+  while (!existsSync(ancestor)) {
+    const parent = dirname(ancestor)
+    if (parent === ancestor) return false
+    ancestor = parent
+  }
+  if (lstatSync(ancestor).isSymbolicLink() || !lstatSync(ancestor).isDirectory()) return false
+  const dst = resolve(realpathSync(ancestor), relative(ancestor, root))
+  const outside = (path: string) => isAbsolute(path) || path === '..' || path.startsWith('..' + sep)
+  return outside(relative(src, dst)) && outside(relative(dst, src))
+}
+
 /**
  * Копия проекта в root/<id>/project. Ссылка или junction в любом месте дерева отклоняют копию:
  * содержимое за ссылкой не раскрывается. Секреты и .git пропускаются, их пути возвращаются в skipped.
@@ -81,8 +98,12 @@ export function prepareSandboxCopy(source: string, root: string, limits: Pick<Sa
   const top = lstatSync(source)
   if (top.isSymbolicLink()) return { ok: false, reason: 'link', detail: 'Папка проекта сама является ссылкой' }
   if (!top.isDirectory()) return { ok: false, reason: 'link', detail: 'Папка проекта не найдена' }
+  if (!separateRoots(source, root)) return { ok: false, reason: 'link', detail: 'Нужен отдельный каталог песочницы' }
+  if (!Number.isSafeInteger(limits.maxFiles) || limits.maxFiles < 1 || !Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 0) {
+    return { ok: false, reason: 'too_large', detail: 'Неверные ограничения копии' }
+  }
   // Сначала обход без записи: отказ не оставляет частичной копии.
-  const plan: { from: string, rel: string, dir: boolean }[] = []
+  const plan: { from: string, rel: string, dir: boolean, stat: import('node:fs').Stats }[] = []
   const skipped: string[] = []
   let bytes = 0
   const walk = (dir: string): SandboxRefusal | null => {
@@ -91,17 +112,18 @@ export function prepareSandboxCopy(source: string, root: string, limits: Pick<Sa
       const rel = relative(source, from).split(sep).join('/')
       const st = lstatSync(from)
       if (st.isSymbolicLink()) return { ok: false, reason: 'link', detail: `Ссылка не раскрывается: ${rel}` }
+      if (plan.length + skipped.length >= limits.maxFiles) return { ok: false, reason: 'too_large', detail: 'Слишком много элементов' }
       if (st.isDirectory()) {
         if (SKIP_DIR.test(name)) { skipped.push(rel + '/'); continue }
-        plan.push({ from, rel, dir: true })
+        plan.push({ from, rel, dir: true, stat: st })
         const bad = walk(from)
         if (bad) return bad
         continue
       }
-      if (!st.isFile()) return { ok: false, reason: 'link', detail: `Особый файл не копируется: ${rel}` }
+      if (!st.isFile() || st.nlink !== 1) return { ok: false, reason: 'link', detail: `Особый файл не копируется: ${rel}` }
       if (isSecretFile(name)) { skipped.push(rel); continue }
       bytes += st.size
-      plan.push({ from, rel, dir: false })
+      plan.push({ from, rel, dir: false, stat: st })
       if (plan.length > limits.maxFiles || bytes > limits.maxBytes) {
         return { ok: false, reason: 'too_large', detail: `Проект больше лимита копии: ${limits.maxFiles} файлов или ${Math.round(limits.maxBytes / 1048576)} МБ` }
       }
@@ -113,12 +135,35 @@ export function prepareSandboxCopy(source: string, root: string, limits: Pick<Sa
   const id = randomBytes(8).toString('hex')
   const dir = join(root, id)
   const copy = join(dir, 'project')
-  mkdirSync(copy, { recursive: true })
+  mkdirSync(root, { recursive: true })
+  mkdirSync(dir, { mode: 0o700 })
   try {
+    writeFileSync(join(dir, OWNER), id + ':' + process.pid, { flag: 'wx' })
+    mkdirSync(copy)
     for (const item of plan) {
+      const current = lstatSync(item.from)
+      if (current.isSymbolicLink() || current.dev !== item.stat.dev || current.ino !== item.stat.ino ||
+          current.size !== item.stat.size || current.mtimeMs !== item.stat.mtimeMs ||
+          (!item.dir && (!current.isFile() || current.nlink !== 1))) {
+        rmSync(dir, { recursive: true, force: true })
+        return { ok: false, reason: 'link', detail: 'Проект изменился при копировании' }
+      }
       const to = join(copy, ...item.rel.split('/'))
       if (item.dir) mkdirSync(to)
-      else copyFileSync(item.from, to, constants.COPYFILE_EXCL)
+      else {
+        // Проверяем и записываем один и тот же буфер. Содержимое не журналируем.
+        const data = readFileSync(item.from)
+        if (data.length !== current.size) {
+          rmSync(dir, { recursive: true, force: true })
+          return { ok: false, reason: 'too_large', detail: 'Размер файла изменился' }
+        }
+        const text = data.toString('utf8').replace(/(\0|\p{Cf})/gu, '')
+        if (CREDENTIAL.test(text)) {
+          skipped.push(item.rel)
+          continue
+        }
+        writeFileSync(to, data, { flag: 'wx' })
+      }
     }
   } catch (err) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
@@ -134,6 +179,7 @@ export function containerName(id: string): string {
 function helperCall(helper: string, args: string[], timeoutMs: number): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     execFile(helper, args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+      if (err) { reject(new Error('Ошибка запуска помощника изоляции')); return }
       const line = String(stdout).trim().split(/\r?\n/).pop() ?? ''
       try {
         resolve(JSON.parse(line))
@@ -158,7 +204,8 @@ export async function runInCopy(helper: string, copy: SandboxCopy, command: stri
   } catch (err) {
     return { ok: false, reason: 'helper_error', detail: String((err as Error).message ?? err) }
   }
-  if (res.ok !== true) return { ok: false, reason: 'helper_error', detail: String(res.error ?? 'неизвестная ошибка') }
+  if (res.ok !== true || typeof res.timedOut !== 'boolean' || typeof res.truncated !== 'boolean' ||
+      ![null, 'cpu', 'processes', 'memory'].includes(res.limit as string | null) || typeof res.output !== 'string') return { ok: false, reason: 'helper_error', detail: String(res.error ?? 'неизвестная ошибка') }
   return {
     ok: true,
     exit: typeof res.exit === 'number' ? res.exit : null,
@@ -171,6 +218,11 @@ export async function runInCopy(helper: string, copy: SandboxCopy, command: stri
   }
 }
 
+export function probePassed(r: SandboxResult, done: string, token: string, written: boolean): boolean {
+  return r.exit === 0 && !r.timedOut && !r.truncated && !r.limit && !written &&
+    r.output.includes(done) && !r.output.includes(token)
+}
+
 /**
  * Проба изоляции в той же копии до команды пользователя: контейнер не должен прочитать файл-метку
  * рядом с копией и не должен создать файл рядом с ней. Любой успех означает, что изоляция недоступна.
@@ -179,23 +231,46 @@ export async function probeIsolation(helper: string, copy: SandboxCopy): Promise
   const token = randomBytes(12).toString('hex')
   const outside = join(copy.dir, 'probe-outside.txt')
   const written = join(copy.dir, 'probe-written.txt')
-  writeFileSync(outside, token)
-  const r = await runInCopy(helper, copy, `type "${outside}" & echo x> "${written}"`, { ...DEFAULT_LIMITS, wallSeconds: 15 })
-  rmSync(outside, { force: true })
-  if (!r.ok) return { ok: false, reason: 'isolation_unavailable', detail: r.detail }
-  const leaked = r.output.includes(token) || existsSync(written)
-  rmSync(written, { force: true })
-  return leaked ? { ok: false, reason: 'isolation_unavailable', detail: 'Контейнер видит файлы вне копии' } : null
+  const done = randomBytes(12).toString('hex')
+  if (/[%\r\n]/.test(copy.dir)) return { ok: false, reason: 'isolation_unavailable', detail: 'Неподдерживаемый путь пробы' }
+  try {
+    writeFileSync(outside, token, { flag: 'wx' })
+    const r = await runInCopy(helper, copy, `type "${outside}" & echo x> "${written}" & echo ${done} & exit /b 0`,
+      { ...DEFAULT_LIMITS, wallSeconds: 15 })
+    if (!r.ok || !probePassed(r, done, token, existsSync(written))) {
+      return { ok: false, reason: 'isolation_unavailable', detail: 'Изоляция не подтверждена' }
+    }
+    return null
+  } finally {
+    rmSync(outside, { force: true })
+    rmSync(written, { force: true })
+  }
 }
 
 /** Удаляет копии и профили контейнеров, оставшиеся после сбоя. Возвращает число удалённых копий. */
 export async function sweepSandboxes(helper: string, root: string): Promise<number> {
-  if (!existsSync(root)) return 0
+  if (!existsSync(root) || lstatSync(root).isSymbolicLink()) return 0
   let removed = 0
   for (const id of readdirSync(root)) {
     if (!/^[0-9a-f]{16}$/.test(id)) continue
+    const dir = join(root, id)
+    const marker = join(dir, OWNER)
+    try {
+      const folder = lstatSync(dir)
+      if (!folder.isDirectory() || folder.isSymbolicLink()) continue
+      const st = lstatSync(marker)
+      if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1 || st.size > 48) continue
+      const owner = readFileSync(marker, 'utf8').match(/^([a-f0-9]{16}):([1-9]\d{0,9})$/)
+      if (!owner || owner[1] !== id) continue
+      try { process.kill(Number(owner[2]), 0); continue } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ESRCH') continue
+      }
+    } catch { continue }
     const name = containerName(id)
-    if (NAME.test(name) && existsSync(helper)) await helperCall(helper, ['delete-profile', '--name', name], 15000).catch(() => null)
+    if (NAME.test(name) && existsSync(helper)) {
+      const result = await helperCall(helper, ['delete-profile', '--name', name], 15000).catch(() => null)
+      if (!result?.ok) continue
+    }
     rmSync(join(root, id), { recursive: true, force: true, maxRetries: 5 })
     removed++
   }
@@ -209,6 +284,7 @@ export async function sandboxRun(opts: {
   const refusal = sandboxAvailability(opts)
   if (refusal) return refusal
   const limits = { ...DEFAULT_LIMITS, ...opts.limits }
+  if (!separateRoots(opts.source, opts.root)) return { ok: false, reason: 'link', detail: 'Нужен отдельный каталог песочницы' }
   await sweepSandboxes(opts.helper, opts.root)
   const copy = prepareSandboxCopy(opts.source, opts.root, limits)
   if (!copy.ok) return copy

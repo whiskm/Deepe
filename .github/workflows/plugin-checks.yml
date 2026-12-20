@@ -34,6 +34,7 @@ jobs:
       # Этап 6, прототип изоляции: помощник собирается из исходника, проверки изоляции идут только здесь
       - run: '& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /platform:x64 /target:exe /out:build\helper\deepe-sandbox.exe build\helper\SandboxRunner.cs'
       - run: pnpm test:sandbox
+        timeout-minutes: 10
         env:
           DEEPE_SANDBOX_REQUIRED: '1'
       - run: pnpm test:eval
