@@ -45,6 +45,11 @@ export interface LearningToolStep {
   name: string
   output: string
   failed: boolean
+  /**
+   * Код выхода shell_run от ОС, не из текста вывода. Пока только записывается:
+   * правила допуска к обучению его не читают (решение команды после офлайн-сравнения).
+   */
+  exit?: number
 }
 
 export interface PresentedExperience {

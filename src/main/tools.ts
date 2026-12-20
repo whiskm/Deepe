@@ -406,7 +406,7 @@ async function readBody(res: Response, limit = 2 * 1024 * 1024): Promise<string>
   }
 }
 
-function runProcess(command: string, kind: ShellKind, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+function runProcess(command: string, kind: ShellKind, cwd: string, timeoutMs: number, signal?: AbortSignal, onExit?: (code: number) => void): Promise<string> {
   return new Promise((resolvePromise) => {
     const child = spawnShell(command, kind, cwd)
     const out: Buffer[] = []
@@ -447,6 +447,8 @@ function runProcess(command: string, kind: ShellKind, cwd: string, timeoutMs: nu
         parts.push(`остановлено по таймауту (${Math.round(timeoutMs / 1000)} с). Долгую команду или сервер запускай с background: true и читай вывод shell_job.`)
       } else if (failure) parts.push(`не удалось запустить: ${failure.message}`)
       else if (code !== 0) parts.push(`код выхода: ${code ?? 'ошибка'}`)
+      // код от ОС отдельно от текста: вывод команды может напечатать «код выхода: 0» сам
+      if (!stopped && !failure && typeof code === 'number') onExit?.(code)
       const output = parts.join('\n\n') || '(пустой вывод)'
       resolvePromise(keepTail ? output : truncate(output))
     }
@@ -1840,7 +1842,7 @@ export const TOOLS: ToolDef[] = [
         return `Запущено в фоне. ${await jobOutput(started.id, { wait: 3, signal, maxChars: resultLimit() })}`
       }
       const timeoutMs = Math.min(600, Math.max(5, Number(get<number>('agent.commandTimeoutSec') ?? 60))) * 1000
-      return runProcess(command, kind, cwd, timeoutMs, signal)
+      return runProcess(command, kind, cwd, timeoutMs, signal, ctx?.onExit)
     }
   },
   {
