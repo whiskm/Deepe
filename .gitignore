@@ -51,3 +51,5 @@ plugins/dist/
 plugins/src/deepe.remote/server/worker.js
 # отчёты испытаний Дипи (pnpm eval): у каждого владельца свои
 eval-results/
+# этап 6, прототип: помощник изоляции собирается в CI из build/helper/SandboxRunner.cs
+build/helper/deepe-sandbox.exe
