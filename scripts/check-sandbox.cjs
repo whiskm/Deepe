@@ -36,7 +36,9 @@ function project(name, extra = {}) {
   writeFileSync(join(dir, 'src', 'app.txt'), 'app\r\n')
   writeFileSync(join(dir, 'test.cmd'), [
     '@echo off',
-    'findstr /c:"VALUE=42" config.txt >nul || (echo TESTS FAILED & exit /b 1)',
+    // findstr в AppContainer печатает Access is denied (Windows CI), поэтому проверка встроенными командами cmd
+    'set /p LINE=<config.txt',
+    'if not "%LINE%"=="VALUE=42" (echo TESTS FAILED & exit /b 1)',
     'echo ok> result.txt',
     'echo TESTS PASSED'
   ].join('\r\n') + '\r\n')
@@ -248,9 +250,14 @@ test('Windows: лимиты Job Object (процессы, процессорно
   assert.equal(cpu.r.limit, 'cpu', JSON.stringify(cpu.r))
   assert.equal(cpu.r.timedOut, false)
 
-  const okMem = await inCopy('limit-mem-ok', 'powershell -NoProfile -NonInteractive -Command "$b = New-Object byte[] (16MB); \'ALLOCATED\'"', { memoryMb: 512 })
-  assert.match(okMem.r.output, /ALLOCATED/, JSON.stringify(okMem.r))
-  const mem = await inCopy('limit-mem', 'powershell -NoProfile -NonInteractive -Command "$b = New-Object byte[] (600MB); $b[1] = 1; \'ALLOCATED\'"', { memoryMb: 256 })
+  // Без командлетов: модули PowerShell в контейнере не загружаются (New-Object не найден, Windows CI).
+  // ErrorActionPreference=Stop: после ошибки выделения ALLOCATED не печатается.
+  const alloc = mb => `powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $b = [byte[]]::new(${mb}MB); $b[1] = 1; 'ALLOCATED'"`
+  const okMem = await inCopy('limit-mem-ok', alloc(16), { memoryMb: 512, wallSeconds: 60 })
+  assert.equal(okMem.r.exit, 0, JSON.stringify(okMem.r))
+  assert.equal(okMem.r.output.trim(), 'ALLOCATED', JSON.stringify(okMem.r))
+  assert.equal(okMem.r.limit, null)
+  const mem = await inCopy('limit-mem', alloc(600), { memoryMb: 256, wallSeconds: 60 })
   assert.ok(!mem.r.output.includes('ALLOCATED'), JSON.stringify(mem.r))
   assert.equal(mem.r.limit, 'memory')
 
@@ -277,6 +284,9 @@ test('Windows: диагностика запуска программ в кон�
   const diag = [
     '@echo off', 'ver',
     'findstr /? >nul', 'echo findstr=%errorlevel%',
+    'findstr /c:"VALUE" config.txt', 'echo findstr-file=%errorlevel%',
+    'type config.txt | findstr VALUE', 'echo findstr-pipe=%errorlevel%',
+    'icacls config.txt', 'icacls .',
     '"%SystemRoot%\\System32\\findstr.exe" /? >nul', 'echo findstr-full=%errorlevel%',
     'where findstr', 'echo where=%errorlevel%',
     'cmd /d /c echo nested-ok', 'echo cmd=%errorlevel%',
