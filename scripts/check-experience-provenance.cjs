@@ -701,8 +701,8 @@ test('происхождение текста: отказ при перенос�
         { role: 'assistant', content: '', out: null, tool_calls: [{ id: 'y', type: 'function', function: { name: 'shell_run', arguments: JSON.stringify({ command }) } }], ts: 1 },
         { role: 'tool', tool_call_id: 'y', name: 'shell_run', content: 'ok', ts: 2 }
       ])[0]
-      assert.equal(shownOf('py build.py').shown, 'py build.py')
-      assert.equal(shownOf('py build.py').command, undefined)
+      assert.equal(shownOf('py build.py').shown, undefined)
+      assert.equal(shownOf('py build.py').command, 'py build.py')
       assert.equal(shownOf('npm test --config ci').shown, undefined)
       assert.equal(shownOf('npm test --config ci').command, 'npm test --config ci')
       for (const command of ['py C:\\work\\build.py', 'node -e "x"', 'npm test && del x']) assert.equal(shownOf(command).shown, undefined, command)

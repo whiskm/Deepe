@@ -1894,13 +1894,14 @@ test('смешанный ход: подтверждённая команда и�
   const readPy = sh('type build.py', 'import shutil\nshutil.make_archive("dist/app","zip","src")')
   const pyFail = sh('python build.py', "'python' не найден", 9009)
   const cases = [
-    // без флага команда в смешанном ходе не записывается, даже если её назвал пользователь
+    // Имени файла недостаточно. Требуется точная команда либо первый пакет.
     ['py build.py после чтения', turn('Собери проект скриптом build.py', [pyFail, readPy, sh('py build.py', OK)]), 'mixed_unconfirmed'],
-    ['py build.py цитатой в запросе', turn('Собери проект командой\n`py build.py`', [pyFail, readPy, sh('py build.py', OK)]), 'mixed_unconfirmed'],
-    ['py build.py в первом пакете', turn('Собери проект скриптом build.py', [sh('py build.py', OK, 0, { batch: 1 }), readPy]), 'mixed_unconfirmed'],
-    // форма npm run build -- --profile не входит в safeCommand
-    ['npm run build -- --profile цитатой', turn('Собери проект web командой\n`npm run build -- --profile cobalt`', [readPkg, sh('npm run build -- --profile cobalt', OK)]), 'mixed_unconfirmed'],
-    ['npm run build -- --profile в первом пакете', turn('Собери проект web с профилем cobalt', [sh('npm run build -- --profile cobalt', OK, 0, { batch: 1 }), readPkg]), 'mixed_unconfirmed'],
+    ['py build.py цитатой в запросе', turn('Собери проект командой\n`py build.py`', [pyFail, readPy, sh('py build.py', OK)]), 'ok'],
+    ['py build.py в первом пакете', turn('Собери проект скриптом build.py', [sh('py build.py', OK, 0, { batch: 1 }), readPy]), 'ok'],
+    ['npm run build из файла', turn('Собери проект web', [readPkg, sh('npm run build -- --profile cobalt', OK)]), 'derived_param'],
+    ['npm run build только значение', turn('Собери проект web с профилем cobalt', [readPkg, sh('npm run build -- --profile cobalt', OK)]), 'derived_param'],
+    ['npm run build -- --profile цитатой', turn('Собери проект web командой\n`npm run build -- --profile cobalt`', [readPkg, sh('npm run build -- --profile cobalt', OK)]), 'ok'],
+    ['npm run build -- --profile в первом пакете', turn('Собери проект web с профилем cobalt', [sh('npm run build -- --profile cobalt', OK, 0, { batch: 1 }), readPkg]), 'ok'],
     // safeCommand: значение из файла отклоняется, цитата и первый пакет проходят
     ['npm build --profile из файла', turn('Собери проект web', [readPkg, sh('npm build --profile cobalt', OK)]), 'derived_param'],
     ['npm build --profile словом в запросе', turn('Собери проект web с профилем cobalt', [readPkg, sh('npm build --profile cobalt', OK)]), 'mixed_unconfirmed'],
@@ -1933,5 +1934,27 @@ test('вывод оболочки прошлого хода: что блокир
   ]
   for (const [name, history, tools, question, blocked] of cases) {
     assert.equal(usesPriorShellOutput(tools, history, question), blocked, name)
+  }
+})
+
+test('сборка в смешанном ходе: точная команда, код ОС и локальная проверка', () => {
+  const extract = command => learningCommand(JSON.stringify({ command }))
+  for (const cmd of ['py other.py', 'py build.py extra', 'npm run build -- --profile x && echo ok',
+    'npm run build -- --config ../local', 'npm run build -- --profile x --config y']) assert.equal(extract(cmd), undefined)
+  for (const cmd of ['py build.py', 'npm run build -- --profile cobalt', 'npm run build -- --config=docs']) {
+    assert.equal(extract(cmd), cmd)
+    for (const [exit, output, expected] of [[0, 'Build OK', 1], [1, 'Build OK', 0], [undefined, 'Build OK', 0], [0, 'Build OK but failed', 0]]) {
+      const input = mixedTurn({ question: 'Собери проект web: `' + cmd + '`', tools: [
+        { name: 'read_file', output: MIX_MARK, failed: false, batch: 1 },
+        { name: 'shell_run', command: extract(cmd), exit, output, failed: false, batch: 2 }
+      ] })
+      const result = parseLearningResponse(JSON.stringify({ decision: 'save', entries: [
+        { kind: 'success', title: 'Сборка web', situation: 'Сборка проекта web', fix: cmd, verified: true }
+      ] }), input, new Set())
+      assert.equal(result.items.length, expected, cmd + JSON.stringify(result.rejected))
+      assert.ok(!JSON.stringify(result).includes('MARKER'))
+      input.question = 'Собери проект web'
+      assert.equal(evaluateLearningWorthiness(input).worth, false)
+    }
   }
 })

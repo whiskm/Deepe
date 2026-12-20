@@ -27,6 +27,9 @@ export type LearningTrigger =
 // произвольных аргументов и операторов оболочки. В digest их не передаём.
 function safeCommand(command: unknown): command is string {
   if (typeof command !== 'string' || command.length > 180 || isUnsafeExperienceText(command)) return false
+  // Только точные формы. В смешанном ходе дополнительно обязательны
+  // independentCommand и подтверждённый результат с кодом ОС.
+  if (command === 'py build.py' || /^npm run build -- --(?:profile|config)[ =][a-z][\w.-]{0,31}$/.test(command)) return true
   return /^(?:[a-z][\w-]{0,31} (?:build|export|test|check|compile|validate)|(?:(?:py|python3?) -m )?pytest)(?: (?:--(?:profile|schema|format|config|target|preset|configuration)|-c)(?: |=)[a-z][\w.-]{0,31})+$/i.test(command)
 }
 
@@ -876,7 +879,8 @@ function shellError(step: LearningToolStep, input: LearningTurnInput, mixed: boo
 }
 
 function flagPrefix(cmd: string): string | undefined {
-  return cmd.match(/^([\w-]+ [\w-]+ --[\w-]+[ =])[\w.-]+$/)?.[1]
+  return cmd.match(/^(npm run build -- --(?:profile|config)[ =])[\w.-]+$/)?.[1] ??
+    cmd.match(/^([\w-]+ [\w-]+ --[\w-]+[ =])[\w.-]+$/)?.[1]
 }
 
 // Совпадение полей карточки само по себе не подтверждает замену параметра.
