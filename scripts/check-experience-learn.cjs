@@ -900,7 +900,11 @@ test('сквозной путь: обычный чат (самопроверка
   }
 
   let experienceMod
+  let llm
+  let realStream
   t.after(async () => {
+    // Модули остаются в кэше require: без восстановления заглушка достанется следующим тестам.
+    if (llm) llm.streamCompletion = realStream
     await experienceMod?.shutdownExperienceLearning()
     await experienceMod?.experience?.close()
     Module._load = originalLoad
@@ -923,7 +927,8 @@ test('сквозной путь: обычный чат (самопроверка
       path
     )
 
-  const llm = require('../src/main/llm.ts')
+  llm = require('../src/main/llm.ts')
+  realStream = llm.streamCompletion
   const settings = require('../src/main/settings.ts')
   settings.loadSettings()
   settings.setValue('model.apiKey', 'mock')
