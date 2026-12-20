@@ -179,7 +179,29 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'menu:close': 'deny',
   'window:dragStart': 'deny',
   'window:dragMove': 'deny',
-  'window:dragEnd': 'deny'
+  'window:dragEnd': 'deny',
+  // раздел «Опыт» управляется только с ПК; в чате разрешено чтение кратких заголовков для индикатора
+  'experience:overview': 'deny',
+  'experience:list': 'deny',
+  'experience:get': 'deny',
+  'experience:summaries': 'allow',
+  'experience:edit': 'deny',
+  'experience:pin': 'deny',
+  'experience:archive': 'deny',
+  'experience:delete': 'deny',
+  'experience:restoreVersion': 'deny',
+  'experience:feedback': 'deny',
+  'experience:proposals': 'deny',
+  'experience:acceptProposal': 'deny',
+  'experience:resolveProposal': 'deny',
+  'experience:rejectProposal': 'deny',
+  'experience:reports': 'deny',
+  'experience:runReview': 'deny',
+  'experience:cancelReview': 'deny',
+  'experience:clear': 'deny',
+  'experience:export': 'deny',
+  'experience:importPreview': 'deny',
+  'experience:importConfirm': 'deny'
 }
 
 /**

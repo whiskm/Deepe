@@ -54,7 +54,8 @@ export const DAY_MS = 24 * 60 * 60 * 1000
  *   R_base = (successes + PRIOR_STRENGTH * PRIOR_MEAN) / (successes + failures + PRIOR_STRENGTH)
  *
  * Затем R_base смешивается с экспоненциально взвешенным окном последних результатов
- * (RECENCY_DECAY), вычитаются ограниченные штрафы за обоснованные признаки устаревания,
+ * (RECENCY_DECAY), учитывается мягкая ограниченная поправка пользовательских отзывов,
+ * вычитаются ограниченные штрафы за обоснованные признаки устаревания,
  * пометку пересмотра и длительное отсутствие свежих подтверждений.
  */
 export const SCORE_CONSTANTS = {
@@ -70,6 +71,12 @@ export const SCORE_CONSTANTS = {
   RECENT_BLEND_MAX: 0.45,
   /** Число недавних наблюдений, при котором окно получает полный вес. */
   RECENT_FULL_COUNT: 5,
+  /** Сглаживание пользовательских отзывов: единичный отзыв не обрушивает проверенное решение. */
+  USER_FEEDBACK_PRIOR: 6,
+  /** Максимальная положительная поправка от пользовательских отзывов. */
+  USER_FEEDBACK_MAX_BOOST: 0.05,
+  /** Максимальная отрицательная поправка от пользовательских отзывов. */
+  USER_FEEDBACK_MAX_PENALTY: 0.08,
   /** После стольких дней без свежих подтверждений включается мягкое пассивное снижение. */
   STALE_AGE_DAYS: 60,
   /** Период полураспада пассивной свежести (дней). */
@@ -124,6 +131,12 @@ export interface ScoreableExperience {
   stalenessSignals?: readonly StalenessSignal[]
   needsReview?: boolean
   restoredAt?: number | null
+  /** Отдельно хранимые сводные отзывы пользователя (мягкая ограниченная поправка). */
+  userFeedback?: {
+    helped: number
+    notHelped: number
+    irrelevant: number
+  }
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -137,6 +150,7 @@ function round4(value: number): number {
 /**
  * Вычисляет устойчивый уровень доверия к карточке в диапазоне [0.05, 0.98].
  * Новая карточка без наблюдений получает строго нейтральную оценку 0.5.
+ * Закрепление (pinned) и ручная правка (userEdited) НЕ повышают доверие искусственно.
  */
 export function computeExperienceConfidence(item: ScoreableExperience, now?: number): number {
   const successes = Math.max(0, Number(item.successes ?? 0) || 0)
@@ -165,6 +179,20 @@ export function computeExperienceConfidence(item: ScoreableExperience, now?: num
     combined = (1 - blend) * baseRate + blend * recentRate
   }
 
+  // Пользовательские отзывы учитываются отдельно и мягко: единичный отзыв не обрушивает проверенный метод.
+  let feedbackDelta = 0
+  if (item.userFeedback) {
+    const helped = Math.max(0, Number(item.userFeedback.helped) || 0)
+    const notHelped = Math.max(0, Number(item.userFeedback.notHelped) || 0)
+    const totalFb = helped + notHelped
+    if (totalFb > 0) {
+      const balance = (helped - notHelped) / (totalFb + SCORE_CONSTANTS.USER_FEEDBACK_PRIOR)
+      feedbackDelta = balance >= 0
+        ? Math.min(SCORE_CONSTANTS.USER_FEEDBACK_MAX_BOOST, balance * SCORE_CONSTANTS.USER_FEEDBACK_MAX_BOOST)
+        : Math.max(-SCORE_CONSTANTS.USER_FEEDBACK_MAX_PENALTY, balance * SCORE_CONSTANTS.USER_FEEDBACK_MAX_PENALTY)
+    }
+  }
+
   let agePenalty = 0
   if (now !== undefined && Number.isFinite(now)) {
     const anchor = item.lastSuccessAt ?? item.lastUsedAt ?? item.createdAt ?? item.updatedAt
@@ -187,7 +215,7 @@ export function computeExperienceConfidence(item: ScoreableExperience, now?: num
 
   return round4(
     clamp(
-      combined - agePenalty - stalenessPenalty - reviewPenalty,
+      combined + feedbackDelta - agePenalty - stalenessPenalty - reviewPenalty,
       SCORE_CONSTANTS.MIN_CONFIDENCE,
       SCORE_CONSTANTS.MAX_CONFIDENCE
     )

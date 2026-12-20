@@ -15,6 +15,7 @@ import { PLUGINS_VIEW_CSS, applyPluginsChange, closePluginOverlays, renderPlugin
 import { EXTENDED_SETTINGS_CSS } from './extended-settings'
 import { SCHEDULE_CSS, buildScheduleSettings } from './schedule-settings'
 import { ECONOMY_SETTINGS_CSS, buildEconomySettings } from './economy-settings'
+import { EXPERIENCE_SETTINGS_CSS, buildExperienceSettings, type ExperienceSettingsHandle } from './experience-settings'
 import { CLICKS_SETTINGS_CSS, buildClicksSettings } from './clicks-settings'
 import { MCP_SETTINGS_CSS, buildMcpSettings, type McpSettingsHandle } from './mcp-settings'
 import { PLUGIN_UI_CSS, renderPluginControls, renderPluginWidget } from '../shared/plugin-ui'
@@ -26,7 +27,7 @@ import { plural } from '../../shared/plural'
 
 {
   const style = document.createElement('style')
-  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + MCP_SETTINGS_CSS + SCHEDULE_CSS + ECONOMY_SETTINGS_CSS + CLICKS_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
+  style.textContent = IMMERSION_SETTINGS_CSS + LIMITS_SETTINGS_CSS + PLUGINS_VIEW_CSS + EXTENDED_SETTINGS_CSS + MCP_SETTINGS_CSS + SCHEDULE_CSS + ECONOMY_SETTINGS_CSS + EXPERIENCE_SETTINGS_CSS + CLICKS_SETTINGS_CSS + PLUGIN_UI_CSS + PLUGIN_VIEWS_CSS
   document.head.append(style)
 }
 import { applyTheme, characterName, recallLast } from '../shared/ui'
@@ -57,8 +58,10 @@ let sections: SectionDef[] = []
 
 function panelSections(schema: SectionDef[]): SectionDef[] {
   if (!onPhone()) return schema
-  return schema.filter(section => section.id !== 'voice').map(section =>
-    section.id === 'hotkeys' ? { ...section, fields: section.fields.filter(field => field.key !== 'voice.hotkey') } : section)
+  return schema
+    .filter(section => section.id !== 'voice' && section.id !== 'experience')
+    .map(section =>
+      section.id === 'hotkeys' ? { ...section, fields: section.fields.filter(field => field.key !== 'voice.hotkey') } : section)
 }
 let values: Record<string, string | number | boolean> = {}
 /** Поиск по настройкам не пуст: видны все найденные поля, даже скрытые условием showIf. */
@@ -653,6 +656,8 @@ window.deepe.onSettingsChanges((list) => {
  * Открытая страница настроек: null означает главную (поиск, пресеты, «Быстрые», «Все разделы», «Служебное»),
  * иначе id раздела схемы или служебной страницы (WELCOME_PAGE).
  */
+let experienceHandle: ExperienceSettingsHandle | null = null
+let pendingExperienceCardId: string | null = null
 let settingsPage: string | null = null
 const WELCOME_PAGE = 'service:welcome'
 
@@ -668,6 +673,7 @@ const SECTION_ICONS: Record<string, IconName> = {
   tokens: 'coins',
   economy: 'chart',
   memory: 'bookmark',
+  experience: 'sparkles',
   agent: 'shield',
   limits: 'gauge',
   vision: 'eye',
@@ -721,6 +727,7 @@ function navRow(opts: { icon: IconName; title: string; sub?: string; onOpen?: ()
 function sectionSummary(section: SectionDef): string {
   if (section.id === 'limits') return 'Обычный чат · Неделя · Пароль'
   if (section.id === 'economy') return 'Меры экономии · Пресеты · Сколько сэкономила'
+  if (section.id === 'experience') return 'Обзор · База знаний · Предложения · Отчёты · Архив'
   if (section.id === 'clicks') return 'Настройка кликов, горячих клавиш и счётчика'
   if (section.id === 'schedule') return 'Напоминания, повторяющиеся задачи и история запусков'
   if (section.id === 'mcp') return 'GitHub, Notion, Google Календарь и Gmail'
@@ -833,6 +840,23 @@ function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean
     wrap.append(fieldsCard(section, fields, withHead, query), buildEconomySettings().root)
     return wrap
   }
+  if (section.id === 'experience') {
+    experienceHandle?.destroy()
+    experienceHandle = buildExperienceSettings(
+      () => values,
+      (key, value) => {
+        values = { ...values, [key]: value }
+        commit(key, value, 0)
+      },
+      withHead
+    )
+    if (pendingExperienceCardId) {
+      const targetId = pendingExperienceCardId
+      pendingExperienceCardId = null
+      experienceHandle.openCard(targetId)
+    }
+    return experienceHandle.root
+  }
   return fieldsCard(section, fields, withHead, query)
 }
 
@@ -901,6 +925,10 @@ function renderSettingsPage(page: string): void {
 /** Главная страница настроек. */
 function renderSettings(): void {
   settingsSearching = false
+  if (settingsPage !== 'experience') {
+    experienceHandle?.destroy()
+    experienceHandle = null
+  }
   content.innerHTML = ''
   if (settingsPage) {
     renderSettingsPage(settingsPage)
@@ -2333,6 +2361,10 @@ function render(): void {
   voiceInput.cancel()
   renderToken += 1
   closeHistory?.()
+  if (currentView !== 'settings') {
+    experienceHandle?.destroy()
+    experienceHandle = null
+  }
   if (currentView !== 'chat') {
     historyColumn = null
     log = null
@@ -2679,10 +2711,30 @@ async function renderPluginViewTab(view: string): Promise<void> {
  * «Открой настройки памяти»: страница раздела, подсвеченная на миг. Для карточек вне схемы (профили
  * «Погружения») прокрутка к ней и подсветка. Настройки рисуются асинхронно, поэтому ждём карточку.
  */
-window.deepe.onPanelSection((id) => {
+window.deepe.onExperienceChanged(() => {
+  if (experienceHandle?.root.isConnected) experienceHandle.refresh()
+})
+window.deepe.onExperienceReviewProgress((progress) => {
+  if (experienceHandle?.root.isConnected) experienceHandle.updateProgress(progress)
+})
+
+window.deepe.onPanelSection((rawId) => {
+  let id = rawId
+  if (rawId.startsWith('experience:card:')) {
+    pendingExperienceCardId = rawId.slice('experience:card:'.length)
+    id = 'experience'
+  }
   if (id === 'voice' || sections.some((s) => s.id === id)) {
     settingsPage = id
-    if (currentView === 'settings') renderSettings()
+    if (currentView === 'settings') {
+      if (id === 'experience' && pendingExperienceCardId && experienceHandle?.root.isConnected) {
+        const cid = pendingExperienceCardId
+        pendingExperienceCardId = null
+        experienceHandle.openCard(cid)
+      } else {
+        renderSettings()
+      }
+    }
   }
   const started = Date.now()
   const find = (): void => {
