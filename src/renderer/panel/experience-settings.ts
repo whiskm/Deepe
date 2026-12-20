@@ -264,9 +264,9 @@ export const EXPERIENCE_SETTINGS_CSS = `
   cursor: default;
 }
 .exp-btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
+  background: var(--accent-grad);
+  border-color: transparent;
+  color: var(--on-accent);
 }
 .exp-btn.primary:hover:not(:disabled) {
   filter: brightness(1.06);
@@ -313,8 +313,9 @@ export const EXPERIENCE_SETTINGS_CSS = `
   background: color-mix(in srgb, var(--danger) 10%, var(--surface));
 }
 .exp-banner.accent {
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
-  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: rgba(var(--tint-strong), 0.16);
+  color: var(--text);
 }
 .exp-grid {
   display: grid;
