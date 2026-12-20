@@ -12,7 +12,6 @@ import {
   type FailureCause
 } from './experienceScore'
 import { isSmallTalk, toolFailed } from './effort'
-import { untrustedSources } from './lessons'
 
 export type LearningMode = 'chat' | 'immersion'
 
@@ -217,11 +216,8 @@ const VALID_FAILURE_CAUSES: ReadonlySet<string> = new Set<FailureCause>([
  * ещё до фонового запроса к модели, не ослабляя проверку хранилища.
  */
 export function hasUntrustedExperienceSources(sources: readonly string[]): boolean {
-  if (!Array.isArray(sources)) return true
-  return (
-    sources.some((s) => typeof s !== 'string' || s.startsWith('файл ') || s === 'поиск по файлам') ||
-    untrustedSources([...sources]).length > 0
-  )
+  // Файлы могут быть вложениями. Из внешних источников допустим только вывод команд.
+  return !Array.isArray(sources) || sources.some(s => s !== 'вывод команды')
 }
 
 export function isTransientError(text: string): boolean {

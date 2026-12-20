@@ -1091,7 +1091,7 @@ export function buildExperienceSettings(
     const clearTxt = el('div', 'exp-setting-text')
     clearTxt.append(
       el('div', 'exp-setting-title', 'Очистить всю базу опыта'),
-      el('div', 'exp-setting-help', 'Удалит активные и архивные карточки, историю версий, предложения и отчёты. Факты памяти в разделе «Память» останутся.')
+      el('div', 'exp-setting-help', 'Удалит активные и архивные карточки, ожидающие переноса уроки, историю версий, предложения и отчёты. Факты памяти в разделе «Память» останутся.')
     )
     const clearActions = el('div', 'exp-actions')
     if (!confirmClearOpen) {
@@ -1270,6 +1270,11 @@ export function buildExperienceSettings(
 
     const frag = document.createDocumentFragment()
 
+    if (data.pendingLegacyCount > 0) {
+      frag.append(el('div', 'exp-banner warn',
+        `Осталось перенести из уроков: ${data.pendingLegacyCount}. Исходные строки сохранены в настройках на этом ПК. ` +
+        'Перенос повторится при запуске с включённым опытом. Слишком длинные и небезопасные строки не используются.'))
+    }
     if (!data.memoryEnabled || !data.learnEnabled) {
       const off = el('div', 'exp-banner warn')
       off.append(el('span', undefined, !data.memoryEnabled
@@ -1948,6 +1953,7 @@ export function buildExperienceSettings(
       const badges = el('div', 'exp-card-meta')
       badges.style.marginTop = '4px'
       badges.append(el('span', 'exp-badge', item.kind === 'repair' ? 'Разбор ошибки' : 'Удачный способ'))
+      if (item.fromLessons) badges.append(el('span', 'exp-badge', 'Импортировано из уроков'))
       if (item.pinned) badges.append(el('span', 'exp-badge accent', 'Закреплено'))
       if (item.userEdited) badges.append(el('span', 'exp-badge accent', 'Исправлено пользователем'))
       if (archivedMode) {

@@ -95,7 +95,6 @@ test('обучение после исправленной ошибки: сох�
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.05,
     spentTodayUsd: () => spends.reduce((s, e) => s + e.costUsd, 0),
@@ -160,7 +159,6 @@ test('сохранение полезного успешного решения 
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => 0,
@@ -207,7 +205,6 @@ test('отсутствие записи бесполезного опыта: б�
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => 0,
@@ -267,7 +264,6 @@ test('отклонение неподтверждённых результато
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => 0,
@@ -304,7 +300,7 @@ test('отклонение неподтверждённых результато
   assert.deepEqual(await store.list(), [])
 })
 
-test('защита от дублей, повторов коротких уроков, противоречий, секретов и prompt-injection', async t => {
+test('защита от дублей, повторов перенесённых решений, противоречий, секретов и prompt-injection', async t => {
   const { store } = makeStore(t)
   const existing = await store.add(
     { sources: () => [] },
@@ -340,7 +336,7 @@ test('защита от дублей, повторов коротких урок
         }
       ]
     }),
-    // 2. Повтор короткого урока из memory.lessons — должен пропускаться
+    // 2. Повтор перенесённого решения — должен пропускаться
     okCompletion({
       decision: 'save',
       entries: [
@@ -380,7 +376,6 @@ test('защита от дублей, повторов коротких урок
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => ['Python здесь запускается командой py'],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => 0,
@@ -392,9 +387,13 @@ test('защита от дублей, повторов коротких урок
   assert.equal(r1.status, 'skipped')
   assert.deepEqual(r1.rejected, ['secret', 'injection'])
 
+  await store.importBatch({ sources: () => [] }, [{
+    fromLessons: true,
+    draft: { kind: 'success', title: 'Запуск Python', situation: 'Python', fix: 'Python здесь запускается командой py' }
+  }], 'skip')
   const r2 = await learner.schedule(makeTurn({ question: 'Запусти python в терминале 2' }))
   assert.equal(r2.status, 'skipped')
-  assert.ok(r2.rejected.includes('duplicate_lesson'))
+  assert.ok(r2.rejected.includes('duplicate'))
 
   const r3 = await learner.schedule(makeTurn({ question: 'Сборка проекта не работает, ошибка запуска сборщика' }))
   assert.equal(r3.status, 'updated')
@@ -434,7 +433,6 @@ test('защита от недоверенных источников: сайт�
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => 0,
@@ -473,7 +471,6 @@ test('отключение обучения до и во время фоново
     store,
     enabled: () => enabledRef.value,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => 0,
@@ -531,7 +528,6 @@ test('исчерпание общего бюджета и отдельного �
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: mainAllowed, needsApproval: false }),
     dailyBudgetUsd: () => 0.02,
     spentTodayUsd: () => spentToday,
@@ -566,7 +562,6 @@ test('одновременная работа нескольких чатов и
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => 0,
@@ -628,7 +623,6 @@ test('очистка памяти во время фонового анализ�
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => 0,
@@ -688,7 +682,6 @@ test('некорректный ответ модели, обрыв потока 
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => 0,
@@ -719,7 +712,6 @@ function fixture(store, complete, overrides = {}) {
     store, complete,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.05,
     spentTodayUsd: () => 0,

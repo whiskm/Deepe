@@ -8,7 +8,6 @@ import {
   type LearningMode,
   type LearningTurnInput
 } from '../shared/experienceLearn'
-import { duplicateOf } from '../shared/facts'
 import type { ExperienceStore } from './experienceStore'
 import type { SpendEntry } from './ledger'
 import { incompleteReason, streamCompletion, type CompletionResult, type StreamOptions } from './llm'
@@ -36,7 +35,6 @@ export interface ExperienceLearnerOptions {
   store: ExperienceStore
   enabled: () => boolean
   apiConfig: () => { apiKey: string; baseUrl: string } | null
-  lessons: () => string[]
   checkMainBudget: (scope: LearningMode, reserveUsd: number) => { allowed: boolean; needsApproval?: boolean }
   dailyBudgetUsd: () => number
   spentTodayUsd: () => number
@@ -263,8 +261,7 @@ export class ExperienceLearner {
       if (!await this.options.store.canEncrypt()) return emptyResult(input, 'skipped', 'encryption')
       const found = await this.options.store.search({
         query: learningSearchQuery(input),
-        limit: 5,
-        lessons: this.options.lessons()
+        limit: 5
       })
       candidates = found.items
     } catch (err) {
@@ -431,7 +428,6 @@ export class ExperienceLearner {
 
     // 2. Сохраняем или обновляем новые карточки опыта (логика этапа 3 + защита правок/закреплений этапа 5).
     if (parsed.decision === 'save' && parsed.items.length > 0) {
-      const currentLessons = this.options.lessons()
       for (const item of parsed.items) {
         const preWriteStop = this.alive(jobEpoch, controller.signal)
         if (preWriteStop) {
@@ -442,9 +438,9 @@ export class ExperienceLearner {
           }
         }
 
-        // Не дублируем уже записанные короткие уроки.
-        if (currentLessons.length > 0 && duplicateOf(currentLessons, item.draft.fix) >= 0) {
-          baseResult.rejected.push('duplicate_lesson')
+        // Не создаём второй экземпляр перенесённого способа при фоновом разборе.
+        if (candidates.some(c => c.fromLessons && c.fix === item.draft.fix)) {
+          baseResult.rejected.push('duplicate')
           continue
         }
 

@@ -253,7 +253,7 @@ test('на Windows проверяем реальный профиль Electron �
 const stored = (id, fields) => ({ ...experienceDraft(repair), id, revision: 1, updatedAt: 1, archivedAt: null,
   successes: 0, failures: 0, ...fields })
 
-test('поиск учитывает окончания, форматы, теги и вес поля. В выдаче нет архива и повторов уроков', () => {
+test('поиск учитывает окончания, форматы, теги и вес поля. В выдаче нет архива', () => {
   const items = [
     stored('a', { tags: [], title: 'Таблицы', situation: 'Доклад', fix: 'Вставить в презентацию', updatedAt: 99 }),
     stored('b', { tags: ['pptx', 'мои-слайды'], successes: 3 }),
@@ -268,7 +268,6 @@ test('поиск учитывает окончания, форматы, теги
   assert.deepEqual(find({ tag: '#Мои слайды' }), ['b'])
   assert.deepEqual(find({ query: 'помоги со слайдами', automatic: true }), ['b', 'c'])
   assert.deepEqual(find({ query: 'проверь слайд', automatic: true }), ['b', 'c'])
-  assert.deepEqual(find({ query: 'проверь слайд', automatic: true, lessons: [repair.fix.toUpperCase() + '!'] }), [])
   assert.deepEqual(find({ query: 'шрифт', automatic: true }), [])
   assert.deepEqual(find({ query: 'шрифт' }), ['b', 'a', 'c'] /* один вес, сначала успехи, затем дата */)
   for (const query of ['', 'Сделай это пожалуйста', 'не работает файл', 'погода в Москве']) {
@@ -287,11 +286,11 @@ test('поиск различает коды, языки программиро�
 
 test('два одновременных вопроса изолированы, при правке и архивировании старая подсказка отзывается', async t => {
   const { store, file, options } = fixture(t)
-  await recallExperience(store, 'Презентация', [])
+  await recallExperience(store, 'Презентация')
   assert.ok(!existsSync(file))
   const a = await store.add(ctx, repair)
   const b = await store.add(ctx, success)
-  const [slides, photos] = await Promise.all(['Сделай презентацию', 'Сжатие фото'].map(q => recallExperience(store, q, [])))
+  const [slides, photos] = await Promise.all(['Сделай презентацию', 'Сжатие фото'].map(q => recallExperience(store, q)))
   const messages = [{ role: 'system', content: 'правила' }, { role: 'user', content: 'вопрос' },
     { role: 'user', content: 'самопроверка' }]
   const view = turn => turn.apply(messages, 2)
@@ -305,12 +304,12 @@ test('два одновременных вопроса изолированы, �
   await store.update(ctx, a.id, 1, { fix: 'Новый метод' })
   assert.equal(view(slides), messages)
   assert.deepEqual(slides.tools(), [])
-  const fresh = await recallExperience(store, 'презентация', [])
+  const fresh = await recallExperience(store, 'презентация')
   assert.match(view(fresh)[1].content, /Новый метод/)
   await store.archive(ctx, a.id, 2, true)
   assert.equal(view(fresh), messages)
   assert.deepEqual((await store.search({ query: 'презентация' })).items, [])
-  const active = await recallExperience(store, 'фото', [])
+  const active = await recallExperience(store, 'фото')
   options.enabled = () => false
   assert.deepEqual(active.tools(), [])
   assert.equal(view(active), messages)
@@ -324,7 +323,7 @@ test('лимиты, разметка, уточнение по тегу и зап
   }
   const result = await store.search({ query: 'PowerPoint', limit: 500 })
   assert.equal(result.items.length, 20)
-  const turn = await recallExperience(store, 'PowerPoint', [])
+  const turn = await recallExperience(store, 'PowerPoint')
   const user = { role: 'user', content: 'PowerPoint' }
   const text = turn.apply([user], 1)[0].content
   assert.ok(text.length - user.content.length <= 1500)
@@ -346,7 +345,7 @@ test('при недоступном хранилище запрос остаёт
   const { store, options } = fixture(t)
   await store.add(ctx, repair)
   options.available = async () => false
-  const turn = await recallExperience(store, 'слайды', [])
+  const turn = await recallExperience(store, 'слайды')
   const messages = [{ role: 'user', content: 'слайды' }]
   assert.equal(turn.apply(messages, 1), messages)
   assert.deepEqual(turn.tools(), [])

@@ -51,13 +51,13 @@ import { backgroundBudget } from './limits'
 import {
   autoLearnEnabled,
   learnEnabled,
-  lessonsList,
   memoryEnabled,
   onMemoryClear,
   weeklyReviewEnabled
 } from './memory'
 import { getApiKey } from './secrets'
-import { get, onSettingsChange } from './settings'
+import { get, legacyLessons, onSettingsChange, replaceLegacyLessons } from './settings'
+import { pendingLegacyCount, transferLegacyLessons } from './experienceMigration'
 
 // Открываем базу только при первом обращении. В отличие от старых настроек, без открытого резервного формата.
 export const experience = new ExperienceStore({
@@ -69,9 +69,26 @@ export const experience = new ExperienceStore({
   decrypt: async encrypted => (await safeStorage.decryptStringAsync(encrypted)).result
 })
 
-export function experienceForQuestion(text: string) {
-  const enabled = learnEnabled()
-  return recallExperience(experience, enabled ? text : '', enabled ? lessonsList() : [])
+let migration = Promise.resolve()
+
+export function migrateLegacyLessons(): Promise<void> {
+  if (!legacyLessons() || !learnEnabled()) return migration
+  migration = migration.then(async () => {
+    if (!legacyLessons() || !learnEnabled()) return
+    try {
+      await transferLegacyLessons(experience)
+    } catch {
+      // Не логируем содержимое настроек. Исходник остаётся до следующего запуска.
+      console.warn('[experience] Перенос старых записей отложен')
+    }
+    notifyExperienceChanged()
+  })
+  return migration
+}
+
+export async function experienceForQuestion(text: string) {
+  await migration
+  return recallExperience(experience, learnEnabled() ? text : '')
 }
 
 let limitsListener: () => void = () => {}
@@ -137,7 +154,6 @@ export const experienceLearner = new ExperienceLearner({
   store: experience,
   enabled: autoLearnEnabled,
   apiConfig: currentApiConfig,
-  lessons: lessonsList,
   checkMainBudget: backgroundBudget,
   dailyBudgetUsd: learnDailyBudgetUsd,
   spentTodayUsd: spentTodayExperienceUsd,
@@ -299,6 +315,7 @@ export async function getExperienceOverview(): Promise<ExperienceOverview> {
   }
 
   const base: ExperienceOverview = {
+    pendingLegacyCount: pendingLegacyCount(),
     memoryEnabled: memOn,
     learnEnabled: lrnOn,
     autoLearnEnabled: autoOn,
@@ -610,6 +627,7 @@ export async function deleteExperienceCard(id: string, revision: number): Promis
   try {
     await experience.delete(uiCtx, id, revision)
     await experienceReviewer.purgeCardProposals(id).catch(() => {})
+    void migrateLegacyLessons()
     notifyExperienceChanged()
     return { ok: true }
   } catch (err) {
@@ -742,13 +760,19 @@ export async function getExperienceReportsView(): Promise<ExperienceReportsView>
   return { state, progress, reports, cardTitles, proposalStatuses }
 }
 
+async function clearStoredExperience(): Promise<number> {
+  const pending = pendingLegacyCount()
+  if (!replaceLegacyLessons(legacyLessons(), '')) throw new ExperienceError('storage')
+  return pending + await experience.clear()
+}
+
 /** Полная очистка только базы опыта (с отменой всех фоновых операций обучения и ревизии). */
 export async function clearExperienceOnly(): Promise<{ ok: boolean; removed: number; error?: string }> {
   try {
     experienceLearner.invalidate()
     experienceReviewer.invalidate()
     clearImportPreviewCache()
-    const removed = await experience.clear()
+    const removed = await clearStoredExperience()
     notifyExperienceChanged()
     return { ok: true, removed }
   } catch (err) {
@@ -795,6 +819,7 @@ export async function confirmEncryptedExperienceImport(
 
 // Выключение памяти или обучения немедленно останавливает фоновые операции и ревизию.
 onSettingsChange(key => {
+  if (key === null || key === 'memory.enabled' || key === 'memory.learn') void migrateLegacyLessons()
   if (key === null || key === 'model.apiKey' || key === 'model.baseUrl' ||
       key === 'memory.enabled' || key === 'memory.learn' || key === 'memory.autoLearn' ||
       key === 'memory.weeklyReview') {
@@ -809,7 +834,7 @@ onMemoryClear(async () => {
   experienceLearner.invalidate()
   experienceReviewer.invalidate()
   clearImportPreviewCache()
-  const removed = await experience.clear()
+  const removed = await clearStoredExperience()
   notifyExperienceChanged()
   return removed
 })

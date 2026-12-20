@@ -50,6 +50,7 @@ interface ExportedCardRecord {
   fix: string
   check: string
   tags: string[]
+  fromLessons?: true
   pinned?: boolean
   userEdited?: boolean
   userEditedAt?: number | null
@@ -134,6 +135,7 @@ export function encryptExperienceExport(
     fix: c.fix,
     check: c.check,
     tags: [...c.tags],
+    ...(c.fromLessons ? { fromLessons: true as const } : {}),
     ...(c.pinned ? { pinned: true } : {}),
     ...(c.userEdited
       ? {
@@ -325,6 +327,7 @@ export function previewExperienceImportData(
 
     validItems.push({
       draft,
+      ...(rec.fromLessons === true ? { fromLessons: true as const } : {}),
       pinned: rec.pinned === true && !isArchived,
       userEdited: rec.userEdited === true,
       userEditedAt: typeof rec.userEditedAt === 'number' && Number.isFinite(rec.userEditedAt) && rec.userEditedAt > 0
