@@ -12,6 +12,7 @@ import { helperPath, input, inputLogPath, type InputOutcome, type WindowDiag } f
 import { withShieldHidden } from './pilot'
 import { experienceToolNames } from './experienceContext'
 import { clearMemory, forget, listMemory, memoryEnabled, remember } from './memory'
+import { hasUntrustedExperienceSources } from '../shared/experienceLearn'
 import { promisify } from 'node:util'
 import { lastForeground } from './watcher'
 import { sourceTool, REPO_URL } from './source'
@@ -1444,10 +1445,11 @@ export const TOOLS: ToolDef[] = [
       required: ['action'],
       additionalProperties: false
     },
-    run: async (args) => {
+    run: async (args, _signal, ctx) => {
       const action = String(args.action ?? '')
       const text = String(args.text ?? '')
-      if (action === 'remember') return remember(text)
+      // Без сведений об источниках (вызов не из чата) факт помечается с запасом.
+      if (action === 'remember') return remember(text, ctx?.sources ? hasUntrustedExperienceSources(ctx.sources()) : true)
       if (action === 'forget') return forget(text, args.all === true)
       if (action === 'clear') return clearMemory()
       if (action === 'list') return listMemory()

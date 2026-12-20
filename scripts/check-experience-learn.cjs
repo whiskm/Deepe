@@ -1121,6 +1121,22 @@ test('сквозной путь: обычный чат (самопроверка
   assert.deepEqual([diagnostics()[4].mode, diagnostics()[4].reason, diagnostics()[4].historyOnly], ['immersion', 'untrusted', true])
   assert.equal(bgCalls, 2)
 
+  // «Погружение» в новом чистом чате, но в памяти факт, записанный после внешнего текста.
+  const taintedFact = 'Пользователь собирает проект с флагом reef-prod'
+  await memory.remember(taintedFact, true)
+  const withMemory = chat.createSession()
+  chat.setTurnDelegate({ prepare: immersionDelegate, stopIdle: () => false })
+  await immersionStore.setImmersionEnabled(true)
+  await ask('Спроектируй план обновления сервера без простоя')
+  await immersionStore.setImmersionEnabled(false)
+  chat.setTurnDelegate(null)
+  await waitFor(() => diagnostics().length >= 6)
+  assert.deepEqual([diagnostics()[5].mode, diagnostics()[5].reason, diagnostics()[5].historyOnly], ['immersion', 'untrusted', true])
+  assert.equal(bgCalls, 2)
+  const finals = chat.readSession(withMemory.id).filter(m => m.role === 'assistant' && m.immersion?.kind === 'final')
+  assert.ok(finals.length > 0 && finals.every(m => m.taint >= 1))
+  memory.forget(taintedFact)
+
   // 3. Очистка памяти через clearMemory() очищает и хранилище опыта
   const clearMsg = await memory.clearMemory()
   assert.match(clearMsg, /записей опыта 2/)

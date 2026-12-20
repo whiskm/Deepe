@@ -1,3 +1,6 @@
+import { app } from 'electron'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { get, setValue } from './settings'
 import { getApiKey } from './secrets'
 import { streamCompletion, incompleteReason } from './llm'
@@ -53,13 +56,68 @@ export function memoryFacts(notes = memoryNotes()): string[] {
 
 function save(facts: string[]): void {
   setValue('memory.notes', facts.map((f) => `- ${f}`).join('\n'))
+  // метки происхождения только у тех фактов, что остались
+  const marked = taintedFacts()
+  const kept = facts.filter(f => marked.has(f))
+  if (kept.length !== marked.size) saveTainted(kept)
   onChange()
+}
+
+/*
+ * Происхождение фактов. Факт, записанный по запросу модели, которая видела внешний текст
+ * (страницу, файл, имена файлов) или его пересказ, помечается. Помеченный факт в запросе
+ * закрывает фоновое обучение в любом чате, пока его не забудут. Метка привязана к точному тексту:
+ * факт, который пользователь переписал сам в настройках, считается его словами.
+ * Граница: факты, записанные до этой версии, меток не имеют и считаются чистыми.
+ */
+const TAINTED_FILE = 'memory-origin.json'
+
+function taintedPath(): string {
+  return join(app.getPath('userData'), TAINTED_FILE)
+}
+
+function taintedFacts(): Set<string> {
+  try {
+    if (!existsSync(taintedPath())) return new Set()
+    const data = JSON.parse(readFileSync(taintedPath(), 'utf8')) as { tainted?: unknown }
+    return new Set(Array.isArray(data.tainted) ? data.tainted.filter((f): f is string => typeof f === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function saveTainted(facts: Iterable<string>): void {
+  try {
+    writeFileSync(taintedPath(), JSON.stringify({ tainted: [...new Set(facts)] }), 'utf8')
+  } catch (err) {
+    console.error('[memory] cannot write origin', err)
+  }
+}
+
+function markTainted(facts: string[]): void {
+  if (facts.length > 0) saveTainted([...taintedFacts(), ...facts])
+}
+
+/** Помеченные факты из тех, что уходят в запрос к модели (memoryData). */
+export function taintedFactsShown(): string[] {
+  if (!memoryEnabled()) return []
+  const marked = taintedFacts()
+  if (marked.size === 0) return []
+  return shownFacts().filter(f => marked.has(f))
+}
+
+/** Текст содержит помеченный факт: ответ инструмента памяти пересказывает его. */
+export function mentionsTaintedFact(text: string): boolean {
+  if (!text) return false
+  for (const f of taintedFacts()) if (text.includes(f)) return true
+  return false
 }
 
 /** Ключи, пароли и номера карт в память не пишем, даже если попросили. */
 const SECRET = /\bsk-[A-Za-z0-9_-]{16,}|\b(?:\d[ -]?){13,19}\b|парол[ья]\s*[:=]|password\s*[:=]|api[- ]?key\s*[:=]/i
 
-export async function remember(raw: string): Promise<string> {
+/** tainted: факт пишется по запросу модели, которая видела внешний текст или его пересказ. */
+export async function remember(raw: string, tainted = false): Promise<string> {
   const fact = raw.replace(/\s+/g, ' ').trim().replace(/^[-•*]\s*/, '').slice(0, FACT_MAX)
   if (!fact) return 'Нечего запоминать: пустой текст.'
   if (SECRET.test(fact)) return 'Не запоминаю пароли, ключи и номера карт: это небезопасно. Скажи пользователю, что такое лучше хранить в менеджере паролей.'
@@ -67,12 +125,18 @@ export async function remember(raw: string): Promise<string> {
   const dup = duplicateOf(facts, fact)
   if (dup >= 0) {
     // уточнение старого факта: заменяем, длинная формулировка обычно точнее
-    if (fact.length > facts[dup].length) facts[dup] = fact
+    if (fact.length > facts[dup].length) {
+      // уточнённый факт наследует метку старого
+      if (taintedFacts().has(facts[dup])) markTainted([fact])
+      facts[dup] = fact
+    }
+    if (tainted) markTainted([facts[dup]])
     save(facts)
     return `Это уже есть в памяти: «${facts[dup]}».`
   }
   // сжимаем старые факты, новый добавляем после: в выжимке он не потеряется
   const compressed = facts.join('\n').length + fact.length > MEMORY_SOFT_LIMIT ? await compressIfNeeded(true) : false
+  if (tainted) markTainted([fact])
   save([...memoryFacts(), fact])
   return `Запомнила: «${fact}». Фактов в памяти: ${memoryFacts().length}${compressed ? ' (старые сжала в краткую выжимку)' : ''}.`
 }
@@ -228,6 +292,9 @@ async function compressIfNeeded(force = false): Promise<boolean> {
     const compact = memoryFacts(result.content)
     // одна-две строки вместо десятка фактов: ответ скорее сломан, чем сжат
     if (compact.length < Math.min(3, facts.length) || compact.join('\n').length >= notes.length) return false
+    // выжимка смешивает факты: если среди исходных был помеченный, помечены все
+    const marked = taintedFacts()
+    if (facts.some(f => marked.has(f))) markTainted(compact)
     save(compact)
     return true
   } catch (err) {
@@ -252,16 +319,20 @@ export function memoryRules(auto: boolean): string {
   return lines.join('\n')
 }
 
-export function memoryData(empty = 'Пока ты ничего не запомнила.'): string {
-  const facts = memoryFacts()
-  // память больше предела (сжатие отложено): в промпт идут самые свежие факты
+/** Факты, которые уходят в запрос: при памяти больше предела (сжатие отложено) самые свежие. */
+function shownFacts(): string[] {
   const shown: string[] = []
   let size = 0
-  for (const f of [...facts].reverse()) {
+  for (const f of [...memoryFacts()].reverse()) {
     if (size + f.length + 3 > MEMORY_HARD_LIMIT) break
-    shown.unshift(`- ${f}`)
+    shown.unshift(f)
     size += f.length + 3
   }
+  return shown
+}
+
+export function memoryData(empty = 'Пока ты ничего не запомнила.'): string {
+  const shown = shownFacts().map(f => `- ${f}`)
   return shown.length > 0 ? `Что ты помнишь:\n${shown.join('\n')}` : empty
 }
 

@@ -18,7 +18,7 @@ import { outputPaths, produced } from './deliverables'
 import { cancelExperienceLearning, scopedExperienceForQuestion, learningGeneration, scheduleExperienceLearning, setExperienceLimitsListener } from './experience'
 import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
-import { contextProvenance, RETOLD_SOURCE, answerTaints, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
+import { contextProvenance, RETOLD_SOURCE, MEMORY_SOURCE, answerTaints, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
 import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
 import { hasUntrustedExperienceSources, learningCommand, type LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
@@ -35,7 +35,7 @@ import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore
 import { endPause, enterPilot, exitPilot, isPilotActive, onPilotChange, onResumeRequest, pauseBegunSince, pausedSince, reclaimedSince, setPilotTask, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
 import { moodsCatalog } from '../shared/animations'
-import { learnEnabled, memoryData, memoryEnabled, memoryPrompt, memoryRules } from './memory'
+import { learnEnabled, memoryData, memoryEnabled, memoryPrompt, memoryRules, mentionsTaintedFact, taintedFactsShown } from './memory'
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
@@ -592,6 +592,11 @@ function externalLabel(name: string, rawArgs: string, plugins: boolean): string 
   if (server) return `сервер MCP «${server.replace(/[·[\]]/g, ' ').trim()}»`
   if (plugins && isPluginTool(name)) return 'данные плагина ' + name
   return undefined
+}
+
+/** Метка ответа инструмента. Ответ памяти с помеченным фактом тоже внешний текст: он его пересказывает. */
+function outputLabel(name: string, rawArgs: string, output: string, plugins: boolean): string | undefined {
+  return externalLabel(name, rawArgs, plugins) ?? (name === 'memory' && mentionsTaintedFact(output) ? MEMORY_SOURCE : undefined)
 }
 
 /** Обернуть ответ инструмента в метки. Поддельные метки внутри текста ломаем, чтобы страница не «закрыла» блок сама. */
@@ -2347,7 +2352,7 @@ async function runReadBatch(
     let output = await untilStopped(runTool(name, args, signal, { sessionId, sources: opts.sources, ...opts.toolContext }), signal)
     const first = noteTrouble(turn, output)
     // чужой текст помечаем, как у одиночного вызова
-    const external = externalLabel(name, args, false)
+    const external = outputLabel(name, args, output, false)
     if (external) output = wrapExternal(external, output)
     output += experienceHint(first)
     emit('chat:tool', { sessionId, id: call.id, status: 'done', name, args, output: output.slice(0, 600) })
@@ -2579,7 +2584,7 @@ export async function executeToolCalls(
       opts.onFiles?.(file)
     }
     // чужой текст помечаем: модель видит, где кончается просьба пользователя и начинаются данные
-    const external = externalLabel(toolName, callArgs, true)
+    const external = outputLabel(toolName, callArgs, output, true)
     if (external) output = wrapExternal(external, output)
     if (isUiTool) touchWatchdog()
     // TAB посреди действия: helper прервал ввод, модель узнаёт решение по паузе (и уже принятое, пока действие возвращалось)
@@ -2797,6 +2802,11 @@ async function runSteps(
     })
     for (const source of seen.sources) seenSources.add(source)
     if (seen.taint > seenTaint) seenTaint = seen.taint
+    // Память уходит в каждый запрос и переносит текст между чатами.
+    if (taintedFactsShown().length > 0) {
+      seenSources.add(MEMORY_SOURCE)
+      if (seenTaint < 1) seenTaint = 1
+    }
     const callExtra = messages.slice(messages.length - extra.length)
     const hasImages = callExtra.some(m => hasImage(m.content))
 
@@ -3115,7 +3125,8 @@ async function runSteps(
         appendMessage(sessionId, message)
         if (progress) saveProgress(chatDir(), {...progress, step, outputs:outputPaths().slice(-100)})
       },
-      sources: () => externalSources(sessionId),
+      // с пересказом и памятью: по ним remember помечает новый факт, хранилище опыта отказывает
+      sources: () => [...externalSources(sessionId), ...seenSources],
       internal: async call => experience.internal(call) ?? extensionTool?.(call) ?? null,
       onFiles: (file) => turnOut.push(file),
       stepsLeft: maxSteps - step - 1,
