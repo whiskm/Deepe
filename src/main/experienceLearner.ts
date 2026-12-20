@@ -8,6 +8,7 @@ import {
   type LearningMode,
   type LearningTurnInput
 } from '../shared/experienceLearn'
+import { mentionsName, redactProfilePaths } from '../shared/experienceRedact'
 import { projectMismatch } from '../shared/experienceSearch'
 import type { ExperienceStore } from './experienceStore'
 import type { SpendEntry } from './ledger'
@@ -200,7 +201,9 @@ export class ExperienceLearner {
     if (!this.options.enabled()) return decline('skipped', 'disabled')
 
     if (this.active.size >= 8) return decline('skipped', 'queue_full')
-    const worth = evaluateLearningWorthiness(input)
+    // Путь профиля обезличивается в копии хода; при неоднозначности или секрете копия не меняется и фильтр откажет.
+    const redacted = redactProfilePaths(input)
+    const worth = evaluateLearningWorthiness(redacted.input)
     if (!worth.worth) return decline('skipped', worth.reason)
 
     const fp = turnFingerprint(input)
@@ -214,16 +217,17 @@ export class ExperienceLearner {
     const id = randomUUID()
     const jobEpoch = this.epoch
     const controller = new AbortController()
+    const copy = redacted.input
     const snapshot: LearningTurnInput = {
-      ...input,
-      tools: input.tools.map(({ name, output, failed, batch, callId, command }) => ({ name, output, failed, batch, callId, command })),
-      sources: [...input.sources],
-      presentedExperiences: input.presentedExperiences?.map(p => ({ ...p, tags: [...p.tags] })),
-      reviewProblems: input.reviewProblems ? [...input.reviewProblems] : undefined
+      ...copy,
+      tools: copy.tools.map(({ name, output, failed, batch, callId, command }) => ({ name, output, failed, batch, callId, command })),
+      sources: [...copy.sources],
+      presentedExperiences: copy.presentedExperiences?.map(p => ({ ...p, tags: [...p.tags] })),
+      reviewProblems: copy.reviewProblems ? [...copy.reviewProblems] : undefined
     }
 
     const promise = this.queue
-      .then(() => this.runJob(snapshot, fp, worth.triggers, jobEpoch, controller))
+      .then(() => this.runJob(snapshot, fp, worth.triggers, jobEpoch, controller, redacted.names))
       .catch(() => emptyResult(snapshot, 'error', 'analysis_failed'))
     this.queue = promise.then(
       () => {},
@@ -254,7 +258,8 @@ export class ExperienceLearner {
     turnFp: string,
     triggers: ReturnType<typeof evaluateLearningWorthiness>['triggers'],
     jobEpoch: number,
-    controller: AbortController
+    controller: AbortController,
+    names: string[] = []
   ): Promise<LearningRunResult> {
     const stopReason = this.alive(jobEpoch, controller.signal)
     if (stopReason) return emptyResult(input, stopReason === 'disabled' ? 'skipped' : 'aborted', stopReason)
@@ -376,6 +381,16 @@ export class ExperienceLearner {
     const candidateIds = new Set(candidates.map((c) => c.id))
     const parsed = parseLearningResponse(completion.content, input, candidateIds)
     baseResult.rejected.push(...parsed.rejected)
+    // Аналитик видел только заменители; имя из пути профиля в ответе значит утечку, такую запись не сохраняем.
+    if (names.length > 0) {
+      parsed.items = parsed.items.filter(({ draft: d }) => {
+        const leak = [d.title, d.situation, d.error, d.cause, d.fix, d.check, ...d.attempts, ...d.tags]
+          .some(t => typeof t === 'string' && mentionsName(t, names))
+        if (leak) baseResult.rejected.push('unsafe')
+        return !leak
+      })
+      parsed.evaluations = parsed.evaluations.map(ev => (ev.condition && mentionsName(ev.condition, names) ? { ...ev, condition: undefined } : ev))
+    }
 
     // Хранилище вызывает sources повторно после асинхронного шифрования, до COMMIT.
     const ctx = {
