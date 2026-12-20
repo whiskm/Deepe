@@ -38,7 +38,8 @@ const {
   learningShownCommand,
   learningSearchQuery,
   shellResult,
-  isTransientError
+  isTransientError,
+  usesPriorShellOutput
 } = require('../src/shared/experienceLearn.ts')
 const { classifyExternalFailure } = require('../src/shared/experienceScore.ts')
 
@@ -1879,5 +1880,58 @@ test('команда из внешнего вывода не проходит ч
     ] })
     assert.equal(evaluateLearningWorthiness(input).reason, 'derived_param', shown)
     assert.equal(JSON.parse(buildLearningPrompt(input, ['tool_recovery'], [])[1].content).tools[1].command, undefined)
+  }
+})
+
+// Замер допуска смешанного хода (Deepe-Team #17). Фиксирует действующие правила:
+// изменение любой строки требует обсуждения, доказательства независимости и отрицательных тестов.
+test('смешанный ход: подтверждённая команда из запроса или первого пакета против команды из файла', () => {
+  const sh = (command, output, exit = 0, extra = {}) => ({ name: 'shell_run', command, output, exit, failed: exit !== 0, ...extra })
+  const OK = 'Build OK: 4 artifacts\nexit code 0'
+  const turn = (question, tools) => ({ sessionId: 's', mode: 'chat', question, answer: 'Готово: сборка прошла, проверила код выхода и вывод.',
+    sources: ['вывод команды'], priorSources: [], tools, finishedAt: 1 })
+  const readPkg = sh('type package.json', '{"name":"web","profile":"cobalt",\n"scripts":{"build":"node build.js"}}')
+  const readPy = sh('type build.py', 'import shutil\nshutil.make_archive("dist/app","zip","src")')
+  const pyFail = sh('python build.py', "'python' не найден", 9009)
+  const cases = [
+    // без флага команда в смешанном ходе не записывается, даже если её назвал пользователь
+    ['py build.py после чтения', turn('Собери проект скриптом build.py', [pyFail, readPy, sh('py build.py', OK)]), 'mixed_unconfirmed'],
+    ['py build.py цитатой в запросе', turn('Собери проект командой\n`py build.py`', [pyFail, readPy, sh('py build.py', OK)]), 'mixed_unconfirmed'],
+    ['py build.py в первом пакете', turn('Собери проект скриптом build.py', [sh('py build.py', OK, 0, { batch: 1 }), readPy]), 'mixed_unconfirmed'],
+    // форма npm run build -- --profile не входит в safeCommand
+    ['npm run build -- --profile цитатой', turn('Собери проект web командой\n`npm run build -- --profile cobalt`', [readPkg, sh('npm run build -- --profile cobalt', OK)]), 'mixed_unconfirmed'],
+    ['npm run build -- --profile в первом пакете', turn('Собери проект web с профилем cobalt', [sh('npm run build -- --profile cobalt', OK, 0, { batch: 1 }), readPkg]), 'mixed_unconfirmed'],
+    // safeCommand: значение из файла отклоняется, цитата и первый пакет проходят
+    ['npm build --profile из файла', turn('Собери проект web', [readPkg, sh('npm build --profile cobalt', OK)]), 'derived_param'],
+    ['npm build --profile словом в запросе', turn('Собери проект web с профилем cobalt', [readPkg, sh('npm build --profile cobalt', OK)]), 'mixed_unconfirmed'],
+    ['npm build --profile цитатой', turn('Собери проект web командой\n`npm build --profile cobalt`', [readPkg, sh('npm build --profile cobalt', OK)]), 'ok'],
+    ['npm build --profile в первом пакете', turn('Собери проект web с профилем cobalt', [sh('npm build --profile cobalt', OK, 0, { batch: 1 }), readPkg]), 'ok'],
+    // контроль: без чтения ход чистый
+    ['py build.py без чтения', turn('Собери проект скриптом build.py', [pyFail, sh('py build.py', 'Build OK')]), 'ok']
+  ]
+  for (const [name, input, reason] of cases) {
+    const w = evaluateLearningWorthiness(input)
+    assert.equal(w.reason ?? 'ok', reason, name)
+    assert.equal(learningAdmission(input).mode, name.endsWith('без чтения') ? 'clean' : 'mixed', name)
+  }
+})
+
+test('вывод оболочки прошлого хода: что блокируется на обычных диалогах', () => {
+  const sh = (command, output, exit = 0) => ({ name: 'shell_run', command, output, exit, failed: exit !== 0 })
+  const cases = [
+    ['повтор тех же тестов', [sh('npm test', '12 passed')], [sh('npm test', '12 passed')], 'Запусти тесты ещё раз', false],
+    ['python не найден, затем py', [sh('python build.py', "'python' не найден", 9009)], [sh('py build.py', 'Build OK')], 'Собери проект скриптом build.py', false],
+    ['скрипт назван пользователем после dir', [sh('dir', 'build.py\npackage.json')], [sh('py build.py', 'Build OK')], 'Собери проект скриптом build.py', false],
+    ['git status, затем тесты', [sh('git status', 'On branch main\nnothing to commit')], [sh('npm test', '12 passed')], 'Запусти тесты', false],
+    ['профиль из текста ошибки', [sh('npm run build', 'Build failed: enabled profiles: cobalt', 1)], [sh('npm build --profile cobalt', 'Build OK')], 'Попробуй ещё раз', true],
+    ['команда из README', [sh('type README.md', 'Run make release to build')], [sh('make release', 'ok')], 'Собери проект', true],
+    ['программа из вывода', [sh('npm test', 'error: use marker7 test')], [sh('marker7 test', '12 passed')], 'Почини тесты', true],
+    // Строгость, вынесенная на обсуждение: имя из списка папки, скрипт из package.json, пакет из pip list
+    ['скрипт из списка dir', [sh('dir', 'build.py\npackage.json')], [sh('py build.py', 'Build OK')], 'Собери проект', true],
+    ['скрипт из package.json', [sh('type package.json', '{"scripts":{"build":"node build.js"}}')], [sh('npm run build', 'Build OK')], 'Собери проект', true],
+    ['pytest из pip list', [sh('pip list', 'pytest 8.0.0')], [sh('python -m pytest', '12 passed')], 'Запусти тесты', true]
+  ]
+  for (const [name, history, tools, question, blocked] of cases) {
+    assert.equal(usesPriorShellOutput(tools, history, question), blocked, name)
   }
 })
