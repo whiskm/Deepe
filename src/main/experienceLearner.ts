@@ -222,7 +222,9 @@ export class ExperienceLearner {
     const copy = redacted.input
     const snapshot: LearningTurnInput = {
       ...copy,
-      tools: copy.tools.map(({ name, output, failed, batch, callId, command }) => ({ name, output, failed, batch, callId, command })),
+      // exit нужен для офлайн-сравнения допуска; в запрос аналитика он не попадает (buildLearningPrompt)
+      tools: copy.tools.map(({ name, output, failed, batch, callId, command, exit }) =>
+        ({ name, output, failed, batch, callId, command, ...(Number.isInteger(exit) ? { exit } : {}) })),
       sources: [...copy.sources],
       // показанная карточка с именем из пути не уходит аналитику (карточки правят вручную)
       presentedExperiences: copy.presentedExperiences?.filter(p => !cardMentions(p, redacted.names)).map(p => ({ ...p, tags: [...p.tags] })),
