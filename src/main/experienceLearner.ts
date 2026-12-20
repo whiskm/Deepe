@@ -10,6 +10,7 @@ import {
   parseLearningResponse,
   reportedFailure,
   repeatedRepair,
+  singleFlagRepair,
   type LearningMode,
   type LearningTurnInput
 } from '../shared/experienceLearn'
@@ -504,13 +505,14 @@ export class ExperienceLearner {
             }
             const failed = existing && failedRevisions.get(existing.id)
             const recordedFailure = failed && failed.before === existing?.revision ? failed : undefined
-            if (!existing || existing.archivedAt !== null || (existing.successes > 0 && !recordedFailure) ||
+            if (!existing || existing.fromLessons || existing.archivedAt !== null || (existing.successes > 0 && !recordedFailure) ||
                 existing.fix === item.draft.fix) {
               baseResult.rejected.push('unsafe_update')
               continue
             }
             let draft = item.draft
-            if (!duplicateExperience([existing], { ...draft, scope: input.scope })) {
+            if (singleFlagRepair(existing) ||
+                !duplicateExperience([existing], { ...draft, scope: input.scope })) {
               const evaluation = recordedFailure && parsed.evaluations.find(ev => ev.id === existing.id)
               const repair = evaluation && repeatedRepair(existing, item, input, evaluation)
               if (!repair || !duplicateExperience([existing], { ...repair, scope: input.scope })) {
