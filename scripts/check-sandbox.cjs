@@ -71,7 +71,7 @@ test('копия: секреты и .git не копируются, оригин
   const root = join(base, 'root-copy')
   const copy = sb.prepareSandboxCopy(src, root)
   assert.equal(copy.ok, true)
-  assert.deepEqual(copy.skipped.sort(), ['.env', '.git/', 'certs/server.pem', 'id_rsa'])
+  assert.deepEqual(copy.skipped.sort(), ['.env', '.git/', 'certs/server.pem', 'id_rsa', 'secret.txt'])
   assert.ok(existsSync(join(copy.copy, 'deep', 'a', 'b.txt')))
   assert.ok(existsSync(join(copy.copy, 'test.cmd')))
   for (const gone of ['.env', '.git', 'id_rsa', join('certs', 'server.pem')]) assert.ok(!existsSync(join(copy.copy, gone)), gone)
@@ -257,14 +257,66 @@ test('Windows: после сбоя помощника процессы заве�
   const child = spawn(HELPER, ['run', '--name', name, '--dir', copy.copy, '--wall-seconds', '60',
     '--command-b64', Buffer.from('ping -n 3 127.0.0.1 >nul & echo late> late.txt & ping -n 60 127.0.0.1 >nul').toString('base64')],
   { windowsHide: true, stdio: 'ignore' })
-  await new Promise(resolve => setTimeout(resolve, 1000))
+  // Подписка до ожидания: раннее завершение помощника не должно подвешивать CI.
+  const stopped = new Promise(resolve => {
+    child.once('exit', () => resolve('exit'))
+    child.once('error', () => resolve('error'))
+  })
+  const ready = await Promise.race([stopped, new Promise(resolve => setTimeout(() => resolve('running'), 1000))])
+  assert.equal(ready, 'running', 'помощник завершился до имитации аварии')
   const profile = join(process.env.LOCALAPPDATA, 'Packages', name.toLowerCase())
   const profileSeen = existsSync(profile)
-  child.kill()
-  await new Promise(resolve => child.once('exit', resolve))
+  assert.ok(child.kill())
+  assert.equal(await stopped, 'exit')
   await new Promise(resolve => setTimeout(resolve, 6000))
   assert.ok(!existsSync(join(copy.copy, 'late.txt')), 'процесс в контейнере пережил помощника')
+  // Имитируем завершение владельца копии после аварии.
+  writeFileSync(join(copy.dir, '.deepe-sandbox-owner'), copy.id + ':' + child.pid)
   assert.equal(await sb.sweepSandboxes(HELPER, root), 1)
   assert.deepEqual(readdirSync(root), [])
   if (profileSeen) assert.ok(!existsSync(profile), 'профиль контейнера не удалён')
+})
+
+test('очистка не удаляет чужие каталоги и активные копии', async () => {
+  const root = join(base, 'root-protect')
+  const unrelated = join(root, '0123456789abcdef')
+  mkdirSync(unrelated, { recursive: true })
+  writeFileSync(join(unrelated, 'original.txt'), TOKEN)
+  const active = sb.prepareSandboxCopy(project('active'), root)
+  assert.equal(await sb.sweepSandboxes('', root), 0)
+  assert.equal(readFileSync(join(unrelated, 'original.txt'), 'utf8'), TOKEN)
+  assert.ok(existsSync(active.copy))
+  const stale = sb.prepareSandboxCopy(project('stale'), root)
+  const exited = require('node:child_process').spawnSync(process.execPath, ['-e', 'process.exit(0)'])
+  assert.equal(exited.status, 0)
+  writeFileSync(join(stale.dir, '.deepe-sandbox-owner'), stale.id + ':' + exited.pid)
+  assert.equal(await sb.sweepSandboxes('', root), 1)
+  assert.ok(!existsSync(stale.dir))
+  assert.ok(existsSync(active.copy))
+})
+
+test('закрытый отказ при неполной пробе изоляции', () => {
+  const good = { ok: true, exit: 0, timedOut: false, truncated: false, limit: null, output: 'DONE' }
+  assert.equal(sb.probePassed(good, 'DONE', 'SECRET', false), true)
+  for (const change of [{ timedOut: true }, { truncated: true }, { limit: 'cpu' }, { exit: null },
+    { exit: 2 }, { output: '' }, { output: 'SECRET DONE' }]) {
+    assert.equal(sb.probePassed({ ...good, ...change }, 'DONE', 'SECRET', false), false)
+  }
+  assert.equal(sb.probePassed(good, 'DONE', 'SECRET', true), false)
+})
+
+test('источник и хранилище не пересекаются, пустые каталоги учитываются в лимите', () => {
+  const src = join(base, 'empty-tree')
+  mkdirSync(join(src, 'a', 'b'), { recursive: true })
+  assert.equal(sb.prepareSandboxCopy(src, join(src, 'root')).ok, false)
+  assert.equal(sb.prepareSandboxCopy(src, base).ok, false)
+  assert.equal(sb.prepareSandboxCopy(src, join(base, 'empty-root'), { maxFiles: 1, maxBytes: 10 }).reason, 'too_large')
+})
+
+test('файлы с учётными данными исключаются независимо от расширения', () => {
+  const src = project('credentials', { 'notes.ini': 'password=fixture', 'ordinary.md': 'hello', '.env-backup': 'x' })
+  const result = sb.prepareSandboxCopy(src, join(base, 'root-credentials'))
+  assert.equal(result.ok, true)
+  for (const name of ['notes.ini', '.env-backup', 'secret.txt']) assert.ok(!existsSync(join(result.copy, name)), name)
+  assert.equal(readFileSync(join(result.copy, 'ordinary.md'), 'utf8'), 'hello')
 })
