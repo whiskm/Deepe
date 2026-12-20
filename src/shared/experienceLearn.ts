@@ -46,8 +46,7 @@ export interface LearningToolStep {
   output: string
   failed: boolean
   /**
-   * Код выхода shell_run от ОС, не из текста вывода. Пока только записывается:
-   * правила допуска к обучению его не читают (решение команды после офлайн-сравнения).
+   * Ненулевой код оболочки исключает успех, даже если вывод обрезан.
    * Нет кода (остановка, таймаут, фон, старая история) не значит успех. Это код оболочки:
    * у составной команды (a & b, a; b) он не подтверждает успех каждого шага.
    */
@@ -303,8 +302,13 @@ export function isUnsafeExperienceCard(card: {
   return parts.some(value => typeof value === 'string' && isUnsafeExperienceText(value))
 }
 
+/** Код процесса дополняет флаг инструмента. Нулевой код не отменяет другие признаки ошибки. */
+export function reportedFailure(step: Pick<LearningToolStep, 'name' | 'failed' | 'exit'>): boolean {
+  return step.failed || (step.name === 'shell_run' && Number.isInteger(step.exit) && step.exit !== 0)
+}
+
 function failedStep(t: LearningToolStep): boolean {
-  return t.failed || toolFailed(t.output) ||
+  return reportedFailure(t) || toolFailed(t.output) ||
     /(?:пользователь (?:отклонил|отменил|вернул)|не выполнен|отменено|остановлено|запрещено|пропущено|^error\b|^failed\b|access denied|cancell?ed)/iu.test(t.output)
 }
 
@@ -352,7 +356,7 @@ export function evaluateLearningWorthiness(input: LearningTurnInput): Worthiness
 
   const triggers: LearningTrigger[] = []
   if (proof.length > 0) {
-    if (failures.some(t => t.failed && !isTransientError(t.output))) triggers.push('tool_recovery')
+    if (failures.some(t => reportedFailure(t) && !isTransientError(t.output))) triggers.push('tool_recovery')
     if (input.selfCheckFixed) triggers.push('self_check_fix')
     if (isUserCorrection(input.question, input.previousAssistant)) triggers.push('user_correction')
     if (proof.length >= 2 || input.answer.trim().length >= 80 || input.mode === 'immersion') {
@@ -387,7 +391,7 @@ export function evaluateLearningWorthiness(input: LearningTurnInput): Worthiness
 /** Короткий поисковый запрос для подбора существующих записей перед фоновым анализом. */
 export function learningSearchQuery(input: LearningTurnInput): string {
   const parts: string[] = [clip(input.question, 400)]
-  const failed = input.tools.find((t) => t.failed && !isTransientError(t.output))
+  const failed = input.tools.find((t) => reportedFailure(t) && !isTransientError(t.output))
   if (failed) parts.push(clip(failed.output, 200))
   return parts.join(' ').trim()
 }
@@ -400,7 +404,7 @@ function selectDigestTools(tools: LearningToolStep[]): LearningToolStep[] {
   picked.add(0)
   picked.add(1)
   for (let i = 0; i < meaningful.length; i++) {
-    if (meaningful[i].failed) {
+    if (reportedFailure(meaningful[i])) {
       picked.add(i)
       if (i + 1 < meaningful.length) picked.add(i + 1)
     }
@@ -466,7 +470,7 @@ export function buildLearningPrompt(
   if (digestTools.length > 0) {
     payload.tools = digestTools.map((t) => ({
       name: t.name,
-      failed: t.failed,
+      failed: reportedFailure(t),
       output: clip(t.output, 500)
     }))
   }
@@ -548,11 +552,21 @@ function cleanStringArray(value: unknown): string[] | undefined {
   return value.filter((v): v is string => typeof v === 'string').map((v) => v.trim()).filter(Boolean)
 }
 
+const COMMAND_ERROR = /\b(?:failed|error|failure|exit code[: ]+-?[1-9]\d*)\b|ошибк|не удалось|остановлено/iu
+
 function confirmedCommand(step: LearningToolStep): boolean {
-  if (step.name !== 'shell_run' || !safeCommand(step.command)) return false
+  if (step.name !== 'shell_run' || reportedFailure(step) || !safeCommand(step.command)) return false
+  // В отчёте dotnet строка «0 Error(s)» не означает сбой. Проверяем только полный
+  // итог сборки при коде 0, не игнорируя ошибки в остальной части вывода.
+  if (step.exit === 0 && /^dotnet build /i.test(step.command)) {
+    const summary = /\bBuild succeeded\.\s+\d+ Warning\(s\)\s+0 Error\(s\)(?=\s|$)/i
+    if (summary.test(step.output)) {
+      return !COMMAND_ERROR.test(step.output.replace(summary, ''))
+    }
+  }
   const output = clip(step.output, 500)
   return /\b(?:exit code[: ]+0|build ok|export ok|\d+ passed)\b|код выхода[: ]+0\b/iu.test(output) &&
-    !/\b(?:failed|error|failure|exit code[: ]+-?[1-9]\d*)\b|ошибк|не удалось|остановлено/iu.test(step.output)
+    !COMMAND_ERROR.test(step.output)
 }
 
 function parseEvaluations(
@@ -751,7 +765,7 @@ export function parseLearningResponse(
       continue
     }
 
-    if (kind === 'repair' && !meaningfulTools.some(t => t.failed) && !input.selfCheckFixed &&
+    if (kind === 'repair' && !meaningfulTools.some(reportedFailure) && !input.selfCheckFixed &&
         !isUserCorrection(input.question, input.previousAssistant)) {
       rejected.push('missing_error')
       continue

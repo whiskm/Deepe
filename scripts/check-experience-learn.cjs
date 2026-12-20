@@ -1226,6 +1226,54 @@ test('точное подтверждение исключает подмену,
     [{ ...card, firstLookup: 'get' }]), false)
 })
 
+test('код оболочки исключает ложную пользу и не мешает последующему исправлению', async t => {
+  const command = 'npm test --config ci'
+  const card = { ...buildDraft, fix: command, id: 'a', revision: 1, exposure: 'hint', tags: [] }
+  const failed = { name: 'shell_run', command, output: 'Build OK, exit code: 0', exit: 3, failed: false }
+  const bad = makeTurn({ tools: [failed], presentedExperiences: [card] })
+  for (const evaluations of [[], [{ id: card.id, revision: 1, state: 'helped', evidence: 'Build OK' }]]) {
+    const result = parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations }), bad, new Set())
+    assert.ok(!result.evaluations.some(e => e.state === 'helped'))
+  }
+  const { store } = makeStore(t)
+  let calls = 0
+  const learner = fixture(store, async opts => {
+    calls++
+    const tools = JSON.parse(opts.messages[1].content).tools
+    assert.deepEqual(tools.map(x => x.failed), [true, false])
+    assert.ok(tools.every(x => !('exit' in x)))
+    return saveBuild({ ...buildDraft, fix: 'npm test --config local', evidence: '12 passed' })
+  })
+  const rejected = await learner.schedule(makeTurn({ tools: [failed] }))
+  assert.equal(rejected.reason, 'unverified_failure')
+  assert.equal(calls, 0)
+  const good = { ...failed, command: 'npm test --config local', output: '12 passed', exit: 0 }
+  const repaired = await learner.schedule(makeTurn({ tools: [failed, good] }))
+  assert.equal(repaired.status, 'saved')
+  assert.equal((await store.get(repaired.savedIds[0])).fix, good.command)
+  assert.equal(calls, 1)
+  await learner.shutdown()
+})
+
+test('повтор dotnet build подтверждают код 0 и успешный итог без ошибок', () => {
+  const command = 'dotnet build --configuration Release'
+  const card = { ...buildDraft, fix: command, id: 'build', revision: 1, exposure: 'hint', tags: [] }
+  const helped = (exit, output, failed = false) => {
+    const tools = [{ name: 'shell_run', command, output, exit, failed }]
+    const turn = makeTurn({ tools, presentedExperiences: [card] })
+    return parseLearningResponse('{"decision":"skip"}', turn, new Set()).evaluations.some(e => e.state === 'helped')
+  }
+  const ok = 'Build succeeded. 0 Warning(s) 0 Error(s)'
+  assert.equal(helped(0, ok), true)
+  assert.equal(helped(0, 'Build succeeded.\n  2 Warning(s)\n  0 Error(s)'), true)
+  assert.equal(helped(undefined, ok), false)
+  assert.equal(helped(1, ok), false)
+  assert.equal(helped(0, ok, true), false)
+  assert.equal(helped(0, 'Build succeeded. 0 Warning(s) 10 Error(s)'), false)
+  assert.equal(helped(0, '2 failed. ' + ok), false)
+  assert.equal(helped(0, '0 Error(s)'), false)
+})
+
 test('локальная сверка не принимает секреты, пути, фоновые процессы или цепочки команд', () => {
   for (const command of ['vela export --token abc', 'vela export --schema sk-abcdefghijklmnop',
     'luma build --profile x && echo hello', 'pytest -c /private/qa.ini', 'luma build --profile $ENV']) {
