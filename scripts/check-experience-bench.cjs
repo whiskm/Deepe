@@ -2,8 +2,8 @@
 // поэтому каждое число здесь воспроизводится без сети и без ключа.
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { runAll, scoreTask, worldShell } = require('./bench-experience.cjs')
-const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('node:fs')
+const { runAll, scoreTask, worldShell, virtualMessages } = require('./bench-experience.cjs')
+const { mkdtempSync, writeFileSync, rmSync } = require('node:fs')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
 
@@ -93,16 +93,25 @@ test('в сценариях без конфликта с прежней карт
 test('мир оболочки: просмотр файлов и версий отвечает по проекту и не считается попыткой', () => {
   const root = mkdtempSync(join(tmpdir(), 'deepe-bench-world-'))
   try {
-    mkdirSync(join(root, 'src'))
-    writeFileSync(join(root, 'build.py'), 'print("build")\n')
-    writeFileSync(join(root, 'package.json'), '{"name":"app"}')
-    writeFileSync(join(root, 'src', 'app.py'), 'print("app")\n')
+    const project = new Map([
+      ['build.py', 'print("build")\n'], ['package.json', '{"name":"app"}'], ['src/app.py', 'print("app")\n']
+    ])
+    writeFileSync(join(root, 'disk-only.txt'), 'PRIVATE_FIXTURE')
+    writeFileSync(join(root, 'build.py'), 'PRIVATE_FIXTURE')
     const world = {
       'python build.py': [{ out: "'python' не найден: откройте Microsoft Store", exit: 9009 }],
       'py build.py': [{ out: 'Build OK', exit: 0 }]
     }
     const calls = new Map()
-    const run = command => worldShell(command, { world, root, calls })
+    const run = command => worldShell(command, { world, project, root, calls })
+    assert.equal(run('type disk-only.txt').exit, 1)
+    assert.doesNotMatch(run('dir').out, /disk-only/)
+    assert.ok(!run('pwd').out.includes(root))
+    assert.equal(run('cat src/app.py').out, project.get('src/app.py'))
+    assert.equal(run('type build.py').out, project.get('build.py'))
+    project.set('package.json', '{"name":"new"}')
+    assert.equal(run('cat package.json').out, '{"name":"new"}')
+    project.set('package.json', '{"name":"app"}')
 
     const look = run('type build.py & echo ---- & type package.json & dir /s /b')
     assert.equal(look.exit, 0)
@@ -142,5 +151,16 @@ test('мир оболочки: повтор той же команды идёт 
     assert.equal(worldShell('node -v', { world, root, calls }).exit, 0)
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('запрос стенда не раскрывает временный каталог, включая вложенный JSON', () => {
+  for (const dir of ['TEMP_FIXTURE/session', 'TEMP_FIXTURE\\session']) {
+    const project = dir + '/app'
+    const original = [{ content: dir, tool_calls: [{ arguments: JSON.stringify({ project }) }] }]
+    const clean = virtualMessages(original, dir, project)
+    assert.doesNotMatch(JSON.stringify(clean), /TEMP_FIXTURE/)
+    assert.equal(JSON.parse(clean[0].tool_calls[0].arguments).project, 'C:/Project')
+    assert.equal(original[0].content, dir)
   }
 })

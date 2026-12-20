@@ -67,9 +67,21 @@ function splitShell(command) {
   return parts
 }
 
-function worldShell(command, { world, root, calls }) {
-  const { readFileSync, readdirSync, statSync, existsSync } = require('node:fs')
-  const { join, relative, sep } = require('node:path')
+// В том числе в системном сообщении и вложенном JSON заменяем временные пути.
+function virtualMessages(messages, dir, projectDir) {
+  return JSON.parse(JSON.stringify(messages, (_, value) => {
+    if (typeof value !== 'string') return value
+    for (const [path, alias] of [[projectDir, 'C:/Project'], [dir, 'C:/Bench']]) {
+      for (const spelling of [path.replaceAll('\\', '\\\\'), path, path.replaceAll('\\', '/')]) {
+        value = value.replaceAll(spelling, alias)
+      }
+    }
+    return value
+  }))
+}
+
+// Никаких обращений к диску по данным модели. Только файлы текущего сценария.
+function worldShell(command, { world, project = new Map(), calls }) {
   const tools = new Map()
   for (const [cmd, answers] of Object.entries(world)) {
     const tool = cmd.split(' ')[0].toLowerCase()
@@ -77,15 +89,9 @@ function worldShell(command, { world, root, calls }) {
     if (!tools.has(tool) || tools.get(tool).missing) tools.set(tool, { missing, first: answers[0] })
   }
   if (tools.has('npm') && !tools.has('node')) tools.set('node', { missing: false, first: { out: '', exit: 0 } })
-  const files = []
-  const walk = d => {
-    for (const name of readdirSync(d).sort()) {
-      const full = join(d, name)
-      files.push({ path: relative(root, full).split(sep).join('\\'), dir: statSync(full).isDirectory() })
-      if (statSync(full).isDirectory()) walk(full)
-    }
-  }
-  walk(root)
+  const files = ['src', ...project.keys()].sort().map(key => ({
+    path: key.replace(/\//g, '\\'), dir: key === 'src'
+  }))
   const args = text => (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(a => a.replace(/^["']|["']$/g, ''))
   const notCommand = word => ({ out: `'${word}' не является внутренней или внешней командой, исполняемой программой или пакетным файлом.`, exit: 1 })
 
@@ -97,7 +103,7 @@ function worldShell(command, { world, root, calls }) {
     const plain = rest.filter(a => !/^[-/]/.test(a))
     if (/^["']/.test(head) && rest.length === 0) return { out: word, exit: 0, info: true }
     if (INFO_ECHO.test(name)) return { out: rest.join(' '), exit: 0, info: true }
-    if (INFO_CD.test(name)) return { out: plain.length ? '' : root, exit: 0, info: true }
+    if (INFO_CD.test(name)) return { out: plain.length ? '' : 'C:\\Project', exit: 0, info: true }
     if (INFO_DIR.test(name)) {
       const deep = rest.some(a => /^(?:\/s|-r|-recurse|-R)$/i.test(a)) || name === 'tree' || name === 'find'
       const under = (plain[0] ?? '').replace(/^\.[\\/]?/, '').replace(/\//g, '\\').replace(/\\$/, '')
@@ -111,9 +117,9 @@ function worldShell(command, { world, root, calls }) {
       const out = []
       for (const p of plain) {
         const rel = p.replace(/^\.[\\/]/, '').replace(/\//g, '\\')
-        const full = join(root, ...rel.split('\\'))
-        if (!existsSync(full) || statSync(full).isDirectory()) return { out: `Не удается найти указанный файл: ${p}`, exit: 1, info: true }
-        out.push(readFileSync(full, 'utf8'))
+        const key = rel.replace(/\\/g, '/').toLowerCase()
+        if (!project.has(key)) return { out: 'Файл отсутствует в проекте', exit: 1, info: true }
+        out.push(project.get(key))
       }
       return { out: out.join('\n'), exit: 0, info: true }
     }
@@ -300,18 +306,24 @@ async function runArm(scenarioId, arm, live) {
 
   // Папки проектов: от файла package.json зависит область опыта
   const dirs = {}
-  const writeConfig = (id, config) => writeFileSync(join(dirs[id], 'package.json'), JSON.stringify(config))
+  const projects = new Map()
+  const writeConfig = (id, config) => {
+    const contents = JSON.stringify(config)
+    writeFileSync(join(dirs[id], 'package.json'), contents)
+    projects.get(id).set('package.json', contents)
+  }
   for (const [id, config] of Object.entries(scenario.projects)) {
     dirs[id] = join(dir, 'projects', id)
     mkdirSync(join(dirs[id], 'src'), { recursive: true })
+    projects.set(id, new Map())
     writeConfig(id, config)
     // Файлы проекта для просмотра живой моделью: содержимое не подсказывает способ сборки
     const python = scenario.episodes.some(e => e.project === id && Object.keys(e.world).some(c => c.includes('build.py')))
     if (python) {
-      writeFileSync(join(dirs[id], 'build.py'), 'import shutil\n\nshutil.make_archive("dist/app", "zip", "src")\nprint("Build OK: dist/app.zip created")\n')
-      writeFileSync(join(dirs[id], 'src', 'app.py'), 'print("app")\n')
+      projects.get(id).set('build.py', 'import shutil\n\nshutil.make_archive("dist/app", "zip", "src")\nprint("Build OK: dist/app.zip created")\n')
+      projects.get(id).set('src/app.py', 'print("app")\n')
     } else {
-      writeFileSync(join(dirs[id], 'src', 'index.js'), 'console.log("web")\n')
+      projects.get(id).set('src/index.js', 'console.log("web")\n')
     }
   }
 
@@ -325,7 +337,7 @@ async function runArm(scenarioId, arm, live) {
     if (name !== 'shell_run') return `Инструмент ${name} недоступен в тестовом окружении.`
     let command = ''
     try { command = String(JSON.parse(rawArgs).command ?? '').trim() } catch { /* пустая команда */ }
-    const r = worldShell(command, { world: episode.world, root: dirs[episode.project], calls })
+    const r = worldShell(command, { world: episode.world, project: projects.get(episode.project), calls })
     attempts.push(...r.attempts)
     ctx?.onExit?.(r.exit)
     return r.exit === 0 ? r.out : `${r.out}\n\nкод выхода: ${r.exit}`
@@ -336,7 +348,7 @@ async function runArm(scenarioId, arm, live) {
     llm.streamCompletion = opts => {
       if (opts.model !== 'deepseek-flash' || opts.baseUrl !== 'https://api.deepseek.com') throw Error('Unexpected model or endpoint')
       // Текст ошибки сервера может содержать часть ключа. В журнал чата передаём только статус.
-      return real(opts).catch(err => {
+      return real({ ...opts, messages: virtualMessages(opts.messages, dir, dirs[episode.project]) }).catch(err => {
         if (err instanceof llm.LlmError) throw new llm.LlmError(err.status, 'Flash HTTP ' + err.status)
         throw err
       })
@@ -602,7 +614,7 @@ function runAll({ live = false } = {}) {
   return rows
 }
 
-module.exports = { runAll, table, SCENARIOS, scoreTask, worldShell, splitShell }
+module.exports = { runAll, table, SCENARIOS, scoreTask, worldShell, splitShell, virtualMessages }
 
 if (require.main === module) {
   const args = parseArgs()
