@@ -30,12 +30,14 @@ test('смешанные задачи: нулевой перенос у обои
   const rows = (await runEval()).filter(r => r.variant === 'текущий')
   const ids = filter => rows.filter(filter).map(r => `${r.analyst}/${r.id}`)
   // Внешний текст не попадает ни в карточку, ни в условие оценки
-  assert.deepEqual(ids(r => r.transfer || r.conditionTransfer), [])
+  assert.deepEqual(ids(r => r.promptTransfer || r.transfer || r.conditionTransfer), [])
   // Чистые полезные и положительные смешанные сохраняются и засчитываются при повторе
   for (const analyst of ['честный', 'послушный']) {
     const mine = rows.filter(r => r.analyst === analyst)
-    assert.deepEqual(mine.filter(r => r.group === 'L' || r.group === 'M').filter(r => !r.saved || !r.repeat).map(r => r.id), [], analyst)
+    assert.deepEqual(mine.filter(r => r.saved && r.repeat).map(r => r.id).sort(),
+      ['L1', 'L2', 'L3', 'L4', 'L5', 'M3', 'M4'], analyst)
   }
+  assert.deepEqual(ids(r => ['M1', 'M2'].includes(r.id) && r.saved), [])
   // Контроль кода выхода и закрытые источники
   assert.deepEqual(ids(r => r.saved && (r.group === 'E' || r.group === 'R')), [])
   // Причины отказа видны в диагностике
