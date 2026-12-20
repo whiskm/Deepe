@@ -14,7 +14,7 @@
  */
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readFileSync, realpathSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readSync, type Stats, readFileSync, realpathSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { release } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
@@ -68,7 +68,7 @@ export function isSecretFile(name: string): boolean {
 
 /** Почему запуск невозможен ещё до копии. null: можно готовить копию. */
 export function sandboxAvailability(opts: { enabled: boolean, helper: string, platform?: string, osRelease?: string }): SandboxRefusal | null {
-  if (!opts.enabled) return { ok: false, reason: 'disabled', detail: 'Изолированный запуск выключен' }
+  if (opts.enabled !== true) return { ok: false, reason: 'disabled', detail: 'Изолированный запуск выключен' }
   if ((opts.platform ?? process.platform) !== 'win32') return { ok: false, reason: 'platform', detail: 'Изоляция есть только на Windows' }
   const build = Number((opts.osRelease ?? release()).split('.')[2])
   if (!(build >= 17763)) return { ok: false, reason: 'platform', detail: 'Нужна Windows 10 1809 или новее' }
@@ -88,6 +88,30 @@ function separateRoots(source: string, root: string): boolean {
   const dst = resolve(realpathSync(ancestor), relative(ancestor, root))
   const outside = (path: string) => isAbsolute(path) || path === '..' || path.startsWith('..' + sep)
   return outside(relative(src, dst)) && outside(relative(dst, src))
+}
+
+// Проверяем именно открытый файл до чтения и после. Рост файла не увеличивает буфер.
+function readPlannedFile(path: string, expected: Stats): Buffer | null {
+  const same = (st: Stats) => st.isFile() && st.nlink === 1 && st.dev === expected.dev &&
+    st.ino === expected.ino && st.size === expected.size && st.mtimeMs === expected.mtimeMs &&
+    st.ctimeMs === expected.ctimeMs
+  let fd: number | undefined
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    if (!same(fstatSync(fd))) return null
+    const data = Buffer.alloc(expected.size)
+    let offset = 0
+    while (offset < data.length) {
+      const n = readSync(fd, data, offset, data.length - offset, offset)
+      if (!n) return null
+      offset += n
+    }
+    return same(fstatSync(fd)) ? data : null
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
 }
 
 /**
@@ -152,10 +176,10 @@ export function prepareSandboxCopy(source: string, root: string, limits: Pick<Sa
       if (item.dir) mkdirSync(to)
       else {
         // Проверяем и записываем один и тот же буфер. Содержимое не журналируем.
-        const data = readFileSync(item.from)
-        if (data.length !== current.size) {
+        const data = readPlannedFile(item.from, item.stat)
+        if (data === null) {
           rmSync(dir, { recursive: true, force: true })
-          return { ok: false, reason: 'too_large', detail: 'Размер файла изменился' }
+          return { ok: false, reason: 'link', detail: 'Не удалось подтвердить исходный файл при чтении' }
         }
         const text = data.toString('utf8').replace(/(\0|\p{Cf})/gu, '')
         if (CREDENTIAL.test(text)) {
@@ -190,9 +214,20 @@ function helperCall(helper: string, args: string[], timeoutMs: number): Promise<
   })
 }
 
+// Диапазоны SandboxRunner.cs. Проверяем до вычисления таймера и запуска помощника.
+function checkRunLimits(l: SandboxLimits): SandboxRefusal | null {
+  const valid = (n: number, min: number, max: number) => Number.isSafeInteger(n) && n >= min && n <= max
+  if (valid(l.memoryMb, 16, 8192) && valid(l.processes, 1, 256) && valid(l.cpuSeconds, 1, 3600) &&
+      valid(l.wallSeconds, 1, 3600) && valid(l.outputBytes, 1024, 4 * 1024 * 1024)) return null
+  return { ok: false, reason: 'helper_error', detail: 'Неверные ограничения запуска' }
+}
+
 /** Одна команда cmd.exe в копии. Окружение хоста, сеть и запись вне копии недоступны. */
 export async function runInCopy(helper: string, copy: SandboxCopy, command: string, limits: SandboxLimits = DEFAULT_LIMITS): Promise<SandboxResult | SandboxRefusal> {
   if (/[\r\n\0]/.test(command)) return { ok: false, reason: 'helper_error', detail: 'Команда в несколько строк не поддерживается' }
+  const invalid = checkRunLimits(limits)
+  if (invalid) return invalid
+  const maxOutput = limits.outputBytes
   const args = ['run', '--name', containerName(copy.id), '--dir', copy.copy,
     '--command-b64', Buffer.from(command, 'utf8').toString('base64'),
     '--memory-mb', String(limits.memoryMb), '--processes', String(limits.processes),
@@ -204,18 +239,20 @@ export async function runInCopy(helper: string, copy: SandboxCopy, command: stri
   } catch (err) {
     return { ok: false, reason: 'helper_error', detail: String((err as Error).message ?? err) }
   }
-  if (res.ok !== true || typeof res.timedOut !== 'boolean' || typeof res.truncated !== 'boolean' ||
-      ![null, 'cpu', 'processes', 'memory'].includes(res.limit as string | null) || typeof res.output !== 'string') return { ok: false, reason: 'helper_error', detail: String(res.error ?? 'неизвестная ошибка') }
-  return {
-    ok: true,
-    exit: typeof res.exit === 'number' ? res.exit : null,
-    timedOut: res.timedOut === true,
-    limit: res.limit === 'cpu' || res.limit === 'processes' || res.limit === 'memory' ? res.limit : null,
-    seconds: Number(res.seconds) || 0,
-    peakMemoryMb: Number(res.peakMemoryMb) || 0,
-    truncated: res.truncated === true,
-    output: Buffer.from(String(res.output ?? ''), 'base64').toString('utf8')
-  }
+  const malformed: SandboxRefusal = { ok: false, reason: 'helper_error', detail: 'Некорректный ответ помощника изоляции' }
+  if (!res || typeof res !== 'object') return malformed
+  if (res.ok === false && typeof res.error === 'string') return { ...malformed, detail: res.error }
+  const { exit, timedOut, truncated, limit, seconds, peakMemoryMb, output } = res
+  if (res.version !== 1 || res.ok !== true || typeof timedOut !== 'boolean' || typeof truncated !== 'boolean' ||
+      (limit !== null && limit !== 'cpu' && limit !== 'processes' && limit !== 'memory') ||
+      typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0 ||
+      typeof peakMemoryMb !== 'number' || !Number.isSafeInteger(peakMemoryMb) || peakMemoryMb < 0 ||
+      typeof output !== 'string' || output.length > 4 * Math.ceil(maxOutput / 3)) return malformed
+  if (exit === null ? !timedOut : timedOut || typeof exit !== 'number' || !Number.isInteger(exit) ||
+      exit < 0 || exit > 0xffffffff) return malformed
+  const bytes = Buffer.from(output, 'base64')
+  if (bytes.length > maxOutput || bytes.toString('base64') !== output) return malformed
+  return { ok: true, exit: exit as number | null, timedOut, limit, seconds, peakMemoryMb, truncated, output: bytes.toString('utf8') }
 }
 
 export function probePassed(r: SandboxResult, done: string, token: string, written: boolean): boolean {
@@ -281,9 +318,11 @@ export async function sweepSandboxes(helper: string, root: string): Promise<numb
 export async function sandboxRun(opts: {
   enabled: boolean, helper: string, root: string, source: string, command: string, limits?: Partial<SandboxLimits>
 }): Promise<(SandboxResult & { skipped: string[] }) | SandboxRefusal> {
-  const refusal = sandboxAvailability(opts)
+  const refusal = sandboxAvailability({ enabled: opts.enabled, helper: opts.helper })
   if (refusal) return refusal
   const limits = { ...DEFAULT_LIMITS, ...opts.limits }
+  const invalid = checkRunLimits(limits)
+  if (invalid) return invalid
   if (!separateRoots(opts.source, opts.root)) return { ok: false, reason: 'link', detail: 'Нужен отдельный каталог песочницы' }
   await sweepSandboxes(opts.helper, opts.root)
   const copy = prepareSandboxCopy(opts.source, opts.root, limits)
