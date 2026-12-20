@@ -150,6 +150,9 @@ export const EXPERIENCE_SETTINGS_CSS = `
   min-width: 0;
   overflow-x: hidden;
 }
+.exp-root.page-card {
+  padding: 12px 14px;
+}
 .exp-header {
   display: flex;
   align-items: center;
@@ -190,9 +193,12 @@ export const EXPERIENCE_SETTINGS_CSS = `
   color: var(--text);
 }
 .exp-tab[aria-selected="true"] {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  background: rgba(var(--tint-strong), 0.24);
+  color: var(--text-hi);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+:root[data-theme='light'] .exp-tab[aria-selected="true"] {
+  background: var(--surface-active);
 }
 .exp-tab:focus-visible,
 .exp-btn:focus-visible,
@@ -216,8 +222,8 @@ export const EXPERIENCE_SETTINGS_CSS = `
   white-space: nowrap;
 }
 .exp-badge.accent {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: rgba(var(--tint-strong), 0.24);
+  color: var(--accent-text);
 }
 .exp-badge.ok {
   background: color-mix(in srgb, var(--ok) 16%, transparent);
@@ -418,7 +424,7 @@ export const EXPERIENCE_SETTINGS_CSS = `
 .exp-check-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   padding: 5px 10px;
   border-radius: 8px;
   border: 1px solid var(--line);
@@ -427,9 +433,12 @@ export const EXPERIENCE_SETTINGS_CSS = `
   color: var(--text);
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 .exp-check-pill input {
   margin: 0;
+  flex: 0 0 auto;
   accent-color: var(--accent);
 }
 .exp-list {
@@ -596,6 +605,10 @@ export const EXPERIENCE_SETTINGS_CSS = `
   gap: 12px;
   flex-wrap: wrap;
 }
+.exp-setting-row > input[type='checkbox'] {
+  margin: 0;
+  flex: 0 0 auto;
+}
 .exp-setting-text {
   display: flex;
   flex-direction: column;
@@ -621,7 +634,7 @@ export const EXPERIENCE_SETTINGS_CSS = `
   border-radius: 10px;
   background: var(--surface-2);
 }
-.exp-form label {
+.exp-form > label:not(.exp-check-pill) {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -886,9 +899,6 @@ export function buildExperienceSettings(
       chk.type = 'checkbox'
       chk.checked = checked
       chk.disabled = disabled
-      chk.style.accentColor = 'var(--accent)'
-      chk.style.width = '16px'
-      chk.style.height = '16px'
       chk.addEventListener('change', () => {
         onSet(key, chk.checked)
         setTimeout(() => {
