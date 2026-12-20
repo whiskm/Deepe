@@ -16,8 +16,10 @@ import { streamCompletion, incompleteReason, type ChatMessage, type ContentPart,
 import { readProgress, saveProgress, forgetProgress, resumePoint, type Progress } from './resume'
 import { outputPaths, produced } from './deliverables'
 import { cancelExperienceLearning, scopedExperienceForQuestion, learningGeneration, scheduleExperienceLearning, setExperienceLimitsListener } from './experience'
+import { learningTrace } from './experienceDiagnostics'
+import { learningGate } from '../shared/experienceDiagnostics'
 import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
-import { learningCommand, type LearningToolStep } from '../shared/experienceLearn'
+import { hasUntrustedExperienceSources, learningCommand, type LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
 import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
@@ -2663,9 +2665,11 @@ async function runLoop(
   const limit = ownResult !== undefined ? Number(ownResult) : eco ? eco.toolResultChars : globalResult
   setTurnResultLimit(limit !== globalResult ? limit : null, ownResult !== undefined ? Number(ownResult) : globalResult)
   setTurnEconomy(eco)
+  const trace = learningTrace('chat')
   try {
-    await runSteps(turn, model, apiKey, baseUrl, signal, images, maxSteps, visionModel)
+    await runSteps(trace, turn, model, apiKey, baseUrl, signal, images, maxSteps, visionModel)
   } finally {
+    trace.skip(signal.aborted ? 'aborted' : 'incomplete')
     if (!turn.origin && !leaving) forgetProgress(chatDir())
     uncertain.clear()
     setTurnResultLimit(null)
@@ -2688,6 +2692,7 @@ function extensionInternal(sessionId: string, extra: ChatMessage[], signal: Abor
 }
 
 async function runSteps(
+  trace: ReturnType<typeof learningTrace>,
   turn: TurnState,
   model: string,
   apiKey: string,
@@ -2764,10 +2769,12 @@ async function runSteps(
 
     const budget = checkBudget()
     if (!budget.allowed) {
+      trace.skip('budget_limit')
       closeTurn(turn, 'chat:error', { message: budget.warning ?? 'Исчерпан лимит трат.', limit: true })
       return
     }
     if (turn.origin === 'schedule' && budget.needsApproval) {
+      trace.skip('budget_limit')
       closeTurn(turn, 'chat:error', { message: budget.warning ?? 'Исчерпан лимит трат.', limit: true })
       return
     }
@@ -2785,6 +2792,7 @@ async function runSteps(
       )
       if (signal.aborted) return
       if (!approved) {
+        trace.skip('budget_limit')
         closeTurn(turn, 'chat:error', { message: 'Лимит исчерпан, запрос остановлен.', limit: true })
         return
       }
@@ -2987,11 +2995,11 @@ async function runSteps(
 
     const turnId = `${turnStartIndex}:${assistant.ts}`
     const presented = result.toolCalls.length === 0 ? experience.presented() : []
-    const willEvaluate =
-      result.toolCalls.length === 0 &&
-      !signal.aborted && !problem && !dropped && turn.origin !== 'schedule' &&
-      generation !== undefined && generation === learningGeneration() && turnStartIndex >= 0 &&
-      await sameExperienceScope() && !signal.aborted
+    const gate = result.toolCalls.length ? undefined : learningGate({
+      aborted: signal.aborted, incomplete: Boolean(problem || dropped), scheduled: turn.origin === 'schedule',
+      generation, current: generation === undefined ? undefined : learningGeneration(), missingStart: turnStartIndex < 0
+    })
+    const willEvaluate = result.toolCalls.length === 0 && !gate && await sameExperienceScope() && !signal.aborted
     if (presented.length > 0) {
       assistant.experience = {
         turnId,
@@ -3015,10 +3023,11 @@ async function runSteps(
 
     if (result.toolCalls.length === 0) {
       closeTurn(turn, 'chat:done', { usage: result.usage })
+      if (!willEvaluate) trace.skip(signal.aborted ? 'aborted' : gate ?? 'scope_changed')
       if (willEvaluate) {
         const snapshot = readSession(sessionId)
         const turnSlice = snapshot.slice(turnStartIndex)
-        void scheduleExperienceLearning({
+        const job = scheduleExperienceLearning({
           sessionId,
           scope: initialExperienceScope,
           turnId,
@@ -3033,7 +3042,11 @@ async function runSteps(
           reviewProblems: assistant.check === 'fixed' ? reviewProblems : undefined,
           origin: turn.origin,
           finishedAt: assistant.ts
-        }).then(res => {
+        })
+        const historyOnly = turn.resume ? undefined :
+          hasUntrustedExperienceSources(priorSources) && !hasUntrustedExperienceSources(externalSourcesOf(turnSlice))
+        trace.observe(job, historyOnly)
+        void job.then(res => {
           if (presented.length === 0) return
           const helpedSet = new Set(res.helpedIds)
           const failedSet = new Set(res.failedIds)
@@ -3077,6 +3090,7 @@ async function runSteps(
   }
 
   noticeOnce(turn, `Достигнут лимит шагов (${maxSteps}). Напиши «продолжай», чтобы я продолжила.`)
+  trace.skip('step_limit')
   closeTurn(turn, 'chat:done', { usage: lastUsage, note: 'Достигнут лимит шагов' })
 }
 
