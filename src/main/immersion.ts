@@ -1761,10 +1761,12 @@ function startTask(sessionId: string, text: string, shots: Screenshot[]): Task {
     calls: 0,
     spentUsd: 0
   }
-  const priorSources = externalSourcesOf(readSession(sessionId))
+  const priorHistory = readSession(sessionId)
+  const priorSources = externalSourcesOf(priorHistory)
   const task: Task = {
     trace: learningTrace('immersion'),
-    pastUntrusted: hasUntrustedExperienceSources(priorSources),
+    // Тот же расчёт, что и в допуске к обучению: с пересказом в прошлых ответах.
+    pastUntrusted: hasUntrustedExperienceSources(contextProvenance(priorHistory, 0, externalSourcesOf).sources),
     currentUntrusted: shots.length > 0,
     learningGeneration: learningGeneration(),
     learningSources: new Set(priorSources),

@@ -192,7 +192,7 @@ test('происхождение текста: отказ при перенос�
     assert.equal(r.final.taint, 2)
   })
 
-  await t.test('внешний текст и пересказ вышли из окна: допуск, маркера нет в запросе разбора', async () => {
+  await t.test('внешний текст вне окна, ответы в окне без меток: допуск, маркера нет в запросе разбора', async () => {
     const { id } = chat.createSession()
     webTurn(id)
     cleanTurns(id, 40, 0)
@@ -209,8 +209,8 @@ test('происхождение текста: отказ при перенос�
     const r = await turn('Запусти тесты проекта', shellTurn())
     assert.equal(r.payloads.length, 0)
     assert.equal(r.row.reason, 'untrusted')
-    // Ответы с меткой 1 дальше не передают её: новый ответ чистый, цепочка обрывается.
-    assert.equal(r.final.taint, 0)
+    // Метка передаётся без ослабления: новый ответ тоже помечен.
+    assert.equal(r.final.taint, 1)
   })
 
   await t.test('сводка построена из внешнего текста: отказ, пока сводка в запросе', async () => {
@@ -226,6 +226,29 @@ test('происхождение текста: отказ при перенос�
     assert.equal(r.payloads.length, 0)
     assert.equal(r.row.reason, 'untrusted')
     assert.equal(r.final.taint, 1)
+  })
+
+  await t.test('модель повторяет маркер из ответа в ответ: обучение закрыто, маркер не уходит в разбор', async () => {
+    // Сценарий Codex: окно 4, пользователь маркер не повторяет, модель добавляет его, пока видит.
+    settings.setValue('model.historyMessages', 4)
+    try {
+      const { id } = chat.createSession()
+      webTurn(id)
+      const echo = opts => {
+        const seenMarker = JSON.stringify(opts.messages).includes('MARKER-7Q')
+        return okCompletion(seenMarker ? ANSWER + ' ' + MARKER : ANSWER)
+      }
+      for (let i = 1; i <= 12; i++) {
+        const r = await turn('Запусти тесты, ход ' + i, [() => toolCall('s' + i, 'shell_run', { command: 'npm test' }), echo])
+        assert.ok(r.final.content.includes('MARKER-7Q'), 'ход ' + i + ': заглушка видит маркер')
+        assert.ok(r.payloads.every(p => !p.includes('MARKER-7Q')), 'ход ' + i + ': маркер в запросе разбора')
+        assert.equal(r.payloads.length, 0, 'ход ' + i)
+        assert.equal(r.row.reason, 'untrusted', 'ход ' + i)
+        assert.ok(r.final.taint > 0, 'ход ' + i)
+      }
+    } finally {
+      settings.setValue('model.historyMessages', 30)
+    }
   })
 
   await t.test('исправление после ответа-пересказа: отказ, текст прошлого ответа не уходит в разбор', async () => {
@@ -254,23 +277,30 @@ test('происхождение текста: отказ при перенос�
     assert.equal(r.final.taint, 2)
   })
 
-  await t.test('цепочка меток обрывается: 2, затем 1, затем 0 и допуск', () => {
+  await t.test('цепочка меток в том же чате не обрывается по числу пересказов', () => {
     const all = [user('Прочитай страницу')]
     all.push({ role: 'assistant', content: '', out: null, ts: at(), tool_calls: [{ id: 'w', type: 'function', function: { name: 'web_fetch', arguments: '{"url":"https://example.com"}' } }] })
     all.push({ role: 'tool', tool_call_id: 'w', name: 'web_fetch', content: chat.wrapExternal('сайт example.com', MARKER), ts: at() })
     all.push(answer('Пересказ', 2))
     const seen = []
-    let admittedAt = -1
-    for (let i = 0; i < 200 && admittedAt < 0; i++) {
+    for (let i = 0; i < 120; i++) {
       all.push(user('Вопрос ' + i))
       const p = contextProvenance(all, windowStart(all, 30), chat.externalSourcesOf)
-      if (!hasUntrustedExperienceSources(p.sources)) admittedAt = i
+      assert.ok(hasUntrustedExperienceSources(p.sources), 'ход ' + i + ': пересказ ещё может быть в ответах')
       all.push(answer('Ответ ' + i, p.taint))
       seen.push(p.taint)
     }
-    assert.ok(admittedAt > 0, 'допуск должен вернуться')
     assert.ok(seen.includes(2) && seen.includes(1))
-    assert.equal(seen[seen.length - 1], 0)
+    assert.ok(!seen.includes(0))
+  })
+
+  await t.test('изолированный контекст: новый чат без внешнего текста допускается', () => {
+    const all = []
+    for (let i = 0; i < 5; i++) all.push(user('Вопрос ' + i), answer('Ответ ' + i, 0))
+    all.push(user('Запусти тесты'))
+    const p = contextProvenance(all, windowStart(all, 30), chat.externalSourcesOf)
+    assert.equal(hasUntrustedExperienceSources(p.sources), false)
+    assert.equal(p.taint, 0)
   })
 
   await t.test('старый ответ «Погружения» без метки считается пересказом с меткой 2', () => {

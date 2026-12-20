@@ -6,10 +6,12 @@ import { hasUntrustedExperienceSources } from './experienceLearn'
  *
  * Метка пересказа у ответа ассистента:
  * - 2: в запросе был сам внешний текст (вывод чтения, вложение);
- * - 1: в запросе был только ответ с меткой 2;
+ * - 1: в запросе был ответ с меткой или сводка из внешнего текста;
  * - 0: ни того, ни другого.
- * Метка 1 дальше не передаётся. Поэтому цепочка обрывается: после того как внешний текст
- * и ответы с меткой 2 выходят из всех каналов запроса, следующий ответ получает 0.
+ * Метка передаётся дальше без ослабления. Модель может пересказывать текст из ответа в ответ,
+ * и число пересказов не доказывает, что текст исчез (проверка Codex на #84). Поэтому в чате,
+ * где был внешний текст, обучение закрыто, пока ответы с меткой уходят в запрос.
+ * Допуск возвращается только на изолированном контексте: новый чат без переноса через память.
  */
 export type Taint = 0 | 1 | 2
 
@@ -92,7 +94,6 @@ export function contextProvenance<M extends ProvenanceMessage>(
   const sources = [...direct]
   if (retold > 0) sources.push(RETOLD_SOURCE)
   if (summary) sources.push(SUMMARY_SOURCE)
-  // Сводка сама пересказ, поэтому как ответ с меткой 2 даёт 1.
-  const taint: Taint = hasUntrustedExperienceSources(direct) ? 2 : retold === 2 || summary ? 1 : 0
+  const taint: Taint = hasUntrustedExperienceSources(direct) ? 2 : retold > 0 || summary ? 1 : 0
   return { sources, taint }
 }
