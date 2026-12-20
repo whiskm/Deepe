@@ -20,7 +20,7 @@ import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
 import { contextProvenance, RETOLD_SOURCE, MEMORY_SOURCE, answerTaints, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
 import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
-import { hasUntrustedExperienceSources, learningCommand, type LearningToolStep } from '../shared/experienceLearn'
+import { hasUntrustedExperienceSources, learningCommand, reportedFailure, type LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
 import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
@@ -649,7 +649,7 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
         ...(name === 'shell_run' && commands.has(m.tool_call_id) ? { command: commands.get(m.tool_call_id) } : {}),
         ...(name === 'shell_run' && Number.isInteger(m.exit) ? { exit: m.exit } : {}),
         output: content,
-        failed: toolFailed(content)
+        failed: reportedFailure({ name, failed: toolFailed(content), exit: m.exit })
       })
     }
   }

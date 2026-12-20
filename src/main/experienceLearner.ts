@@ -7,6 +7,7 @@ import {
   isUnsafeExperienceText,
   learningSearchQuery,
   parseLearningResponse,
+  reportedFailure,
   type LearningMode,
   type LearningTurnInput
 } from '../shared/experienceLearn'
@@ -77,7 +78,7 @@ function turnFingerprint(input: LearningTurnInput): string {
   h.update('\0')
   for (const t of input.tools.slice(-6)) {
     h.update(t.name)
-    h.update(t.failed ? ':1:' : ':0:')
+    h.update(reportedFailure(t) ? ':1:' : ':0:')
     h.update(t.output.slice(0, 120))
     h.update('\0')
   }
@@ -222,9 +223,11 @@ export class ExperienceLearner {
     const copy = redacted.input
     const snapshot: LearningTurnInput = {
       ...copy,
-      // exit нужен для офлайн-сравнения допуска; в запрос аналитика он не попадает (buildLearningPrompt)
-      tools: copy.tools.map(({ name, output, failed, batch, callId, command, exit }) =>
-        ({ name, output, failed, batch, callId, command, ...(Number.isInteger(exit) ? { exit } : {}) })),
+      // Код выхода остаётся локальным. Аналитику передаём только признак сбоя.
+      tools: copy.tools.map(step => {
+        const { name, output, batch, callId, command, exit } = step
+        return { name, output, failed: reportedFailure(step), batch, callId, command, ...(Number.isInteger(exit) ? { exit } : {}) }
+      }),
       sources: [...copy.sources],
       // показанная карточка с именем из пути не уходит аналитику (карточки правят вручную)
       presentedExperiences: copy.presentedExperiences?.filter(p => !cardMentions(p, redacted.names)).map(p => ({ ...p, tags: [...p.tags] })),
