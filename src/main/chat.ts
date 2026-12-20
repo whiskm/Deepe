@@ -117,6 +117,11 @@ interface StoredMessageBase {
   taint?: Taint
   /** версия расчёта метки (PROVENANCE_VERSION) */
   taintVersion?: number
+  /**
+   * У ответа shell_run: код выхода от ОС (ToolContext.onExit), не из текста вывода.
+   * Только для разбора опыта, модели не отправляется (toApiMessage его не читает).
+   */
+  exit?: number
   ts: number
 }
 
@@ -642,6 +647,7 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
         batch,
         callId: m.tool_call_id,
         ...(name === 'shell_run' && commands.has(m.tool_call_id) ? { command: commands.get(m.tool_call_id) } : {}),
+        ...(name === 'shell_run' && Number.isInteger(m.exit) ? { exit: m.exit } : {}),
         output: content,
         failed: toolFailed(content)
       })
@@ -2221,8 +2227,8 @@ export function noticeOnce(turn: TurnState, message: string): void {
   emit('chat:notice', { sessionId: turn.sessionId, message })
 }
 
-export function toolMessage(call: ToolCall, content: string): StoredMessage {
-  return { role: 'tool', content, tool_call_id: call.id, name: call.function.name, ts: Date.now() }
+export function toolMessage(call: ToolCall, content: string, exit?: number): StoredMessage {
+  return { role: 'tool', content, tool_call_id: call.id, name: call.function.name, ...(exit !== undefined ? { exit } : {}), ts: Date.now() }
 }
 
 export interface ToolRunOptions {
@@ -2344,12 +2350,15 @@ async function runReadBatch(
   const runs = calls.flatMap((call, i) => (fixed[i] === null ? [call] : []))
   // поза действия маскота «Погружения» одна на всю пачку: иначе первое готовое чтение вернуло бы позу этапа
   if (runs.length > 0) opts.onAction?.(runs[0].function.name)
+  const exits = new Map<string, number>()
   const outputs = await mapLimit(runs, PARALLEL_LIMIT, async (call) => {
     const name = call.function.name
     const args = call.function.arguments
     if (signal.aborted) return INTERRUPTED_TOOL
     emit('chat:tool', { sessionId, id: call.id, status: 'start', name, args })
-    let output = await untilStopped(runTool(name, args, signal, { sessionId, sources: opts.sources, ...opts.toolContext }), signal)
+    let output = await untilStopped(runTool(name, args, signal, {
+      sessionId, sources: opts.sources, ...opts.toolContext, onExit: code => exits.set(call.id, code)
+    }), signal)
     const first = noteTrouble(turn, output)
     // чужой текст помечаем, как у одиночного вызова
     const external = outputLabel(name, args, output, false)
@@ -2368,7 +2377,7 @@ async function runReadBatch(
       if (hint) output = `${output}\n\n${hint}`
       if (isLast(i)) output += budgetNote + modeNote
     }
-    opts.store(toolMessage(call, output))
+    opts.store(toolMessage(call, output, fixed[i] === null && !signal.aborted ? exits.get(call.id) : undefined))
   }
   return 'done'
 }
@@ -2576,7 +2585,10 @@ export async function executeToolCalls(
       args: callArgs
     })
     const callStarted = Date.now()
-    let output = await untilStopped(runTool(toolName, callArgs, signal, { sessionId, sources: opts.sources, ...opts.toolContext }), signal)
+    let exit: number | undefined
+    let output = await untilStopped(runTool(toolName, callArgs, signal, {
+      sessionId, sources: opts.sources, ...opts.toolContext, onExit: code => { exit = code }
+    }), signal)
     const firstTrouble = noteTrouble(turn, output)
     // исходящие файлы (send_file): событие чата и привязка к ответу Дипи в этом ходе
     for (const file of takeTurnFiles()) {
@@ -2613,7 +2625,7 @@ export async function executeToolCalls(
       }
     }
 
-    opts.store(toolMessage(call, output))
+    opts.store(toolMessage(call, output, signal.aborted ? undefined : exit))
     opts.onActionDone?.(toolName)
     emit('chat:tool', {
       sessionId,

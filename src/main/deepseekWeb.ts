@@ -28,6 +28,11 @@ export interface ToolContext {
   onCost?: (usd: number) => void
   /** чужой текст, прочитанный в этом чате: учитывается при проверке источников опыта */
   sources?: () => string[]
+  /**
+   * Код выхода процесса shell_run, который Deepe получила от ОС, а не из текста вывода.
+   * Не вызывается при остановке, таймауте и ошибке запуска.
+   */
+  onExit?: (code: number) => void
 }
 
 const REQUEST_USD = 0.00075
