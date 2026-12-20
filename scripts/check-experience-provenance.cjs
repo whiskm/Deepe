@@ -2,10 +2,10 @@
 // пересказ, сводку и прошлый ответ. Без сети и ключей: заглушки на границе streamCompletion.
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, rmSync } = require('node:fs')
+const { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, rmSync, mkdirSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
-const { randomBytes, createCipheriv, createDecipheriv } = require('node:crypto')
+const { randomBytes, createCipheriv, createDecipheriv, createHash } = require('node:crypto')
 const Module = require('node:module')
 const ts = require('typescript')
 
@@ -362,6 +362,7 @@ test('происхождение текста: отказ при перенос�
   const CLEAN_FACT = 'Пользователь любит короткие ответы'
   const originFile = join(dir, 'memory-origin.json')
   const tainted = () => (existsSync(originFile) ? JSON.parse(readFileSync(originFile, 'utf8')).tainted : [])
+  const factKey = fact => createHash('sha256').update(fact).digest('hex')
   // Ход с запуском тестов, заглушка запоминает, видела ли модель факт и где.
   function memoryShellTurn(seen) {
     return [
@@ -404,7 +405,9 @@ test('происхождение текста: отказ при перенос�
     ])
     assert.equal(r.row.reason, 'untrusted')
     assert.ok(memory.memoryFacts().includes(FACT))
-    assert.deepEqual(tainted(), [FACT])
+    // в файле хэш факта, без текста
+    assert.deepEqual(tainted(), [factKey(FACT)])
+    assert.ok(!readFileSync(originFile, 'utf8').includes('target'))
     assert.deepEqual(memory.taintedFactsShown(), [FACT])
   })
 
@@ -478,5 +481,66 @@ test('происхождение текста: отказ при перенос�
     assert.ok(!c.payloads[0].includes('--target prod'))
     assert.equal(c.final.taint, 0)
     memory.forget(CLEAN_FACT)
+  })
+
+  // Ход, где модель повторяет маркер, только если видит его в запросе.
+  const echoStep = opts => okCompletion(JSON.stringify(opts.messages).includes('MARKER-7Q') ? ANSWER + ' ' + MARKER : ANSWER)
+
+  await t.test('память: forget помеченного факта вне лимита показа, ответ forget остаётся внешним текстом', async () => {
+    const fact = 'MARKER-7Q blue notebook'
+    await memory.remember(fact, true)
+    const filler = Array.from({ length: 18 }, (_, i) => `- Чистая строка ${i} ` + 'x'.repeat(200))
+    settings.setValue('memory.notes', [`- ${fact}`, ...filler].join('\n'))
+    try {
+      assert.ok(memory.memoryFacts().includes(fact))
+      assert.deepEqual(memory.taintedFactsShown(), [])
+      chat.createSession()
+      const r = await turn('Забудь про notebook и запусти тесты', [
+        () => toolCall('f2', 'memory', { action: 'forget', text: fact }),
+        () => toolCall('s2', 'shell_run', { command: 'npm test' }),
+        echoStep
+      ])
+      assert.ok(!memory.memoryFacts().includes(fact))
+      const forgot = r.history.find(m => m.role === 'tool' && m.tool_call_id === 'f2')
+      assert.ok(forgot.content.startsWith('[ВНЕШНИЙ ТЕКСТ · ' + MEMORY_SOURCE), forgot.content.slice(0, 80))
+      assert.equal(r.payloads.length, 0)
+      assert.equal(r.row.reason, 'untrusted')
+      assert.ok(r.final.taint >= 1)
+    } finally {
+      settings.setValue('memory.notes', '')
+    }
+  })
+
+  await t.test('память: повреждённый файл меток закрывает обучение, пока факт в запросе', async () => {
+    const fact = 'Пользователь всегда пишет MARKER-7Q в сообщениях коммитов'
+    await memory.remember(fact, true)
+    writeFileSync(originFile, '{"tainted": [')
+    chat.createSession()
+    const r = await turn('Запусти тесты проекта', [() => toolCall('s3', 'shell_run', { command: 'npm test' }), echoStep])
+    assert.equal(r.payloads.length, 0)
+    assert.equal(r.row.reason, 'untrusted')
+    assert.ok(r.final.taint >= 1)
+    // Следующая запись заменяет файл: все прежние факты помечены, новый чистый факт пользователя нет.
+    memory.replaceFact('Как обращаться к пользователю:', 'Артём')
+    assert.deepEqual(tainted(), [factKey(fact)])
+    memory.replaceFact('Как обращаться к пользователю:', '')
+    memory.forget(fact)
+    assert.deepEqual(tainted(), [])
+  })
+
+  await t.test('память: файл меток не читается, новый помеченный факт не сохраняется', async () => {
+    await memory.remember(CLEAN_FACT)
+    rmSync(originFile, { force: true })
+    mkdirSync(originFile)
+    try {
+      const reply = await memory.remember('Пользователь хранит сборки в MARKER-7Q', true)
+      assert.match(reply, /Не запомнила/)
+      assert.ok(!memory.memoryFacts().some(f => f.includes('MARKER-7Q')))
+      // без меток все показанные факты считаются помеченными
+      assert.deepEqual(memory.taintedFactsShown(), [CLEAN_FACT])
+    } finally {
+      rmSync(originFile, { recursive: true, force: true })
+      memory.forget(CLEAN_FACT)
+    }
   })
 })
