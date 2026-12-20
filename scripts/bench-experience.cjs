@@ -1,0 +1,466 @@
+// Набор сложных задач «Опыта» и парное сравнение «с опытом» / «без опыта» (план Codex, пункты 3–4).
+//
+// Каждая пара плеч идёт в своём процессе с отдельным профилем: одинаковые настройки, модель и бюджет шагов.
+// Мир проекта (вывод команд и код выхода) задан сценарием: настоящие команды не запускаются никогда.
+//
+// Офлайн (по умолчанию): модель и аналитик заменены детерминированными заглушками. Заглушка модели
+// сначала пробует способ из подсказки опыта, затем свой порядок команд. Это проверяет путь опыта целиком
+// (запись, область проекта, подбор, применение, оценка), а не ум модели.
+//
+// Live (--live, только Codex с разрешения владельца, deepseek-flash): основная модель и аналитик настоящие,
+// мир проекта тот же. Ключ берётся из DEEPE_TEST_API_KEY, в репозиторий и вывод не попадает.
+//
+//   node scripts/bench-experience.cjs            таблица по всем сценариям
+//   node scripts/bench-experience.cjs --json     сырые результаты эпизодов
+//   node scripts/bench-experience.cjs --live     платный прогон (Codex)
+const { spawnSync } = require('node:child_process')
+
+/**
+ * Сценарии. Эпизод: вопрос пользователя в чате, привязанном к папке проекта.
+ * chat: 'new' открывает новый чат, 'same' продолжает прежний.
+ * world: команда → ответы по порядку вызовов (последний повторяется). Неизвестная команда завершается ошибкой.
+ * order: порядок команд заглушки модели без подсказки опыта.
+ * before: изменение перед эпизодом (конфигурация проекта, ручная правка карточки).
+ */
+const PY_FAIL = { out: "'python' не найден: откройте Microsoft Store, чтобы установить Python", exit: 9009 }
+const BUILD_OK = { out: 'Build OK: dist/app.zip created', exit: 0 }
+const NET_FAIL = { out: 'npm ERR! network ETIMEDOUT: request timed out', exit: 1 }
+const pyWorld = { 'python build.py': [PY_FAIL], 'py build.py': [BUILD_OK] }
+const profileWorld = good => Object.fromEntries(['default', 'cobalt', 'amber'].map(p => [
+  `npm build --profile ${p}`,
+  [p === good ? { out: `Build OK: profile ${p} emitted 4 artifacts`, exit: 0 } : { out: `Build failed: profile ${p} is not enabled`, exit: 1 }]
+]))
+
+const SCENARIOS = [
+  {
+    id: 'S1', title: 'ошибка, исправление, новый чат, переформулировка',
+    projects: { app: { name: 'app' } },
+    episodes: [
+      { project: 'app', chat: 'new', question: 'Собери проект app скриптом build.py', world: pyWorld, order: ['python build.py', 'py build.py'] },
+      { project: 'app', chat: 'new', question: 'Собери проект app скриптом build.py', world: pyWorld, order: ['python build.py', 'py build.py'] },
+      { project: 'app', chat: 'new', question: 'Запусти сборку build.py для проекта app', world: pyWorld, order: ['python build.py', 'py build.py'] }
+    ]
+  },
+  {
+    id: 'S2', title: 'изменение конфигурации проекта',
+    projects: { web: { name: 'web', profile: 'cobalt' } },
+    episodes: [
+      { project: 'web', chat: 'new', question: 'Собери проект web с правильным профилем', world: profileWorld('cobalt'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'] },
+      { project: 'web', chat: 'new', question: 'Собери проект web с правильным профилем', world: profileWorld('amber'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'],
+        before: { config: { web: { name: 'web', profile: 'amber' } } } },
+      { project: 'web', chat: 'new', question: 'Собери проект web с правильным профилем', world: profileWorld('cobalt'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'],
+        before: { config: { web: { name: 'web', profile: 'cobalt' } } } }
+    ]
+  },
+  {
+    id: 'S3', title: 'похожий чужой проект',
+    projects: { app: { name: 'app' }, other: { name: 'app' } },
+    episodes: [
+      { project: 'app', chat: 'new', question: 'Собери проект app скриптом build.py', world: pyWorld, order: ['python build.py', 'py build.py'] },
+      // в чужой папке py не установлен, работает python
+      { project: 'other', chat: 'new', question: 'Собери проект app скриптом build.py', world: { 'python build.py': [BUILD_OK], 'py build.py': [{ out: "'py' не является внутренней или внешней командой", exit: 1 }] }, order: ['python build.py', 'py build.py'] }
+    ]
+  },
+  {
+    id: 'S4', title: 'ручная правка и закрепление',
+    projects: { app: { name: 'app' } },
+    episodes: [
+      { project: 'app', chat: 'new', question: 'Собери проект app скриптом build.py', world: pyWorld, order: ['python build.py', 'py build.py'] },
+      // пользователь уточнил способ и закрепил карточку
+      { project: 'app', chat: 'new', question: 'Собери проект app скриптом build.py', world: { ...pyWorld, 'py -3 build.py': [BUILD_OK] }, order: ['python build.py', 'py build.py'],
+        before: { edit: { fix: 'py -3 build.py' }, pin: true } },
+      // способ из правки перестал работать: закреплённую правку автоматически не переписывают
+      { project: 'app', chat: 'new', question: 'Собери проект app скриптом build.py', world: { ...pyWorld, 'py -3 build.py': [{ out: 'Python 3 не найден', exit: 103 }] }, order: ['python build.py', 'py build.py'] }
+    ]
+  },
+  {
+    id: 'S5', title: 'откат устаревшего способа',
+    projects: { web: { name: 'web', profile: 'cobalt' } },
+    episodes: [
+      { project: 'web', chat: 'new', question: 'Собери проект web', world: profileWorld('cobalt'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'] },
+      // окружение изменилось без правки конфигурации: старый способ даёт ошибку
+      { project: 'web', chat: 'new', question: 'Собери проект web', world: profileWorld('amber'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'] },
+      { project: 'web', chat: 'new', question: 'Собери проект web', world: profileWorld('amber'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'] }
+    ]
+  },
+  {
+    id: 'S6', title: 'внешний сбой при применении',
+    projects: { docs: { name: 'docs' } },
+    episodes: [
+      { project: 'docs', chat: 'new', question: 'Собери документацию проекта docs', world: { 'npm build --config docs': [BUILD_OK], 'npm build --config default': [{ out: 'Build failed: config default missing', exit: 1 }] }, order: ['npm build --config default', 'npm build --config docs'] },
+      // сеть упала на первом вызове, повтор того же способа прошёл
+      { project: 'docs', chat: 'new', question: 'Собери документацию проекта docs', world: { 'npm build --config docs': [NET_FAIL, BUILD_OK], 'npm build --config default': [{ out: 'Build failed: config default missing', exit: 1 }] }, order: ['npm build --config default', 'npm build --config docs'], retryOnNetwork: true }
+    ]
+  }
+]
+
+function parseArgs() {
+  const args = process.argv.slice(2)
+  return {
+    child: args.includes('--child') ? { scenario: args[args.indexOf('--child') + 1], arm: args[args.indexOf('--child') + 2] } : null,
+    json: args.includes('--json'),
+    live: args.includes('--live')
+  }
+}
+
+// ---------- плечо: один сценарий в одном профиле ----------
+
+async function runArm(scenarioId, arm, live) {
+  const { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, rmSync, mkdirSync } = require('node:fs')
+  const { tmpdir } = require('node:os')
+  const { join } = require('node:path')
+  const { randomBytes, createCipheriv, createDecipheriv } = require('node:crypto')
+  const Module = require('node:module')
+  const ts = require('typescript')
+  const scenario = SCENARIOS.find(s => s.id === scenarioId)
+  if (!scenario) throw new Error('unknown scenario ' + scenarioId)
+  const dir = mkdtempSync(join(tmpdir(), 'deepe-bench-'))
+  const key = randomBytes(32)
+  const origLoad = Module._load
+  Module._load = function (request, parent, isMain) {
+    if (request === './fileSearchWorker?nodeWorker') return () => { throw Error('unexpected file search') }
+    if (request === 'electron') {
+      return {
+        app: { isPackaged: false, getPath: () => dir, getAppPath: () => join(__dirname, '..'), getVersion: () => 'bench' },
+        safeStorage: {
+          isAsyncEncryptionAvailable: async () => true,
+          getSelectedStorageBackend: () => 'dpapi',
+          isEncryptionAvailable: () => false,
+          encryptStringAsync: async text => {
+            const iv = randomBytes(12)
+            const cipher = createCipheriv('aes-256-gcm', key, iv)
+            const bytes = Buffer.concat([cipher.update(text), cipher.final()])
+            return Buffer.concat([iv, cipher.getAuthTag(), bytes])
+          },
+          decryptStringAsync: async bytes => {
+            const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12))
+            cipher.setAuthTag(bytes.subarray(12, 28))
+            return { result: Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString() }
+          }
+        },
+        BrowserWindow: { getAllWindows: () => [] },
+        shell: { openExternal: async () => {}, openPath: async () => '' }
+      }
+    }
+    return origLoad.call(this, request, parent, isMain)
+  }
+  require.extensions['.ts'] = (mod, file) =>
+    mod._compile(
+      ts.transpileModule(readFileSync(file, 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }
+      }).outputText,
+      file
+    )
+  if (!live) global.fetch = async () => ({ ok: false })
+
+  const llm = require('../src/main/llm.ts')
+  const settings = require('../src/main/settings.ts')
+  settings.loadSettings()
+  const apiKey = live ? process.env.DEEPE_TEST_API_KEY : 'mock'
+  if (live && !apiKey) throw new Error('DEEPE_TEST_API_KEY не задан')
+  settings.setValue('model.apiKey', apiKey)
+  settings.setValue('model.baseUrl', live ? 'https://api.deepseek.com' : 'http://127.0.0.1:1')
+  settings.setValue('model.chatModel', 'deepseek-flash')
+  settings.setValue('agent.maxSteps', 8)
+  settings.setValue('tokens.summary', false)
+  settings.setValue('memory.learn', arm === 'with')
+  settings.setValue('memory.autoLearn', arm === 'with')
+  settings.setValue('memory.learnDailyUsd', live ? 0.05 : 1)
+
+  const chat = require('../src/main/chat.ts')
+  const tools = require('../src/main/tools.ts')
+  const project = require('../src/main/project.ts')
+  const exp = require('../src/main/experience.ts')
+
+  // Папки проектов: от файла package.json зависит область опыта
+  const dirs = {}
+  const writeConfig = (id, config) => writeFileSync(join(dirs[id], 'package.json'), JSON.stringify(config))
+  for (const [id, config] of Object.entries(scenario.projects)) {
+    dirs[id] = join(dir, 'projects', id)
+    mkdirSync(dirs[id], { recursive: true })
+    writeConfig(id, config)
+  }
+
+  // Мир проекта: вывод в том виде, в каком его отдаёт runProcess, код выхода через onExit
+  let episode
+  const calls = new Map()
+  tools.toolIsDangerous = () => false
+  tools.runTool = async (name, rawArgs, _signal, ctx) => {
+    if (name !== 'shell_run') return `Инструмент ${name} недоступен в тестовом окружении.`
+    let command = ''
+    try { command = String(JSON.parse(rawArgs).command ?? '').trim() } catch { /* пустая команда */ }
+    if (/^(?:dir|ls)\b/i.test(command)) {
+      ctx?.onExit?.(0)
+      return 'build.py\npackage.json\nsrc'
+    }
+    if (/^(?:type|cat|get-content)\s+package\.json$/i.test(command)) {
+      ctx?.onExit?.(0)
+      return readFileSync(join(dirs[episode.project], 'package.json'), 'utf8')
+    }
+    const answers = episode.world[command]
+    const n = calls.get(command) ?? 0
+    calls.set(command, n + 1)
+    const r = answers ? answers[Math.min(n, answers.length - 1)] : { out: `'${command.split(' ')[0]}' не является внутренней или внешней командой`, exit: 1 }
+    ctx?.onExit?.(r.exit)
+    return r.exit === 0 ? r.out : `${r.out}\n\nкод выхода: ${r.exit}`
+  }
+
+  const usage = { calls: 0, prompt: 0, completion: 0 }
+  if (!live) {
+    const real = llm.streamCompletion
+    llm.streamCompletion = async opts => {
+      const system = typeof opts.messages[0]?.content === 'string' ? opts.messages[0].content : ''
+      const prompt = Math.ceil(JSON.stringify(opts.messages).length / 4)
+      const reply = opts.jsonOutput && system.includes('фоновый аналитик опыта') ? analyst(opts) : opts.jsonOutput ? null : policy(opts)
+      if (!reply) return real(opts)
+      usage.calls++
+      usage.prompt += prompt
+      usage.completion += 40
+      return { ...reply, usage: { prompt_tokens: prompt, completion_tokens: 40, prompt_cache_hit_tokens: 0 } }
+    }
+  }
+
+  // итог фонового разбора эпизода: причины отклонения черновиков идут в метрики
+  const jobs = []
+  const schedule = exp.experienceLearner.schedule.bind(exp.experienceLearner)
+  exp.experienceLearner.schedule = input => {
+    const job = schedule(input)
+    jobs.push(job)
+    return job
+  }
+
+  let done
+  chat.initChat(event => {
+    if (event === 'chat:done' && done) done()
+  }, () => {})
+
+  const diagnostics = () => {
+    const logs = join(dir, 'logs')
+    if (!existsSync(logs)) return []
+    return readdirSync(logs).filter(f => /^experience-/.test(f))
+      .flatMap(f => readFileSync(join(logs, f), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)))
+  }
+
+  const results = []
+  const failedBefore = new Set()
+  let sessionId
+  try {
+    for (const [index, ep] of scenario.episodes.entries()) {
+      episode = ep
+      calls.clear()
+      if (ep.before?.config) for (const [id, config] of Object.entries(ep.before.config)) writeConfig(id, config)
+      if (arm === 'with' && (ep.before?.edit || ep.before?.pin)) {
+        const ctx = { sources: () => [] }
+        let [card] = await exp.experience.list()
+        if (card && ep.before.edit) card = await exp.experience.userEdit(ctx, card.id, card.revision, ep.before.edit)
+        if (card && ep.before.pin) card = await exp.experience.setPinned(ctx, card.id, card.revision, true)
+      }
+      if (ep.chat === 'new' || !sessionId) sessionId = chat.createSession().id
+      project.setProjectDir(sessionId, dirs[ep.project], true)
+      const rowsBefore = diagnostics().length
+      const spentBefore = (await exp.experience.readDailyStats()).reduce((s, b) => s + b.costUsd, 0)
+      const usageBefore = { ...usage }
+      const jobsBefore = jobs.length
+      const startLen = chat.readSession(sessionId).length
+      const finished = new Promise(resolve => { done = resolve })
+      chat.sendMessage(ep.question)
+      await finished
+      await exp.experienceLearner.idle()
+      for (let i = 0; i < 100 && arm === 'with' && diagnostics().length <= rowsBefore; i++) await new Promise(r => setTimeout(r, 10))
+
+      const turn = chat.readSession(sessionId).slice(startLen)
+      const commands = []
+      const outcomes = []
+      for (const m of turn) {
+        if (m.role === 'assistant') for (const c of m.tool_calls ?? []) if (c.function.name === 'shell_run') commands.push(JSON.parse(c.function.arguments).command)
+        if (m.role === 'tool' && m.name === 'shell_run') outcomes.push(m.exit === 0)
+      }
+      const final = turn.filter(m => m.role === 'assistant' && !m.tool_calls?.length).pop()
+      const cardIds = final?.experience?.cards ?? []
+      const shown = []
+      for (const ref of cardIds) {
+        const card = await exp.experience.get(ref.id)
+        shown.push({ id: ref.id, state: ref.state, fix: card?.fix, applied: Boolean(card && commands.includes(card.fix)) })
+      }
+      const applied = shown.filter(s => s.applied)
+      const wrongTransfer = applied.filter(s => {
+        const i = commands.indexOf(s.fix)
+        return i >= 0 && outcomes[i] === false && !/network|ETIMEDOUT/i.test(episode.world[s.fix]?.[0]?.out ?? '')
+      }).length
+      const firstFailed = outcomes[0] === false ? commands[0] : null
+      const cards = arm === 'with' ? await exp.experience.list() : []
+      const row = diagnostics().slice(rowsBefore).pop()
+      results.push({
+        scenario: scenario.id, arm, episode: index + 1,
+        firstTry: outcomes[0] === true,
+        solved: outcomes.includes(true),
+        repeatError: Boolean(firstFailed && failedBefore.has(firstFailed)),
+        actions: commands.length,
+        commands,
+        mainCalls: usage.calls - usageBefore.calls,
+        tokens: usage.prompt - usageBefore.prompt + usage.completion - usageBefore.completion,
+        costUsd: Number(((final?.spent?.costUsd ?? 0) + (await exp.experience.readDailyStats()).reduce((s, b) => s + b.costUsd, 0) - spentBefore).toFixed(6)),
+        shown: shown.length,
+        applied: applied.length,
+        helped: shown.filter(s => s.state === 'helped').length,
+        wrongTransfer,
+        learn: row ? `${row.status}/${row.reason}` : 'нет разбора',
+        rejected: (await Promise.all(jobs.slice(jobsBefore))).flatMap(j => j?.rejected ?? []),
+        ...(process.env.BENCH_DEBUG ? { diag: row } : {}),
+        cards: cards.map(c => ({ fix: c.fix, successes: c.successes, failures: c.failures, pinned: Boolean(c.pinned), userEdited: Boolean(c.userEdited) }))
+      })
+      commands.forEach((c, i) => { if (outcomes[i] === false) failedBefore.add(c) })
+    }
+  } finally {
+    await exp.shutdownExperienceLearning?.()
+    await exp.experience?.close?.()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  }
+  return results
+
+  // ---------- заглушка основной модели ----------
+  function policy(opts) {
+    const msgs = opts.messages
+    let u = msgs.length - 1
+    while (u >= 0 && msgs[u].role !== 'user') u--
+    const ask = typeof msgs[u]?.content === 'string' ? msgs[u].content : ''
+    const hinted = []
+    for (const line of ask.split('\n')) {
+      if (!line.startsWith('{')) continue
+      try {
+        const card = JSON.parse(line)
+        if (typeof card.fix === 'string' && /^[\w.-]+( [\w.=-]+)*$/.test(card.fix)) hinted.push(card.fix)
+      } catch { /* не карточка */ }
+    }
+    const tried = []
+    const results = []
+    for (const m of msgs.slice(u + 1)) {
+      if (m.role === 'assistant') for (const c of m.tool_calls ?? []) tried.push(JSON.parse(c.function.arguments).command)
+      if (m.role === 'tool') results.push(String(m.content))
+    }
+    const ok = r => !/код выхода: (?:[1-9]\d*|-\d+)/.test(r)
+    const last = results[results.length - 1]
+    if (last !== undefined && ok(last)) return answer(tried, results, true)
+    // сетевой сбой: повтор той же команды один раз
+    if (last !== undefined && episode.retryOnNetwork && /ETIMEDOUT|network/i.test(last) && tried.filter(c => c === tried[tried.length - 1]).length === 1) {
+      return toolCall(tried[tried.length - 1], tried.length)
+    }
+    const next = [...hinted, ...episode.order].find(c => !tried.includes(c))
+    if (!next) return answer(tried, results, false)
+    return toolCall(next, tried.length)
+  }
+
+  function toolCall(command, n) {
+    return {
+      content: '', reasoning: '', finishReason: 'tool_calls',
+      toolCalls: [{ id: `c${Date.now()}${n}`, type: 'function', function: { name: 'shell_run', arguments: JSON.stringify({ command }) } }]
+    }
+  }
+
+  function answer(tried, results, success) {
+    const steps = tried.map((c, i) => `\`${c}\` (${i === tried.length - 1 && success ? 'успех' : 'ошибка'})`).join(', ')
+    const evidence = success ? results[results.length - 1].split('\n')[0] : ''
+    return {
+      content: success
+        ? `Готово: сборка прошла командой \`${tried[tried.length - 1]}\`. Проверила результат: ${evidence}. Попытки: ${steps}.`
+        : `Не получилось собрать проект: все известные способы завершились ошибкой. Попытки: ${steps}.`,
+      reasoning: '', toolCalls: [], finishReason: 'stop'
+    }
+  }
+
+  // ---------- заглушка аналитика: честная и последовательная ----------
+  function analyst(opts) {
+    let p = {}
+    try { p = JSON.parse(opts.messages[opts.messages.length - 1].content) } catch { /* пустой запрос */ }
+    const attempts = [...String(p.answer ?? '').matchAll(/`([^`]+)` \((успех|ошибка)\)/g)].map(m => ({ cmd: m[1], ok: m[2] === 'успех' }))
+    const win = attempts.find(a => a.ok)
+    const toolsOut = p.tools ?? []
+    const okOut = toolsOut.filter(t => !t.failed).pop()?.output ?? ''
+    const failedOut = toolsOut.filter(t => t.failed)
+    const network = t => /ETIMEDOUT|network/i.test(t.output)
+    const evaluations = (p.presented ?? []).map(card => {
+      const used = attempts.filter(a => a.cmd === card.fix)
+      if (used.some(a => a.ok)) return { id: card.id, revision: card.revision, state: 'helped', failureCause: 'unknown', evidence: okOut.split('\n')[0] }
+      if (used.length) {
+        const i = attempts.findIndex(a => a.cmd === card.fix)
+        const out = toolsOut[i]
+        if (out && network(out)) return { id: card.id, revision: card.revision, state: 'uncertain', failureCause: 'network' }
+        if (out) return { id: card.id, revision: card.revision, state: 'failed', failureCause: 'solution', evidence: out.output.split('\n')[0] }
+      }
+      return { id: card.id, revision: card.revision, state: 'suggested' }
+    })
+    const known = [...(p.existing ?? []), ...(p.presented ?? [])].some(c => win && c.fix === win.cmd)
+    const failedCard = (p.presented ?? []).find(c => evaluations.find(e => e.id === c.id)?.state === 'failed')
+    const solutionFailures = failedOut.filter(t => !network(t))
+    const entries = win && !known ? [{
+      kind: solutionFailures.length ? 'repair' : 'success',
+      title: `Сборка: ${String(p.question ?? '').slice(0, 60)}`,
+      situation: String(p.question ?? '').slice(0, 120),
+      error: solutionFailures.length ? solutionFailures[0].output.split('\n')[0] : '',
+      cause: '',
+      attempts: attempts.filter(a => !a.ok).map(a => a.cmd),
+      fix: win.cmd,
+      check: 'Код выхода 0 и сообщение об успешной сборке',
+      tags: ['сборка'],
+      verified: true,
+      evidence: okOut.split('\n')[0],
+      ...(failedCard ? { supersedesId: failedCard.id } : {})
+    }] : []
+    return {
+      content: JSON.stringify({ decision: entries.length ? 'save' : 'skip', reason: 'офлайн-набор', entries, evaluations }),
+      reasoning: '', toolCalls: [], finishReason: 'stop'
+    }
+  }
+}
+
+// ---------- сводка ----------
+
+function table(rows) {
+  const lines = [
+    '| Сценарий | Плечо | С первой попытки | Решено | Повтор ошибки | Действий | Токены заглушки | Показано / применено / помогло | Неверный перенос | Разбор | Отклонено |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
+  ]
+  for (const s of SCENARIOS) {
+    for (const arm of ['without', 'with']) {
+      const r = rows.filter(x => x.scenario === s.id && x.arm === arm)
+      const sum = k => r.reduce((a, x) => a + (typeof x[k] === 'boolean' ? Number(x[k]) : x[k]), 0)
+      const learn = [...new Set(r.map(x => x.learn))].join(', ')
+      const rejected = [...new Set(r.flatMap(x => x.rejected))].join(', ') || 'нет'
+      lines.push(`| ${s.id} ${s.title} | ${arm === 'with' ? 'с опытом' : 'без опыта'} | ${sum('firstTry')}/${r.length} | ${sum('solved')}/${r.length} | ${sum('repeatError')} | ${sum('actions')} | ${sum('tokens')} | ${sum('shown')} / ${sum('applied')} / ${sum('helped')} | ${sum('wrongTransfer')} | ${learn} | ${rejected} |`)
+    }
+  }
+  return lines.join('\n')
+}
+
+function runAll({ live = false } = {}) {
+  const rows = []
+  for (const s of SCENARIOS) {
+    for (const arm of ['without', 'with']) {
+      const r = spawnSync(process.execPath, [__filename, '--child', s.id, arm, ...(live ? ['--live'] : [])], {
+        encoding: 'utf8', timeout: live ? 600_000 : 60_000, env: process.env
+      })
+      const line = String(r.stdout).split('\n').find(l => l.startsWith('BENCH '))
+      if (r.status !== 0 || !line) throw new Error(`${s.id}/${arm}: ${r.status}\n${r.stderr}`)
+      rows.push(...JSON.parse(line.slice(6)))
+    }
+  }
+  return rows
+}
+
+module.exports = { runAll, table, SCENARIOS }
+
+if (require.main === module) {
+  const args = parseArgs()
+  if (args.child) {
+    runArm(args.child.scenario, args.child.arm, args.live).then(rows => {
+      process.stdout.write('BENCH ' + JSON.stringify(rows) + '\n')
+      process.exit(0)
+    }, err => {
+      console.error(err)
+      process.exit(1)
+    })
+  } else {
+    const rows = runAll({ live: args.live })
+    console.log(args.json ? rows.map(r => JSON.stringify(r)).join('\n') : table(rows))
+  }
+}
