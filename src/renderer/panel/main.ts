@@ -1511,7 +1511,11 @@ async function loadHistory(): Promise<HistoryData> {
 /** Свой тип перетаскивания: чат несут к папке (файлы из проводника так не примутся). */
 const DRAG_CHAT = 'application/x-deepe-chat'
 
-/** Поле ввода на месте подписи: Enter — сохранить, Esc — отмена, уход фокуса — тоже сохранить. */
+/**
+ * Поле ввода на месте подписи: Enter — сохранить, Esc — отмена, уход фокуса — тоже сохранить.
+ * Ставить его можно только вместо кнопки целиком, не внутрь <button>: пробел в поле внутри кнопки
+ * Chromium считает нажатием кнопки (чат открывается, папка сворачивается).
+ */
 function inlineEdit(
   value: string,
   placeholder: string,
@@ -1828,8 +1832,10 @@ function fillHistory(
   const openFolderMenu = (anchor: HTMLElement, folder: ChatFolder, count: number, kids: number): void => {
     const startRename = (): void => {
       const row = anchor.closest<HTMLElement>('.history-folder')
-      const nameEl = row?.querySelector<HTMLElement>('.history-folder-name')
-      if (!nameEl) return
+      // поле встаёт на место всей кнопки, а не подписи внутри неё: в input внутри button пробел нажимает
+      // кнопку — папка сворачивается, список перерисовывается и поле пропадает
+      const body = row?.querySelector<HTMLElement>('.history-folder-body')
+      if (!body) return
       const input = inlineEdit(folder.name, 'Название папки', 60, 'history-edit-folder', (name) => {
         if (!name || name === folder.name) {
           void reload()
@@ -1840,7 +1846,7 @@ function fillHistory(
           return reload()
         })
       })
-      nameEl.replaceWith(input)
+      body.replaceWith(input)
     }
     const addInside = async (): Promise<void> => {
       if (folder.collapsed) {
