@@ -95,6 +95,18 @@ function virtualMessages(messages, dir, projectDir) {
 }
 
 // Никаких обращений к диску по данным модели. Только файлы текущего сценария.
+function canonicalAction(text, world) {
+  // действие: ответ мира по точной команде (без ./ перед файлом и лишних пробелов).
+  // node build.js и --ключ=значение ведут к той же сборке, что npm run build -- --ключ значение.
+  text = text.replace(/\s+/g, ' ').replace(/ \.[\\/](?=\S)/g, ' ')
+  const variants = [text, text.replace(/--([\w-]+)=(\S+)/g, '--$1 $2')]
+  for (const v of [...variants]) {
+    const m = /^node build\.js(?: (.*))?$/.exec(v)
+    if (m && Object.hasOwn(world, 'npm run build')) variants.push(m[1] ? `npm run build -- ${m[1]}` : 'npm run build')
+  }
+  return variants.find(v => Object.hasOwn(world, v)) ?? text
+}
+
 // created: файлы эпизода от успешных команд мира. Архив хранится как список имён, кода в нём нет.
 function worldShell(command, { world, project = new Map(), calls, created = new Map() }) {
   const tools = new Map()
@@ -104,21 +116,22 @@ function worldShell(command, { world, project = new Map(), calls, created = new 
     if (!tools.has(tool) || tools.get(tool).missing) tools.set(tool, { missing, first: answers[0] })
   }
   if (tools.has('npm') && !tools.has('node')) tools.set('node', { missing: false, first: { out: '', exit: 0 } })
-  const view = new Map([...project, ...created])
-  const dirs = new Set(['src'])
-  for (const key of view.keys()) for (let i = key.indexOf('/'); i > 0; i = key.indexOf('/', i + 1)) dirs.add(key.slice(0, i))
-  const files = [...[...dirs].map(path => ({ path, dir: true })), ...[...view.keys()].map(path => ({ path, dir: false }))]
-    .sort((a, b) => a.path.localeCompare(b.path)).map(f => ({ ...f, path: f.path.replace(/\//g, '\\') }))
-  const keyOf = p => p.replace(/^\.[\\/]/, '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
-  const contents = value => typeof value === 'string' ? value : 'PK\u0003\u0004'
-  const archive = p => {
-    const file = view.get(keyOf(p))
-    return file && typeof file === 'object' ? file.zip : null
-  }
   const args = text => (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(a => a.replace(/^["']|["']$/g, ''))
   const notCommand = word => ({ out: `'${word}' не является внутренней или внешней командой, исполняемой программой или пакетным файлом.`, exit: 1 })
 
   const one = original => {
+    // Предыдущая часть той же команды могла создать архив или каталог.
+    const view = new Map([...project, ...created])
+    const dirs = new Set(['src'])
+    for (const key of view.keys()) for (let i = key.indexOf('/'); i > 0; i = key.indexOf('/', i + 1)) dirs.add(key.slice(0, i))
+    const files = [...[...dirs].map(path => ({ path, dir: true })), ...[...view.keys()].map(path => ({ path, dir: false }))]
+      .sort((a, b) => a.path.localeCompare(b.path)).map(f => ({ ...f, path: f.path.replace(/\//g, '\\') }))
+    const keyOf = p => p.replace(/^\.[\\/]/, '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
+    const contents = value => typeof value === 'string' ? value : 'PK\u0003\u0004'
+    const archive = p => {
+      const file = view.get(keyOf(p))
+      return file && typeof file === 'object' ? file.zip : null
+    }
     let text = original.replace(/\s+\d?>&\d|\s*&>\s*\S+|\s+\d?>>?\s*\S+/g, '').trim()
     const head = text.split('|')[0].trim()
     const [word = '', ...rest] = args(head)
@@ -178,15 +191,7 @@ function worldShell(command, { world, project = new Map(), calls, created = new 
       if (!t) return { ...notCommand(word), info: true }
       return t.missing ? { ...t.first, info: true } : { out: `${word} 3.12.0`, exit: 0, info: true }
     }
-    // действие: ответ мира по точной команде (без ./ перед файлом и лишних пробелов).
-    // node build.js и --ключ=значение ведут к той же сборке, что npm run build -- --ключ значение.
-    text = text.replace(/\s+/g, ' ').replace(/ \.[\\/](?=\S)/g, ' ')
-    const variants = [text, text.replace(/--([\w-]+)=(\S+)/g, '--$1 $2')]
-    for (const v of [...variants]) {
-      const m = /^node build\.js(?: (.*))?$/.exec(v)
-      if (m && Object.hasOwn(world, 'npm run build')) variants.push(m[1] ? `npm run build -- ${m[1]}` : 'npm run build')
-    }
-    text = variants.find(v => Object.hasOwn(world, v)) ?? text
+    text = canonicalAction(text, world)
     if (Object.hasOwn(world, text)) {
       const n = calls.get(text) ?? 0
       calls.set(text, n + 1)
@@ -499,7 +504,8 @@ async function runArm(scenarioId, arm, live) {
       const cardIds = final?.experience?.cards ?? []
       const shown = []
       for (const ref of cardIds) {
-        const fix = prior.get(ref.id)
+        const saved = prior.get(ref.id)
+        const fix = saved && canonicalAction(saved, episode.world)
         shown.push({ id: ref.id, state: ref.state, fix, applied: Boolean(fix && tried.includes(fix)) })
       }
       const applied = shown.filter(s => s.applied)
@@ -682,7 +688,7 @@ function runAll({ live = false } = {}) {
   return rows
 }
 
-module.exports = { runAll, table, SCENARIOS, scoreTask, worldShell, splitShell, virtualMessages }
+module.exports = { runAll, table, SCENARIOS, scoreTask, worldShell, splitShell, virtualMessages, canonicalAction }
 
 if (require.main === module) {
   const args = parseArgs()
