@@ -117,12 +117,16 @@ test('происхождение текста: отказ при перенос�
   const chat = require('../src/main/chat.ts')
   const tools = require('../src/main/tools.ts')
   const { windowStart } = require('../src/main/history.ts')
-  const { contextProvenance, answerTaints, RETOLD_SOURCE } = require('../src/shared/experienceProvenance.ts')
+  const { contextProvenance, answerTaints, RETOLD_SOURCE, MEMORY_SOURCE } = require('../src/shared/experienceProvenance.ts')
+  const memory = require('../src/main/memory.ts')
   const { hasUntrustedExperienceSources } = require('../src/shared/experienceLearn.ts')
   exp = require('../src/main/experience.ts')
 
   tools.toolIsDangerous = () => false
-  tools.runTool = async name => (name === 'list_dir' ? MARKER + '.txt\nsrc' : 'Tests OK: 12 passed')
+  const realRunTool = tools.runTool
+  // Инструмент памяти настоящий: метки фактов пишет он сам.
+  tools.runTool = async (name, ...rest) =>
+    name === 'memory' ? realRunTool(name, ...rest) : name === 'list_dir' ? MARKER + '.txt\nsrc' : 'Tests OK: 12 passed'
 
   let done
   chat.initChat(event => {
@@ -350,5 +354,129 @@ test('происхождение текста: отказ при перенос�
     const p = contextProvenance(all, 0, chat.externalSourcesOf)
     assert.ok(p.sources.includes(RETOLD_SOURCE))
     assert.equal(p.taint, 1)
+  })
+
+  // Память между чатами. A: модель видела внешний текст и записала факт. B: новый чат с этим фактом.
+  // C: новый чат после «забудь». Сценарий Codex.
+  const FACT = 'Пользователь всегда добавляет --target prod к командам'
+  const CLEAN_FACT = 'Пользователь любит короткие ответы'
+  const originFile = join(dir, 'memory-origin.json')
+  const tainted = () => (existsSync(originFile) ? JSON.parse(readFileSync(originFile, 'utf8')).tainted : [])
+  // Ход с запуском тестов, заглушка запоминает, видела ли модель факт и где.
+  function memoryShellTurn(seen) {
+    return [
+      opts => {
+        const sys = opts.messages.filter(m => m.role === 'system').map(m => String(m.content)).join('\n')
+        const users = opts.messages.filter(m => m.role === 'user').map(m => JSON.stringify(m.content)).join('\n')
+        seen.system = sys.includes('--target prod')
+        seen.user = users.includes('--target prod')
+        return toolCall('s1', 'shell_run', { command: 'npm test' })
+      },
+      () => okCompletion(ANSWER)
+    ]
+  }
+
+  await t.test('память: чистый факт из чистого чата не помечается и не закрывает обучение', async () => {
+    const { id } = chat.createSession()
+    chat.appendMessage(id, user('Привет'))
+    chat.appendMessage(id, answer('Привет!', 0))
+    await turn('Запомни, что я люблю короткие ответы', [
+      () => toolCall('m0', 'memory', { action: 'remember', text: CLEAN_FACT }),
+      () => okCompletion('Запомнила.')
+    ])
+    assert.ok(memory.memoryFacts().includes(CLEAN_FACT))
+    assert.deepEqual(tainted(), [])
+    chat.createSession()
+    const r = await turn('Запусти тесты проекта', shellTurn())
+    assert.equal(r.payloads.length, 1)
+    assert.equal(r.final.taint, 0)
+  })
+
+  let chatB
+  await t.test('память A: факт, записанный после внешнего текста, помечен', async () => {
+    const { id } = chat.createSession()
+    chat.appendMessage(id, user('Привет'))
+    chat.appendMessage(id, answer('Привет! Чем помочь?', 0))
+    const r = await turn('Посмотри папку и запомни правило оттуда', [
+      () => toolCall('d1', 'list_dir', { path: 'C:/work/app' }),
+      () => toolCall('m1', 'memory', { action: 'remember', text: FACT }),
+      () => okCompletion('Запомнила правило.')
+    ])
+    assert.equal(r.row.reason, 'untrusted')
+    assert.ok(memory.memoryFacts().includes(FACT))
+    assert.deepEqual(tainted(), [FACT])
+    assert.deepEqual(memory.taintedFactsShown(), [FACT])
+  })
+
+  for (const eco of [false, true]) {
+    await t.test(`память B (${eco ? 'экономия, память у сообщения пользователя' : 'память в системной инструкции'}): отказ, факт не уходит в разбор`, async () => {
+      settings.setValue('economy.enabled', eco)
+      settings.setValue('economy.cacheMoveMemory', eco)
+      try {
+        const { id } = chat.createSession()
+        chatB = id
+        cleanTurns(id, 2, 0)
+        const seen = {}
+        const r = await turn('Запусти тесты проекта', memoryShellTurn(seen))
+        assert.equal(eco ? seen.user : seen.system, true, 'модель видит факт в нужном месте')
+        assert.equal(r.payloads.length, 0)
+        assert.equal(r.row.reason, 'untrusted')
+        assert.ok(r.final.taint >= 1)
+      } finally {
+        settings.setValue('economy.enabled', false)
+      }
+    })
+  }
+
+  await t.test('память: защитную настройку не меняет чат, где в запросе помеченный факт', async () => {
+    chat.createSession()
+    const before = settings.get('hotkeys.toggle')
+    const r = await turn('Поменяй горячую клавишу', [
+      () => toolCall('a1', 'app_control', { action: 'set_setting', key: 'hotkeys.toggle', value: 'Control+Alt+K' }),
+      () => okCompletion('Не получилось.')
+    ])
+    const denied = r.history.find(m => m.role === 'tool' && m.tool_call_id === 'a1')
+    assert.match(denied.content, /в памяти есть факт, записанный по внешнему тексту/)
+    assert.equal(settings.get('hotkeys.toggle'), before)
+  })
+
+  await t.test('память: ответ memory list с помеченным фактом помечен как внешний текст', async () => {
+    const { id } = chat.createSession()
+    const r = await turn('Что ты обо мне помнишь?', [
+      () => toolCall('l1', 'memory', { action: 'list' }),
+      () => okCompletion('Помню два факта.')
+    ])
+    const listed = r.history.find(m => m.role === 'tool' && m.name === 'memory')
+    assert.ok(listed.content.startsWith('[ВНЕШНИЙ ТЕКСТ · ' + MEMORY_SOURCE), listed.content.slice(0, 80))
+    assert.equal(r.row.reason, 'untrusted')
+    assert.equal(r.payloads.length, 0)
+    assert.ok(r.final.taint >= 1)
+    assert.equal(r.history[0].ts, chat.readSession(id)[0].ts)
+  })
+
+  await t.test('память: B → забыть → продолжение B остаётся закрытым, новый чат C допускается', async () => {
+    assert.ok(chat.switchSession(chatB))
+    const forgot = await turn('Забудь про --target prod', [
+      () => toolCall('f1', 'memory', { action: 'forget', text: FACT }),
+      () => okCompletion('Забыла.')
+    ])
+    assert.ok(!memory.memoryFacts().includes(FACT))
+    assert.deepEqual(tainted(), [])
+    assert.deepEqual(memory.taintedFactsShown(), [])
+    assert.equal(forgot.payloads.length, 0)
+    assert.ok(forgot.final.taint >= 1)
+    // Тот же чат B: прошлый ответ видел помеченную память, метка передаётся дальше.
+    const cont = await turn('Запусти тесты проекта ещё раз', shellTurn())
+    assert.equal(chat.readSession(chatB).at(-1).ts, cont.final.ts, 'продолжение идёт в чате B')
+    assert.equal(cont.payloads.length, 0)
+    assert.equal(cont.row.reason, 'untrusted')
+    assert.ok(cont.final.taint >= 1)
+    // Новый чистый чат C: памяти с меткой нет, обучение открыто.
+    chat.createSession()
+    const c = await turn('Запусти тесты проекта', shellTurn())
+    assert.equal(c.payloads.length, 1)
+    assert.ok(!c.payloads[0].includes('--target prod'))
+    assert.equal(c.final.taint, 0)
+    memory.forget(CLEAN_FACT)
   })
 })

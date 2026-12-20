@@ -53,7 +53,8 @@ import { scopedExperienceForQuestion, learningGeneration, scheduleExperienceLear
 import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
 import { hasUntrustedExperienceSources } from '../shared/experienceLearn'
-import { contextProvenance, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
+import { contextProvenance, MEMORY_SOURCE, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
+import { taintedFactsShown } from './memory'
 import type { ExperienceTurn } from './experienceContext'
 import { selection } from './toolCatalog'
 import { collectOutputs } from './tools'
@@ -1632,7 +1633,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
           answer: final.content,
           tools: extractLearningTools(task.chain),
           // Пересказ внешнего текста в прошлых ответах тоже доходит до участников через историю.
-          sources: [...task.learningSources, ...contextProvenance(allHistory, 0, externalSourcesOf).sources],
+          sources: [...task.learningSources, ...contextProvenance(allHistory, 0, externalSourcesOf).sources, ...memorySources()],
           presentedExperiences: experience.presented(),
           advisorsCount: task.record.advice.length,
           finishedAt: task.record.finishedAt ?? Date.now()
@@ -1663,7 +1664,10 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
         for (const source of sources) task.learningSources.add(source)
         task.chain.push(message)
       },
-      sources: () => externalSourcesOf([...readSession(sessionId), ...task.chain]),
+      sources: () => {
+        const all = [...readSession(sessionId), ...task.chain]
+        return [...externalSourcesOf(all), ...contextProvenance(all, 0, externalSourcesOf).sources, ...memorySources()]
+      },
       internal: async c => experience.internal(c) ?? internalTool(task, c),
       // время и память маскот не показывает; остальное — позы инструментов, ПК и разрешения
       onAction: (name) => {
@@ -1695,11 +1699,17 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
  * Метка пересказа для ответа задачи. Цепочка шагов в историю не попадает, поэтому чат узнаёт
  * о прочитанных сайтах и файлах только по этой метке. Прошлая переписка учитывается с запасом целиком.
  */
+/** Помеченные факты памяти уходят в инструкцию ведущей. */
+function memorySources(): string[] {
+  return taintedFactsShown().length > 0 ? [MEMORY_SOURCE] : []
+}
+
 function taskTaint(task: Task): Taint {
   const all = readSession(task.record.sessionId)
   const own = all.filter(m => m.immersion?.taskId === task.record.id)
   if (task.currentUntrusted || hasUntrustedExperienceSources(externalSourcesOf(own))) return 2
-  return contextProvenance(all, 0, externalSourcesOf).taint
+  const past = contextProvenance(all, 0, externalSourcesOf).taint
+  return past === 0 && taintedFactsShown().length > 0 ? 1 : past
 }
 
 function pause(task: Task, turn: TurnState, ask: ToolCall): void {
@@ -1768,7 +1778,7 @@ function startTask(sessionId: string, text: string, shots: Screenshot[]): Task {
   const task: Task = {
     trace: learningTrace('immersion'),
     // Тот же расчёт, что и в допуске к обучению: с пересказом в прошлых ответах.
-    pastUntrusted: hasUntrustedExperienceSources(contextProvenance(priorHistory, 0, externalSourcesOf).sources),
+    pastUntrusted: hasUntrustedExperienceSources([...contextProvenance(priorHistory, 0, externalSourcesOf).sources, ...memorySources()]),
     currentUntrusted: shots.length > 0,
     learningGeneration: learningGeneration(),
     learningSources: new Set(priorSources),

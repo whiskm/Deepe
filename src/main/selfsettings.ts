@@ -8,6 +8,7 @@ import { settingValue, type Args } from '../shared/abilities'
 import { isLimitKey } from '../shared/limits'
 import { hasPassword } from './limits'
 import type { SettingChangeInfo, SettingDuration } from '../shared/api'
+import { MEMORY_SOURCE } from '../shared/experienceProvenance'
 
 /**
  * Дипи меняет свои настройки: каждое изменение пишется в журнал (было → стало, когда, на сколько),
@@ -113,6 +114,15 @@ export function previewChange(args: Args, sources: string[] = []): { error: stri
     return { error: `«${field.label}»: лимиты защищены паролем, их меняет только пользователь в Настройки → Лимиты.` }
   }
   const guarded = field.agent === 'guarded'
+  if (guarded && sources.includes(MEMORY_SOURCE)) {
+    // новый чат не поможет: факт памяти уходит в каждый запрос
+    return {
+      error:
+        `Отказано: «${field.label}» — защитная настройка, а в памяти есть факт, записанный по внешнему тексту. ` +
+        'Такой текст мог попросить меня ослабить защиту, поэтому, пока он в памяти, менять её нельзя. ' +
+        'Если это нужно пользователю, пусть уберёт этот факт (Настройки → Память или «забудь …») или поменяет настройку сам в Настройках.'
+    }
+  }
   if (guarded && sources.length > 0) {
     return {
       error:
