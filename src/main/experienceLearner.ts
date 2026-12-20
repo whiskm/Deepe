@@ -15,6 +15,7 @@ import { incompleteReason, streamCompletion, type CompletionResult, type StreamO
 import { estimateCost, PRICES } from './pricing'
 
 export interface LearningRunResult {
+  beforeQueue?: boolean
   status: 'saved' | 'updated' | 'skipped' | 'aborted' | 'error'
   reason: string
   sessionId: string
@@ -193,15 +194,17 @@ export class ExperienceLearner {
    * Синхронно отсеивает неподходящие ходы до постановки в очередь.
    */
   schedule(input: LearningTurnInput): Promise<LearningRunResult> {
-    if (this.stopped) return Promise.resolve(emptyResult(input, 'aborted', 'shutdown'))
-    if (!this.options.enabled()) return Promise.resolve(emptyResult(input, 'skipped', 'disabled'))
+    const decline = (status: 'aborted' | 'skipped', reason: string): Promise<LearningRunResult> =>
+      Promise.resolve({ ...emptyResult(input, status, reason), beforeQueue: true })
+    if (this.stopped) return decline('aborted', 'shutdown')
+    if (!this.options.enabled()) return decline('skipped', 'disabled')
 
-    if (this.active.size >= 8) return Promise.resolve(emptyResult(input, 'skipped', 'queue_full'))
+    if (this.active.size >= 8) return decline('skipped', 'queue_full')
     const worth = evaluateLearningWorthiness(input)
-    if (!worth.worth) return Promise.resolve(emptyResult(input, 'skipped', worth.reason))
+    if (!worth.worth) return decline('skipped', worth.reason)
 
     const fp = turnFingerprint(input)
-    if (this.recent.has(fp)) return Promise.resolve(emptyResult(input, 'skipped', 'duplicate_turn'))
+    if (this.recent.has(fp)) return decline('skipped', 'duplicate_turn')
     this.recent.add(fp)
     if (this.recent.size > RECENT_LIMIT) {
       const first = this.recent.values().next().value

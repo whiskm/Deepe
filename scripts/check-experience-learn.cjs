@@ -1071,6 +1071,37 @@ test('сквозной путь: обычный чат (самопроверка
   assert.deepEqual(paid.map(e => e.mode), ['chat', 'immersion'])
   assert.ok(paid.every(e => e.costUsd > 0))
 
+  // Even without presented cards the terminal job owns the single log entry.
+  const diagnostics = () => {
+    const dir = join(profile, 'logs')
+    const fs = require('node:fs')
+    if (!fs.existsSync(dir)) return []
+    return fs.readdirSync(dir).filter(f => /^experience-\d{4}-\d{2}\.jsonl$/.test(f))
+      .flatMap(f => fs.readFileSync(join(dir, f), 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)))
+  }
+  await waitFor(() => diagnostics().length >= 2)
+  assert.deepEqual(diagnostics().map(r => [r.mode, r.stage, r.status]).sort(),
+    [['chat', 'job', 'saved'], ['immersion', 'job', 'saved']])
+  const history = chat.createSession()
+  chat.appendMessage(history.id, { role: 'user', content: 'old', ts: Date.now(),
+    files: [{ kind: 'text', name: 'PRIVATE.txt', text: 'PRIVATE' }] })
+  await ask('Проверь проект PRIVATE')
+  await waitFor(() => diagnostics().length >= 3)
+  assert.equal(diagnostics()[2].historyOnly, true)
+  assert.equal(diagnostics()[2].reason, 'untrusted')
+  assert.equal(diagnostics()[2].stage, 'worth')
+  assert.equal(bgCalls, 2)
+  assert.ok(!JSON.stringify(diagnostics()).includes('PRIVATE'))
+  assert.deepEqual(Object.keys(diagnostics()[2]).sort(), ['historyOnly', 'mode', 'reason', 'stage', 'status', 'ts'])
+
+  // Repeating a file from history must still count as a current source.
+  chat.addAttachments([{ kind: 'text', name: 'PRIVATE.txt', text: 'PRIVATE', chars: 7, truncated: false }])
+  await ask('Проверь повторное вложение')
+  await waitFor(() => diagnostics().length >= 4)
+  assert.equal(diagnostics()[3].historyOnly, false)
+  assert.equal(bgCalls, 2)
+  assert.ok(!JSON.stringify(diagnostics()).includes('PRIVATE'))
+
   // 3. Очистка памяти через clearMemory() очищает и хранилище опыта
   const clearMsg = await memory.clearMemory()
   assert.match(clearMsg, /записей опыта 2/)
@@ -1226,4 +1257,45 @@ test('Flash live: learns two verified versions and reuses only the matching one'
   assert.ok(await store.get(first.id), 'The original method was retained')
   const balanceAfter = await balance()
   t.diagnostic(`Flash metered calls=${calls}; reported cost=$${spent.toFixed(6)}; balance rounded to cents: $${balanceBefore.toFixed(2)} → $${balanceAfter.toFixed(2)}`)
+})
+
+
+test('диагностика: ранний отказ получает ровно один код', async () => {
+  const { learningGate, LearningTrace } = require('../src/shared/experienceDiagnostics.ts')
+  const normal = { generation: 1, current: 1 }
+  assert.equal(learningGate(normal), undefined)
+  for (const [input, expected] of [
+    [{ aborted: true }, 'aborted'], [{ incomplete: true }, 'incomplete'],
+    [{ scheduled: true }, 'scheduled'], [{ generation: undefined }, 'disabled'],
+    [{ current: 2 }, 'generation_changed'], [{ missingStart: true }, 'no_turn_start']
+  ]) {
+    const entries = []
+    const trace = new LearningTrace('chat', async row => entries.push(row))
+    trace.skip(learningGate({ ...normal, ...input }))
+    trace.skip('incomplete')
+    await Promise.resolve()
+    assert.deepEqual(entries.map(r => [r.stage, r.reason]), [['gate', expected]])
+  }
+})
+
+test('диагностика: нет утечки текста, повторной записи и сбоя при ошибке диска', async () => {
+  const { LearningTrace } = require('../src/shared/experienceDiagnostics.ts')
+  const entries = []
+  for (const [result, historyOnly] of [
+    [{ status: 'skipped', reason: 'untrusted', beforeQueue: true }, false],
+    [{ status: 'skipped', reason: 'untrusted', beforeQueue: true }, undefined],
+    [{ status: 'error', reason: 'PRIVATE', sessionId: 'PRIVATE' }, true],
+    [{ status: 'skipped', reason: 'learn_budget' }, true]
+  ]) {
+    const trace = new LearningTrace('immersion', async row => entries.push(row))
+    trace.observe(Promise.resolve(result), historyOnly)
+    trace.skip('aborted')
+  }
+  new LearningTrace('chat', async () => { throw Error('disk full') }).skip('incomplete')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(entries.map(r => [r.stage, r.reason, r.historyOnly]), [
+    ['worth', 'untrusted', false], ['worth', 'untrusted', undefined],
+    ['job', 'unknown', undefined], ['job', 'learn_budget', undefined]
+  ])
+  assert.ok(!JSON.stringify(entries).includes('PRIVATE'))
 })

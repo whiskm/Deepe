@@ -50,6 +50,9 @@ import { runTool, toolsSchema, type Screenshot } from './tools'
 import { mapLimit } from './toolBatch'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
 import { scopedExperienceForQuestion, learningGeneration, scheduleExperienceLearning } from './experience'
+import { learningTrace } from './experienceDiagnostics'
+import { learningGate } from '../shared/experienceDiagnostics'
+import { hasUntrustedExperienceSources } from '../shared/experienceLearn'
 import type { ExperienceTurn } from './experienceContext'
 import { selection } from './toolCatalog'
 import { collectOutputs } from './tools'
@@ -203,6 +206,9 @@ interface Task {
   learningGeneration?: number
   // Источники советников и свёрнутых шагов отсутствуют в итоговой цепочке.
   learningSources: Set<string>
+  trace: ReturnType<typeof learningTrace>
+  currentUntrusted: boolean
+  pastUntrusted: boolean
   record: TaskRecord
   snap: Snapshot
   /** вопрос пользователя, с которого началась задача (в истории) */
@@ -838,6 +844,7 @@ async function runParticipantTools(task: Task, p: Participant, calls: ToolCall[]
     })
     const source = externalSource(name, c.function.arguments)
     task.learningSources.add(source ?? name)
+    task.currentUntrusted ||= hasUntrustedExperienceSources([source ?? name])
     return source ? wrapExternal(source, output) : output
   })
   return calls.map((c, i) => ({
@@ -1495,6 +1502,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
   for (;;) {
     if (signal.aborted) return
     if (!cfg.steps.unlimited && task.record.steps >= cfg.steps.limit) {
+      task.trace.skip('step_limit')
       task.record.status = 'stopped'
       saveTask(task.record)
       emitStatus(task, { line: `Достигнут предел шагов «Погружения» (${cfg.steps.limit})`, phase: 'stopped' })
@@ -1592,9 +1600,11 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
       // ведущая меняла файлы: под ответом кнопка «Откатить», как в обычном чате
       const changes = currentTurnChanges(sessionId)
       if (changes) final.changes = changes
-      const canStoreExperience = !signal.aborted && !problem && turn.origin !== 'schedule' &&
-        task.learningGeneration !== undefined && task.learningGeneration === learningGeneration() &&
-        await sameExperienceScope()
+      const gate = learningGate({
+        aborted: signal.aborted, incomplete: Boolean(problem), scheduled: turn.origin === 'schedule',
+        generation: task.learningGeneration, current: task.learningGeneration === undefined ? undefined : learningGeneration()
+      })
+      const canStoreExperience = !gate && await sameExperienceScope()
       if (signal.aborted) return
       appendMessage(sessionId, final)
       task.record.final = final.content
@@ -1607,9 +1617,10 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
       if (problem) noticeOnce(turn, `Итоговый ответ неполный: ${problem}. Напиши «продолжай», чтобы Дипи закончила.`)
       immerseMascot.end('done')
       closeTurn(turn, 'chat:done', { usage: result.usage })
+      if (!canStoreExperience) task.trace.skip(gate ?? 'scope_changed')
       if (canStoreExperience) {
         const allHistory = [...readSession(sessionId), ...task.chain]
-        void scheduleExperienceLearning({
+        const job = scheduleExperienceLearning({
           sessionId,
           scope: initialExperienceScope,
           turnId: task.record.id,
@@ -1622,6 +1633,11 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
           advisorsCount: task.record.advice.length,
           finishedAt: task.record.finishedAt ?? Date.now()
         })
+        // prepare() runs before chat appends the user's attachments. Include all
+        // replies to this task, even if the same file appeared in an older task.
+        const ownMessages = allHistory.filter(m => m.role === 'user' && m.immersion?.taskId === task.record.id)
+        const currentUntrusted = task.currentUntrusted || hasUntrustedExperienceSources(externalSourcesOf(ownMessages))
+        task.trace.observe(job, task.pastUntrusted && !currentUntrusted)
       }
       return
     }
@@ -1638,7 +1654,9 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
     const others = result.toolCalls.filter((c) => c !== ask)
     const outcome = await executeToolCalls(turn, others, signal, task.extra, {
       store: (message) => {
-        for (const source of externalSourcesOf([message])) task.learningSources.add(source)
+        const sources = externalSourcesOf([message])
+        task.currentUntrusted ||= hasUntrustedExperienceSources(sources)
+        for (const source of sources) task.learningSources.add(source)
         task.chain.push(message)
       },
       sources: () => externalSourcesOf([...readSession(sessionId), ...task.chain]),
@@ -1728,9 +1746,13 @@ function startTask(sessionId: string, text: string, shots: Screenshot[]): Task {
     calls: 0,
     spentUsd: 0
   }
+  const priorSources = externalSourcesOf(readSession(sessionId))
   const task: Task = {
+    trace: learningTrace('immersion'),
+    pastUntrusted: hasUntrustedExperienceSources(priorSources),
+    currentUntrusted: shots.length > 0,
     learningGeneration: learningGeneration(),
-    learningSources: new Set(externalSourcesOf(readSession(sessionId))),
+    learningSources: new Set(priorSources),
     record,
     snap,
     ask: { role: 'user', content: text, ts: Date.now(), image: shots.length > 0 ? true : undefined, immersion: { taskId: id, number, kind: 'ask' } },
@@ -1765,6 +1787,7 @@ function startTask(sessionId: string, text: string, shots: Screenshot[]): Task {
 
 /** Жёсткий порог: маскот останавливается, потом реакция на лимит; в чате — сработавший порог. */
 function stopByBudget(task: Task, turn: TurnState, err: BudgetStop): void {
+  task.trace.skip('budget_limit')
   task.record.status = 'stopped'
   task.record.finishedAt = Date.now()
   saveTask(task.record)
@@ -1818,6 +1841,7 @@ function closeParked(reason: 'closed' | 'stopped', line: string): void {
   if (!task) return
   parked = null
   task.park = undefined
+  task.trace.skip('aborted')
   task.record.status = reason
   task.record.finishedAt = Date.now()
   saveTask(task.record)
@@ -1868,6 +1892,7 @@ function resumeParked(task: Task, text: string, images: Screenshot[]): Delegated
     run: async (turn, signal, ctx) => {
       currentKey = ctx.apiKey
       task.chain.push({ role: 'tool', content: `Ответ пользователя: ${text}`, tool_call_id: call.id, name: 'ask_user', ts: Date.now() })
+      if (images.length > 0) task.currentUntrusted = true
       if (images.length > 0) task.extra.push(imagesMessage(images, shotsCaption(images, 'к ответу')))
       task.record.status = 'running'
       saveTask(task.record)
@@ -1883,6 +1908,7 @@ function finishTurn(task: Task, aborted: boolean, error?: string): void {
   if (current !== task) return
   current = null
   if (task.park) return
+  task.trace.skip(aborted ? 'aborted' : 'incomplete')
   if (aborted && task.record.status === 'running') {
     task.record.status = 'stopped'
     task.record.finishedAt = Date.now()
