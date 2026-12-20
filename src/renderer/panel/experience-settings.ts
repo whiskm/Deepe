@@ -859,9 +859,11 @@ export function buildExperienceSettings(
     const vals = getValues()
     const memOn = vals['memory.enabled'] !== false
     const learnOn = memOn && vals['memory.learn'] !== false
-    const autoOn = learnOn && vals['memory.autoLearn'] === true
-    const weeklyOn = learnOn && vals['memory.weeklyReview'] !== false
-    const indicatorOn = learnOn && vals['memory.showExperienceIndicator'] !== false
+    // Сам флажок показывает сохранённое значение, а не выключенное состояние: при выключенном
+    // обучении он не должен врать галочкой, показываем значение как есть и гасим (disabled)
+    const autoOn = vals['memory.autoLearn'] === true
+    const weeklyOn = vals['memory.weeklyReview'] !== false
+    const indicatorOn = vals['memory.showExperienceIndicator'] !== false
     const dailyUsd = Number(vals['memory.learnDailyUsd'] ?? 0.05)
 
     const drawer = el('div', 'exp-settings-drawer')

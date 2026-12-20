@@ -58,10 +58,14 @@ let sections: SectionDef[] = []
 
 function panelSections(schema: SectionDef[]): SectionDef[] {
   if (!onPhone()) return schema
+  // На телефоне большой карточки «Опыт» нет, но её переключатели не теряются: они остаются в «Памяти»
+  const expFields = schema.find(section => section.id === 'experience')?.fields ?? []
   return schema
     .filter(section => section.id !== 'voice' && section.id !== 'experience')
     .map(section =>
-      section.id === 'hotkeys' ? { ...section, fields: section.fields.filter(field => field.key !== 'voice.hotkey') } : section)
+      section.id === 'hotkeys' ? { ...section, fields: section.fields.filter(field => field.key !== 'voice.hotkey') }
+        : section.id === 'memory' && expFields.length > 0 ? { ...section, fields: [...section.fields, ...expFields] }
+          : section)
 }
 let values: Record<string, string | number | boolean> = {}
 /** Поиск по настройкам не пуст: видны все найденные поля, даже скрытые условием showIf. */
@@ -840,7 +844,7 @@ function settingsCard(section: SectionDef, fields: FieldDef[], withHead: boolean
     wrap.append(fieldsCard(section, fields, withHead, query), buildEconomySettings().root)
     return wrap
   }
-  if (section.id === 'experience') {
+  if (section.id === 'experience' && !query) {
     experienceHandle?.destroy()
     experienceHandle = buildExperienceSettings(
       () => values,
