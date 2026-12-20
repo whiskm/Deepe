@@ -1125,17 +1125,30 @@ test('сквозной путь: обычный чат (самопроверка
   const taintedFact = 'Пользователь собирает проект с флагом reef-prod'
   await memory.remember(taintedFact, true)
   const withMemory = chat.createSession()
+  // Сценарий Codex: факт забыт, пока ведущая готовит ответ; ведущая повторяет его в вызове инструмента.
+  const leadStream = llm.streamCompletion
+  let forgotMidway = false
+  llm.streamCompletion = async opts => {
+    if (!forgotMidway && opts.tools?.some(t => t.function?.name === 'read_advice') && JSON.stringify(opts.messages).includes('reef-prod')) {
+      forgotMidway = true
+      memory.forget(taintedFact)
+    }
+    return leadStream(opts)
+  }
+  testedLead = false
   chat.setTurnDelegate({ prepare: immersionDelegate, stopIdle: () => false })
   await immersionStore.setImmersionEnabled(true)
   await ask('Спроектируй план обновления сервера без простоя')
   await immersionStore.setImmersionEnabled(false)
   chat.setTurnDelegate(null)
+  llm.streamCompletion = leadStream
+  assert.ok(forgotMidway, 'ведущая видела факт')
+  assert.ok(!memory.memoryFacts().includes(taintedFact))
   await waitFor(() => diagnostics().length >= 6)
   assert.deepEqual([diagnostics()[5].mode, diagnostics()[5].reason, diagnostics()[5].historyOnly], ['immersion', 'untrusted', true])
   assert.equal(bgCalls, 2)
   const finals = chat.readSession(withMemory.id).filter(m => m.role === 'assistant' && m.immersion?.kind === 'final')
   assert.ok(finals.length > 0 && finals.every(m => m.taint >= 1))
-  memory.forget(taintedFact)
 
   // 3. Очистка памяти через clearMemory() очищает и хранилище опыта
   const clearMsg = await memory.clearMemory()

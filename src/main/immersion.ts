@@ -54,7 +54,7 @@ import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
 import { hasUntrustedExperienceSources } from '../shared/experienceLearn'
 import { contextProvenance, MEMORY_SOURCE, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
-import { taintedFactsShown } from './memory'
+import { taintedFactsShown, taintedShowCount } from './memory'
 import type { ExperienceTurn } from './experienceContext'
 import { selection } from './toolCatalog'
 import { collectOutputs } from './tools'
@@ -208,6 +208,8 @@ interface Task {
   learningGeneration?: number
   // Источники советников и свёрнутых шагов отсутствуют в итоговой цепочке.
   learningSources: Set<string>
+  /** помеченный факт памяти ушёл хотя бы в один запрос ведущей: метка до конца задачи */
+  memoryTainted: boolean
   trace: ReturnType<typeof learningTrace>
   currentUntrusted: boolean
   pastUntrusted: boolean
@@ -1124,8 +1126,12 @@ function deepeSystem(task: Task): string {
   const helpers = task.snap.cfg.helpers
   // «Расширенные возможности»: закреплённое пользователем и память чата видит и ведущая
   const brief = extensionBrief(task.record.sessionId)
+  const shows = taintedShowCount()
+  const base = systemPrompt(false)
+  // память в инструкции ведущей: метку фиксируем при сборке запроса, «забудь» во время ответа её не снимет
+  if (taintedShowCount() > shows) task.memoryTainted = true
   const parts = [
-    brief ? `${systemPrompt(false)}\n\n${brief}` : systemPrompt(false),
+    brief ? `${base}\n\n${brief}` : base,
     [
       `Режим «Погружение», задача З${task.record.number}. Ты ведущая. Пользователь задал вопрос один раз; ${people} подготовили и проверили варианты решения.`,
       'Сверь аргументы вариантов и замечаний. Ты можешь отклонить ошибочную правку, объединить верные части или предложить своё решение.',
@@ -1633,7 +1639,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
           answer: final.content,
           tools: extractLearningTools(task.chain),
           // Пересказ внешнего текста в прошлых ответах тоже доходит до участников через историю.
-          sources: [...task.learningSources, ...contextProvenance(allHistory, 0, externalSourcesOf).sources, ...memorySources()],
+          sources: [...task.learningSources, ...contextProvenance(allHistory, 0, externalSourcesOf).sources, ...memorySources(task)],
           presentedExperiences: experience.presented(),
           advisorsCount: task.record.advice.length,
           finishedAt: task.record.finishedAt ?? Date.now()
@@ -1666,7 +1672,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
       },
       sources: () => {
         const all = [...readSession(sessionId), ...task.chain]
-        return [...externalSourcesOf(all), ...contextProvenance(all, 0, externalSourcesOf).sources, ...memorySources()]
+        return [...externalSourcesOf(all), ...contextProvenance(all, 0, externalSourcesOf).sources, ...memorySources(task)]
       },
       internal: async c => experience.internal(c) ?? internalTool(task, c),
       // время и память маскот не показывает; остальное — позы инструментов, ПК и разрешения
@@ -1699,9 +1705,9 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
  * Метка пересказа для ответа задачи. Цепочка шагов в историю не попадает, поэтому чат узнаёт
  * о прочитанных сайтах и файлах только по этой метке. Прошлая переписка учитывается с запасом целиком.
  */
-/** Помеченные факты памяти уходят в инструкцию ведущей. */
-function memorySources(): string[] {
-  return taintedFactsShown().length > 0 ? [MEMORY_SOURCE] : []
+/** Помеченные факты памяти уходят в инструкцию ведущей. Без задачи: по памяти сейчас. */
+function memorySources(task?: Task): string[] {
+  return (task ? task.memoryTainted : taintedFactsShown().length > 0) ? [MEMORY_SOURCE] : []
 }
 
 function taskTaint(task: Task): Taint {
@@ -1709,7 +1715,7 @@ function taskTaint(task: Task): Taint {
   const own = all.filter(m => m.immersion?.taskId === task.record.id)
   if (task.currentUntrusted || hasUntrustedExperienceSources(externalSourcesOf(own))) return 2
   const past = contextProvenance(all, 0, externalSourcesOf).taint
-  return past === 0 && taintedFactsShown().length > 0 ? 1 : past
+  return past === 0 && task.memoryTainted ? 1 : past
 }
 
 function pause(task: Task, turn: TurnState, ask: ToolCall): void {
@@ -1782,6 +1788,7 @@ function startTask(sessionId: string, text: string, shots: Screenshot[]): Task {
     currentUntrusted: shots.length > 0,
     learningGeneration: learningGeneration(),
     learningSources: new Set(priorSources),
+    memoryTainted: false,
     record,
     snap,
     ask: { role: 'user', content: text, ts: Date.now(), image: shots.length > 0 ? true : undefined, immersion: { taskId: id, number, kind: 'ask' } },

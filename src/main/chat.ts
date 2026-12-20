@@ -35,7 +35,7 @@ import { getProfile, lastProfileId, rememberLastProfile } from './immersionStore
 import { endPause, enterPilot, exitPilot, isPilotActive, onPilotChange, onResumeRequest, pauseBegunSince, pausedSince, reclaimedSince, setPilotTask, touchWatchdog } from './pilot'
 import { extractMood, MoodStream } from './mood'
 import { moodsCatalog } from '../shared/animations'
-import { learnEnabled, memoryData, memoryEnabled, memoryPrompt, memoryRules, mentionsTaintedFact, taintedFactsShown } from './memory'
+import { learnEnabled, memoryData, memoryEnabled, memoryPrompt, memoryRules, mentionsTaintedFact, taintedShowCount } from './memory'
 import { appControlConfirmText, appControlTier, parseToolArgs, settingsIndex } from '../shared/abilities'
 import { durationText, previewChange } from './selfsettings'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
@@ -2795,6 +2795,7 @@ async function runSteps(
     const eco = economyFor(sessionId)
     const info: EconomyInfo = {}
     const window: ContextWindow = { start: 0, also: [] }
+    const shows = taintedShowCount()
     const messages = buildContext(all, extra, summary, sessionId, info, cache, window)
     const seen = contextProvenance(all, window.start, externalSourcesOf, {
       also: window.also,
@@ -2803,7 +2804,7 @@ async function runSteps(
     for (const source of seen.sources) seenSources.add(source)
     if (seen.taint > seenTaint) seenTaint = seen.taint
     // Память уходит в каждый запрос и переносит текст между чатами.
-    if (taintedFactsShown().length > 0) {
+    if (taintedShowCount() > shows) {
       seenSources.add(MEMORY_SOURCE)
       if (seenTaint < 1) seenTaint = 1
     }
