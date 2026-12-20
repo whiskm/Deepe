@@ -228,8 +228,8 @@ export class ExperienceLearner {
       ...copy,
       // Код выхода остаётся локальным. Аналитику передаём только признак сбоя.
       tools: copy.tools.map(step => {
-        const { name, output, batch, callId, command, exit, reads } = step
-        return { name, output, failed: reportedFailure(step), batch, callId, command, ...(Number.isInteger(exit) ? { exit } : {}), ...(reads ? { reads: true } : {}) }
+        const { name, output, batch, callId, command, exit, reads, shown } = step
+        return { name, output, failed: reportedFailure(step), batch, callId, command, ...(Number.isInteger(exit) ? { exit } : {}), ...(reads ? { reads: true } : {}), ...(shown ? { shown } : {}) }
       }),
       sources: [...copy.sources],
       ...(copy.priorSources ? { priorSources: [...copy.priorSources] } : {}),
@@ -394,7 +394,8 @@ export class ExperienceLearner {
 
     // Разбор и строгая проверка ответа модели.
     const candidateIds = new Set(candidates.map((c) => c.id))
-    const parsed = parseLearningResponse(completion.content, input, candidateIds)
+    const parsed = parseLearningResponse(completion.content, input, candidateIds,
+      new Map(candidates.map(c => [c.id, c.error])))
     baseResult.rejected.push(...parsed.rejected)
     // Аналитик видел только заменители; имя из пути профиля в ответе значит утечку, такую запись не сохраняем.
     if (names.length > 0) {

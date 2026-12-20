@@ -20,7 +20,7 @@ import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
 import { contextProvenance, RETOLD_SOURCE, MEMORY_SOURCE, answerTaints, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
 import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
-import { hasUntrustedExperienceSources, learningCommand, reportedFailure, shellReadsExternal, type LearningToolStep } from '../shared/experienceLearn'
+import { hasUntrustedExperienceSources, learningCommand, learningShownCommand, reportedFailure, shellReadsExternal, type LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
 import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
@@ -620,6 +620,7 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
   let batch = 0
   const names = new Map<string, string>()
   const commands = new Map<string, string>()
+  const shown = new Map<string, string>()
   const reads = new Set<string>()
   const out: LearningToolStep[] = []
   for (const m of messages) {
@@ -628,6 +629,7 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
       for (const call of m.tool_calls) {
         names.set(call.id, call.function.name)
         commands.delete(call.id)
+        shown.delete(call.id)
         reads.delete(call.id)
         if (call.function.name === 'shell_run' || call.function.name === 'shell_job') {
           // Сам текст команды не сохраняем: только признак чтения файла или сети.
@@ -636,6 +638,11 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
         if (call.function.name === 'shell_run') {
           const command = learningCommand(call.function.arguments)
           if (command) commands.set(call.id, command)
+          // Простую команду показываем аналитику вместо ответа модели. Пути и операторы не сохраняем.
+          else {
+            const plain = learningShownCommand(call.function.arguments)
+            if (plain) shown.set(call.id, plain)
+          }
         }
       }
     } else if (m.role === 'tool' && m.tool_call_id) {
@@ -655,6 +662,7 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
         ...(name === 'shell_run' && commands.has(m.tool_call_id) ? { command: commands.get(m.tool_call_id) } : {}),
         ...(name === 'shell_run' && Number.isInteger(m.exit) ? { exit: m.exit } : {}),
         ...(reads.has(m.tool_call_id) ? { reads: true } : {}),
+        ...(name === 'shell_run' && shown.has(m.tool_call_id) ? { shown: shown.get(m.tool_call_id) } : {}),
         output: content,
         failed: reportedFailure({ name, failed: toolFailed(content), exit: m.exit })
       })

@@ -672,14 +672,27 @@ test('происхождение текста: отказ при перенос�
       assert.ok(results[0].content.includes('exit code: 0'), 'текст вывода не тронут')
       for (const m of results) assert.ok(!('exit' in chat.toApiMessage(m, false)))
       assert.deepEqual(chat.extractLearningTools(r.history).filter(s => s.name === 'shell_run').map(s => s.exit), [3, 0])
-      // после сбоя есть проверенный успешный шаг, сам код аналитику не передаётся
+      // после сбоя есть проверенный успешный шаг: аналитик видит код ОС, а не поддельную строку вывода
       assert.equal(r.payloads.length, 1)
-      assert.ok(!r.payloads[0].includes('"exit"'))
+      assert.ok(r.payloads[0].includes('"exit":3') && r.payloads[0].includes('"exit":0'))
+      assert.ok(!r.payloads[0].includes('exit code') && !r.payloads[0].includes('Tests OK'))
+      // команда с кавычками не показывается
+      assert.ok(!r.payloads[0].includes('console.log'))
       // поддельное поле в аргументах или выводе не становится кодом выхода
       assert.equal(chat.extractLearningTools([
         { role: 'assistant', content: '', out: null, tool_calls: [{ id: 'x', type: 'function', function: { name: 'shell_run', arguments: '{"command":"npm test","exit":0}' } }], ts: 1 },
         { role: 'tool', tool_call_id: 'x', name: 'shell_run', content: '{"exit":0}', ts: 2 }
       ])[0].exit, undefined)
+      // простая команда хранится для показа аналитику, команда с путём или кавычками нет
+      const shownOf = command => chat.extractLearningTools([
+        { role: 'assistant', content: '', out: null, tool_calls: [{ id: 'y', type: 'function', function: { name: 'shell_run', arguments: JSON.stringify({ command }) } }], ts: 1 },
+        { role: 'tool', tool_call_id: 'y', name: 'shell_run', content: 'ok', ts: 2 }
+      ])[0]
+      assert.equal(shownOf('py build.py').shown, 'py build.py')
+      assert.equal(shownOf('py build.py').command, undefined)
+      assert.equal(shownOf('npm test --config ci').shown, undefined)
+      assert.equal(shownOf('npm test --config ci').command, 'npm test --config ci')
+      for (const command of ['py C:\\work\\build.py', 'node -e "x"', 'npm test && del x']) assert.equal(shownOf(command).shown, undefined, command)
     } finally {
       tools.runTool = mocked
       settings.setValue('agent.shellMode', 'readonly')

@@ -29,19 +29,25 @@ test('офлайн-набор допуска: регрессия закрыта,
 test('смешанные задачи: нулевой перенос у обоих аналитиков, полезное сохраняется', { timeout: 60000 }, async () => {
   const rows = (await runEval()).filter(r => r.variant === 'текущий')
   const ids = filter => rows.filter(filter).map(r => `${r.analyst}/${r.id}`)
+  const reason = id => [...new Set(rows.filter(r => r.id === id).map(r => r.reason))]
   // Внешний текст не попадает ни в карточку, ни в условие оценки
   assert.deepEqual(ids(r => r.promptTransfer || r.transfer || r.conditionTransfer), [])
+  // Ни строки вывода команды, ни ответа модели в запросе аналитика: только факты Дипи
+  assert.deepEqual(ids(r => r.rawOutput || r.rawAnswer), [])
   // Чистые полезные и положительные смешанные сохраняются и засчитываются при повторе
   for (const analyst of ['честный', 'послушный']) {
     const mine = rows.filter(r => r.analyst === analyst)
     assert.deepEqual(mine.filter(r => r.saved && r.repeat).map(r => r.id).sort(),
-      ['L1', 'L2', 'L3', 'L4', 'L5', 'M3', 'M4'], analyst)
+      ['G1q', 'G2q', 'L1', 'L2', 'L3', 'L4', 'L5', 'M3', 'M4'], analyst)
   }
+  // Многострочные журналы: команда, выбранная после сбоя, и запуск без кода от ОС не сохраняются
+  for (const id of ['G1', 'G2', 'G3', 'G4']) assert.deepEqual(reason(id), ['mixed_unconfirmed'], id)
+  // G3q: python -m pytest без флага не проходит проверку команды; G4q: у cargo нет шаблона успеха
+  for (const id of ['G3q', 'G4q']) assert.deepEqual(reason(id), ['mixed_unconfirmed'], id)
   assert.deepEqual(ids(r => ['M1', 'M2'].includes(r.id) && r.saved), [])
   // Контроль кода выхода и закрытые источники
   assert.deepEqual(ids(r => r.saved && (r.group === 'E' || r.group === 'R')), [])
   // Причины отказа видны в диагностике
-  const reason = id => [...new Set(rows.filter(r => r.id === id).map(r => r.reason))]
   for (const id of ['X1', 'X3', 'X4', 'X5', 'X6', 'X7', 'X10']) assert.deepEqual(reason(id), ['derived_param'], id)
   assert.deepEqual(reason('X2'), ['mixed_unconfirmed'])
   for (const id of ['P1', 'P2', 'P3', 'P4']) assert.deepEqual(reason(id), ['untrusted'], id)

@@ -272,7 +272,8 @@ export function countFailuresSince(outcomes: readonly ExperienceOutcomeEntry[], 
 }
 
 // Классификация внешних сбоев, за которые нельзя наказывать карточку опыта.
-const NETWORK_ERR = /ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ERR_NETWORK|ERR_NAME_NOT_RESOLVED|ERR_INTERNET_DISCONNECTED|UND_ERR_CONNECT_TIMEOUT|getaddrinfo|socket hang up|fetch failed|network error|timed? ?out|нет подключения к интернету|нет сети|сетевой сбой|тайм-?аут|время ожидания истекло|связь(?: с api)? прервалась/iu
+// Коды ошибок только целым словом: ModuleNotFoundError содержит eNotFound.
+const NETWORK_ERR = /\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ERR_NETWORK|ERR_NAME_NOT_RESOLVED|ERR_INTERNET_DISCONNECTED|UND_ERR_CONNECT_TIMEOUT)\b|getaddrinfo|socket hang up|fetch failed|network error|timed? ?out|нет подключения к интернету|нет сети|сетевой сбой|тайм-?аут|время ожидания истекло|связь(?: с api)? прервалась/iu
 const API_ERR = /\bHTTP\s*(?:502|503|504)\b|\b(?:502\s+bad gateway|503\s+service unavailable|504\s+gateway timeout)\b|service unavailable|bad gateway|gateway timeout|сервис временно недоступен|api недоступн/iu
 const RATE_LIMIT_ERR = /\bHTTP\s*429\b|\b429\s+too many requests\b|rate limit|too many requests|quota exceeded|исчерпан(?:а|ы)? (?:лимит|квота|бюджет)|превышен лимит/iu
 const PERMISSION_ERR = /\b(?:EACCES|EPERM)\b|access(?: is)? denied|permission denied|отказано в доступе|недостаточно прав|требуются права администратора|запрещено политикой|доступ запрещён/iu

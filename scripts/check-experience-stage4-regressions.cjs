@@ -214,7 +214,7 @@ test('внешний сбой за пределами 500 символов вы�
   }
   const rawFailed = JSON.stringify({
     decision: 'skip', entries: [],
-    evaluations: [{ id, revision: 1, state: 'failed', failureCause: 'solution', evidence: 'XXXXXX' }]
+    evaluations: [{ id, revision: 1, state: 'failed', failureCause: 'solution', evidence: 'шаг 1: код выхода неизвестен' }]
   })
   const parsed = parseLearningResponse(rawFailed, inputExternal, new Set())
   assert.equal(parsed.evaluations[0].state, 'uncertain')
@@ -228,7 +228,7 @@ test('внешний сбой за пределами 500 символов вы�
   }
   const rawSolution = JSON.stringify({
     decision: 'skip', entries: [],
-    evaluations: [{ id, revision: 1, state: 'failed', failureCause: 'solution', evidence: 'cannot resolve symbol fooBar' }]
+    evaluations: [{ id, revision: 1, state: 'failed', failureCause: 'solution', evidence: 'шаг 1: код выхода неизвестен' }]
   })
   const parsedSolution = parseLearningResponse(rawSolution, inputSolution, new Set())
   assert.equal(parsedSolution.evaluations[0].state, 'failed')
@@ -629,7 +629,7 @@ test('оценка требует уникального результата п
   const lookup = { name: 'experience_get', callId: 'read', batch: 2, output: 'Опыт', failed: false }
   const proof = { name: 'shell_run', exit: 0, batch: 3, output: 'Built dist/app.zip', failed: false }
   function assess(tools, cards = [a]) {
-    const evaluations = cards.map(c => ({ id: c.id, revision: c.revision, state: 'helped', evidence: proof.output }))
+    const evaluations = cards.map(c => ({ id: c.id, revision: c.revision, state: 'helped', evidence: 'код выхода 0' }))
     return parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations }),
       { tools, presentedExperiences: cards }, new Set()).evaluations.map(e => e.state)
   }
