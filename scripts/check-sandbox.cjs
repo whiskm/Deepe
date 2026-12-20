@@ -230,8 +230,23 @@ test('Windows: сети нет, включая локальный адрес', w
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
   try {
+    // Контроль вне контейнера: тот же curl доходит до сервера и получает метку.
+    const control = await new Promise(resolve => {
+      const p = spawn('curl.exe', ['-q', '-s', '-m', '5', `http://127.0.0.1:${port}/`], { windowsHide: true })
+      let out = ''
+      p.stdout.on('data', d => { out += d })
+      p.on('error', () => resolve({ code: null, out }))
+      p.on('close', code => resolve({ code, out }))
+    })
+    assert.equal(control.code, 0, 'контрольный curl вне контейнера не дошёл до сервера')
+    assert.ok(control.out.includes(TOKEN))
+    assert.equal(connections, 1)
+    connections = 0
+    // В контейнере Windows отбрасывает пакеты к локальному адресу: curl ждёт до таймаута (код 28, Windows CI).
+    // Таймаут засчитывается только вместе с контролем выше и нулём подключений на сервере.
     const local = await inCopy('net-local', `curl.exe -q -s -m 5 http://127.0.0.1:${port}/`)
-    assertNetworkBlocked(local.r, [7])
+    assertNetworkBlocked(local.r, [7, 28])
+    assert.equal(connections, 0, 'подключение из контейнера дошло до сервера')
     assert.ok(!local.r.output.includes(TOKEN))
     const remote = await inCopy('net-remote', 'curl.exe -q -s -m 8 -o nul https://www.microsoft.com/')
     assertNetworkBlocked(remote.r, [6, 7])
