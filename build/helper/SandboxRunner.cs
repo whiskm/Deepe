@@ -145,6 +145,9 @@ class SandboxRunner
                 "PATH=" + system + ";" + windows + ";" + Path.Combine(system, "Wbem"),
                 "PATHEXT=.COM;.EXE;.BAT;.CMD", "TEMP=" + tmp, "TMP=" + tmp,
                 "USERPROFILE=" + dir, "HOMEDRIVE=" + Path.GetPathRoot(dir).TrimEnd('\\'), "HOMEPATH=" + dir.Substring(2),
+                // Без LOCALAPPDATA CreateProcess в AppContainer отказал с ERROR_ENVVAR_NOT_FOUND (Windows CI).
+                // Что видит контейнер, проверяет scripts/check-sandbox.cjs: только путь своей папки Packages\<имя>.
+                "LOCALAPPDATA=" + System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
                 "NUMBER_OF_PROCESSORS=" + System.Environment.ProcessorCount, "DEEPE_SANDBOX=1"
             });
             string commandLine = "\"" + cmd + "\" /d /s /c \"" + command + "\"";
@@ -259,7 +262,11 @@ class SandboxRunner
         return string.Join("\0", vars) + "\0\0";
     }
 
-    static string Win32() { return new Win32Exception(Marshal.GetLastWin32Error()).Message; }
+    static string Win32()
+    {
+        int code = Marshal.GetLastWin32Error();
+        return new Win32Exception(code).Message + " (код " + code + ")";
+    }
 
     static string Error(string message)
     {

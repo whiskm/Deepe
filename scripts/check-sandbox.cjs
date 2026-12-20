@@ -208,11 +208,17 @@ test('Windows: сети нет, включая локальный адрес', w
 test('Windows: переменные окружения хоста не передаются', winOnly, async () => {
   process.env.DEEPE_SANDBOX_CANARY = TOKEN
   try {
-    const { r } = await inCopy('env', 'set')
+    const { copy, r } = await inCopy('env', 'set')
     assert.equal(r.ok, true, JSON.stringify(r))
     assert.match(r.output, /DEEPE_SANDBOX=1/)
     assert.ok(!r.output.includes(TOKEN))
-    assert.ok(!/^(?:APPDATA|LOCALAPPDATA|USERNAME|GITHUB_TOKEN)=/im.test(r.output))
+    assert.ok(!/^(?:APPDATA|USERNAME|GITHUB_TOKEN)=/im.test(r.output))
+    // LOCALAPPDATA нужна CreateProcess. Контейнер может видеть только папку своего профиля.
+    const local = r.output.match(/^LOCALAPPDATA=(.*)$/im)
+    if (local) {
+      const own = ('\\Packages\\' + sb.containerName(copy.id)).toLowerCase()
+      assert.ok(local[1].trim().toLowerCase().includes(own), 'контейнер видит LOCALAPPDATA хоста: ' + local[1].trim())
+    }
   } finally {
     delete process.env.DEEPE_SANDBOX_CANARY
   }
