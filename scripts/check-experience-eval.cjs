@@ -717,8 +717,12 @@ test('Сквозной путь через sendMessage: показанные к�
   }
 
   let exp
+  let releaseLog
+  const allowWrite = new Promise(resolve => { releaseLog = resolve })
+  let logWritten = false
   t.after(async () => {
     try {
+      releaseLog()
       await exp?.shutdownExperienceLearning()
       await exp?.shutdownExperienceReviewer()
       await exp?.experience?.close()
@@ -737,6 +741,18 @@ test('Сквозной путь через sendMessage: показанные к�
   global.fetch = async () => ({ ok: false })
   Module._load = function (request, parent, isMain) {
     if (request === './fileSearchWorker?nodeWorker') return () => { throw Error('unexpected file search') }
+    if (request === 'node:fs/promises' && parent?.filename.endsWith('experienceDiagnostics.ts')) {
+      const fs = require('node:fs/promises')
+      return {
+        ...fs,
+        async appendFile(...args) {
+          // Simulate a slow disk without holding up the model response.
+          await allowWrite
+          await fs.appendFile(...args)
+          logWritten = true
+        }
+      }
+    }
     if (request === 'electron') return electronMock
     return origLoad.call(this, request, parent, isMain)
   }
@@ -831,6 +847,14 @@ test('Сквозной путь через sendMessage: показанные к�
   chat.sendMessage('Запусти сборку Python проекта')
   await donePromise
   await exp.experienceLearner.idle()
+  let stopped = false
+  const shutdown = exp.shutdownExperienceLearning().then(() => { stopped = true })
+  await new Promise(resolve => setImmediate(resolve))
+  const stoppedBeforeWrite = stopped
+  releaseLog()
+  await shutdown
+  assert.equal(stoppedBeforeWrite, false)
+  assert.equal(logWritten, true, 'shutdown must finish diagnostics before profile cleanup')
 
   assert.ok(bgSeenPayload, 'фоновый анализатор должен был получить показанные карточки')
   assert.equal(bgSeenPayload.presented.length, 2)

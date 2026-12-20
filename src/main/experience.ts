@@ -5,6 +5,7 @@ import {
   type Experience,
   type ExperienceDraft
 } from '../shared/experience'
+import { flushLearningDiagnostics } from '../shared/experienceDiagnostics'
 import type { LearningTurnInput } from '../shared/experienceLearn'
 import {
   WEEKLY_REVIEW_INTERVAL_MS,
@@ -204,8 +205,9 @@ export function cancelExperienceLearning(sessionId?: string): void {
   else experienceLearner.cancelAll()
 }
 
-export function shutdownExperienceLearning(): Promise<void> {
-  return experienceLearner.shutdown()
+export async function shutdownExperienceLearning(): Promise<void> {
+  await experienceLearner.shutdown()
+  await flushLearningDiagnostics()
 }
 
 export function startExperienceReviewer(isBusy?: () => boolean): void {

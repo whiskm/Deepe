@@ -1304,3 +1304,25 @@ test('диагностика: нет утечки текста, повторно
   ])
   assert.ok(!JSON.stringify(entries).includes('PRIVATE'))
 })
+
+test('остановка ждёт все записи диагностики, включая более раннюю и ещё не начатую', async () => {
+  const { LearningTrace, flushLearningDiagnostics } = require('../src/shared/experienceDiagnostics.ts')
+  let release
+  const barrier = new Promise(resolve => { release = resolve })
+  const written = []
+  const first = new LearningTrace('chat', async row => {
+    await barrier
+    written.push(row.reason)
+  })
+  first.observe(Promise.resolve({ status: 'saved', reason: 'ok' }))
+  new LearningTrace('immersion', async row => { written.push(row.reason) }).skip('aborted')
+  new LearningTrace('chat', async () => { throw new Error('disk full') }).skip('incomplete')
+  let done = false
+  const flush = flushLearningDiagnostics().then(() => { done = true })
+  await new Promise(resolve => setImmediate(resolve))
+  const early = done
+  release()
+  await flush
+  assert.equal(early, false)
+  assert.deepEqual(written, ['aborted', 'ok'])
+})

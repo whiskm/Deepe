@@ -43,33 +43,47 @@ export type LearningDiagnostic = {
   historyOnly?: boolean
 }
 
+// Track the complete chain, including the interval between job settlement
+// and its observer starting the write. Ordinary turns never await this set.
+const pending = new Set<Promise<void>>()
+
+function track(work: Promise<void>): void {
+  const done = work.catch(() => {})
+  pending.add(done)
+  void done.then(() => pending.delete(done))
+}
+
+export async function flushLearningDiagnostics(): Promise<void> {
+  while (pending.size) await Promise.all(pending)
+}
+
 // One owner per task, including across immersion pauses. Reserve the result
 // before cleanup runs, without making the chat wait for a background job.
 export class LearningTrace {
   private claimed = false
   constructor(private mode: LearningMode, private write: (row: LearningDiagnostic) => Promise<void>) {}
 
-  private emit(stage: LearningDiagnostic['stage'], result: Outcome, historyOnly?: boolean): void {
+  private emit(stage: LearningDiagnostic['stage'], result: Outcome, historyOnly?: boolean): Promise<void> {
     const reason = codes.has(result.reason) ? result.reason : 'unknown'
     const row: LearningDiagnostic = {
       ts: Date.now(), mode: this.mode, stage, status: result.status, reason,
       ...(stage === 'worth' && reason === 'untrusted' && historyOnly !== undefined ? { historyOnly } : {})
     }
-    void Promise.resolve().then(() => this.write(row)).catch(() => {})
+    return Promise.resolve().then(() => this.write(row))
   }
 
   skip(reason: GateReason): void {
     if (this.claimed) return
     this.claimed = true
-    this.emit('gate', { status: reason === 'aborted' ? 'aborted' : 'skipped', reason })
+    track(this.emit('gate', { status: reason === 'aborted' ? 'aborted' : 'skipped', reason }))
   }
 
   observe(job: Promise<Outcome>, historyOnly?: boolean): void {
     if (this.claimed) return
     this.claimed = true
-    void job.then(
+    track(job.then(
       result => this.emit(result.beforeQueue ? 'worth' : 'job', result, historyOnly),
       () => this.emit('job', { status: 'error', reason: 'analysis_failed' })
-    )
+    ))
   }
 }

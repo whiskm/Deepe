@@ -23,8 +23,9 @@ test('опыт в обычном чате, с расширенной памят�
       isEncryptionAvailable: () => false
     }
   }
-  let store
+  let store, shutdownLearning
   t.after(async () => {
+    await shutdownLearning?.()
     await store?.close()
     Module._load = originalLoad
     global.fetch = fetch
@@ -56,7 +57,8 @@ test('опыт в обычном чате, с расширенной памят�
   settings.setValue('model.apiKey', 'mock')
   settings.setValue('model.baseUrl', 'http://127.0.0.1:1')
   const chat = require('../src/main/chat.ts')
-  const { experience } = require('../src/main/experience.ts')
+  const { experience, shutdownExperienceLearning } = require('../src/main/experience.ts')
+  shutdownLearning = shutdownExperienceLearning
   const { setProjectDir } = require('../src/main/project.ts')
   const { resolveExperienceScope } = require('../src/main/experienceScope.ts')
   const projectA = join(profile, 'a')
