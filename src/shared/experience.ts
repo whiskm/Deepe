@@ -10,7 +10,6 @@ import {
   type StalenessSignalKind
 } from './experienceScore'
 import { duplicateOf, normalizeFact, numbersOf } from './facts'
-import { lessonRisk } from './lessons'
 
 export type {
   ExperienceOutcomeEntry,
@@ -69,6 +68,8 @@ export interface ExperienceVersionEntry {
 }
 
 export interface Experience extends ExperienceDraft {
+  /** Локальная привязка автоматического опыта. Путь и настройки не сохраняются. */
+  scope?: string
   mergedFrom?: string[]
   id: string
   revision: number
@@ -90,6 +91,7 @@ export interface Experience extends ExperienceDraft {
   replacedById: string | null
   restoredAt: number | null
   // --- Этап 5: пользовательские правки, закрепление, история версий, отзывы ---
+  fromLessons?: true
   pinned: boolean
   userEdited: boolean
   userEditedAt: number | null
@@ -127,7 +129,7 @@ const address = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.|[^\s@]+@[^\s@]+\.[^\s@]+|(?:[\p
 export function experienceRisk(clean: string): 'secret' | 'link' | undefined {
   if (credential.test(clean)) return 'secret'
   if (address.test(clean)) return 'link'
-  return lessonRisk(clean)
+  if (/\bsk-[A-Za-z0-9_-]{16,}|\b(?:\d[ -]?){13,19}\b/i.test(clean)) return 'secret'
 }
 
 function text(value: unknown, max: number, optional = false): string {
@@ -390,6 +392,7 @@ export function readExperience(raw: unknown, id: unknown, revision: unknown): Ex
     id,
     revision: integer(revision, 1),
     ...(mergedFrom ? { mergedFrom } : {}),
+    ...(v.scope === undefined ? {} : { scope: readExperienceScope(v.scope) }),
     createdAt,
     updatedAt,
     archivedAt,
@@ -406,6 +409,7 @@ export function readExperience(raw: unknown, id: unknown, revision: unknown): Ex
     archiveReason,
     replacedById,
     restoredAt,
+    ...(v.fromLessons === true ? { fromLessons: true } : {}),
     pinned,
     userEdited,
     userEditedAt,
@@ -416,11 +420,16 @@ export function readExperience(raw: unknown, id: unknown, revision: unknown): Ex
   }
 }
 
+export function readExperienceScope(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) invalid()
+  return value
+}
+
 /** Предварительный отбор при массовом импорте. Точное сравнение остаётся в duplicateExperience. */
 export function experienceDuplicateIndex(items: Iterable<Experience>) {
   const buckets = new Map<string, Map<string, Experience>>()
-  const key = (c: ExperienceDraft) =>
-    JSON.stringify([c.kind, normalizeFact(c.title), numbersOf(c.kind === 'repair' ? c.error : c.situation)])
+  const key = (c: ExperienceDraft & Pick<Experience, 'scope'>) =>
+    JSON.stringify([c.scope, c.kind, normalizeFact(c.title), numbersOf(c.kind === 'repair' ? c.error : c.situation)])
   function add(c: Experience): void {
     const k = key(c)
     let bucket = buckets.get(k)
@@ -428,13 +437,30 @@ export function experienceDuplicateIndex(items: Iterable<Experience>) {
     bucket.set(c.id, c)
   }
   for (const item of items) add(item)
-  return { add, find: (draft: ExperienceDraft) => duplicateExperience(buckets.get(key(draft))?.values() ?? [], draft) }
+  return { add, find: (draft: ExperienceDraft & Pick<Experience, 'scope'>) => duplicateExperience(buckets.get(key(draft))?.values() ?? [], draft) }
 }
 
-export function duplicateExperience(items: Iterable<Experience>, draft: ExperienceDraft, except?: string): string | undefined {
+// Явное имя проекта важнее совпадения CLI или текста ошибки.
+export function namedProject(text: string): string | undefined {
+  const names = new Set<string>()
+  const pattern = /(?<![\p{L}\d_])(?:проект(?:а|е|у|ом)?|project)\s+[`"«“]?([\p{L}][\p{L}\d_-]{0,47}(?:\.[\p{L}\d_-]+)*)(?![\p{L}\d_/-])/giu
+  for (const m of text.slice(0, 4096).matchAll(pattern)) {
+    const name = m[1]
+    if (!/^[a-zA-ZА-ЯЁ]/u.test(name) || /^(?:on|in|with|for|using|build|test|через|для|на|из|под|по|и|в|с)$/iu.test(name)) continue
+    names.add(name.toLowerCase())
+  }
+  return names.size === 1 ? [...names][0] : undefined
+}
+
+export function duplicateExperience(items: Iterable<Experience>, draft: ExperienceDraft & Pick<Experience, 'scope'>, except?: string): string | undefined {
+  const project = namedProject(draft.situation) ?? namedProject(draft.title)
   const subject = (v: ExperienceDraft) => v.kind === 'repair' ? v.error : v.situation
   for (const item of items) {
-    if (item.id === except || item.kind !== draft.kind) continue
+    if (item.id === except || item.kind !== draft.kind || item.scope !== draft.scope) continue
+    if (project) {
+      const other = namedProject(item.situation) ?? namedProject(item.title)
+      if (other && other !== project) continue
+    }
     if (normalizeFact(item.title) === normalizeFact(draft.title) &&
         duplicateOf([subject(item)], subject(draft)) >= 0) return item.id
   }

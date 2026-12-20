@@ -31,7 +31,7 @@ function card(item: Experience, full: boolean): string {
   return JSON.stringify({
     id: item.id,
     title: item.title,
-    situation: full || item.kind === 'success' ? item.situation : undefined,
+    situation: full || (item.kind === 'success' && item.situation !== item.fix) ? item.situation : undefined,
     error: item.error || undefined,
     fix: item.fix,
     successes: item.successes,
@@ -142,7 +142,7 @@ export class ExperienceTurn {
     } else {
       const query = typeof args.query === 'string' ? args.query : ''
       const tag = typeof args.tag === 'string' ? args.tag : ''
-      const picked = cards(searchExperience(this.items, { query, tag }), 5, TOOL_BUDGET - HEADER.length - 2)
+      const picked = cards(searchExperience(this.items, { query, tag, scope: this.items[0]?.scope }), 5, TOOL_BUDGET - HEADER.length - 2)
       result = picked.text
       shown = picked.shown
     }
@@ -181,11 +181,11 @@ export class ExperienceTurn {
   }
 }
 
-export async function recallExperience(store: ExperienceStore, query: string, lessons: string[]): Promise<ExperienceTurn> {
+export async function recallExperience(store: ExperienceStore, query: string, scope?: string, currentScope = () => true): Promise<ExperienceTurn> {
   if (query.trim()) {
     try {
-      const { items, current } = await store.search({ query, automatic: true, limit: 20, lessons })
-      return new ExperienceTurn(items, current)
+      const { items, current } = await store.search({ query, automatic: true, limit: 20, scope })
+      return new ExperienceTurn(items, () => current() && currentScope())
     } catch {
       // Недоступное шифрование или повреждённый профиль не должны прерывать ответ Дипи.
     }

@@ -292,7 +292,7 @@ pnpm eval
   есть строки «Стали падать» и «Стали проходить».
 - Переменные: `EVAL_MODEL` (по умолчанию `deepseek-flash`), `EVAL_EFFORT` (`auto`, `low`, `high`, `max`, `off`),
   `EVAL_ONLY=r-arith,f-edit-json`, `EVAL_SKIP_WEB=1`, `EVAL_MAX_USD` (предел расхода, по умолчанию 1),
-  `EVAL_TIMEOUT` (секунд на задачу, 300), `EVAL_MEMORY=1` (память и уроки между задачами).
+  `EVAL_TIMEOUT` (секунд на задачу, 300), `EVAL_MEMORY=1` (память и опыт между задачами).
 - Полный прогон на `deepseek-flash` стоит порядка нескольких центов. Он идёт 5-15 минут.
 - Задачи лежат в `scripts/eval/tasks.json`, оценка в `scripts/eval/grade.cjs`. `pnpm test:eval` проверяет описание
   задач и оценку без ключа, CI прогоняет набор против заглушки (`EVAL_MOCK=1`).

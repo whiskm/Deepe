@@ -1,6 +1,15 @@
-import type { Experience } from './experience'
+import { namedProject, type Experience } from './experience'
 import { searchPriorityOffset } from './experienceScore'
-import { duplicateOf, hasWord, normalizeFact } from './facts'
+import { hasWord, normalizeFact } from './facts'
+
+export function projectMismatch(project: string | undefined, item: Pick<Experience, 'situation' | 'title' | 'fix'>): boolean {
+  if (!project) return false
+  const scope = namedProject(item.situation) ?? namedProject(item.title)
+  if (scope) return scope !== project
+  // У старых карточек без области не подставляем параметры чужой сборки.
+  return /--(?:profile|schema|config|target|preset|configuration)\b|(?:^|\s)-c\s/iu.test(item.fix) &&
+    !normalizeFact(item.title + ' ' + item.situation).split(' ').includes(project)
+}
 
 export interface ExperienceQuery {
   query?: string
@@ -8,7 +17,7 @@ export interface ExperienceQuery {
   limit?: number
   /** Автоподбор требует совпадения с задачей, а не только с текстом решения. */
   automatic?: boolean
-  lessons?: string[]
+  scope?: string
   /** Управляемое время для детерминированного учёта свежести при тестировании. */
   now?: number
 }
@@ -85,7 +94,7 @@ function weight(t: Terms, word: string): number {
  * приоритета строго меньше минимального веса совпадения (1).
  */
 export function searchExperience(items: Iterable<Experience>, options: ExperienceQuery): Experience[] {
-  const { query = '', automatic = false, lessons = [] } = options
+  const { query = '', automatic = false } = options
   // В рабочем поиске вызывающий код не передаёт время; без значения по умолчанию
   // пассивный штраф за давность никогда не применялся бы к приоритету.
   const priorityNow = options.now ?? Date.now()
@@ -98,9 +107,12 @@ export function searchExperience(items: Iterable<Experience>, options: Experienc
   const codePattern = /(?:ошибк[аиуе]?|код|error|http|status)\s*[:№#]?\s*([-+−]?\d+)/giu
   const codes = words.length === 1 && /^(?:minus|plus)?\d+$/.test(words[0])
     ? words : [...query.slice(0, 4096).matchAll(codePattern)].map(m => experienceTokens(m[1])[0]).slice(0, 8)
+  const project = automatic ? namedProject(query) : undefined
   const ranked: { item: Experience; score: number; priority: number }[] = []
   for (const item of items) {
+    if (item.scope !== options.scope) continue
     if (item.archivedAt !== null || (tag && !item.tags.includes(tag))) continue
+    if (projectMismatch(project, item)) continue
     const t = terms(item)
     let score = 0
     let anchors = 0
@@ -120,12 +132,5 @@ export function searchExperience(items: Iterable<Experience>, options: Experienc
     b.item.updatedAt - a.item.updatedAt ||
     a.item.id.localeCompare(b.item.id)
   )
-  // Сравнение с уроками нужно лишь до заполнения выдачи.
-  const hits: Experience[] = []
-  for (const { item } of ranked) {
-    if (lessons.length && duplicateOf(lessons, item.fix) >= 0) continue
-    hits.push(item)
-    if (hits.length === limit) break
-  }
-  return hits
+  return ranked.slice(0, limit).map(hit => hit.item)
 }

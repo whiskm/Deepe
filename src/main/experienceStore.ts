@@ -6,6 +6,7 @@ import {
   diffExperienceDraftFields,
   duplicateExperience,
   experienceDuplicateIndex,
+  readExperienceScope,
   EXPERIENCE_DRAFT_FIELDS,
   experienceDraft,
   ExperienceError,
@@ -37,7 +38,7 @@ import type {
   ExperienceImportStrategy,
   ExperienceUserFeedbackEntry
 } from '../shared/experienceUi'
-import { untrustedSources } from '../shared/lessons'
+import { hasUntrustedExperienceSources } from '../shared/experienceLearn'
 import type { ToolContext } from './deepseekWeb'
 
 interface StoreOptions {
@@ -99,6 +100,8 @@ export interface MergeCardsResult {
 
 export interface ImportCardRecord {
   draft: ExperienceDraft
+  scope?: string
+  fromLessons?: true
   pinned?: boolean
   userEdited?: boolean
   userEditedAt?: number | null
@@ -124,7 +127,7 @@ export interface DailyStatDelta {
   costUsd?: number
 }
 
-const MAX_RECORDS = 2000
+export const MAX_RECORDS = 2000
 const MAX_APPLIED_EVENTS = 5000
 const MAX_VERSIONS_PER_CARD = 8
 const MAX_FEEDBACK_ROWS = 5000
@@ -211,9 +214,7 @@ function trusted(ctx: StoreContext): void {
   } catch {
     throw new ExperienceError('untrusted')
   }
-  // Метка «файл …» сама по себе не отличает вложение от созданного Дипи файла.
-  if (!Array.isArray(sources) || sources.some(s => typeof s !== 'string' || s.startsWith('файл ') || s === 'поиск по файлам') ||
-      untrustedSources(sources).length) {
+  if (!sources || hasUntrustedExperienceSources(sources)) {
     throw new ExperienceError('untrusted')
   }
 }
@@ -520,9 +521,10 @@ export class ExperienceStore {
     }, () => trusted(ctx))
   }
 
-  add(ctx: StoreContext, raw: unknown): Promise<Experience> {
+  add(ctx: StoreContext, raw: unknown, scope?: string): Promise<Experience> {
     return this.change(ctx, null, (_, now) => ({
       ...experienceDraft(raw),
+      ...(scope === undefined ? {} : { scope: readExperienceScope(scope) }),
       id: 'ex-' + randomUUID().replaceAll('-', ''),
       revision: 1,
       createdAt: now,
@@ -578,16 +580,28 @@ export class ExperienceStore {
    * текущую статистику в previousStats и оцениваются заново.
    */
   userEdit(ctx: StoreContext, id: string, revision: number, patch: unknown): Promise<Experience> {
+    return this.editWithHistory(ctx, id, revision, patch, 'user')
+  }
+
+  reviseLearnedMethod(ctx: StoreContext, id: string, revision: number, patch: ExperienceDraft): Promise<Experience> {
+    return this.editWithHistory(ctx, id, revision, patch, 'auto')
+  }
+
+  private editWithHistory(ctx: StoreContext, id: string, revision: number, patch: unknown,
+    author: 'user' | 'auto'): Promise<Experience> {
     return this.access(async (db, items) => {
       const before = items.get(id)
       if (!before) throw new ExperienceError('missing')
       if (before.revision !== revision) throw new ExperienceError('conflict')
 
+      if (author === 'auto' && (before.userEdited || before.pinned || before.archivedAt !== null)) {
+        throw new ExperienceError('conflict')
+      }
       const nextDraft = experienceDraft(patch, before)
       const changedFields = diffExperienceDraftFields(before, nextDraft)
       if (changedFields.length === 0) return before
 
-      const duplicate = duplicateExperience(items.values(), nextDraft, before.id)
+      const duplicate = duplicateExperience(items.values(), { ...nextDraft, scope: before.scope }, before.id)
       if (duplicate) throw new ExperienceError('duplicate', duplicate)
 
       const now = Math.max(Date.now(), before.updatedAt)
@@ -609,9 +623,7 @@ export class ExperienceStore {
         ...nextDraft,
         revision: before.revision + 1,
         updatedAt: now,
-        userEdited: true,
-        userEditedAt: now,
-        userEditedFields: changedFields,
+        ...(author === 'user' ? { userEdited: true, userEditedAt: now, userEditedFields: changedFields } : {}),
         previousStats,
         ...(cosmetic
           ? {}
@@ -633,7 +645,7 @@ export class ExperienceStore {
         ? before.confidence
         : computeExperienceConfidence(next, now)
 
-      const versionEntry = makeVersionSnapshot(before, 'user', changedFields, now)
+      const versionEntry = makeVersionSnapshot(before, author, changedFields, now)
 
       let body: Buffer
       let versionBody: Buffer
@@ -744,7 +756,7 @@ export class ExperienceStore {
       }
 
       const restoredDraft = experienceDraft(targetVersion.draft)
-      const duplicate = duplicateExperience(items.values(), restoredDraft, before.id)
+      const duplicate = duplicateExperience(items.values(), { ...restoredDraft, scope: before.scope }, before.id)
       if (duplicate) throw new ExperienceError('duplicate', duplicate)
 
       const now = Math.max(Date.now(), before.updatedAt)
@@ -1309,6 +1321,7 @@ export class ExperienceStore {
       const sourceBefore = items.get(input.sourceId)
       if (!targetBefore || !sourceBefore) throw new ExperienceError('missing')
       if (targetBefore.archivedAt !== null || sourceBefore.archivedAt !== null) throw new ExperienceError('conflict')
+      if (targetBefore.scope !== sourceBefore.scope) throw new ExperienceError('conflict')
       if (sourceBefore.pinned) throw new ExperienceError('pinned')
       if (targetBefore.revision !== input.targetRevision || sourceBefore.revision !== input.sourceRevision) {
         throw new ExperienceError('conflict')
@@ -1326,7 +1339,7 @@ export class ExperienceStore {
       const draft = experienceDraft(input.mergedDraft)
       const duplicate = duplicateExperience(
         [...items.values()].filter(i => i.id !== targetBefore.id && i.id !== sourceBefore.id),
-        draft
+        { ...draft, scope: targetBefore.scope }
       )
       if (duplicate) throw new ExperienceError('duplicate', duplicate)
 
@@ -1458,7 +1471,8 @@ export class ExperienceStore {
       let skipped = 0
 
       for (const rec of records) {
-        const draft = experienceDraft(rec.draft)
+        const scope = rec.scope === undefined ? undefined : readExperienceScope(rec.scope)
+        const draft = { ...experienceDraft(rec.draft), scope }
         const dupId = index.find(draft)
         if (dupId) {
           const existing = working.get(dupId)!
@@ -1474,6 +1488,7 @@ export class ExperienceStore {
             const next: Experience = {
               ...existing,
               ...draft,
+              fromLessons: rec.fromLessons,
               revision: existing.revision + 1,
               updatedAt: Math.max(now, existing.updatedAt),
               successes: 0,
@@ -1506,7 +1521,7 @@ export class ExperienceStore {
           // keep_both: добавляем суффикс к названию, чтобы не нарушить уникальность
           const suffix = ' (импорт)'
           const baseTitle = draft.title.slice(0, Math.max(1, 100 - suffix.length))
-          const renamedDraft = experienceDraft({ ...draft, title: `${baseTitle}${suffix}` })
+          const renamedDraft = { ...experienceDraft({ ...rec.draft, title: `${baseTitle}${suffix}` }), scope }
           if (index.find(renamedDraft)) {
             skipped++
             continue
@@ -1516,6 +1531,7 @@ export class ExperienceStore {
           const archivedAt = rec.archivedAt ? Math.min(now, Math.max(createdAt, Math.trunc(rec.archivedAt))) : null
           const item: Experience = {
             ...renamedDraft,
+            ...(rec.fromLessons ? { fromLessons: true } : {}),
             id: 'ex-' + randomUUID().replaceAll('-', ''),
             revision: 1,
             createdAt,
@@ -1555,6 +1571,7 @@ export class ExperienceStore {
         const archivedAt = rec.archivedAt ? Math.min(now, Math.max(createdAt, Math.trunc(rec.archivedAt))) : null
         const item: Experience = {
           ...draft,
+          ...(rec.fromLessons ? { fromLessons: true } : {}),
           id: 'ex-' + randomUUID().replaceAll('-', ''),
           revision: 1,
           createdAt,
@@ -1588,6 +1605,12 @@ export class ExperienceStore {
         added++
       }
 
+      // Не фиксируем нечитаемый шифротекст даже при ошибке системного хранилища.
+      for (const { item, body } of toInsert) {
+        if (item.fromLessons && await this.options.decrypt(body) !== JSON.stringify(item)) {
+          throw new ExperienceError('encryption')
+        }
+      }
       if (toInsert.length === 0 && toUpdate.length === 0) {
         return { added: 0, replaced: 0, skipped }
       }
@@ -1620,6 +1643,24 @@ export class ExperienceStore {
       for (const { item } of toUpdate) items.set(item.id, item)
       return { added, replaced, skipped }
     }, () => trusted(ctx))
+  }
+
+  /** Проверка после COMMIT. Читаем именно SQLite, без доверия к кэшу в памяти. */
+  verifyStoredFixes(fixes: ReadonlySet<string>): Promise<string[]> {
+    return this.access(async (db, items) => {
+      const verified = new Set<string>()
+      const read = db.prepare('SELECT revision, body FROM experience WHERE id = ?')
+      for (const item of items.values()) {
+        if (!fixes.has(item.fix) || verified.has(item.fix)) continue
+        const row = read.get(item.id)
+        if (!(row?.body instanceof Uint8Array)) throw new ExperienceError('unreadable')
+        const raw = await this.options.decrypt(Buffer.from(row.body))
+        const card = readExperience(JSON.parse(raw), item.id, row.revision)
+        if (card.fix === item.fix) verified.add(item.fix)
+      }
+      if (dataVersion(db) !== this.version) throw new ExperienceError('conflict')
+      return [...verified]
+    })
   }
 
   /** Прочитать компактную ежедневную агрегацию активности обучения. */

@@ -115,7 +115,7 @@ test('Сценарий 1: из трёх показанных карточек п
   })
 
   // Проверяем, что ExperienceTurn отслеживает показанные карточки (hint + get), не меняя статистику.
-  const turn = await recallExperience(store, 'Запуск скрипта сборки Python', [])
+  const turn = await recallExperience(store, 'Запуск скрипта сборки Python')
   assert.equal(turn.presented().length, 3)
   assert.ok(turn.internal({ id: 'tc-get', type: 'function', function: { name: 'experience_get', arguments: JSON.stringify({ id: cardC.id }) } }))
   const presented = turn.presented()
@@ -132,7 +132,6 @@ test('Сценарий 1: из трёх показанных карточек п
     store,
     enabled: () => true,
     apiConfig: () => ({ apiKey: 'mock', baseUrl: 'http://127.0.0.1:1' }),
-    lessons: () => [],
     checkMainBudget: () => ({ allowed: true }),
     dailyBudgetUsd: () => 0.1,
     spentTodayUsd: () => spends.reduce((s, e) => s + e.costUsd, 0),
@@ -761,6 +760,10 @@ test('Сквозной путь через sendMessage: показанные к�
   const tools = require('../src/main/tools.ts')
   exp = require('../src/main/experience.ts')
 
+  const { resolveExperienceScope } = require('../src/main/experienceScope.ts')
+  const session = chat.createSession()
+  const scope = await resolveExperienceScope(session.id, null)
+
   const c1 = await exp.experience.add(ctx, {
     kind: 'repair',
     title: 'Сборка Python через py launcher',
@@ -768,14 +771,14 @@ test('Сквозной путь через sendMessage: показанные к�
     error: 'python не найден',
     fix: 'Запустить py build.py',
     tags: ['python', 'build']
-  })
+  }, scope)
   const c2 = await exp.experience.add(ctx, {
     kind: 'success',
     title: 'Очистка кэша сборки Python',
     situation: 'Запуск сборки Python проекта',
     fix: 'Удалить __pycache__ перед сборкой',
     tags: ['python', 'build']
-  })
+  }, scope)
 
   let doneResolve
   const donePromise = new Promise(resolve => { doneResolve = resolve })

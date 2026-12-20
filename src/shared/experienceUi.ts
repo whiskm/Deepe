@@ -66,6 +66,7 @@ export interface ExperienceCardSummary {
   needsReview: boolean
   reviewReason: string | null
   stalenessCount: number
+  fromLessons?: true
   pinned: boolean
   userEdited: boolean
   userEditedAt: number | null
@@ -105,6 +106,7 @@ export interface ExperienceListPage {
 }
 
 export interface ExperienceOverview {
+  pendingLegacyCount: number
   memoryEnabled: boolean
   learnEnabled: boolean
   autoLearnEnabled: boolean
@@ -237,6 +239,7 @@ export function summarizeExperienceCard(card: Experience): ExperienceCardSummary
     needsReview: card.needsReview,
     reviewReason: card.reviewReason,
     stalenessCount: card.stalenessSignals.length,
+    fromLessons: card.fromLessons,
     pinned: card.pinned,
     userEdited: card.userEdited,
     userEditedAt: card.userEditedAt,

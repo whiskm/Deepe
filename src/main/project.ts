@@ -60,6 +60,10 @@ function save(): void {
   }
 }
 
+export function projectBinding(sessionId: string | undefined): ProjectEntry | undefined {
+  return sessionId ? load()[sessionId] : undefined
+}
+
 export function projectDir(sessionId: string | undefined): string | null {
   if (!sessionId) return null
   return load()[sessionId]?.dir ?? null

@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from 'node:crypto'
 import {
   experienceDuplicateIndex,
+  readExperienceScope,
   EXPERIENCE_DRAFT_FIELDS,
   experienceDraft,
   ExperienceError,
@@ -50,6 +51,8 @@ interface ExportedCardRecord {
   fix: string
   check: string
   tags: string[]
+  scope?: string
+  fromLessons?: true
   pinned?: boolean
   userEdited?: boolean
   userEditedAt?: number | null
@@ -134,6 +137,8 @@ export function encryptExperienceExport(
     fix: c.fix,
     check: c.check,
     tags: [...c.tags],
+    ...(c.scope ? { scope: c.scope } : {}),
+    ...(c.fromLessons ? { fromLessons: true as const } : {}),
     ...(c.pinned ? { pinned: true } : {}),
     ...(c.userEdited
       ? {
@@ -313,7 +318,14 @@ export function previewExperienceImportData(
       continue
     }
 
-    const dupId = index.find(draft)
+    let scope: string | undefined
+    try {
+      if (rec.scope !== undefined) scope = readExperienceScope(rec.scope)
+    } catch {
+      invalid++
+      continue
+    }
+    const dupId = index.find({ ...draft, scope })
     if (dupId) {
       duplicates++
       const dup = existingById.get(dupId)
@@ -325,6 +337,8 @@ export function previewExperienceImportData(
 
     validItems.push({
       draft,
+      scope,
+      ...(rec.fromLessons === true ? { fromLessons: true as const } : {}),
       pinned: rec.pinned === true && !isArchived,
       userEdited: rec.userEdited === true,
       userEditedAt: typeof rec.userEditedAt === 'number' && Number.isFinite(rec.userEditedAt) && rec.userEditedAt > 0

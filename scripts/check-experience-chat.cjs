@@ -2,7 +2,7 @@
 // вместо API заглушка на границе streamCompletion. Без внешних запросов и ключей.
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { readFileSync, rmSync, mkdtempSync } = require('node:fs')
+const { readFileSync, rmSync, mkdtempSync, mkdirSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
 const Module = require('node:module')
@@ -57,6 +57,14 @@ test('опыт в обычном чате, с расширенной памят�
   settings.setValue('model.baseUrl', 'http://127.0.0.1:1')
   const chat = require('../src/main/chat.ts')
   const { experience } = require('../src/main/experience.ts')
+  const { setProjectDir } = require('../src/main/project.ts')
+  const { resolveExperienceScope } = require('../src/main/experienceScope.ts')
+  const projectA = join(profile, 'a')
+  const projectB = join(profile, 'b')
+  mkdirSync(projectA)
+  mkdirSync(projectB)
+  writeFileSync(join(projectA, 'package.json'), '{"name":"synthetic-a","scripts":{"build":"old"}}')
+  const projectChat = (folder = projectA) => { const c = chat.createSession(); setProjectDir(c.id, folder, true); return c }
   const immersionStore = require('../src/main/immersionStore.ts')
   const { immersionDelegate } = require('../src/main/immersion.ts')
   store = experience
@@ -147,11 +155,29 @@ test('опыт в обычном чате, с расширенной памят�
   assert.equal(typeof end[1].content, 'string')
   for (const [key, value] of original) settings.setValue(key, value)
 
+  // Старые уроки сохранены в базе, но без установленной области не уходят в запрос.
+  settings.importValues({ values: { 'memory.lessons': '- Сборку проекта Polaris запускать через pnpm' } })
+  chat.createSession()
+  await ask('Как запустить сборку Polaris?')
+  assert.doesNotMatch(requests[0].messages.at(-1).content, /через pnpm/)
+  assert.ok((await experience.list()).some(c => c.fromLessons && c.fix.includes('pnpm')))
+  assert.doesNotMatch(requests[0].messages[0].content, /Polaris|action lesson/)
+  chat.createSession()
+  await ask('Что ты помнишь?')
+  assert.doesNotMatch(JSON.stringify(requests), /Polaris|action lesson/)
+  const mem = requests[0].tools.find(t => t.function.name === 'memory')
+  assert.deepEqual(mem.function.parameters.properties.action.enum, ['remember', 'forget', 'list', 'clear'])
+  chat.createSession()
+  next = { id: 'missing', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: join(profile, 'absent.txt') }) } }
+  await ask('Проверь файл')
+  assert.match(requests[1].messages.at(-1).content, /После исправления проверь результат/)
+  assert.doesNotMatch(JSON.stringify(requests), /action lesson/)
+
   const item = await experience.add({ sources: () => [] }, {
     title: 'Границы слайдов', situation: 'Презентация', error: 'Заголовок обрезан', tags: ['pptx'],
     cause: 'DETAIL_ONLY_438', fix: 'HINT_ONLY_437'
-  })
-  chat.createSession()
+  }, await resolveExperienceScope('seed', projectA))
+  projectChat()
   next = { id: 'recall1', type: 'function', function: { name: 'experience_get', arguments: JSON.stringify({ id: item.id }) } }
   const history = await ask('Сделай презентацию')
   assert.equal(requests.length, 2)
@@ -167,7 +193,7 @@ test('опыт в обычном чате, с расширенной памят�
   assert.doesNotMatch(JSON.stringify(requests), /HINT_ONLY|DETAIL_ONLY/)
   assert.ok(!requests[0].tools.some(t => t.function.name === 'experience_get'))
 
-  chat.createSession()
+  projectChat()
   let chatEconomy = 'inherit'
   chat.setChatExtension({
     override: (_, key) => key === 'economy.enabled' ? chatEconomy : undefined, context: () => ({ fullStart: 0, system: '', short: [], chronicle: '', state: 'PLAN_ONLY' }),
@@ -189,13 +215,13 @@ test('опыт в обычном чате, с расширенной памят�
   assert.match(requests[0].messages.at(-1).content, /HINT_ONLY_437.*PLAN_ONLY.*Сделай презентацию/s)
   chat.setChatExtension(null)
 
-  chat.createSession()
+  projectChat()
   settings.setValue('memory.learn', false)
   await ask('Сделай презентацию')
   assert.doesNotMatch(JSON.stringify(requests), /HINT_ONLY|experience_get/)
   settings.setValue('memory.learn', true)
 
-  chat.createSession()
+  projectChat()
   chat.setTurnDelegate({ prepare: immersionDelegate, stopIdle: () => false })
   await immersionStore.setImmersionEnabled(true)
   await ask('Сделай презентацию')
@@ -203,4 +229,14 @@ test('опыт в обычном чате, с расширенной памят�
   assert.doesNotMatch(JSON.stringify(requests.slice(0, -1)), /HINT_ONLY|experience_get/)
   assert.match(JSON.stringify(requests.at(-1)), /HINT_ONLY_437/)
   assert.ok(requests.at(-1).tools.some(t => t.function.name === 'experience_get'))
+  await immersionStore.setImmersionEnabled(false)
+  chat.setTurnDelegate(null)
+
+  projectChat(projectB)
+  await ask('Сделай презентацию')
+  assert.doesNotMatch(JSON.stringify(requests), /HINT_ONLY|experience_get/)
+  writeFileSync(join(projectA, 'package.json'), '{"name":"synthetic-a","scripts":{"build":"new"}}')
+  projectChat(projectA)
+  await ask('Сделай презентацию')
+  assert.doesNotMatch(JSON.stringify(requests), /HINT_ONLY|experience_get/)
 })
