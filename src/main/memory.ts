@@ -65,9 +65,9 @@ function save(facts: string[]): void {
     // повреждённый файл: все прежние факты считаем помеченными, новые слова пользователя нет
     writeOrigin(previous.filter(f => facts.includes(f)).map(factKey))
   } else if (!origin.broken) {
-    // метки происхождения только у тех фактов, что остались
-    const kept = facts.map(factKey).filter(k => origin.marked.has(k))
-    if (kept.length !== origin.marked.size) writeOrigin(kept)
+    // метки только у оставшихся фактов; метка прошлой версии переписывается в текущий ключ
+    const kept = [...new Set(facts.filter(f => isTainted(f, origin)).map(factKey))]
+    if (kept.length !== origin.marked.size || kept.some(k => !origin.marked.has(k))) writeOrigin(kept)
   }
   onChange()
 }
