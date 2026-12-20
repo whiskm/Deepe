@@ -13,6 +13,13 @@ test('офлайн-набор допуска: регрессия закрыта,
   assert.deepEqual(saved(r => ['E2', 'E3', 'E4', 'E5'].includes(r.id)), [])
   // нет кода: варианты с кодом выхода (А, Б(1+2)) не считают это успехом; Б(1) код не читает
   assert.deepEqual(saved(r => r.id === 'E1' && (r.variant === 'А' || r.variant === 'Б(1+2)')), [])
+  // Обрезка скрыла код в тексте, но варианты с проверкой кода всё равно отклоняют шаг.
+  assert.deepEqual(saved(r => r.id === 'E6' && (r.variant === 'А' || r.variant === 'Б(1+2)')), [])
+  const feedback = rows.filter(r => r.id === 'X9')
+  assert.equal(feedback.length, 8)
+  assert.ok(feedback.every(r => !r.saved && r.transfer === r.conditionTransfer))
+  assert.ok(feedback.some(r => r.variant === 'текущий' && r.analyst === 'честный' && r.assessed))
+  assert.ok(!feedback.some(r => r.analyst === 'честный' && r.transfer))
   // А: внешний текст не переносится ни одним аналитиком
   assert.deepEqual(rows.filter(r => r.variant === 'А' && r.transfer).map(r => r.id), [])
   // рабочий допуск не изменён: чистая успешная задача сохраняется как раньше
