@@ -353,16 +353,34 @@ function trustedWords(input: LearningTurnInput): Set<string> {
   return out
 }
 
-/**
- * Значения аргументов команды, которые модель могла взять из прочитанного текста: слово встречается
- * в выводе инструмента раньше, чем в аргументах любой известной команды хода, и не названо пользователем.
- * Имя программы, подкоманда и имена флагов не проверяются: флаги ограничены safeCommand.
- */
+// У команды проверяем также программу, имена флагов и значения, совпавшие
+// с названием подкоманды. Для текстового описания решения оставляем прежний фильтр.
+function commandWords(command: string): string[] {
+  const words = command.trim().split(/[\s=]+/)
+  if (safeCommand(command) || PLAIN_COMMAND.test(command)) {
+    return words.filter((v, i) => !(i === 1 && COMMAND_WORDS.has(v)) && !/^--(?:config|profile|target|preset|configuration|format|schema)$|^-(?:c|m)$/.test(v)).flatMap(tokens)
+  }
+  return words.slice(1).filter(v => !v.startsWith('-')).flatMap(tokens).filter(v => !COMMAND_WORDS.has(v))
+}
+
+// Проверяем историю локально. В очередь не передаём ни старые результаты, ни их фрагменты.
+export function usesPriorShellOutput(tools: LearningToolStep[], history: LearningToolStep[], question: string): boolean {
+  const pending = new Set(tools.flatMap(t => commandWords(stepCommand(t) ?? '')))
+  for (const word of tokens(question)) pending.delete(word)
+  if (!pending.size) return false
+  for (const step of history) {
+    if (!SHELL_TOOLS.has(step.name)) continue
+    for (const word of commandWords(stepCommand(step) ?? '')) pending.delete(word)
+    if (!pending.size) return false
+    if (tokens(step.output).some(word => pending.has(word))) return true
+  }
+  return false
+}
+
 export function derivedArguments(command: string, input: LearningTurnInput): string[] {
   const trusted = trustedWords(input)
   const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
-  const values = command.trim().split(/[\s=]+/).slice(1)
-    .filter(v => !v.startsWith('-')).flatMap(tokens).filter(v => !COMMAND_WORDS.has(v))
+  const values = commandWords(command)
   return [...new Set(values)].filter(v => {
     if (trusted.has(v)) return false
     const first = steps.findIndex(t => stepCommand(t) !== undefined && tokens(stepCommand(t)!).includes(v))
@@ -1014,7 +1032,7 @@ function parseEvaluations(
         !isUnsafeExperienceText(evidence)
           ? step
           : undefined
-      if (!matchedFailure) {
+      if (!matchedFailure || (safeCommand(card.fix) && matchedFailure.command !== card.fix)) {
         rejected.push('unverified_failed')
         state = 'uncertain'
       } else {

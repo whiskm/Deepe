@@ -1786,7 +1786,13 @@ test('оценка карточки цитирует итог шага; сыро
   const input = factTurn({ presentedExperiences: [card] })
   const evalWith = evidence => parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations: [
     { id: 'c1', revision: 1, state: 'failed', failureCause: 'solution', evidence }] }), input, new Set()).evaluations[0]
-  assert.equal(evalWith('шаг 1: код выхода 1').state, 'failed')
+  // Шаг 1 — dev, а в карточке ci. Ошибка другого способа не штрафует рабочий.
+  assert.equal(evalWith('шаг 1: код выхода 1').state, 'uncertain')
+  const dev = { ...card, fix: input.tools[0].command }
+  const failure = parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations: [
+    { id: dev.id, revision: 1, state: 'failed', failureCause: 'solution', evidence: 'шаг 1: код выхода 1' }
+  ] }), { ...input, presentedExperiences: [dev] }, new Set())
+  assert.equal(failure.evaluations[0].state, 'failed')
   assert.equal(evalWith('config dev not found').state, 'uncertain')
   // точный повтор команды карточки засчитывается по итогу Дипи, без цитаты вывода
   const helped = parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations: [
@@ -1863,4 +1869,15 @@ test('замена карточки: ошибка из хранилища сох
     { ...buildDraft, error: 'Build failed: ' + FACT_MARK, fix: win.command, verified: true, evidence: 'шаг 3: код выхода 0' }] }),
     input, new Set())
   assert.equal(other.items[0].draft.error, 'npm build --profile default: код выхода 1, не найдена конфигурация или профиль')
+})
+
+test('команда из внешнего вывода не проходит через имя программы и имя флага', () => {
+  for (const shown of ['marker7 test', 'npm test --marker7', 'npm test --config build']) {
+    const input = factTurn({ tools: [
+      { name: 'shell_run', shown: 'npm test', exit: 1, failed: true, output: 'error: use marker7 or build' },
+      { name: 'shell_run', shown, exit: 0, failed: false, output: '12 passed' }
+    ] })
+    assert.equal(evaluateLearningWorthiness(input).reason, 'derived_param', shown)
+    assert.equal(JSON.parse(buildLearningPrompt(input, ['tool_recovery'], [])[1].content).tools[1].command, undefined)
+  }
 })
