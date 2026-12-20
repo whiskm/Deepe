@@ -760,6 +760,10 @@ test('Сквозной путь через sendMessage: показанные к�
   const tools = require('../src/main/tools.ts')
   exp = require('../src/main/experience.ts')
 
+  const { resolveExperienceScope } = require('../src/main/experienceScope.ts')
+  const session = chat.createSession()
+  const scope = await resolveExperienceScope(session.id, null)
+
   const c1 = await exp.experience.add(ctx, {
     kind: 'repair',
     title: 'Сборка Python через py launcher',
@@ -767,14 +771,14 @@ test('Сквозной путь через sendMessage: показанные к�
     error: 'python не найден',
     fix: 'Запустить py build.py',
     tags: ['python', 'build']
-  })
+  }, scope)
   const c2 = await exp.experience.add(ctx, {
     kind: 'success',
     title: 'Очистка кэша сборки Python',
     situation: 'Запуск сборки Python проекта',
     fix: 'Удалить __pycache__ перед сборкой',
     tags: ['python', 'build']
-  })
+  }, scope)
 
   let doneResolve
   const donePromise = new Promise(resolve => { doneResolve = resolve })

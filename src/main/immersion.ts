@@ -49,7 +49,7 @@ import { streamCompletion, LlmError, incompleteReason as streamProblem, type Cha
 import { runTool, toolsSchema, type Screenshot } from './tools'
 import { mapLimit } from './toolBatch'
 import { resetOutTurn, takeTurnFiles } from './outFiles'
-import { experienceForQuestion, learningGeneration, scheduleExperienceLearning } from './experience'
+import { scopedExperienceForQuestion, learningGeneration, scheduleExperienceLearning } from './experience'
 import type { ExperienceTurn } from './experienceContext'
 import { selection } from './toolCatalog'
 import { collectOutputs } from './tools'
@@ -1486,7 +1486,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
   leadSignal = signal
   leadTurn = turn
   // Только ведущая. Описания снимков и выводы участников не участвуют в подборе.
-  const experience = await experienceForQuestion(task.record.question)
+  const { turn: experience, scope: initialExperienceScope, canLearn: sameExperienceScope } = await scopedExperienceForQuestion(task.record.question, sessionId)
   if (signal.aborted) return
   if (task.shots.length > 0 && !task.askText && !modelInfo(task.snap.deepeModel).vision) {
     // модель Дипи без зрения: картинки приходят ей общим описанием (один вызов модели зрения на задачу)
@@ -1592,6 +1592,10 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
       // ведущая меняла файлы: под ответом кнопка «Откатить», как в обычном чате
       const changes = currentTurnChanges(sessionId)
       if (changes) final.changes = changes
+      const canStoreExperience = !signal.aborted && !problem && turn.origin !== 'schedule' &&
+        task.learningGeneration !== undefined && task.learningGeneration === learningGeneration() &&
+        await sameExperienceScope()
+      if (signal.aborted) return
       appendMessage(sessionId, final)
       task.record.final = final.content
       task.record.status = 'done'
@@ -1603,11 +1607,11 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
       if (problem) noticeOnce(turn, `Итоговый ответ неполный: ${problem}. Напиши «продолжай», чтобы Дипи закончила.`)
       immerseMascot.end('done')
       closeTurn(turn, 'chat:done', { usage: result.usage })
-      if (!signal.aborted && !problem && turn.origin !== 'schedule' &&
-          task.learningGeneration !== undefined && task.learningGeneration === learningGeneration()) {
+      if (canStoreExperience) {
         const allHistory = [...readSession(sessionId), ...task.chain]
         void scheduleExperienceLearning({
           sessionId,
+          scope: initialExperienceScope,
           turnId: task.record.id,
           mode: 'immersion',
           question: task.record.question,

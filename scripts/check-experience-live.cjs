@@ -14,7 +14,8 @@ app.whenReady().then(async () => {
   require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(readFileSync(file, 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, file)
   const { ExperienceLearner } = require('../src/main/experienceLearner.ts')
-  const { experience, experienceForQuestion, migrateLegacyLessons } = require('../src/main/experience.ts')
+  const { experience, scopedExperienceForQuestion, migrateLegacyLessons } = require('../src/main/experience.ts')
+  const { resolveExperienceScope } = require('../src/main/experienceScope.ts')
   const { loadSettings, setValue, rawStored, importValues } = require('../src/main/settings.ts')
   if (loader) require.extensions['.ts'] = loader
   else delete require.extensions['.ts']
@@ -29,11 +30,13 @@ app.whenReady().then(async () => {
     setValue(key, true)
   }
   assert.ok(!existsSync(db))
-  const a = await experience.add(ctx, draft)
+  const sessionId = 'test-windows'
+  const scope = await resolveExperienceScope(sessionId, null)
+  const a = await experience.add(ctx, draft, scope)
   await experience.close()
   assert.ok(!readFileSync(db).includes(Buffer.from(draft.title)))
   const messages = [{ role: 'user', content: 'Проверка Windows' }]
-  const turn = await experienceForQuestion(messages[0].content)
+  const { turn } = await scopedExperienceForQuestion(messages[0].content, sessionId)
   assert.ok(turn.apply(messages, 1)[0].content.includes(a.id))
   assert.deepEqual(await experience.get(a.id), a)
   setValue('memory.learn', false)

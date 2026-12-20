@@ -1,6 +1,15 @@
-import type { Experience } from './experience'
+import { namedProject, type Experience } from './experience'
 import { searchPriorityOffset } from './experienceScore'
 import { hasWord, normalizeFact } from './facts'
+
+export function projectMismatch(project: string | undefined, item: Pick<Experience, 'situation' | 'title' | 'fix'>): boolean {
+  if (!project) return false
+  const scope = namedProject(item.situation) ?? namedProject(item.title)
+  if (scope) return scope !== project
+  // У старых карточек без области не подставляем параметры чужой сборки.
+  return /--(?:profile|schema|config|target|preset|configuration)\b|(?:^|\s)-c\s/iu.test(item.fix) &&
+    !normalizeFact(item.title + ' ' + item.situation).split(' ').includes(project)
+}
 
 export interface ExperienceQuery {
   query?: string
@@ -8,6 +17,7 @@ export interface ExperienceQuery {
   limit?: number
   /** Автоподбор требует совпадения с задачей, а не только с текстом решения. */
   automatic?: boolean
+  scope?: string
   /** Управляемое время для детерминированного учёта свежести при тестировании. */
   now?: number
 }
@@ -97,9 +107,12 @@ export function searchExperience(items: Iterable<Experience>, options: Experienc
   const codePattern = /(?:ошибк[аиуе]?|код|error|http|status)\s*[:№#]?\s*([-+−]?\d+)/giu
   const codes = words.length === 1 && /^(?:minus|plus)?\d+$/.test(words[0])
     ? words : [...query.slice(0, 4096).matchAll(codePattern)].map(m => experienceTokens(m[1])[0]).slice(0, 8)
+  const project = automatic ? namedProject(query) : undefined
   const ranked: { item: Experience; score: number; priority: number }[] = []
   for (const item of items) {
+    if (item.scope !== options.scope) continue
     if (item.archivedAt !== null || (tag && !item.tags.includes(tag))) continue
+    if (projectMismatch(project, item)) continue
     const t = terms(item)
     let score = 0
     let anchors = 0

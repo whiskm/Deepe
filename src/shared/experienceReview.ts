@@ -378,6 +378,8 @@ export function runLocalReviewAnalysis(activeCards: readonly Experience[], now: 
 
     if (taskSim < 0.25 && taskOv < 0.45 && !exact) continue
 
+    if (a.scope !== b.scope) continue
+
     if (markersDiffer(markersAt(i), markersAt(j))) {
       if (taskSim >= 0.40 || taskOv >= 0.50) {
         differentContextPairs.push({

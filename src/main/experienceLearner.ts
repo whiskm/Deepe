@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { duplicateExperience, ExperienceError, type Experience } from '../shared/experience'
+import { duplicateExperience, namedProject, ExperienceError, type Experience } from '../shared/experience'
 import {
   buildLearningPrompt,
   evaluateLearningWorthiness,
@@ -8,6 +8,7 @@ import {
   type LearningMode,
   type LearningTurnInput
 } from '../shared/experienceLearn'
+import { projectMismatch } from '../shared/experienceSearch'
 import type { ExperienceStore } from './experienceStore'
 import type { SpendEntry } from './ledger'
 import { incompleteReason, streamCompletion, type CompletionResult, type StreamOptions } from './llm'
@@ -212,7 +213,7 @@ export class ExperienceLearner {
     const controller = new AbortController()
     const snapshot: LearningTurnInput = {
       ...input,
-      tools: input.tools.map(({ name, output, failed, batch, callId }) => ({ name, output, failed, batch, callId })),
+      tools: input.tools.map(({ name, output, failed, batch, callId, command }) => ({ name, output, failed, batch, callId, command })),
       sources: [...input.sources],
       presentedExperiences: input.presentedExperiences?.map(p => ({ ...p, tags: [...p.tags] })),
       reviewProblems: input.reviewProblems ? [...input.reviewProblems] : undefined
@@ -261,9 +262,11 @@ export class ExperienceLearner {
       if (!await this.options.store.canEncrypt()) return emptyResult(input, 'skipped', 'encryption')
       const found = await this.options.store.search({
         query: learningSearchQuery(input),
+        scope: input.scope,
         limit: 5
       })
-      candidates = found.items
+      const project = namedProject(input.question)
+      candidates = found.items.filter(item => !projectMismatch(project, item))
     } catch (err) {
       return emptyResult(input, 'skipped', err instanceof ExperienceError ? err.code : 'storage')
     }
@@ -380,6 +383,7 @@ export class ExperienceLearner {
     }
 
     // 1. Применяем подтверждённые оценки эффективности показанных карточек (идемпотентно).
+    const failedRevisions = new Map<string, { before: number; after: number }>()
     const turnKey = input.turnId ? `${input.sessionId}\0${input.turnId}` : turnFp
     for (const ev of parsed.evaluations) {
       const preEvalStop = this.alive(jobEpoch, controller.signal)
@@ -410,7 +414,10 @@ export class ExperienceLearner {
         if (res.status === 'recorded') {
           baseResult.evaluatedIds.push(ev.id)
           if (outcome === 'success') baseResult.helpedIds.push(ev.id)
-          else baseResult.failedIds.push(ev.id)
+          else {
+            baseResult.failedIds.push(ev.id)
+            if (res.item) failedRevisions.set(ev.id, { before: ev.revision, after: res.item.revision })
+          }
         } else {
           baseResult.rejected.push(`eval_${res.status}`)
         }
@@ -446,8 +453,8 @@ export class ExperienceLearner {
 
         try {
           if (item.supersedesId) {
-            // Используем ревизию, которую видела модель. Карточку, исправленную пользователем,
-            // закреплённую или с подтверждёнными применениями, автоматически не перезаписываем.
+            // Подтверждённую карточку пересматриваем только после проверенного сбоя
+            // именно этого метода в этом ходе. Текст и статистика сохраняются в истории.
             const existing = candidates.find(c => c.id === item.supersedesId)
             if (existing?.userEdited) {
               baseResult.rejected.push('user_edited')
@@ -457,15 +464,17 @@ export class ExperienceLearner {
               baseResult.rejected.push('pinned')
               continue
             }
-            if (!existing || existing.archivedAt !== null || existing.successes > 0 ||
-                !duplicateExperience([existing], item.draft) || existing.fix === item.draft.fix) {
+            const failed = existing && failedRevisions.get(existing.id)
+            const recordedFailure = failed && failed.before === existing?.revision ? failed : undefined
+            if (!existing || existing.archivedAt !== null || (existing.successes > 0 && !recordedFailure) ||
+                !duplicateExperience([existing], { ...item.draft, scope: input.scope }) || existing.fix === item.draft.fix) {
               baseResult.rejected.push('unsafe_update')
               continue
             }
-            const updated = await this.options.store.update(ctx, existing.id, existing.revision, item.draft)
+            const updated = await this.options.store.reviseLearnedMethod(ctx, existing.id, recordedFailure?.after ?? existing.revision, item.draft)
             baseResult.updatedIds.push(updated.id)
           } else {
-            const added = await this.options.store.add(ctx, item.draft)
+            const added = await this.options.store.add(ctx, item.draft, input.scope)
             baseResult.savedIds.push(added.id)
           }
         } catch (err) {

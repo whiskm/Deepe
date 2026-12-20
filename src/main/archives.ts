@@ -519,7 +519,11 @@ export async function writeZip(dest: string, items: PackItem[], opts: { append?:
       continue
     }
     const stat = await fs.stat(item.abs)
-    zip.file(rel, new LazyFileStream(item.abs), { date: stat.mtime, binary: true })
+    // ZIP DOS хранит местное время без часового пояса; JSZip берёт UTC-поля Date.
+    const m = stat.mtime
+    const dosLocal = new Date(Date.UTC(m.getFullYear(), m.getMonth(), m.getDate(),
+      m.getHours(), m.getMinutes(), m.getSeconds(), m.getMilliseconds()))
+    zip.file(rel, new LazyFileStream(item.abs), { date: dosLocal, binary: true })
     count += 1
   }
   const tmp = join(dirname(dest), `.${basename(dest)}.${process.pid}.${Date.now()}.tmp`)

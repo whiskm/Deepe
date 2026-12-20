@@ -32,6 +32,8 @@ import {
   type ExperienceReportsView,
   type ExperienceReviewProgress
 } from '../shared/experienceUi'
+import { projectBinding } from './project'
+import { resolveExperienceScope } from './experienceScope'
 import { recallExperience } from './experienceContext'
 import { ExperienceLearner, type LearningRunResult } from './experienceLearner'
 import {
@@ -86,9 +88,16 @@ export function migrateLegacyLessons(): Promise<void> {
   return migration
 }
 
-export async function experienceForQuestion(text: string) {
+export async function scopedExperienceForQuestion(text: string, sessionId: string) {
   await migration
-  return recallExperience(experience, learnEnabled() ? text : '')
+  // Запоминаем папку на старте; после явного переключения не показываем прежнюю подборку.
+  const binding = projectBinding(sessionId)
+  const scope = text && learnEnabled() ? await resolveExperienceScope(sessionId, binding?.dir ?? null) : undefined
+  const current = () => projectBinding(sessionId) === binding
+  const turn = await recallExperience(experience, learnEnabled() && current() && scope ? text : '', scope, current)
+  const canLearn = async () => Boolean(scope && current() &&
+    scope === await resolveExperienceScope(sessionId, binding?.dir ?? null) && current())
+  return { turn, scope, canLearn }
 }
 
 let limitsListener: () => void = () => {}

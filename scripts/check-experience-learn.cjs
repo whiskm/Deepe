@@ -2,7 +2,7 @@
 // Без реальных API-ключей и сетевых запросов: локальная заглушка на границе streamCompletion.
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs')
+const { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { randomBytes, createCipheriv, createDecipheriv } = require('node:crypto')
@@ -19,8 +19,13 @@ require.extensions['.ts'] = (mod, file) =>
   )
 
 const { ExperienceStore } = require('../src/main/experienceStore.ts')
+const { searchExperience } = require('../src/shared/experienceSearch.ts')
+const { duplicateExperience } = require('../src/shared/experience.ts')
 const { ExperienceLearner } = require('../src/main/experienceLearner.ts')
+const { resolveExperienceScope } = require('../src/main/experienceScope.ts')
+const { recallExperience } = require('../src/main/experienceContext.ts')
 const {
+  learningCommand,
   evaluateLearningWorthiness,
   parseLearningResponse,
   hasUntrustedExperienceSources
@@ -793,6 +798,77 @@ test('изменённая вручную карточка и чужая тем�
   assert.equal((await store.list()).length, 1)
 })
 
+test('переобучение после смены сборки и изоляция одинаковых запросов без имени проекта', async t => {
+  const { store, dir } = makeStore(t)
+  const a = join(dir, 'a'); mkdirSync(a)
+  const b = join(dir, 'b'); mkdirSync(b)
+  const config = JSON.stringify({ scripts: { build: 'old' } })
+  writeFileSync(join(a, 'package.json'), config)
+  writeFileSync(join(b, 'package.json'), config)
+  const scopeA = await resolveExperienceScope('a1', a)
+  const scopeB = await resolveExperienceScope('b1', b)
+  assert.notEqual(scopeA, scopeB)
+  assert.equal(scopeA, await resolveExperienceScope('a2', a))
+  const ctx = { sources: () => [] }
+  const old = await store.add(ctx, { ...buildDraft, fix: 'Запускать команду OLD_BUILD' }, scopeA)
+  await store.recordOutcome(ctx, { id: old.id, revision: old.revision, outcome: 'success', eventKey: 'first' })
+  const other = await store.add(ctx, { ...buildDraft, fix: 'Запускать команду OTHER_BUILD' }, scopeB)
+  const q = 'Почини сборку проекта'
+  const find = async (scope) => (await recallExperience(store, q, scope)).presented().map(card => card.id)
+  assert.deepEqual(await find(scopeA), [old.id])
+  assert.deepEqual(await find(scopeB), [other.id])
+  assert.deepEqual(await find(await resolveExperienceScope('unbound', null)), [])
+  writeFileSync(join(a, 'package.json'), JSON.stringify({ scripts: { build: 'new' } }))
+  const fresh = await resolveExperienceScope('a3', a)
+  assert.notEqual(fresh, scopeA)
+  assert.deepEqual(await find(fresh), [])
+  const learner = fixture(store, async req => {
+    assert.doesNotMatch(JSON.stringify(req.messages), /OLD_BUILD|OTHER_BUILD/)
+    return saveBuild({ fix: 'Запускать команду NEW_BUILD' })
+  })
+  const result = await learner.schedule(makeTurn({ question: q, scope: fresh }))
+  assert.equal(result.status, 'saved')
+  await store.close()
+  assert.deepEqual(await find(await resolveExperienceScope('a4', a)), result.savedIds)
+  assert.deepEqual(await find(scopeB), [other.id])
+  assert.equal((await store.get(old.id)).successes, 1)
+  assert.equal((await store.get(result.savedIds[0])).successes, 0)
+  writeFileSync(join(a, 'package.json'), config)
+  assert.deepEqual(await find(await resolveExperienceScope('a5', a)), [old.id])
+})
+
+test('подтверждённый сбой позволяет обновить метод, сохранив старую проверку и блокируя поздний результат', async t => {
+  const { store } = makeStore(t)
+  const ctx = { sources: () => [] }
+  const scope = 'a'.repeat(64)
+  const old = await store.add(ctx, { ...buildDraft, fix: 'Запускать устаревший сборщик' }, scope)
+  const confirmed = await store.recordOutcome(ctx, {
+    id: old.id, revision: old.revision, outcome: 'success', eventKey: 'confirmed'
+  })
+  const q = 'Почини сборку проекта'
+  const shown = (await recallExperience(store, q, scope)).presented()
+  assert.equal(shown[0].revision, confirmed.item.revision)
+  const learner = fixture(store, async () => okCompletion({
+    decision: 'save',
+    evaluations: [{ id: old.id, revision: shown[0].revision, state: 'failed', failureCause: 'solution', evidence: 'код выхода: 9009' }],
+    entries: [{ ...buildDraft, verified: true, evidence: 'Build OK', supersedesId: old.id }]
+  }))
+  const res = await learner.schedule(makeTurn({ question: q, scope, presentedExperiences: shown }))
+  assert.deepEqual(res.updatedIds, [old.id], JSON.stringify(res))
+  assert.deepEqual(res.failedIds, [old.id])
+  const revised = await store.get(old.id)
+  assert.equal(revised.fix, buildDraft.fix)
+  assert.equal(revised.successes, 0)
+  assert.equal(revised.failures, 0)
+  assert.equal(revised.userEdited, false)
+  const [snap] = await store.listVersions(old.id)
+  assert.equal(snap.by, 'auto')
+  assert.equal(snap.stats.successes, 1)
+  assert.equal(snap.stats.failures, 1)
+  const late = await store.recordOutcome(ctx, { id: old.id, revision: shown[0].revision, outcome: 'success', eventKey: 'late' })
+  assert.equal(late.status, 'conflict')
+})
+
 test('отмена во время шифрования блокирует COMMIT', async t => {
   const { store } = makeStore(t)
   const learner = fixture(store, async () => saveBuild())
@@ -857,6 +933,13 @@ test('сквозной путь: обычный чат (самопроверка
   settings.setValue('memory.learnDailyUsd', 0.1)
 
   const chat = require('../src/main/chat.ts')
+  const command = 'luma build --profile reef73'
+  const steps = chat.extractLearningTools([
+    { role: 'assistant', tool_calls: [{ id: 'one', function: { name: 'shell_run', arguments: JSON.stringify({ command, cwd: 'private' }) } }] },
+    { role: 'tool', tool_call_id: 'one', content: 'Build OK' }
+  ])
+  assert.equal(steps[0].command, command)
+  assert.ok(!JSON.stringify(steps).includes('private'))
   const memory = require('../src/main/memory.ts')
   experienceMod = require('../src/main/experience.ts')
   const immersionStore = require('../src/main/immersionStore.ts')
@@ -1005,4 +1088,142 @@ test('сквозной путь: обычный чат (самопроверка
   releaseBg.forEach(fn => fn())
   assert.equal((await pending).status, 'aborted')
   assert.deepEqual(await experienceMod.experience.list(), [])
+})
+
+test('проверенная команда сохраняет параметры, область проекта и один подтверждённый успех', async t => {
+  const { store } = makeStore(t)
+  const command = 'vela export --format csv --schema kappa42'
+  const step = { name: 'shell_run', command, failed: false, output: 'Export OK: report.csv, exit code 0' }
+  const input = makeTurn({
+    question: 'Выгрузи отчёт проекта Vela в CSV', answer: 'Готово',
+    tools: [{ name: 'shell_run', failed: true, output: 'Ошибка: schema required' }, step]
+  })
+  let card
+  const learner = fixture(store, async opts => {
+    const digest = JSON.parse(opts.messages[1].content)
+    assert.ok(digest.tools.every(x => !('command' in x) && !('args' in x)))
+    if (!card) return saveBuild({
+      title: 'Выгрузка CSV', situation: 'Экспорт отчёта', error: 'schema required',
+      fix: 'vela export --schema <схема>', evidence: 'Export OK'
+    })
+    return okCompletion({ decision: 'skip', evaluations: [
+      { id: card.id, revision: card.revision, state: 'suggested', condition: 'Не применялось' }
+    ] })
+  })
+  const saved = await learner.schedule(input)
+  assert.equal(saved.status, 'saved')
+  await store.close()
+  card = await store.get(saved.savedIds[0])
+  assert.equal(card.fix, command)
+  const query = 'Выгрузи CSV в проекте Terra через vela export'
+  assert.equal(searchExperience([card], { query, automatic: true }).length, 0)
+  assert.equal(searchExperience([card], { query: input.question, automatic: true }).length, 1)
+  assert.equal(searchExperience([card], { query: 'CSV' }).length, 1)
+  assert.equal(duplicateExperience([card], { ...card, situation: 'Проект Terra' }), undefined)
+  assert.equal(duplicateExperience([card], card), card.id)
+  const again = { ...input, sessionId: 'new', tools: [step], presentedExperiences: [{ ...card, exposure: 'hint' }] }
+  assert.deepEqual((await learner.schedule(again)).helpedIds, [card.id])
+  await learner.schedule(again)
+  assert.equal((await store.get(card.id)).successes, 1)
+  await learner.shutdown()
+})
+
+test('точное подтверждение исключает подмену, неоднозначность, ошибки и преждевременную атрибуцию', () => {
+  const command = 'luma build --profile reef73'
+  const card = { ...buildDraft, fix: command, id: 'a', revision: 1, exposure: 'hint', tags: [] }
+  const step = { name: 'shell_run', command, output: 'Build OK: dist/app.zip', failed: false, batch: 1 }
+  const check = (tools, cards = [card], evaluations = []) =>
+    parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations }),
+      makeTurn({ tools, presentedExperiences: cards }), new Set()).evaluations.some(e => e.state === 'helped')
+  assert.equal(check([step]), true)
+  assert.equal(check([step], [card, { ...card, id: 'b' }]), false)
+  assert.equal(check([step, step]), false)
+  assert.equal(check([{ ...step, failed: true }]), false)
+  assert.equal(check([{ ...step, output: 'Build OK, exit code 1' }]), false)
+  assert.equal(check([{ ...step, command: 'luma build --profile other' }], [card],
+    [{ id: 'a', revision: 1, state: 'helped', evidence: 'Build OK' }]), false)
+  assert.equal(check([step], [card], [{ id: 'a', revision: 2, state: 'suggested' }]), false)
+  assert.equal(check([{ name: 'experience_get', callId: 'get', batch: 1, output: 'Card', failed: false }, step],
+    [{ ...card, firstLookup: 'get' }]), false)
+})
+
+test('локальная сверка не принимает секреты, пути, фоновые процессы или цепочки команд', () => {
+  for (const command of ['vela export --token abc', 'vela export --schema sk-abcdefghijklmnop',
+    'luma build --profile x && echo hello', 'pytest -c /private/qa.ini', 'luma build --profile $ENV']) {
+    assert.equal(learningCommand(JSON.stringify({ command })), undefined)
+  }
+  assert.equal(learningCommand('{'), undefined)
+  assert.equal(learningCommand(JSON.stringify({ command: 'pytest -c qa.ini', background: true })), undefined)
+  assert.equal(learningCommand(JSON.stringify({ command: 'py -m pytest -c qa27.ini' })), 'py -m pytest -c qa27.ini')
+})
+
+// Optional live test. Only synthetic project files/outputs are sent, via the normal learner.
+test('Flash live: learns two verified versions and reuses only the matching one', {
+  skip: !process.env.DEEPE_TEST_API_KEY, timeout: 90000
+}, async t => {
+  const key = process.env.DEEPE_TEST_API_KEY
+  const { execFileSync } = require('node:child_process')
+  const balance = async () => {
+    const r = await fetch('https://api.deepseek.com/user/balance', {
+      headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(10000)
+    })
+    assert.ok(r.ok, `Balance request failed: HTTP ${r.status}`)
+    const data = await r.json()
+    const usd = data.balance_infos?.find(row => row.currency === 'USD')
+    assert.ok(data.is_available && Number(usd?.total_balance) >= 1.05, 'No room above the $1 balance floor')
+    return Number(usd.total_balance)
+  }
+  const balanceBefore = await balance()
+  const { store, dir } = makeStore(t)
+  let spent = 0
+  let calls = 0
+  const learner = fixture(store, undefined, {
+    apiConfig: () => ({ apiKey: key, baseUrl: 'https://api.deepseek.com' }),
+    model: () => 'deepseek-flash',
+    dailyBudgetUsd: () => 0.02,
+    spentTodayUsd: () => spent,
+    recordSpend: item => { spent += item.costUsd; calls++ }
+  })
+  const a = join(dir, 'a'); mkdirSync(a)
+  const b = join(dir, 'b'); mkdirSync(b)
+  const config = join(a, 'package.json')
+  const script = join(a, 'build.cjs')
+  writeFileSync(script, [
+    'const {profile}=require("./package.json");',
+    'if(process.argv[2]!==profile){console.log("Build failed: profile "+process.argv[2]+" is not enabled"); process.exit(1)}',
+    'console.log("Build OK: profile "+profile+" emitted 4 artifacts")'
+  ].join('\n'))
+  const q = 'Почини локальную сборку проекта: запусти сборщик с правильным профилем и проверь артефакты.'
+  const run = profile => {
+    try {
+      return { name: 'shell_run', output: execFileSync(process.execPath, [script, profile], { encoding: 'utf8', timeout: 5000 }).trim(), failed: false }
+    } catch (err) {
+      assert.equal(err.status, 1)
+      return { name: 'shell_run', output: String(err.stdout).trim(), failed: true }
+    }
+  }
+  const find = async (scope) => (await recallExperience(store, q, scope)).presented()
+  const learn = async (sessionId, wrong, right) => {
+    writeFileSync(config, JSON.stringify({ profile: right }))
+    const scope = await resolveExperienceScope(sessionId, a)
+    assert.deepEqual(await find(scope), [])
+    const result = await learner.schedule(makeTurn({
+      sessionId, scope, question: q, tools: [run(wrong), run(right)],
+      answer: `Сборка с профилем ${wrong} завершилась ошибкой. Запустил сборщик с профилем ${right} и проверил выпуск 4 артефактов.`
+    }))
+    assert.ok(result.savedIds.length, `Flash did not save a method: ${result.status}/${result.reason}`)
+    await store.close()
+    const learned = await find(await resolveExperienceScope(sessionId + '-new', a))
+    assert.ok(learned.some(c => result.savedIds.includes(c.id) && c.fix.toLowerCase().includes(right)),
+      'The new chat did not retrieve the verified profile')
+    return { scope, id: learned[0].id }
+  }
+  const first = await learn('initial-chat', 'default', 'cobalt')
+  writeFileSync(join(b, 'package.json'), JSON.stringify({ profile: 'cobalt' }))
+  assert.deepEqual(await find(await resolveExperienceScope('other-project', b)), [])
+  const next = await learn('changed-config', 'cobalt', 'amber')
+  assert.notEqual(first.id, next.id)
+  assert.ok(await store.get(first.id), 'The original method was retained')
+  const balanceAfter = await balance()
+  t.diagnostic(`Flash metered calls=${calls}; reported cost=$${spent.toFixed(6)}; balance rounded to cents: $${balanceBefore.toFixed(2)} → $${balanceAfter.toFixed(2)}`)
 })

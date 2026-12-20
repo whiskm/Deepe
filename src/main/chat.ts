@@ -15,9 +15,9 @@ import { getApiKey } from './secrets'
 import { streamCompletion, incompleteReason, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
 import { readProgress, saveProgress, forgetProgress, resumePoint, type Progress } from './resume'
 import { outputPaths, produced } from './deliverables'
-import { cancelExperienceLearning, experienceForQuestion, learningGeneration, scheduleExperienceLearning, setExperienceLimitsListener } from './experience'
+import { cancelExperienceLearning, scopedExperienceForQuestion, learningGeneration, scheduleExperienceLearning, setExperienceLimitsListener } from './experience'
 import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
-import type { LearningToolStep } from '../shared/experienceLearn'
+import { learningCommand, type LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
 import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
@@ -600,12 +600,18 @@ export function externalSources(sessionId: string): string[] {
 export function extractLearningTools(messages: StoredMessage[]): LearningToolStep[] {
   let batch = 0
   const names = new Map<string, string>()
+  const commands = new Map<string, string>()
   const out: LearningToolStep[] = []
   for (const m of messages) {
     if (m.role === 'assistant' && m.tool_calls?.length) {
       batch++
       for (const call of m.tool_calls) {
         names.set(call.id, call.function.name)
+        commands.delete(call.id)
+        if (call.function.name === 'shell_run') {
+          const command = learningCommand(call.function.arguments)
+          if (command) commands.set(call.id, command)
+        }
       }
     } else if (m.role === 'tool' && m.tool_call_id) {
       const name = names.get(m.tool_call_id) ?? m.name ?? ''
@@ -621,6 +627,7 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
         name,
         batch,
         callId: m.tool_call_id,
+        ...(name === 'shell_run' && commands.has(m.tool_call_id) ? { command: commands.get(m.tool_call_id) } : {}),
         output: content,
         failed: toolFailed(content)
       })
@@ -2740,7 +2747,7 @@ async function runSteps(
     : undefined
   const ask = lastAsk(initialMessages)
   // Источником запроса служат слова пользователя, без ответов инструментов и текста вложений.
-  const experience = await experienceForQuestion(turn.origin === 'schedule' ? '' : ask.text)
+  const { turn: experience, scope: initialExperienceScope, canLearn: sameExperienceScope } = await scopedExperienceForQuestion(turn.origin === 'schedule' ? '' : ask.text, sessionId)
   const orderTools = turnToolOrder()
   const cache = { hits: 0, folded: 0 }
   const autoSignals = (): EffortSignals => ({ ...ask, troubles: turn.troubles ?? 0, fixing: review === 'fixing' })
@@ -2983,7 +2990,8 @@ async function runSteps(
     const willEvaluate =
       result.toolCalls.length === 0 &&
       !signal.aborted && !problem && !dropped && turn.origin !== 'schedule' &&
-      generation !== undefined && generation === learningGeneration() && turnStartIndex >= 0
+      generation !== undefined && generation === learningGeneration() && turnStartIndex >= 0 &&
+      await sameExperienceScope() && !signal.aborted
     if (presented.length > 0) {
       assistant.experience = {
         turnId,
@@ -3012,6 +3020,7 @@ async function runSteps(
         const turnSlice = snapshot.slice(turnStartIndex)
         void scheduleExperienceLearning({
           sessionId,
+          scope: initialExperienceScope,
           turnId,
           mode: 'chat',
           question: ask.text,
