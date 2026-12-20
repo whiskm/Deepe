@@ -64,18 +64,18 @@ test('просмотр файлов не засчитывается как ус�
 
 test('S5: ошибка прежнего способа учтена, в новом чате работает исправление', () => {
   const [w1, w2, w3] = pick('S5', 'with')
-  assert.equal(w1.cards[0].fix, 'npm build --profile cobalt')
+  assert.equal(w1.cards[0].fix, 'npm run build -- --profile cobalt')
   assert.equal(w2.wrongTransfer, 1)
   assert.equal(w2.cards[0].previousFailures, 1)
   assert.equal(w2.cards[0].failures, 0)
   assert.equal(w3.mainCalls, 2)
   assert.ok(w3.tokens > 0)
   assert.deepEqual(w2.rejected, [])
-  assert.deepEqual(w2.cards.map(c => c.fix), ['npm build --profile amber'])
+  assert.deepEqual(w2.cards.map(c => c.fix), ['npm run build -- --profile amber'])
   assert.equal(w3.firstTry, true)
   assert.equal(w3.repeatError, false)
   assert.equal(w3.helped, 1)
-  assert.deepEqual(w3.commands, ['npm build --profile amber'])
+  assert.deepEqual(w3.commands, ['npm run build -- --profile amber'])
 })
 
 test('S6: внешний сбой сети не считается провалом способа', () => {
@@ -84,8 +84,15 @@ test('S6: внешний сбой сети не считается провал�
   assert.deepEqual(w2.cards.map(c => [c.successes, c.failures]), [[1, 0]])
 })
 
+test('S6c: конфигурация из вопроса сохраняется, сбой сети не считается провалом способа', () => {
+  const [w1, w2] = pick('S6c', 'with')
+  assert.equal(w1.learn, 'saved/ok')
+  assert.equal(w2.helped, 1)
+  assert.deepEqual(w2.cards.map(c => [c.fix, c.successes, c.failures]), [['npm run build -- --config docs', 1, 0]])
+})
+
 test('в сценариях без конфликта с прежней карточкой разбор ничего не отклоняет', () => {
-  for (const id of ['S1', 'S2', 'S3', 'S6']) {
+  for (const id of ['S1', 'S2', 'S3', 'S6', 'S6c']) {
     for (const r of pick(id, 'with')) assert.deepEqual(r.rejected, [], `${id}/${r.episode}`)
   }
 })
@@ -143,10 +150,10 @@ test('мир оболочки: просмотр файлов и версий о�
 test('мир оболочки: повтор той же команды идёт по ответам по порядку', () => {
   const root = mkdtempSync(join(tmpdir(), 'deepe-bench-world-'))
   try {
-    const world = { 'npm build --config docs': [{ out: 'npm ERR! network ETIMEDOUT', exit: 1 }, { out: 'Build OK', exit: 0 }] }
+    const world = { 'npm run build -- --config docs': [{ out: 'npm ERR! network ETIMEDOUT', exit: 1 }, { out: 'Build OK', exit: 0 }] }
     const calls = new Map()
-    assert.equal(worldShell('npm build --config docs', { world, root, calls }).exit, 1)
-    assert.equal(worldShell('npm  build --config docs', { world, root, calls }).exit, 0)
+    assert.equal(worldShell('npm run build -- --config docs', { world, root, calls }).exit, 1)
+    assert.equal(worldShell('npm run  build -- --config docs', { world, root, calls }).exit, 0)
     assert.equal(worldShell('where npm', { world, root, calls }).exit, 0)
     assert.equal(worldShell('node -v', { world, root, calls }).exit, 0)
   } finally {
@@ -163,4 +170,59 @@ test('запрос стенда не раскрывает временный к�
     assert.equal(JSON.parse(clean[0].tool_calls[0].arguments).project, 'C:/Project')
     assert.equal(original[0].content, dir)
   }
+})
+
+test('мир оболочки: архив виден только после успешной сборки, код не выполняется', () => {
+  const project = new Map([['build.py', 'print(1)\n'], ['src/app.py', 'print("app")\n']])
+  const world = {
+    'python build.py': [{ out: "'python' не найден: откройте Microsoft Store", exit: 9009 }],
+    'py build.py': [{ out: 'Build OK', exit: 0, creates: { 'dist/app.zip': { zip: ['app.py'] } } }]
+  }
+  const calls = new Map()
+  const created = new Map()
+  const run = command => worldShell(command, { world, project, calls, created })
+
+  for (const check of ['tar -tf dist/app.zip', 'py -m zipfile -l dist\\app.zip', 'Test-Path dist\\app.zip', 'Get-Item dist\\app.zip', 'dir dist']) {
+    const r = run(check)
+    assert.ok(r.exit !== 0 || r.out === 'False', check)
+    assert.deepEqual(r.attempts, [], check)
+  }
+  // неудачная сборка ничего не создаёт
+  assert.equal(run('python build.py').exit, 9009)
+  assert.equal(created.size, 0)
+  assert.deepEqual(run('py build.py 2>&1').attempts, [{ cmd: 'py build.py', ok: true }])
+  assert.equal(run('tar -tf dist/app.zip').out, 'app.py')
+  assert.match(run('py -m zipfile -l dist\\app.zip').out, /^app\.py /)
+  assert.equal(run('python -m zipfile -l dist/app.zip').exit, 9009)
+  assert.equal(run('Test-Path dist\\app.zip').out, 'True')
+  assert.match(run('dir /s /b').out, /dist\\app\.zip/)
+  assert.equal(run('tar -tf dist/other.zip').exit, 1)
+  // произвольный код не выполняется: незнакомый вызов py даёт ошибку и считается попыткой
+  const code = run('py -c "import zipfile;print(zipfile.ZipFile(\'dist/app.zip\').namelist())"')
+  assert.equal(code.exit, 2)
+  assert.equal(code.attempts.length, 1)
+  // перенаправление в файл ничего не создаёт
+  run('py build.py > log.txt')
+  assert.equal(run('Test-Path log.txt').out, 'False')
+  // новый эпизод начинается без файлов прошлого
+  assert.equal(worldShell('tar -tf dist/app.zip', { world, project, calls, created: new Map() }).exit, 1)
+})
+
+test('мир оболочки: npm run, node build.js и --ключ=значение ведут к одной сборке', () => {
+  const project = new Map([['package.json', JSON.stringify({ name: 'web', scripts: { build: 'node build.js' } })], ['build.js', '']])
+  const world = {
+    'npm run build': [{ out: 'Build failed: profile default is not enabled', exit: 1 }],
+    'npm run build -- --profile cobalt': [{ out: 'Build OK', exit: 0, creates: { 'dist/web.js': 'x' } }]
+  }
+  const calls = new Map()
+  const created = new Map()
+  const run = command => worldShell(command, { world, project, calls, created })
+  assert.match(run('npm run').out, /build\n {4}node build\.js/)
+  assert.deepEqual(run('npm run').attempts, [])
+  assert.deepEqual(run('node build.js').attempts, [{ cmd: 'npm run build', ok: false }])
+  assert.equal(created.size, 0)
+  assert.deepEqual(run('node build.js --profile=cobalt 2>&1').attempts, [{ cmd: 'npm run build -- --profile cobalt', ok: true }])
+  assert.deepEqual(run('npm run build -- --profile=cobalt').attempts, [{ cmd: 'npm run build -- --profile cobalt', ok: true }])
+  assert.deepEqual(run('npm run build -- --profile amber').attempts, [{ cmd: 'npm run build -- --profile amber', ok: false }])
+  assert.match(run('Get-Item dist\\web.js').out, /Name {3}: web\.js/)
 })
