@@ -1,0 +1,98 @@
+import { hasUntrustedExperienceSources } from './experienceLearn'
+
+/**
+ * Происхождение текста, который модель видела в ходе. Нужен, чтобы фоновое обучение
+ * не записало в опыт инструкцию со страницы или из файла, даже пересказанную.
+ *
+ * Метка пересказа у ответа ассистента:
+ * - 2: в запросе был сам внешний текст (вывод чтения, вложение);
+ * - 1: в запросе был только ответ с меткой 2;
+ * - 0: ни того, ни другого.
+ * Метка 1 дальше не передаётся. Поэтому цепочка обрывается: после того как внешний текст
+ * и ответы с меткой 2 выходят из всех каналов запроса, следующий ответ получает 0.
+ */
+export type Taint = 0 | 1 | 2
+
+/** Источник для фильтра обучения: ответ, написанный по внешнему тексту, в запросе хода. */
+export const RETOLD_SOURCE = 'пересказ внешнего текста'
+/** Источник для фильтра обучения: сводка ранней части чата построена из внешнего текста. */
+export const SUMMARY_SOURCE = 'сводка с внешним текстом'
+
+export interface ProvenanceMessage {
+  role: string
+  notice?: boolean
+  taint?: Taint
+  immersion?: { kind: string }
+}
+
+type SourcesOf<M> = (messages: M[]) => string[]
+
+/**
+ * Метки всех сообщений за один проход. Новые ответы хранят метку сами. Для ответов без поля
+ * (сохранены до этой версии или другим путём) оценка с запасом:
+ * 2, если внешний текст был в его ходе или это ответ «Погружения» (цепочка шагов не хранится в истории);
+ * 1, если внешний текст был раньше в чате; иначе 0. У остальных сообщений 0.
+ */
+export function answerTaints<M extends ProvenanceMessage>(all: M[], sourcesOf: SourcesOf<M>): Taint[] {
+  const out: Taint[] = []
+  let before = false
+  let inTurn = false
+  for (const m of all) {
+    if (m.role === 'user' && !m.notice) {
+      before ||= inTurn
+      inTurn = false
+    }
+    const own = hasUntrustedExperienceSources(sourcesOf([m]))
+    let t: Taint = 0
+    if (m.role === 'assistant' && !m.notice) {
+      if (m.taint === 0 || m.taint === 1 || m.taint === 2) t = m.taint
+      else t = m.immersion || inTurn || own ? 2 : before ? 1 : 0
+    }
+    inTurn ||= own
+    out.push(t)
+  }
+  return out
+}
+
+export interface ContextProvenance {
+  /** Источники для фильтра обучения, включая пересказ и сводку. */
+  sources: string[]
+  /** Метка ответа, который модель напишет по этому запросу. */
+  taint: Taint
+}
+
+/**
+ * Происхождение запроса к модели.
+ * start: первое сообщение истории, попавшее в запрос в любом виде (полностью, сжато или в хронике).
+ * also: отдельные сообщения вне окна, которые тоже уходят в запрос (например, первое сообщение чата).
+ * summaryUpTo: граница сводки ранней части чата, если сводка в запросе. Сводка накопительная:
+ * её метка не снимается, пока сводка уходит в запрос.
+ */
+export function contextProvenance<M extends ProvenanceMessage>(
+  all: M[],
+  start: number,
+  sourcesOf: SourcesOf<M>,
+  options: { also?: number[]; summaryUpTo?: number } = {}
+): ContextProvenance {
+  const from = Math.max(0, Math.min(start, all.length))
+  const picked = new Set<number>()
+  for (let i = from; i < all.length; i++) picked.add(i)
+  for (const i of options.also ?? []) if (i >= 0 && i < all.length) picked.add(i)
+  const indexes = [...picked].sort((a, b) => a - b).filter(i => !all[i].notice)
+
+  const taints = answerTaints(all, sourcesOf)
+  const direct = sourcesOf(indexes.map(i => all[i]))
+  let retold: Taint = 0
+  for (const i of indexes) if (taints[i] > retold) retold = taints[i]
+
+  const upTo = Math.min(Math.max(0, Number(options.summaryUpTo) || 0), all.length)
+  const summary = upTo > 0 &&
+    (hasUntrustedExperienceSources(sourcesOf(all.slice(0, upTo))) || taints.slice(0, upTo).some(t => t > 0))
+
+  const sources = [...direct]
+  if (retold > 0) sources.push(RETOLD_SOURCE)
+  if (summary) sources.push(SUMMARY_SOURCE)
+  // Сводка сама пересказ, поэтому как ответ с меткой 2 даёт 1.
+  const taint: Taint = hasUntrustedExperienceSources(direct) ? 2 : retold === 2 || summary ? 1 : 0
+  return { sources, taint }
+}
