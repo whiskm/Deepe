@@ -142,7 +142,7 @@ class SandboxRunner
             Directory.CreateDirectory(tmp);
             string env = EnvBlock(new string[] {
                 "SystemRoot=" + windows, "windir=" + windows, "ComSpec=" + cmd,
-                "PATH=" + system + ";" + windows + ";" + Path.Combine(system, "Wbem"),
+                "PATH=" + system + ";" + windows + ";" + Path.Combine(system, "Wbem") + ";" + Path.Combine(system, "WindowsPowerShell\\v1.0"),
                 "PATHEXT=.COM;.EXE;.BAT;.CMD", "TEMP=" + tmp, "TMP=" + tmp,
                 "USERPROFILE=" + dir, "HOMEDRIVE=" + Path.GetPathRoot(dir).TrimEnd('\\'), "HOMEPATH=" + dir.Substring(2),
                 // Без LOCALAPPDATA CreateProcess в AppContainer отказал с ERROR_ENVVAR_NOT_FOUND (Windows CI).

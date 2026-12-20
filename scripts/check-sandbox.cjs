@@ -111,6 +111,20 @@ test('доступность: выключено, не Windows, старая Win
 
 const winOnly = { skip: !IS_WIN ? 'только Windows' : !existsSync(HELPER) && !REQUIRED ? 'нет помощника deepe-sandbox.exe' : false }
 
+// ping в контейнере без сети завершается сразу (Windows CI), поэтому задержки и долгие процессы
+// делаются встроенным циклом cmd. Каждый шаг дописывает точку в tick.txt: рост файла значит, что процесс жив.
+const TICK = 'for /l %i in (1,1,2000000000) do @echo .>>tick.txt'
+const sizeOf = file => existsSync(file) ? statSync(file).size : 0
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+/** Процесс остановлен, если tick.txt больше не растёт. */
+async function assertStopped(file, message) {
+  await sleep(1000)
+  const first = sizeOf(file)
+  await sleep(3000)
+  assert.equal(sizeOf(file), first, message)
+}
+
 async function inCopy(name, command, limits = {}) {
   const src = project(name)
   const root = join(base, 'root-' + name)
@@ -241,18 +255,43 @@ test('Windows: лимиты Job Object (процессы, процессорно
   assert.equal(mem.r.limit, 'memory')
 
   const started = Date.now()
-  const wall = await inCopy('limit-wall', 'ping -n 60 127.0.0.1 >nul', { wallSeconds: 3 })
-  assert.equal(wall.r.timedOut, true)
+  const wall = await inCopy('limit-wall', TICK, { wallSeconds: 3 })
+  assert.equal(wall.r.timedOut, true, JSON.stringify(wall.r))
   assert.equal(wall.r.exit, null)
   assert.ok(Date.now() - started < 20000)
+  assert.ok(sizeOf(join(wall.copy.copy, 'tick.txt')) > 0, 'цикл не работал')
+  await assertStopped(join(wall.copy.copy, 'tick.txt'), 'процесс пережил лимит времени')
 })
 
 test('Windows: процессы, запущенные командой, завершаются вместе с ней', winOnly, async () => {
-  const { copy, r } = await inCopy('tree', 'start "" /b cmd /c "ping -n 5 127.0.0.1 >nul & echo late> late.txt" & echo STARTED')
+  // Фоновый процесс пишет tick.txt. Команда завершается, как только он начал писать.
+  const { copy, r } = await inCopy('tree',
+    `start "" /b cmd /d /c "${TICK}" & for /l %j in (1,1,2000000) do @if exist tick.txt (echo STARTED & exit 0)`)
   assert.equal(r.ok, true, JSON.stringify(r))
-  assert.match(r.output, /STARTED/)
-  await new Promise(resolve => setTimeout(resolve, 8000))
-  assert.ok(!existsSync(join(copy.copy, 'late.txt')), 'дочерний процесс пережил команду')
+  assert.match(r.output, /STARTED/, JSON.stringify(r))
+  assert.equal(r.timedOut, false)
+  await assertStopped(join(copy.copy, 'tick.txt'), 'дочерний процесс пережил команду')
+})
+
+test('Windows: диагностика запуска программ в контейнере (без проверок)', winOnly, async t => {
+  const diag = [
+    '@echo off', 'ver',
+    'findstr /? >nul', 'echo findstr=%errorlevel%',
+    '"%SystemRoot%\\System32\\findstr.exe" /? >nul', 'echo findstr-full=%errorlevel%',
+    'where findstr', 'echo where=%errorlevel%',
+    'cmd /d /c echo nested-ok', 'echo cmd=%errorlevel%',
+    'ping -n 1 127.0.0.1', 'echo ping=%errorlevel%',
+    'curl.exe --version', 'echo curl=%errorlevel%',
+    'reg query "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" /v CurrentBuild', 'echo reg=%errorlevel%',
+    'powershell -NoProfile -NonInteractive -Command "\'ps-ok\'"', 'echo ps=%errorlevel%',
+    'icacls "%SystemRoot%\\System32\\findstr.exe"', 'echo icacls=%errorlevel%',
+    'echo LOCALAPPDATA=%LOCALAPPDATA%', 'echo TEMP=%TEMP%'
+  ].join('\r\n') + '\r\n'
+  const src = project('diag', { 'diag.cmd': diag })
+  const copy = sb.prepareSandboxCopy(src, join(base, 'root-diag'))
+  assert.equal(copy.ok, true)
+  const r = await sb.runInCopy(HELPER, copy, 'diag.cmd', { ...sb.DEFAULT_LIMITS, wallSeconds: 60 })
+  for (const line of (r.ok ? r.output : JSON.stringify(r)).split(/\r?\n/)) if (line.trim()) t.diagnostic(line)
 })
 
 test('Windows: после сбоя помощника процессы завершены, копия и профиль удаляются', winOnly, async () => {
@@ -261,7 +300,7 @@ test('Windows: после сбоя помощника процессы заве�
   const copy = sb.prepareSandboxCopy(src, root)
   const name = sb.containerName(copy.id)
   const child = spawn(HELPER, ['run', '--name', name, '--dir', copy.copy, '--wall-seconds', '60',
-    '--command-b64', Buffer.from('ping -n 3 127.0.0.1 >nul & echo late> late.txt & ping -n 60 127.0.0.1 >nul').toString('base64')],
+    '--command-b64', Buffer.from(TICK).toString('base64')],
   { windowsHide: true, stdio: 'ignore' })
   // Подписка до ожидания: раннее завершение помощника не должно подвешивать CI.
   const stopped = new Promise(resolve => {
@@ -274,8 +313,8 @@ test('Windows: после сбоя помощника процессы заве�
   const profileSeen = existsSync(profile)
   assert.ok(child.kill())
   assert.equal(await stopped, 'exit')
-  await new Promise(resolve => setTimeout(resolve, 6000))
-  assert.ok(!existsSync(join(copy.copy, 'late.txt')), 'процесс в контейнере пережил помощника')
+  assert.ok(sizeOf(join(copy.copy, 'tick.txt')) > 0, 'цикл в контейнере не работал до аварии')
+  await assertStopped(join(copy.copy, 'tick.txt'), 'процесс в контейнере пережил помощника')
   // Имитируем завершение владельца копии после аварии.
   writeFileSync(join(copy.dir, '.deepe-sandbox-owner'), copy.id + ':' + child.pid)
   assert.equal(await sb.sweepSandboxes(HELPER, root), 1)
