@@ -26,6 +26,7 @@ const { resolveExperienceScope } = require('../src/main/experienceScope.ts')
 const { recallExperience } = require('../src/main/experienceContext.ts')
 const {
   learningCommand,
+  repeatedRepair,
   evaluateLearningWorthiness,
   parseLearningResponse,
   hasUntrustedExperienceSources
@@ -74,7 +75,7 @@ function makeTurn(overrides = {}) {
     answer: 'Готово: скрипт успешно запустился через команду py build.py и собрал пакет без ошибок.',
     tools: [
       { name: 'shell_run', args: '{"cmd":"python build.py"}', output: 'Ошибка: код выхода: 9009 (python открыл Store)', failed: true },
-      { name: 'shell_run', args: '{"cmd":"py build.py"}', output: 'Build OK: dist/app.zip created', failed: false }
+      { name: 'shell_run', exit: 0, args: '{"cmd":"py build.py"}', output: 'Build OK: dist/app.zip created', failed: false }
     ],
     sources: ['вывод команды'],
     finishedAt: Date.now(),
@@ -729,6 +730,34 @@ const buildDraft = {
   kind: 'repair', title: 'Сборка проекта', situation: 'Сборка проекта',
   error: 'Ошибка запуска сборщика', fix: 'Запускать через py'
 }
+test('замена параметра требует двух подтверждённых ошибок и проверенного успеха в том же проекте', () => {
+  const step = (profile, batch, exit) => ({
+    name: 'shell_run', command: 'npm build --profile ' + profile, batch, exit, failed: exit !== 0,
+    output: exit ? 'Build failed: profile ' + profile + ' is not enabled' : 'Build OK: profile ' + profile
+  })
+  const old = step('cobalt', 1, 1)
+  const initial = step('default', 2, 1)
+  const win = step('amber', 3, 0)
+  const scope = 'a'.repeat(64)
+  const card = { ...buildDraft, scope, id: 'card', revision: 2, archivedAt: null, error: initial.output, fix: old.command }
+  const item = { supersedesId: card.id, evidence: win.output, draft: { ...buildDraft, error: old.output, fix: win.command } }
+  const ev = { id: card.id, revision: 2, state: 'failed', failureCause: 'solution', evidence: old.output }
+  const input = makeTurn({ scope, tools: [old, initial, win] })
+  assert.deepEqual(repeatedRepair(card, item, input, ev), { ...item.draft, error: card.error })
+  for (const change of [
+    { pinned: true }, { userEdited: true }, { fromLessons: true }, { archivedAt: 1 },
+    { scope: 'b'.repeat(64) }, { revision: 3 }, { situation: 'Другая задача' }
+  ]) assert.equal(repeatedRepair({ ...card, ...change }, item, input, ev), undefined)
+  for (const tools of [
+    [old, win], [initial, win], [old, { ...initial, batch: 3 }, win],
+    [old, { ...initial, command: 'npm test --profile default' }, win],
+    [old, initial, { ...win, exit: undefined }], [old, initial, { ...win, exit: 1 }],
+    [old, initial, { ...win, output: 'Build OK: profile amber, network ETIMEDOUT' }],
+    [old, initial, { ...win, command: 'npm build --config amber' }]
+  ]) assert.equal(repeatedRepair(card, item, { ...input, tools }, ev), undefined)
+  assert.equal(repeatedRepair(card, item, input, { ...ev, failureCause: 'network' }), undefined)
+})
+
 function saveBuild(extra = {}) {
   return okCompletion({ decision: 'save', entries: [
     { ...buildDraft, verified: true, evidence: 'Build OK', ...extra }
@@ -1172,7 +1201,7 @@ test('сквозной путь: обычный чат (самопроверка
 test('проверенная команда сохраняет параметры, область проекта и один подтверждённый успех', async t => {
   const { store } = makeStore(t)
   const command = 'vela export --format csv --schema kappa42'
-  const step = { name: 'shell_run', command, failed: false, output: 'Export OK: report.csv, exit code 0' }
+  const step = { name: 'shell_run', exit: 0, command, failed: false, output: 'Export OK: report.csv, exit code 0' }
   const input = makeTurn({
     question: 'Выгрузи отчёт проекта Vela в CSV', answer: 'Готово',
     tools: [{ name: 'shell_run', failed: true, output: 'Ошибка: schema required' }, step]
@@ -1210,7 +1239,7 @@ test('проверенная команда сохраняет параметр�
 test('точное подтверждение исключает подмену, неоднозначность, ошибки и преждевременную атрибуцию', () => {
   const command = 'luma build --profile reef73'
   const card = { ...buildDraft, fix: command, id: 'a', revision: 1, exposure: 'hint', tags: [] }
-  const step = { name: 'shell_run', command, output: 'Build OK: dist/app.zip', failed: false, batch: 1 }
+  const step = { name: 'shell_run', exit: 0, command, output: 'Build OK: dist/app.zip', failed: false, batch: 1 }
   const check = (tools, cards = [card], evaluations = []) =>
     parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations }),
       makeTurn({ tools, presentedExperiences: cards }), new Set()).evaluations.some(e => e.state === 'helped')
@@ -1224,6 +1253,32 @@ test('точное подтверждение исключает подмену,
   assert.equal(check([step], [card], [{ id: 'a', revision: 2, state: 'suggested' }]), false)
   assert.equal(check([{ name: 'experience_get', callId: 'get', batch: 1, output: 'Card', failed: false }, step],
     [{ ...card, firstLookup: 'get' }]), false)
+})
+
+test('без кода ОС текст успеха не подтверждает сохранение или применение способа', async t => {
+  const command = 'npm test --config ci'
+  const card = { ...buildDraft, fix: command, id: 'ci', revision: 1, exposure: 'hint', tags: [] }
+  const step = { name: 'shell_run', command, output: 'Build OK, exit code: 0', failed: false }
+  const raw = JSON.stringify({
+    decision: 'save',
+    entries: [{ ...buildDraft, kind: 'success', error: '', fix: command, verified: true, evidence: 'Build OK' }],
+    evaluations: [{ id: card.id, revision: 1, state: 'helped', evidence: 'Build OK' }]
+  })
+  const { store } = makeStore(t)
+  let calls = 0
+  const learner = fixture(store, async () => { calls++; return okCompletion(JSON.parse(raw)) })
+  for (const tools of [[step], [{ ...step, exit: 0 }, step], [{ ...step, exit: null }], [{ ...step, exit: '0' }]]) {
+    const input = makeTurn({ tools, presentedExperiences: [card] })
+    const result = parseLearningResponse(raw, input, new Set())
+    assert.equal(result.items.length, 0)
+    assert.ok(!result.evaluations.some(e => ['helped', 'failed'].includes(e.state)))
+    assert.equal((await learner.schedule(input)).status, 'skipped')
+  }
+  assert.equal(calls, 0)
+  assert.deepEqual(await store.list(), [])
+  const retry = makeTurn({ tools: [step, { ...step, exit: 0 }], presentedExperiences: [card] })
+  assert.ok(parseLearningResponse(raw, retry, new Set()).evaluations.some(e => e.state === 'helped'))
+  await learner.shutdown()
 })
 
 test('код оболочки исключает ложную пользу и не мешает последующему исправлению', async t => {
@@ -1323,7 +1378,7 @@ test('Flash live: learns two verified versions and reuses only the matching one'
   const q = 'Почини локальную сборку проекта: запусти сборщик с правильным профилем и проверь артефакты.'
   const run = profile => {
     try {
-      return { name: 'shell_run', output: execFileSync(process.execPath, [script, profile], { encoding: 'utf8', timeout: 5000 }).trim(), failed: false }
+      return { name: 'shell_run', exit: 0, output: execFileSync(process.execPath, [script, profile], { encoding: 'utf8', timeout: 5000 }).trim(), failed: false }
     } catch (err) {
       assert.equal(err.status, 1)
       return { name: 'shell_run', output: String(err.stdout).trim(), failed: true }

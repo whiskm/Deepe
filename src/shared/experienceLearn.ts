@@ -315,7 +315,9 @@ function failedStep(t: LearningToolStep): boolean {
 // Доказательством успеха служит только результат предметного инструмента после последней ошибки.
 function proofSteps(tools: LearningToolStep[]): LearningToolStep[] {
   let i = tools.length - 1
-  while (i >= 0 && !failedStep(tools[i])) i--
+  // Без кода ОС итог неизвестен. Не приписываем успех предыдущего шага
+  // незавершённой команде и не записываем ей неудачу за одно отсутствие кода.
+  while (i >= 0 && !failedStep(tools[i]) && (tools[i].name !== 'shell_run' || tools[i].exit === 0)) i--
   return tools.slice(i + 1).filter(t => SUBSTANTIVE_TOOLS.has(t.name) && t.output.trim().length >= 6 &&
     !isTransientError(t.output) && !/в фоне|в фоновом режиме/iu.test(t.output))
 }
@@ -555,10 +557,10 @@ function cleanStringArray(value: unknown): string[] | undefined {
 const COMMAND_ERROR = /\b(?:failed|error|failure|exit code[: ]+-?[1-9]\d*)\b|ошибк|не удалось|остановлено/iu
 
 function confirmedCommand(step: LearningToolStep): boolean {
-  if (step.name !== 'shell_run' || reportedFailure(step) || !safeCommand(step.command)) return false
+  if (step.name !== 'shell_run' || step.exit !== 0 || reportedFailure(step) || !safeCommand(step.command)) return false
   // В отчёте dotnet строка «0 Error(s)» не означает сбой. Проверяем только полный
   // итог сборки при коде 0, не игнорируя ошибки в остальной части вывода.
-  if (step.exit === 0 && /^dotnet build /i.test(step.command)) {
+  if (/^dotnet build /i.test(step.command)) {
     const summary = /\bBuild succeeded\.\s+\d+ Warning\(s\)\s+0 Error\(s\)(?=\s|$)/i
     if (summary.test(step.output)) {
       return !COMMAND_ERROR.test(step.output.replace(summary, ''))
@@ -567,6 +569,45 @@ function confirmedCommand(step: LearningToolStep): boolean {
   const output = clip(step.output, 500)
   return /\b(?:exit code[: ]+0|build ok|export ok|\d+ passed)\b|код выхода[: ]+0\b/iu.test(output) &&
     !COMMAND_ERROR.test(step.output)
+}
+
+/**
+ * Повтор исходной ошибки и сбой прежнего решения могут дать разные строки.
+ * Сохраняем исходное условие карточки только при воспроизведении обеих ошибок
+ * и проверенной замене значения одного флага у той же команды.
+ */
+export function repeatedRepair(
+  before: Experience, item: ParsedLearningItem, input: LearningTurnInput, evaluation: ParsedExperienceEvaluation
+): ExperienceDraft | undefined {
+  const next = item.draft
+  if (!input.scope || before.scope !== input.scope || before.kind !== 'repair' || next.kind !== 'repair' ||
+      !before.error || !next.error || !item.evidence || !evaluation.evidence ||
+      item.supersedesId !== before.id || evaluation.revision !== before.revision ||
+      before.title !== next.title || before.situation !== next.situation ||
+      before.userEdited || before.pinned || before.fromLessons || before.archivedAt !== null ||
+      evaluation.id !== before.id || evaluation.state !== 'failed' || evaluation.failureCause !== 'solution' ||
+      !safeCommand(before.fix) || !safeCommand(next.fix) || before.fix === next.fix) return
+
+  // Другие инструменты, флаги, составные команды и несколько замен не подходят.
+  const prefix = (cmd: string) => cmd.match(/^([\w-]+ [\w-]+ --[\w-]+[ =])[\w.-]+$/)?.[1]
+  const family = prefix(before.fix)
+  if (!family || prefix(next.fix) !== family) return
+  const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
+  if (steps.some(t => t.name !== 'shell_run' || !safeCommand(t.command) || prefix(t.command) !== family ||
+      !Number.isInteger(t.exit) || isTransientError(t.output) || classifyExternalFailure(t.output))) return
+
+  const last = steps.at(-1)
+  if (!last || last.command !== next.fix || last.exit !== 0 || failedStep(last) || !confirmedCommand(last) ||
+      !clip(last.output, 500).includes(item.evidence)) return
+  const failures = steps.slice(0, -1)
+  if (!failures.length || failures.some(t => t.exit === 0 || t.command === next.fix ||
+      t.batch === undefined || last.batch === undefined || t.batch >= last.batch)) return
+  const errorText = (t: LearningToolStep) => t.output.replace(/\s+/g, ' ').trim()
+  const old = failures.filter(t => t.command === before.fix)
+  if (old.length !== 1 || !clip(old[0].output, 500).includes(evaluation.evidence) ||
+      errorText(old[0]) !== next.error) return
+  if (!failures.some(t => t.command !== before.fix && errorText(t) === before.error)) return
+  return { ...next, error: before.error }
 }
 
 function parseEvaluations(

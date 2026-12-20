@@ -68,7 +68,7 @@ app.whenReady().then(async () => {
     sources: ['вывод команды'], finishedAt: Date.now(),
     tools: [
       { name: 'shell_run', failed: true, output: 'Ошибка компиляции' },
-      { name: 'shell_run', failed: false, output: 'Проверка пройдена' }
+      { name: 'shell_run', exit: 0, failed: false, output: 'Проверка пройдена' }
     ]
   })
   assert.equal(result.status, 'saved')

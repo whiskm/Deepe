@@ -486,7 +486,7 @@ test('карточки с внедрёнными инструкциями не �
   })
   const input = {
     sessionId: 's', turnId: 'unsafe-1', mode: 'chat', question: 'Собери проект', answer: 'Готово',
-    tools: [{ name: 'shell_run', failed: false, output: 'Build OK: dist/app.zip' }],
+    tools: [{ name: 'shell_run', exit: 0, failed: false, output: 'Build OK: dist/app.zip' }],
     sources: ['вывод команды'], presentedExperiences: [toPresented(bad), toPresented(good)], finishedAt: Date.now()
   }
   const prompt = buildLearningPrompt(input, ['experience_feedback'], [])
@@ -627,7 +627,7 @@ test('оценка требует уникального результата п
   const a = { ...toPresented(cardBase('1'), 'get'), firstLookup: 'read' }
   const b = toPresented(cardBase('2'))
   const lookup = { name: 'experience_get', callId: 'read', batch: 2, output: 'Опыт', failed: false }
-  const proof = { name: 'shell_run', batch: 3, output: 'Built dist/app.zip', failed: false }
+  const proof = { name: 'shell_run', exit: 0, batch: 3, output: 'Built dist/app.zip', failed: false }
   function assess(tools, cards = [a]) {
     const evaluations = cards.map(c => ({ id: c.id, revision: c.revision, state: 'helped', evidence: proof.output }))
     return parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations }),

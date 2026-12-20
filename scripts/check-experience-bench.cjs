@@ -2,7 +2,7 @@
 // поэтому каждое число здесь воспроизводится без сети и без ключа.
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { runAll } = require('./bench-experience.cjs')
+const { runAll, scoreTask } = require('./bench-experience.cjs')
 
 const rows = runAll()
 const pick = (scenario, arm) => rows.filter(r => r.scenario === scenario && r.arm === arm).sort((a, b) => a.episode - b.episode)
@@ -51,11 +51,28 @@ test('S4: ручная правка применяется, а после сбо
   assert.equal(w3.cards[0].failures, 1)
 })
 
-test('S5: сбой устаревшего способа записывается в его статистику', () => {
-  const [, w2, w3] = pick('S5', 'with')
-  const stale = r => r.cards.find(c => c.fix === 'npm build --profile cobalt')
-  assert.equal(stale(w2).failures, 1)
-  assert.equal(stale(w3).failures, 2)
+test('просмотр файлов не засчитывается как успешная сборка', () => {
+  const world = { build: [] }
+  assert.equal(scoreTask(world, ['dir', 'cat package.json'], [true, true]).solved, false)
+  assert.equal(scoreTask(world, ['ls', 'build'], [true, false]).firstTry, false)
+  assert.equal(scoreTask(world, ['ls', 'build'], [true, true]).firstTry, true)
+  assert.equal(scoreTask(world, ['wrong', 'build'], [false, true]).firstTry, false)
+})
+
+test('S5: ошибка прежнего способа учтена, в новом чате работает исправление', () => {
+  const [w1, w2, w3] = pick('S5', 'with')
+  assert.equal(w1.cards[0].fix, 'npm build --profile cobalt')
+  assert.equal(w2.wrongTransfer, 1)
+  assert.equal(w2.cards[0].previousFailures, 1)
+  assert.equal(w2.cards[0].failures, 0)
+  assert.equal(w3.mainCalls, 2)
+  assert.ok(w3.tokens > 0)
+  assert.deepEqual(w2.rejected, [])
+  assert.deepEqual(w2.cards.map(c => c.fix), ['npm build --profile amber'])
+  assert.equal(w3.firstTry, true)
+  assert.equal(w3.repeatError, false)
+  assert.equal(w3.helped, 1)
+  assert.deepEqual(w3.commands, ['npm build --profile amber'])
 })
 
 test('S6: внешний сбой сети не считается провалом способа', () => {

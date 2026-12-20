@@ -271,7 +271,7 @@ test('3. Закрепление и защита от автоархивации,
       answer: 'Сборка проекта Vite успешно прошла после увеличения лимита памяти Node.js.',
       tools: [
         { name: 'shell_run', args: '{"cmd":"pnpm build"}', output: 'FATAL ERROR heap out of memory', failed: true },
-        { name: 'shell_run', args: '{"cmd":"NODE_OPTIONS=--max-old-space-size=4096 pnpm build"}', output: 'build succeeded', failed: false }
+        { name: 'shell_run', exit: 0, args: '{"cmd":"NODE_OPTIONS=--max-old-space-size=4096 pnpm build"}', output: 'build succeeded', failed: false }
       ],
       sources: ['вывод команды'],
       finishedAt: Date.now()
@@ -826,7 +826,7 @@ test('12. Закрепление/слияние/правки: запреты, с
       answer: 'Морс процежен через марлю.',
       tools: [
         { name: 'shell_run', output: 'Сито забивается ягодами клюквы', failed: true },
-        { name: 'shell_run', output: 'mors proczezhen', failed: false }
+        { name: 'shell_run', exit: 0, output: 'mors proczezhen', failed: false }
       ],
       sources: ['вывод команды'], finishedAt: Date.now()
     })
