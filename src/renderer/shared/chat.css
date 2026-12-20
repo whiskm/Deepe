@@ -1691,9 +1691,9 @@
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 .msg-exp-pill:hover {
-  color: var(--accent);
+  color: var(--text-hi);
   border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
-  background: var(--accent-soft);
+  background: rgba(var(--tint-strong), 0.24);
 }
 .msg-exp-popover {
   width: min(460px, 100%);
@@ -1766,9 +1766,9 @@
   cursor: pointer;
 }
 .msg-exp-rate.active {
-  background: var(--accent-soft);
+  background: rgba(var(--tint-strong), 0.24);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--text-hi);
   font-weight: 600;
 }
 .msg-exp-open {

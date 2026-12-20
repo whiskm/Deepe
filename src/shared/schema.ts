@@ -602,7 +602,17 @@ export const SCHEMA: SectionDef[] = [
         type: 'textarea',
         default: '',
         help: 'Краткая выжимка, по факту на строку. Можно править вручную. Больше ~1800 символов сжимается моделью'
-      },
+      }
+    ]
+  },
+  {
+    id: 'experience',
+    title: 'Опыт',
+    description: 'Накопленный практический опыт Дипи, проверка качества, предложения и архив.',
+    // Настройки обучения живут в своей карточке раздела «Опыт» (experience-settings.ts), а поля
+    // схемы остаются здесь: отсюда берутся значения по умолчанию, экспорт и set_setting.
+    // Ключи memory.* не переименованы, чтобы не потерять сохранённые значения.
+    fields: [
       {
         key: 'memory.learn',
         label: 'Использовать накопленный опыт',
@@ -654,12 +664,6 @@ export const SCHEMA: SectionDef[] = [
         showIf: [{ key: 'memory.enabled', values: [true] }, { key: 'memory.learn', values: [true] }]
       }
     ]
-  },
-  {
-    id: 'experience',
-    title: 'Опыт',
-    description: 'Накопленный практический опыт Дипи, проверка качества, предложения и архив.',
-    fields: []
   },
   {
     id: 'agent',
