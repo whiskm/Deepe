@@ -581,7 +581,7 @@ test('происхождение текста: отказ при перенос�
       memory.forget(CLEAN_FACT)
     }
   })
-  await t.test('код выхода shell_run от ОС хранится отдельно от текста, модели не уходит, допуск не меняет', async () => {
+  await t.test('код выхода shell_run от ОС хранится отдельно от текста и модели не уходит', async () => {
     settings.setValue('agent.shellMode', 'full')
     const mocked = tools.runTool
     tools.runTool = async (name, ...rest) => name === 'shell_run' ? realRunTool(name, ...rest) : mocked(name, ...rest)
@@ -613,7 +613,7 @@ test('происхождение текста: отказ при перенос�
       assert.ok(results[0].content.includes('exit code: 0'), 'текст вывода не тронут')
       for (const m of results) assert.ok(!('exit' in chat.toApiMessage(m, false)))
       assert.deepEqual(chat.extractLearningTools(r.history).filter(s => s.name === 'shell_run').map(s => s.exit), [3, 0])
-      // правила допуска и запрос аналитика пока не читают поле
+      // после сбоя есть проверенный успешный шаг, сам код аналитику не передаётся
       assert.equal(r.payloads.length, 1)
       assert.ok(!r.payloads[0].includes('"exit"'))
       // поддельное поле в аргументах или выводе не становится кодом выхода
@@ -624,6 +624,36 @@ test('происхождение текста: отказ при перенос�
     } finally {
       tools.runTool = mocked
       settings.setValue('agent.shellMode', 'readonly')
+    }
+  })
+  await t.test('ненулевой код не становится успехом при обрезке вывода shell_run', async () => {
+    const mocked = tools.runTool
+    const keys = ['agent.shellMode', 'tokens.toolResultChars', 'economy.enabled', 'economy.smartTruncate']
+    const previous = keys.map(k => settings.get(k))
+    try {
+      settings.setValue('agent.shellMode', 'full')
+      settings.setValue('tokens.toolResultChars', 2000)
+      settings.setValue('economy.smartTruncate', true)
+      tools.runTool = realRunTool
+      for (const economy of [false, true]) {
+        settings.setValue('economy.enabled', economy)
+        for (const count of [2, 700]) {
+          chat.createSession()
+          const command = `node -e "console.log('Build OK'); console.log('line '.repeat(${count})); process.exitCode=3"`
+          const r = await turn('Проверь сборку проекта', [
+            () => toolCall('build', 'shell_run', { command }), () => okCompletion(ANSWER)
+          ])
+          const [step] = chat.extractLearningTools(r.history)
+          assert.equal(step.exit, 3)
+          if (!economy && count === 700) assert.ok(!step.output.includes('код выхода: 3'))
+          assert.equal(step.failed, true)
+          assert.equal(r.payloads.length, 0)
+          assert.equal(r.row.reason, 'unverified_failure')
+        }
+      }
+    } finally {
+      tools.runTool = mocked
+      keys.forEach((key, i) => settings.setValue(key, previous[i]))
     }
   })
 })
