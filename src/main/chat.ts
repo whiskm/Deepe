@@ -20,7 +20,7 @@ import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
 import { contextProvenance, RETOLD_SOURCE, MEMORY_SOURCE, answerTaints, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
 import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
-import { hasUntrustedExperienceSources, learningCommand, reportedFailure, type LearningToolStep } from '../shared/experienceLearn'
+import { hasUntrustedExperienceSources, learningCommand, reportedFailure, shellReadsExternal, type LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
 import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
@@ -620,6 +620,7 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
   let batch = 0
   const names = new Map<string, string>()
   const commands = new Map<string, string>()
+  const reads = new Set<string>()
   const out: LearningToolStep[] = []
   for (const m of messages) {
     if (m.role === 'assistant' && m.tool_calls?.length) {
@@ -627,6 +628,11 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
       for (const call of m.tool_calls) {
         names.set(call.id, call.function.name)
         commands.delete(call.id)
+        reads.delete(call.id)
+        if (call.function.name === 'shell_run' || call.function.name === 'shell_job') {
+          // Сам текст команды не сохраняем: только признак чтения файла или сети.
+          if (shellReadsExternal(toolArgs(call.function.arguments).command)) reads.add(call.id)
+        }
         if (call.function.name === 'shell_run') {
           const command = learningCommand(call.function.arguments)
           if (command) commands.set(call.id, command)
@@ -648,6 +654,7 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
         callId: m.tool_call_id,
         ...(name === 'shell_run' && commands.has(m.tool_call_id) ? { command: commands.get(m.tool_call_id) } : {}),
         ...(name === 'shell_run' && Number.isInteger(m.exit) ? { exit: m.exit } : {}),
+        ...(reads.has(m.tool_call_id) ? { reads: true } : {}),
         output: content,
         failed: reportedFailure({ name, failed: toolFailed(content), exit: m.exit })
       })
@@ -2796,6 +2803,8 @@ async function runSteps(
   const cache = { hits: 0, folded: 0 }
   /** что модель видела за ход: источники текста и метка пересказа для ответа */
   const seenSources = new Set<string>()
+  /** что из этого модель видела до первого инструмента хода: история, пересказ, сводка, память, вложения */
+  const priorSources = new Set<string>(previousRetold ? [RETOLD_SOURCE] : [])
   let seenTaint: Taint = 0
   const autoSignals = (): EffortSignals => ({ ...ask, troubles: turn.troubles ?? 0, fixing: review === 'fixing' })
   for (let step = progress?.step ?? 0; step < maxSteps; step++) {
@@ -2814,10 +2823,19 @@ async function runSteps(
       summaryUpTo: summary ? record?.summaryUpTo : undefined
     })
     for (const source of seen.sources) seenSources.add(source)
+    // Та же оценка по сообщениям до хода включительно: ответы хода сюда не входят.
+    if (turnStartIndex >= 0) {
+      const before = contextProvenance(all.slice(0, turnStartIndex + 1), window.start, externalSourcesOf, {
+        also: window.also,
+        summaryUpTo: summary ? record?.summaryUpTo : undefined
+      })
+      for (const source of before.sources) priorSources.add(source)
+    }
     if (seen.taint > seenTaint) seenTaint = seen.taint
     // Память уходит в каждый запрос и переносит текст между чатами.
     if (taintedShowCount() > shows) {
       seenSources.add(MEMORY_SOURCE)
+      priorSources.add(MEMORY_SOURCE)
       if (seenTaint < 1) seenTaint = 1
     }
     const callExtra = messages.slice(messages.length - extra.length)
@@ -3095,6 +3113,7 @@ async function runSteps(
           answer: parsed.text,
           tools: extractLearningTools(turnSlice),
           sources: [...seenSources, ...externalSourcesOf(turnSlice), ...(previousRetold ? [RETOLD_SOURCE] : [])],
+          priorSources: [...priorSources, ...externalSourcesOf(turnSlice.filter(m => m.role !== 'tool'))],
           presentedExperiences: presented,
           selfCheckFixed: assistant.check === 'fixed',
           reviewProblems: assistant.check === 'fixed' ? reviewProblems : undefined,

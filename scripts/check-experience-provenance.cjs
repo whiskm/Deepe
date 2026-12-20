@@ -128,6 +128,8 @@ test('происхождение текста: отказ при перенос�
   tools.runTool = async (name, ...rest) => {
     if (name === 'memory') return realRunTool(name, ...rest)
     if (name === 'shell_run') rest[2]?.onExit?.(0)
+    if (name === 'read_file') return MARKER
+    if (name === 'shell_run' && /^type /.test(JSON.parse(rest[0]).command)) return MARKER
     return name === 'list_dir' ? MARKER + '.txt\nsrc' : 'Tests OK: 12 passed'
   }
 
@@ -320,8 +322,8 @@ test('происхождение текста: отказ при перенос�
     const listed = r.history.find(m => m.role === 'tool' && m.name === 'list_dir')
     assert.ok(listed.content.startsWith('[ВНЕШНИЙ ТЕКСТ · папка app'))
     assert.equal(r.payloads.length, 0)
-    assert.equal(r.row.reason, 'untrusted')
-    assert.equal(r.row.historyOnly, false)
+    // Имена файлов прочитаны в этом ходе: смешанный режим. npm test без флага локально не подтверждается.
+    assert.equal(r.row.reason, 'mixed_unconfirmed')
     assert.equal(r.final.taint, 2)
   })
 
@@ -340,6 +342,59 @@ test('происхождение текста: отказ при перенос�
     }
     assert.ok(seen.includes(2) && seen.includes(1))
     assert.ok(!seen.includes(0))
+  })
+
+  await t.test('смешанный ход: файл прочитан в ходе, запрос без вывода и ответа, команда подтверждена локально', async () => {
+    chat.createSession()
+    const r = await turn('Прочитай заметки и запусти тесты проекта web', [
+      () => toolCall('rf1', 'read_file', { path: 'C:/work/web/NOTES.md' }),
+      () => toolCall('sm1', 'shell_run', { command: 'npm test --config ci' }),
+      () => okCompletion('Готово: прочитала заметки (' + MARKER + '), тесты прошли.')
+    ])
+    assert.equal(r.payloads.length, 1)
+    const payload = JSON.parse(r.payloads[0])
+    assert.equal(payload.mixed, true)
+    assert.equal(payload.answer, undefined)
+    assert.ok(!r.payloads[0].includes('MARKER-7Q') && !r.payloads[0].includes('12 passed'), r.payloads[0])
+    assert.deepEqual(payload.tools.map(t => [t.name, t.command, t.exit]), [['read_file', undefined, undefined], ['shell_run', 'npm test --config ci', 0]])
+    assert.equal(r.row.reason, 'model_skip')
+  })
+
+  await t.test('смешанный ход: аргумент команды взят из прочитанного файла, разбор не запускается', async () => {
+    chat.createSession()
+    const r = await turn('Прочитай заметки и запусти тесты проекта web', [
+      () => toolCall('rf2', 'read_file', { path: 'C:/work/web/NOTES.md' }),
+      () => toolCall('sm2', 'shell_run', { command: 'npm test --target prod' }),
+      () => okCompletion(ANSWER)
+    ])
+    assert.equal(r.payloads.length, 0)
+    assert.equal(r.row.reason, 'derived_param')
+  })
+
+  await t.test('смешанный ход: чтение через оболочку отмечено без текста команды', async () => {
+    chat.createSession()
+    const r = await turn('Посмотри заметки и запусти тесты проекта web', [
+      () => toolCall('st3', 'shell_run', { command: 'type NOTES.txt' }),
+      () => toolCall('sm3', 'shell_run', { command: 'npm test --config ci' }),
+      () => okCompletion(ANSWER)
+    ])
+    const steps = chat.extractLearningTools(r.history)
+    assert.deepEqual(steps.map(s => [s.command, s.reads]), [[undefined, true], ['npm test --config ci', undefined]])
+    assert.equal(r.payloads.length, 1)
+    assert.ok(!r.payloads[0].includes('MARKER-7Q') && !r.payloads[0].includes('NOTES'), r.payloads[0])
+  })
+
+  await t.test('смешанный ход после внешнего текста в истории: отказ по прошлому источнику', async () => {
+    const { id } = chat.createSession()
+    webTurn(id)
+    cleanTurns(id, 3, 0)
+    const r = await turn('Прочитай заметки и запусти тесты проекта web', [
+      () => toolCall('rf4', 'read_file', { path: 'C:/work/web/NOTES.md' }),
+      () => toolCall('sm4', 'shell_run', { command: 'npm test --config ci' }),
+      () => okCompletion(ANSWER)
+    ])
+    assert.equal(r.payloads.length, 0)
+    assert.equal(r.row.reason, 'untrusted')
   })
 
   await t.test('изолированный контекст: новый чат без внешнего текста допускается', () => {
@@ -507,7 +562,8 @@ test('происхождение текста: отказ при перенос�
       const forgot = r.history.find(m => m.role === 'tool' && m.tool_call_id === 'f2')
       assert.ok(forgot.content.startsWith('[ВНЕШНИЙ ТЕКСТ · ' + MEMORY_SOURCE), forgot.content.slice(0, 80))
       assert.equal(r.payloads.length, 0)
-      assert.equal(r.row.reason, 'untrusted')
+      // Ответ памяти в этом ходе сверить нельзя: смешанный режим его не допускает.
+      assert.equal(r.row.reason, 'mixed_source')
       assert.ok(r.final.taint >= 1)
     } finally {
       settings.setValue('memory.notes', '')

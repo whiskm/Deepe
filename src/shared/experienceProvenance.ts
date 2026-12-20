@@ -1,4 +1,4 @@
-import { hasUntrustedExperienceSources } from './experienceLearn'
+import { hasUntrustedExperienceSources, RETOLD_SOURCE } from './experienceLearn'
 
 /**
  * Происхождение текста, который модель видела в ходе. Нужен, чтобы фоновое обучение
@@ -16,7 +16,7 @@ import { hasUntrustedExperienceSources } from './experienceLearn'
 export type Taint = 0 | 1 | 2
 
 /** Источник для фильтра обучения: ответ, написанный по внешнему тексту, в запросе хода. */
-export const RETOLD_SOURCE = 'пересказ внешнего текста'
+export { RETOLD_SOURCE }
 /**
  * Источник для фильтра обучения: в запросе факт памяти, записанный по внешнему тексту.
  * Границы защиты:
