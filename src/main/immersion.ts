@@ -53,6 +53,7 @@ import { scopedExperienceForQuestion, learningGeneration, scheduleExperienceLear
 import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
 import { hasUntrustedExperienceSources } from '../shared/experienceLearn'
+import { contextProvenance, type Taint } from '../shared/experienceProvenance'
 import type { ExperienceTurn } from './experienceContext'
 import { selection } from './toolCatalog'
 import { collectOutputs } from './tools'
@@ -1595,6 +1596,7 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
         reasoning: result.reasoning || undefined,
         out: task.out.length > 0 ? [...task.out] : null,
         immersion: { taskId: task.record.id, number: task.record.number, kind: 'final' },
+        taint: taskTaint(task),
         ts: Date.now()
       }
       // ведущая меняла файлы: под ответом кнопка «Откатить», как в обычном чате
@@ -1628,7 +1630,8 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
           question: task.record.question,
           answer: final.content,
           tools: extractLearningTools(task.chain),
-          sources: [...task.learningSources, ...externalSourcesOf(allHistory)],
+          // Пересказ внешнего текста в прошлых ответах тоже доходит до участников через историю.
+          sources: [...task.learningSources, ...contextProvenance(allHistory, 0, externalSourcesOf).sources],
           presentedExperiences: experience.presented(),
           advisorsCount: task.record.advice.length,
           finishedAt: task.record.finishedAt ?? Date.now()
@@ -1687,6 +1690,17 @@ async function lead(task: Task, turn: TurnState, signal: AbortSignal): Promise<v
 }
 
 /** Пауза: вопрос Дипи — обычная реплика в чате, статус «Жду ваш ответ», платных вызовов нет. */
+/**
+ * Метка пересказа для ответа задачи. Цепочка шагов в историю не попадает, поэтому чат узнаёт
+ * о прочитанных сайтах и файлах только по этой метке. Прошлая переписка учитывается с запасом целиком.
+ */
+function taskTaint(task: Task): Taint {
+  const all = readSession(task.record.sessionId)
+  const own = all.filter(m => m.immersion?.taskId === task.record.id)
+  if (task.currentUntrusted || hasUntrustedExperienceSources(externalSourcesOf(own))) return 2
+  return contextProvenance(all, 0, externalSourcesOf).taint
+}
+
 function pause(task: Task, turn: TurnState, ask: ToolCall): void {
   let question = ''
   try {
@@ -1700,6 +1714,7 @@ function pause(task: Task, turn: TurnState, ask: ToolCall): void {
     content: question,
     out: null,
     immersion: { taskId: task.record.id, number: task.record.number, kind: 'question' },
+    taint: taskTaint(task),
     ts: Date.now()
   }
   appendMessage(task.record.sessionId, message)

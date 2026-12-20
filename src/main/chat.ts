@@ -18,6 +18,7 @@ import { outputPaths, produced } from './deliverables'
 import { cancelExperienceLearning, scopedExperienceForQuestion, learningGeneration, scheduleExperienceLearning, setExperienceLimitsListener } from './experience'
 import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
+import { contextProvenance, RETOLD_SOURCE, answerTaints, type Taint } from '../shared/experienceProvenance'
 import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
 import { hasUntrustedExperienceSources, learningCommand, type LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
@@ -112,6 +113,8 @@ interface StoredMessageBase {
   changes?: { checkpoint: string; files: number }
   /** компактные метаданные использованного опыта (только ID, ревизии и статусы, без текста карточек) */
   experience?: ChatExperienceMeta
+  /** у ответа Дипи: метка пересказа внешнего текста (src/shared/experienceProvenance.ts) */
+  taint?: Taint
   ts: number
 }
 
@@ -537,6 +540,8 @@ const EXTERNAL_TOOLS: Record<string, (args: Record<string, unknown>) => string> 
   edit_file: (a) => `файл ${basename(String(a.path ?? '')) || '?'}`,
   // в ответе поиска строки найденных файлов
   file_search: () => 'поиск по файлам',
+  // имена файлов и папок пишет кто угодно
+  list_dir: (a) => `папка ${basename(String(a.path ?? '')) || '?'}`,
   shell_run: () => 'вывод команды',
   shell_job: () => 'вывод команды',
   // заголовки окон пишут сайты и программы: это тоже чужой текст
@@ -1899,6 +1904,12 @@ export function conversation(all: StoredMessage[]): StoredMessage[] {
   )
 }
 
+/** Какая часть истории ушла в запрос: для учёта происхождения текста (фоновое обучение). */
+export interface ContextWindow {
+  start: number
+  also: number[]
+}
+
 /** Сколько символов сэкономили меры при сборке запроса (для отчёта «Сколько сэкономила»). */
 export interface EconomyInfo {
   dedupe?: number
@@ -1923,7 +1934,7 @@ function prependToLastUser(history: ChatMessage[], text: string): boolean {
  * sessionId: настройки и слои памяти этого чата (плагин «Расширенные возможности»); без него как раньше.
  * info: сюда пишется, сколько символов сэкономила «Экономия» (если она включена).
  */
-export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string, sessionId?: string, info?: EconomyInfo, cache?: { hits: number; folded: number }): ChatMessage[] {
+export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], summary?: string, sessionId?: string, info?: EconomyInfo, cache?: { hits: number; folded: number }, seen?: ContextWindow): ChatMessage[] {
   const eco = economyFor(sessionId)
   const options = historyOptions(sessionId)
   let ext: ExtensionContext | null = null
@@ -1933,6 +1944,12 @@ export function buildContext(all: StoredMessage[], extra: ChatMessage[] = [], su
     } catch (err) {
       console.error('[chat] extension context failed', err)
     }
+  }
+  if (seen) {
+    // С запасом: всё от начала хроники или окна, в любом виде (полностью, сжато, в хронике).
+    seen.start = ext ? Math.min(ext.forgetAt, ext.fullStart) : windowStart(all, options.replies)
+    // Первое сообщение пользователя расширение держит в инструкции всегда.
+    seen.also = ext ? [all.findIndex(m => m.role === 'user' && !m.notice)] : []
   }
   const saved: HistorySavings = {}
   let trimmed = ext ? historyFor(all, options, 'last-user', ext.fullStart, saved) : historyFor(all, options, 'last-user', undefined, saved)
@@ -2717,7 +2734,6 @@ async function runSteps(
   resetOutTurn()
   const beforeCompaction = readSession(sessionId)
   const generation = learningGeneration()
-  const priorSources = generation === undefined ? [] : externalSourcesOf(beforeCompaction)
   const lastUser = [...beforeCompaction].reverse().find(m => m.role === 'user')
   const progress: Progress | undefined = turn.origin || !lastUser ? undefined : turn.resume ??
     {sessionId, userAt:lastUser.ts, step:0, attempts:0, outputs:[]}
@@ -2745,25 +2761,40 @@ async function runSteps(
   const initialMessages = readSession(sessionId)
   let turnStartIndex = initialMessages.length - 1
   while (turnStartIndex >= 0 && initialMessages[turnStartIndex].role !== 'user') turnStartIndex--
-  const previousAssistant = turnStartIndex > 0
-    ? [...initialMessages.slice(0, turnStartIndex)]
-        .reverse()
-        .find((m) => m.role === 'assistant' && !m.notice && !m.tool_calls && m.content.trim())?.content
-    : undefined
+  let previousIndex = turnStartIndex - 1
+  while (previousIndex >= 0) {
+    const m = initialMessages[previousIndex]
+    if (m.role === 'assistant' && !m.notice && !m.tool_calls && m.content.trim()) break
+    previousIndex--
+  }
+  const previousAssistant = previousIndex >= 0 ? initialMessages[previousIndex].content : undefined
+  // Прошлый ответ уходит в фоновый разбор при исправлении: его пересказ тоже внешний текст.
+  const previousRetold = previousIndex >= 0 && answerTaints(initialMessages, externalSourcesOf)[previousIndex] > 0
   const ask = lastAsk(initialMessages)
   // Источником запроса служат слова пользователя, без ответов инструментов и текста вложений.
   const { turn: experience, scope: initialExperienceScope, canLearn: sameExperienceScope } = await scopedExperienceForQuestion(turn.origin === 'schedule' ? '' : ask.text, sessionId)
   const orderTools = turnToolOrder()
   const cache = { hits: 0, folded: 0 }
+  /** что модель видела за ход: источники текста и метка пересказа для ответа */
+  const seenSources = new Set<string>()
+  let seenTaint: Taint = 0
   const autoSignals = (): EffortSignals => ({ ...ask, troubles: turn.troubles ?? 0, fixing: review === 'fixing' })
   for (let step = progress?.step ?? 0; step < maxSteps; step++) {
     if (signal.aborted) return
     if (progress) saveProgress(chatDir(), {...progress, step, outputs:outputPaths().slice(-100)})
     const all = readSession(sessionId)
-    const summary = readIndex().find((r) => r.id === sessionId)?.summary
+    const record = readIndex().find((r) => r.id === sessionId)
+    const summary = record?.summary
     const eco = economyFor(sessionId)
     const info: EconomyInfo = {}
-    const messages = buildContext(all, extra, summary, sessionId, info, cache)
+    const window: ContextWindow = { start: 0, also: [] }
+    const messages = buildContext(all, extra, summary, sessionId, info, cache, window)
+    const seen = contextProvenance(all, window.start, externalSourcesOf, {
+      also: window.also,
+      summaryUpTo: summary ? record?.summaryUpTo : undefined
+    })
+    for (const source of seen.sources) seenSources.add(source)
+    if (seen.taint > seenTaint) seenTaint = seen.taint
     const callExtra = messages.slice(messages.length - extra.length)
     const hasImages = callExtra.some(m => hasImage(m.content))
 
@@ -2974,6 +3005,7 @@ async function runSteps(
       content: parsed.text,
       // файлы — только у итогового ответа хода; у промежуточных шагов out = null
       out: result.toolCalls.length === 0 && turnOut.length > 0 ? [...turnOut] : null,
+      taint: seenTaint,
       ts: Date.now()
     }
     const moodName = mood?.mood ?? parsed.mood
@@ -3036,7 +3068,7 @@ async function runSteps(
           previousAssistant,
           answer: parsed.text,
           tools: extractLearningTools(turnSlice),
-          sources: [...priorSources, ...externalSourcesOf(snapshot)],
+          sources: [...seenSources, ...externalSourcesOf(turnSlice), ...(previousRetold ? [RETOLD_SOURCE] : [])],
           presentedExperiences: presented,
           selfCheckFixed: assistant.check === 'fixed',
           reviewProblems: assistant.check === 'fixed' ? reviewProblems : undefined,
@@ -3044,7 +3076,7 @@ async function runSteps(
           finishedAt: assistant.ts
         })
         const historyOnly = turn.resume ? undefined :
-          hasUntrustedExperienceSources(priorSources) && !hasUntrustedExperienceSources(externalSourcesOf(turnSlice))
+          hasUntrustedExperienceSources([...seenSources]) && !hasUntrustedExperienceSources(externalSourcesOf(turnSlice))
         trace.observe(job, historyOnly)
         void job.then(res => {
           if (presented.length === 0) return
