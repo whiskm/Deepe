@@ -149,7 +149,7 @@ test('Сценарий 1: из трёх показанных карточек п
     reason: 'существующая карточка уже помогла',
     entries: [],
     evaluations: [
-      { id: cardA.id, revision: cardA.revision, state: 'helped', failureCause: 'unknown', evidence: 'Build OK: dist/app.zip created', condition: 'Windows без python в PATH' },
+      { id: cardA.id, revision: cardA.revision, state: 'helped', failureCause: 'unknown', evidence: 'шаг 1: код выхода 0', condition: 'Windows без python в PATH' },
       { id: cardB.id, revision: cardB.revision, state: 'helped', failureCause: 'unknown', evidence: 'выдуманная цитата которой нет в выводе' },
       { id: cardC.id, revision: cardC.revision, state: 'suggested', failureCause: 'unknown', evidence: '' }
     ]
@@ -242,7 +242,7 @@ test('Сценарий 1: из трёх показанных карточек п
     reason: 'ошибка доступа',
     entries: [],
     evaluations: [
-      { id: cardA.id, revision: afterA.revision, state: 'failed', failureCause: 'solution', evidence: 'EACCES permission denied on /root/out' }
+      { id: cardA.id, revision: afterA.revision, state: 'failed', failureCause: 'solution', evidence: 'шаг 1: код выхода неизвестен' }
     ]
   }
   const rPerm = await learner.schedule({
@@ -834,7 +834,7 @@ test('Сквозной путь через sendMessage: показанные к�
         entries: [],
         evaluations: presented.map(p =>
           p.id === target?.id
-            ? { id: p.id, revision: p.revision, state: 'helped', failureCause: 'unknown', evidence: 'Build OK: dist/pkg.zip' }
+            ? { id: p.id, revision: p.revision, state: 'helped', failureCause: 'unknown', evidence: 'шаг 1: код выхода 0' }
             : { id: p.id, revision: p.revision, state: 'suggested', failureCause: 'unknown', evidence: '' }
         )
       })

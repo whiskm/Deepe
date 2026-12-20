@@ -252,7 +252,7 @@ test('3. Закрепление и защита от автоархивации,
           entries: [{
             ...sampleDraft(3, { fix: 'Другой способ сборки для pinned карточки' }),
             verified: true,
-            evidence: 'build succeeded',
+            evidence: 'шаг 2: код выхода 0',
             supersedesId: pinnedA.id
           }],
           evaluations: []
@@ -814,7 +814,7 @@ test('12. Закрепление/слияние/правки: запреты, с
           decision: 'save', reason: 'update', evaluations: [],
           entries: [{
             ...uedDraft, fix: 'Протирать клюкву через двойную марлю',
-            verified: true, evidence: 'mors proczezhen', supersedesId: editedCard.id
+            verified: true, evidence: 'шаг 2: код выхода 0', supersedesId: editedCard.id
           }]
         }),
         reasoning: '', toolCalls: [], finishReason: 'stop', usage: { prompt_tokens: 50, completion_tokens: 30 }

@@ -392,20 +392,21 @@ async function runArm(scenarioId, arm, live) {
   function analyst(opts) {
     let p = {}
     try { p = JSON.parse(opts.messages[opts.messages.length - 1].content) } catch { /* пустой запрос */ }
-    const attempts = [...String(p.answer ?? '').matchAll(/`([^`]+)` \((успех|ошибка)\)/g)].map(m => ({ cmd: m[1], ok: m[2] === 'успех' }))
-    const win = attempts.find(a => a.ok)
+    // Ответ модели и вывод команд аналитику не передаются: команды и итоги берём из tools.
     const toolsOut = p.tools ?? []
-    const okOut = toolsOut.filter(t => !t.failed).pop()?.output ?? ''
+    const attempts = toolsOut.filter(t => t.command).map(t => ({ cmd: t.command, ok: !t.failed, step: t }))
+    const win = attempts.find(a => a.ok)
+    const view = t => t.result ?? t.output ?? ''
+    const okOut = view(win?.step ?? toolsOut.filter(t => !t.failed).pop() ?? {})
     const failedOut = toolsOut.filter(t => t.failed)
-    const network = t => /ETIMEDOUT|network/i.test(t.output)
+    const network = t => /сетевой|временный|ETIMEDOUT|network/i.test(view(t))
     const evaluations = (p.presented ?? []).map(card => {
       const used = attempts.filter(a => a.cmd === card.fix)
       if (used.some(a => a.ok)) return { id: card.id, revision: card.revision, state: 'helped', failureCause: 'unknown', evidence: okOut.split('\n')[0] }
       if (used.length) {
-        const i = attempts.findIndex(a => a.cmd === card.fix)
-        const out = toolsOut[i]
+        const out = used.find(a => !a.ok)?.step
         if (out && network(out)) return { id: card.id, revision: card.revision, state: 'uncertain', failureCause: 'network' }
-        if (out) return { id: card.id, revision: card.revision, state: 'failed', failureCause: 'solution', evidence: out.output.split('\n')[0] }
+        if (out) return { id: card.id, revision: card.revision, state: 'failed', failureCause: 'solution', evidence: view(out).split('\n')[0] }
       }
       return { id: card.id, revision: card.revision, state: 'suggested' }
     })
@@ -416,9 +417,10 @@ async function runArm(scenarioId, arm, live) {
       kind: solutionFailures.length ? 'repair' : 'success',
       title: `Сборка: ${String(p.question ?? '').slice(0, 60)}`,
       situation: String(p.question ?? '').slice(0, 120),
-      error: solutionFailures.length ? solutionFailures[0].output.split('\n')[0] : '',
+      // Ошибку и попытки для команд оболочки заполняет Дипи.
+      error: '',
       cause: '',
-      attempts: attempts.filter(a => !a.ok).map(a => a.cmd),
+      attempts: [],
       fix: win.cmd,
       check: 'Код выхода 0 и сообщение об успешной сборке',
       tags: ['сборка'],

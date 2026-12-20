@@ -66,7 +66,7 @@ function okCompletion(payload) {
 const draft = {
   kind: 'repair', title: 'Запуск сборки через py', situation: 'Запуск python-скрипта сборки в Windows',
   error: 'Код выхода 9009 при вызове python', fix: 'Запускать скрипт сборки командой py build.py',
-  check: 'Проверить код выхода 0 и появление архива', tags: ['python', 'windows'], verified: true, evidence: 'Build OK'
+  check: 'Проверить код выхода 0 и появление архива', tags: ['python', 'windows'], verified: true, evidence: 'шаг 2: код выхода 0'
 }
 
 function makeTurn(overrides = {}) {
@@ -199,7 +199,8 @@ test('путь профиля в прошлом ответе при исправ
   }))
   assert.equal(r.status, 'saved')
   assert.equal(calls.length, 1)
-  assert.ok(calls[0].includes(PROFILE_DIR) && calls[0].includes("previousAssistant"))
+  // Прошлый ответ может пересказывать вывод команд: в запрос уходит только признак исправления.
+  assert.ok(calls[0].includes('userCorrection') && !calls[0].includes('previousAssistant'))
   assert.ok(!PRIVATE.test(calls[0]))
 })
 
@@ -271,7 +272,7 @@ test('условие оценки с путём или именем не сох�
   const conditions = ['C:\\Users\\anna\\work без python в PATH', 'у ivan без python в PATH']
   const { learner, calls } = learnerWith(store, () => okCompletion({
     decision: 'skip', reason: 'карточка помогла', entries: [],
-    evaluations: [{ id: card.id, revision: current.revision, state: 'helped', failureCause: 'unknown', evidence: 'Build OK: dist/app.zip created', condition: conditions[n++] }]
+    evaluations: [{ id: card.id, revision: current.revision, state: 'helped', failureCause: 'unknown', evidence: 'шаг 1: код выхода 0', condition: conditions[n++] }]
   }))
   for (let i = 0; i < conditions.length; i++) {
     const r = await learner.schedule({
