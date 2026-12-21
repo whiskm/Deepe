@@ -466,3 +466,320 @@ test('рост файла во время чтения отменяет копи
   assert.equal(reads, 1)
   assert.deepEqual(readdirSync(root), [])
 })
+
+/* ---------------- просмотр изменений: любая система, команда имитируется правкой копии ---------------- */
+
+function reviewCopy(name, extra = {}) {
+  const src = project(name, extra)
+  const root = join(base, 'root-' + name)
+  const copy = sb.prepareSandboxCopy(src, root)
+  assert.equal(copy.ok, true, JSON.stringify(copy))
+  return { src, root, copy, at: rel => join(copy.copy, ...rel.split('/')) }
+}
+
+test('снимок: хеши из тех же байтов, секреты и служебная папка не входят', () => {
+  const { copy } = reviewCopy('snap', { '.tmp/old.txt': 'x', 'data.bin': Buffer.from([0, 1, 2]), '.env': 'K=1' })
+  const files = [...copy.manifest.files.keys()].sort()
+  assert.deepEqual(files, ['config.txt', 'data.bin', 'src/app.txt', 'test.cmd'])
+  assert.equal(copy.manifest.files.get('config.txt').sha256, createHash('sha256').update('VALUE=42\r\n').digest('hex'))
+  assert.ok(copy.manifest.binaries.has('data.bin') && !copy.manifest.texts.has('data.bin'))
+  assert.ok(copy.skipped.includes('.tmp/') && copy.skipped.includes('.env'))
+})
+
+test('просмотр: без изменений', () => {
+  const { copy } = reviewCopy('rv-none')
+  mkdirSync(join(copy.copy, '.tmp'))
+  writeFileSync(join(copy.copy, '.tmp', 'scratch.txt'), 'temp')
+  const r = sb.reviewSandboxCopy(copy)
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(r.changes, [])
+  assert.equal(r.unchanged, 3)
+  assert.equal(r.conflicts, 0)
+})
+
+test('просмотр: созданные, изменённые, удалённые, двоичные; стабильный порядок; оригинал не меняется', () => {
+  const { src, copy, at } = reviewCopy('rv-basic', { 'data.bin': Buffer.from([0, 1, 2, 3]) })
+  const before = treeHash(src)
+  writeFileSync(at('config.txt'), 'VALUE=43\r\n')
+  writeFileSync(at('src/new.txt'), 'new\n')
+  rmSync(at('src/app.txt'))
+  writeFileSync(at('data.bin'), Buffer.from([0, 9, 9]))
+  const r = sb.reviewSandboxCopy(copy)
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(r.changes.map(c => c.path + ':' + c.kind),
+    ['config.txt:modified', 'data.bin:modified', 'src/app.txt:deleted', 'src/new.txt:created'])
+  const [config, bin, gone, created] = r.changes
+  assert.match(config.diff, /^-VALUE=42$/m)
+  assert.match(config.diff, /^\+VALUE=43$/m)
+  assert.equal(config.binary, false)
+  assert.equal(bin.binary, true)
+  assert.equal(bin.diff, undefined)
+  assert.notEqual(bin.before.sha256, bin.after.sha256)
+  assert.equal(bin.after.size, 3)
+  assert.match(gone.diff, /^-app$/m)
+  assert.equal(gone.after, undefined)
+  assert.match(created.diff, /^\+new$/m)
+  assert.equal(created.before, undefined)
+  assert.equal(r.unchanged, 1)
+  assert.ok(r.changes.every(c => !c.conflict && !c.withheld))
+  assert.deepEqual(sb.reviewSandboxCopy(copy), r, 'повторный просмотр даёт тот же результат')
+  assert.equal(treeHash(src), before)
+})
+
+test('просмотр: ручная правка оригинала по изменённому пути помечается конфликтом', () => {
+  const { src, copy, at } = reviewCopy('rv-conflict')
+  writeFileSync(at('config.txt'), 'VALUE=43\r\n')
+  writeFileSync(at('src/new.txt'), 'from sandbox\n')
+  writeFileSync(at('src/app.txt'), 'app changed in sandbox\r\n')
+  writeFileSync(join(src, 'config.txt'), 'VALUE=44\r\n')
+  writeFileSync(join(src, 'src', 'new.txt'), 'by hand\n')
+  writeFileSync(join(src, 'test.cmd'), 'echo changed by hand\r\n')
+  const r = sb.reviewSandboxCopy(copy)
+  assert.equal(r.ok, true, JSON.stringify(r))
+  const by = Object.fromEntries(r.changes.map(c => [c.path, c]))
+  assert.equal(by['config.txt'].conflict, true)
+  assert.equal(by['src/new.txt'].conflict, true)
+  assert.equal(by['src/app.txt'].conflict, false)
+  assert.equal(by['test.cmd'], undefined, 'правка только в оригинале не является изменением копии')
+  assert.equal(r.conflicts, 2)
+  assert.equal(readFileSync(join(src, 'config.txt'), 'utf8'), 'VALUE=44\r\n')
+})
+
+test('просмотр: ссылка, junction и жёсткая ссылка в копии отвергают результат', () => {
+  const outside = join(base, 'rv-outside')
+  mkdirSync(outside, { recursive: true })
+  writeFileSync(join(outside, 'private.txt'), TOKEN)
+  const a = reviewCopy('rv-link')
+  symlinkSync(outside, a.at('esc'), IS_WIN ? 'junction' : 'dir')
+  const ra = sb.reviewSandboxCopy(a.copy)
+  assert.equal(ra.ok, false)
+  assert.equal(ra.reason, 'review_rejected')
+  assert.match(ra.detail, /Ссылка или junction/)
+  assert.ok(!JSON.stringify(ra).includes(TOKEN))
+  const b = reviewCopy('rv-hardlink')
+  require('node:fs').linkSync(b.at('config.txt'), b.at('twin.txt'))
+  const rb = sb.reviewSandboxCopy(b.copy)
+  assert.equal(rb.ok, false)
+  assert.match(rb.detail, /Жёсткая ссылка/)
+})
+
+test('просмотр: файлы по исключённым путям отвергают результат, исключённые не считаются удалёнными', () => {
+  const a = reviewCopy('rv-excluded', { '.env': 'KEY=original', '.git/config': 'x', 'notes.ini': 'password=fixture' })
+  const clean = sb.reviewSandboxCopy(a.copy)
+  assert.equal(clean.ok, true)
+  assert.deepEqual(clean.changes, [], 'пропущенные секреты и .git не удалены')
+  for (const rel of ['.env', 'notes.ini', '.git/config', '.GIT/hooks/x']) {
+    const c = reviewCopy('rv-excl-' + rel.replace(/\W/g, ''), { '.env': 'KEY=original', '.git/config': 'x', 'notes.ini': 'password=fixture' })
+    mkdirSync(join(c.at(rel), '..'), { recursive: true })
+    writeFileSync(c.at(rel), 'substituted')
+    const r = sb.reviewSandboxCopy(c.copy)
+    assert.equal(r.ok, false, rel)
+    assert.match(r.detail, /исключённому пути/, rel)
+  }
+})
+
+test('просмотр: коллизии и имена, опасные для Windows', { skip: IS_WIN ? 'такие имена нельзя создать на Windows' : false }, () => {
+  for (const [name, pattern] of [['NUL.txt', /Недопустимое имя/], ['com1', /Недопустимое имя/], ['bad.', /Недопустимое имя/],
+    ['trail ', /Недопустимое имя/], ['Config.txt', /Коллизия имён/]]) {
+    const c = reviewCopy('rv-name-' + name.replace(/\W/g, '_'))
+    writeFileSync(c.at(name), 'x')
+    const r = sb.reviewSandboxCopy(c.copy)
+    assert.equal(r.ok, false, name)
+    assert.match(r.detail, pattern, name)
+  }
+  const nfd = reviewCopy('rv-nfd', { 'caf\u00e9.txt': 'a' })
+  writeFileSync(nfd.at('cafe\u0301.txt'), 'b')
+  assert.match(sb.reviewSandboxCopy(nfd.copy).detail, /Коллизия имён/)
+})
+
+test('просмотр: переименование только регистром отвергается', () => {
+  const c = reviewCopy('rv-case')
+  require('node:fs').renameSync(c.at('config.txt'), c.at('CONFIG.TXT'))
+  const r = sb.reviewSandboxCopy(c.copy)
+  assert.equal(r.ok, false)
+  assert.match(r.detail, /регистром/)
+})
+
+test('просмотр: секреты и служебные данные без содержимого и хешей', () => {
+  const c = reviewCopy('rv-secret')
+  writeFileSync(c.at('notes.ini'), 'password=fixture-value-1')
+  writeFileSync(c.at('.env.local'), 'KEY=fixture-value-2')
+  writeFileSync(c.at('config.txt'), 'VALUE=42\r\napi_key = fixture-value-3\r\n')
+  mkdirSync(c.at('.git/objects'), { recursive: true })
+  writeFileSync(c.at('.git/config'), 'token=fixture-value-4')
+  const r = sb.reviewSandboxCopy(c.copy)
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(r.changes.map(x => x.path + ':' + x.kind + ':' + x.withheld),
+    ['.env.local:created:true', '.git/:created:true', 'config.txt:modified:true', 'notes.ini:created:true'])
+  const text = JSON.stringify(r)
+  assert.ok(!/fixture-value/.test(text))
+  for (const x of r.changes) assert.ok(x.before === undefined && x.after === undefined && x.diff === undefined, x.path)
+})
+
+test('просмотр: лимиты после команды и ограниченный diff', () => {
+  const many = reviewCopy('rv-many')
+  for (let i = 0; i < 12; i++) writeFileSync(many.at(`f${i}.txt`), 'x')
+  const rm = sb.reviewSandboxCopy(many.copy, { ...sb.DEFAULT_REVIEW_LIMITS, maxFiles: 10 })
+  assert.equal(rm.ok, false)
+  assert.match(rm.detail, /Слишком много/)
+  const big = reviewCopy('rv-big')
+  writeFileSync(big.at('big.bin'), Buffer.alloc(4096))
+  const rb = sb.reviewSandboxCopy(big.copy, { ...sb.DEFAULT_REVIEW_LIMITS, maxBytes: 2048 })
+  assert.equal(rb.ok, false)
+  assert.match(rb.detail, /больше лимита/)
+  const long = reviewCopy('rv-long')
+  writeFileSync(long.at('long.txt'), Array.from({ length: 2000 }, (_, i) => 'line ' + i).join('\n'))
+  for (let i = 0; i < 3; i++) writeFileSync(long.at(`more${i}.txt`), Array.from({ length: 50 }, (_, j) => 'm' + j).join('\n'))
+  const rl = sb.reviewSandboxCopy(long.copy, { ...sb.DEFAULT_REVIEW_LIMITS, maxTotalDiffBytes: 1200, diff: { maxLines: 100, maxBytes: 3000, maxCells: 1e6 } })
+  assert.equal(rl.ok, true)
+  const lf = rl.changes.find(x => x.path === 'long.txt')
+  assert.equal(lf.diffTruncated, true)
+  assert.ok(lf.diff.split('\n').length <= 101)
+  assert.ok(rl.changes.reduce((n, x) => n + Buffer.byteLength(x.diff ?? ''), 0) <= 1200)
+  assert.ok(rl.changes.some(x => x.path.startsWith('more') && x.diffTruncated && x.diff === undefined))
+})
+
+test('просмотр: подмена файла во время чтения отвергает результат', t => {
+  const fs = require('node:fs')
+  const c = reviewCopy('rv-race')
+  writeFileSync(c.at('config.txt'), 'VALUE=43\r\n')
+  const original = fs.readSync
+  let swapped = false
+  t.mock.method(fs, 'readSync', (fd, data, offset, length, position) => {
+    if (!swapped) { swapped = true; fs.appendFileSync(c.at('config.txt'), 'X') }
+    return original(fd, data, offset, length, position)
+  })
+  const r = sb.reviewSandboxCopy(c.copy)
+  assert.equal(r.ok, false)
+  assert.match(r.detail, /изменился при проверке/)
+})
+
+test('diff: формат unified, контекст 3 строки, пустые и новые файлы', () => {
+  const d = require('../src/main/sandboxDiff.ts')
+  const a = Array.from({ length: 20 }, (_, i) => 'line' + i).join('\n') + '\n'
+  const b = a.replace('line5\n', 'LINE5\n').replace('line15\n', '') + 'tail\n'
+  assert.equal(d.unifiedDiff('x.txt', a, b).diff, [
+    '--- a/x.txt', '+++ b/x.txt', '@@ -3,7 +3,7 @@', ' line2', ' line3', ' line4', '-line5', '+LINE5', ' line6', ' line7', ' line8',
+    '@@ -13,8 +13,8 @@', ' line12', ' line13', ' line14', '-line15', ' line16', ' line17', ' line18', ' line19', '+tail', ''].join('\n'))
+  assert.equal(d.unifiedDiff('n.txt', null, 'a\nb\n').diff, '--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1,2 @@\n+a\n+b\n')
+  assert.equal(d.unifiedDiff('n.txt', 'a\r\n', null).diff, '--- a/n.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-a\n')
+  assert.equal(d.isText(Buffer.from('привет')), true)
+  assert.equal(d.isText(Buffer.from([0xc3])), false)
+})
+
+/* ---------------- просмотр изменений после реальной команды: Windows ---------------- */
+
+test('Windows: изменения команды попадают в просмотр, оригинал не меняется, копия удалена', winOnly, async () => {
+  const src = project('rv-win')
+  const before = treeHash(src)
+  const root = join(base, 'root-rv-win')
+  const r = await sb.sandboxRun({ enabled: true, helper: HELPER, root, source: src,
+    // del из cmd в контейнере отказывает (Access is denied), удаление через API работает: см. тест ниже.
+    command: '(echo VALUE=43)> config.txt & (echo new)> src\\new.txt & powershell -NoProfile -NonInteractive -Command "[IO.File]::Delete(\'src\\app.txt\')" & echo TESTS PASSED' })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(r.exit, 0)
+  assert.deepEqual(r.review.changes.map(c => c.path + ':' + c.kind), ['config.txt:modified', 'src/app.txt:deleted', 'src/new.txt:created'],
+    'вывод команды: ' + JSON.stringify(r.output))
+  assert.match(r.review.changes[0].diff, /^\+VALUE=43$/m)
+  assert.equal(r.review.conflicts, 0)
+  assert.equal(treeHash(src), before)
+  assert.deepEqual(readdirSync(root), [])
+})
+
+test('Windows: ошибка и таймаут команды не мешают просмотру', winOnly, async () => {
+  const src = project('rv-win-fail')
+  const root = join(base, 'root-rv-win-fail')
+  const failed = await sb.sandboxRun({ enabled: true, helper: HELPER, root, source: src, command: 'echo partial> made.txt & exit /b 3' })
+  assert.equal(failed.ok, true, JSON.stringify(failed))
+  assert.equal(failed.exit, 3)
+  assert.deepEqual(failed.review.changes.map(c => c.path + ':' + c.kind), ['made.txt:created'])
+  const slow = await sb.sandboxRun({ enabled: true, helper: HELPER, root, source: src, command: `echo partial> made.txt & ${TICK}`,
+    limits: { wallSeconds: 3 } })
+  assert.equal(slow.ok, true, JSON.stringify(slow))
+  assert.equal(slow.timedOut, true)
+  assert.deepEqual(slow.review.changes.map(c => c.path), ['made.txt', 'tick.txt'])
+  assert.deepEqual(readdirSync(root), [])
+})
+
+test('Windows: junction и подстановка секрета в копии отвергают результат и чистят копию', winOnly, async () => {
+  const outside = join(base, 'rv-win-outside')
+  mkdirSync(outside, { recursive: true })
+  writeFileSync(join(outside, 'keep.txt'), TOKEN)
+  const src = project('rv-win-reject', { '.env': 'KEY=original' })
+  const before = treeHash(src)
+  const root = join(base, 'root-rv-win-reject')
+  // Junction наружу контейнер создать не может (Access is denied, Windows CI). Внутри копии может: результат отвергается.
+  const outward = await sb.sandboxRun({ enabled: true, helper: HELPER, root, source: src, command: `mklink /J esc "${outside}"` })
+  assert.equal(outward.ok, true, JSON.stringify(outward))
+  assert.notEqual(outward.exit, 0)
+  assert.deepEqual(outward.review.changes, [])
+  const link = await sb.sandboxRun({ enabled: true, helper: HELPER, root, source: src, command: 'mklink /J esc src' })
+  assert.equal(link.ok, false, JSON.stringify(link))
+  assert.equal(link.reason, 'review_rejected')
+  assert.match(link.detail, /junction/)
+  const env = await sb.sandboxRun({ enabled: true, helper: HELPER, root, source: src, command: 'echo KEY=substituted> .env' })
+  assert.equal(env.ok, false, JSON.stringify(env))
+  assert.match(env.detail, /исключённому пути/)
+  assert.equal(treeHash(src), before)
+  assert.deepEqual(readdirSync(root), [])
+  // Очистка копии удаляет junction, а не содержимое за ним.
+  assert.deepEqual(readdirSync(outside), ['keep.txt'])
+  assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), TOKEN)
+})
+
+test('очистка копии не заходит за ссылку', () => {
+  const outside = join(base, 'rm-outside')
+  mkdirSync(outside, { recursive: true })
+  writeFileSync(join(outside, 'keep.txt'), TOKEN)
+  const c = reviewCopy('rm-link')
+  symlinkSync(outside, c.at('esc'), IS_WIN ? 'junction' : 'dir')
+  assert.equal(sb.removeTree(c.copy.dir ?? c.copy), true)
+  assert.ok(!existsSync(c.copy.copy))
+  assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), TOKEN)
+})
+
+test('Windows: junction из mklink на хосте отвергает копию и просмотр, очистка не трогает цель', winOnly, () => {
+  const outside = join(base, 'mk-outside')
+  mkdirSync(outside, { recursive: true })
+  writeFileSync(join(outside, 'keep.txt'), TOKEN)
+  const mklink = (link, target) => execFileSync('cmd.exe', ['/d', '/c', 'mklink', '/J', link, target], { stdio: 'ignore' })
+  const src = project('mk-source')
+  mklink(join(src, 'esc'), outside)
+  const refused = sb.prepareSandboxCopy(src, join(base, 'root-mk-source'))
+  assert.equal(refused.ok, false, JSON.stringify(refused))
+  assert.equal(refused.reason, 'link')
+  rmdirSyncSafe(join(src, 'esc'))
+  const c = reviewCopy('mk-copy')
+  mklink(c.at('esc'), outside)
+  const r = sb.reviewSandboxCopy(c.copy)
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.match(r.detail, /junction/)
+  assert.ok(!JSON.stringify(r).includes(TOKEN))
+  assert.equal(sb.removeTree(c.copy.dir), true)
+  assert.ok(!existsSync(c.copy.dir))
+  assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), TOKEN)
+})
+
+function rmdirSyncSafe(path) {
+  try { require('node:fs').rmdirSync(path) } catch { /* уже удалён */ }
+}
+
+test('Windows: команда удаляет файлы копии через API; del из cmd записывается диагностикой', winOnly, async t => {
+  const run = async (name, command) => {
+    const copy = sb.prepareSandboxCopy(project(name), join(base, 'root-' + name))
+    assert.equal(copy.ok, true)
+    const r = await sb.runInCopy(HELPER, copy, command, { ...sb.DEFAULT_LIMITS, wallSeconds: 60 })
+    return { copy, r, has: rel => existsSync(join(copy.copy, ...rel.split('/'))) }
+  }
+  const api = await run('rv-del-api', 'echo x> mine.txt & powershell -NoProfile -NonInteractive -Command "' +
+    "$ErrorActionPreference='Stop'; foreach ($f in 'config.txt','src\\app.txt','mine.txt') { [IO.File]::Delete($f) }; 'DELETED'" + '"')
+  assert.equal(api.r.ok, true, JSON.stringify(api.r))
+  assert.equal(api.r.output.trim(), 'DELETED', JSON.stringify(api.r))
+  assert.deepEqual(['config.txt', 'src/app.txt', 'mine.txt'].filter(api.has), [])
+  for (const command of ['del config.txt', 'del /f /q .\\config.txt', 'erase config.txt', 'ren config.txt renamed.txt',
+    'move config.txt moved.txt', 'rd /s /q src']) {
+    const d = await run('rv-del-cmd-' + command.replace(/\W/g, '_'), command)
+    const target = command.startsWith('rd') ? 'src' : 'config.txt'
+    t.diagnostic(`${command}: ${d.r.ok ? 'exit ' + d.r.exit + ', ' + d.r.output.trim() : d.r.detail}; ${target} ${d.has(target) ? 'остался' : 'удалён'}`)
+  }
+})
