@@ -56,7 +56,7 @@ export interface SandboxManifest {
 }
 
 export interface SandboxCopy {
-  ok: true, id: string, dir: string, copy: string, source: string, skipped: string[], manifest: SandboxManifest
+  ok: true, id: string, dir: string, copy: string, source: string, origin: { real: string, dev: number, ino: number }, skipped: string[], manifest: SandboxManifest
 }
 
 export interface SandboxResult {
@@ -138,6 +138,12 @@ function realRoot(path: string): string | null {
  * false: дерево оставлено, потому что ссылку убрать не удалось.
  */
 export function removeTree(dir: string): boolean {
+  try {
+    const st = lstatSync(dir, { throwIfNoEntry: false })
+    if (!st) return true
+    const parent = realRoot(dirname(dir))
+    if (!st.isDirectory() || st.isSymbolicLink() || !parent || redirected(dir, parent, basename(dir))) return false
+  } catch { return false }
   const rootReal = realRoot(dir)
   if (rootReal === null) return !existsSync(dir)
   let safe = true
@@ -283,7 +289,7 @@ export function prepareSandboxCopy(source: string, root: string, limits: Pick<Sa
     removeTree(dir)
     throw err
   }
-  return { ok: true, id, dir, copy, source, skipped, manifest: { files, texts, binaries } }
+  return { ok: true, id, dir, copy, source, origin: { real: sourceReal, dev: top.dev, ino: top.ino }, skipped, manifest: { files, texts, binaries } }
 }
 
 /** До 1 МБ проверяется весь UTF-8, у больших файлов только нулевой байт. */
@@ -464,15 +470,26 @@ function reject(detail: string): SandboxRefusal {
 }
 
 /** Состояние файла оригинала: хеш, отсутствие или null, если его нельзя надёжно прочитать. */
-function originalState(source: string, sourceReal: string, rel: string): ManifestEntry | 'missing' | null {
+function originalState(source: string, sourceReal: string, rel: string, snap?: ManifestEntry): ManifestEntry | 'missing' | 'changed' | null {
+  let parent = ''
+  for (const part of rel.split('/').slice(0, -1)) {
+    parent = parent ? parent + '/' + part : part
+    const folder = join(source, parent)
+    try {
+      const st = lstatSync(folder, { throwIfNoEntry: false })
+      if (!st) return 'missing'
+      if (!st.isDirectory() || st.isSymbolicLink() || redirected(folder, sourceReal, parent)) return null
+    } catch { return null }
+  }
   const path = join(source, ...rel.split('/'))
   let st: Stats
   try {
     st = lstatSync(path)
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR' ? 'missing' : null
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : null
   }
   if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1 || redirected(path, sourceReal, rel)) return null
+  if (!snap || snap.size !== st.size) return 'changed'
   const data = readPlannedFile(path, st)
   return data ? { size: data.length, sha256: sha256(data) } : null
 }
@@ -582,12 +599,17 @@ export function reviewSandboxCopy(copy: SandboxCopy, limits: ReviewLimits = DEFA
   // Конфликт: оригинал по изменённому пути уже не совпадает со снимком.
   let conflicts = 0
   const sourceReal = realRoot(copy.source)
+  try {
+    const top = lstatSync(copy.source)
+    if (!top.isDirectory() || top.isSymbolicLink() || sourceReal !== copy.origin.real ||
+        top.dev !== copy.origin.dev || top.ino !== copy.origin.ino) return reject('Папка оригинала заменена')
+  } catch { return reject('Папка оригинала недоступна') }
   for (const change of changes) {
     if (change.path.endsWith('/')) continue
-    const state = sourceReal === null ? null : originalState(copy.source, sourceReal, change.path)
+    const state = sourceReal === null ? null : originalState(copy.source, sourceReal, change.path, manifest.get(change.path))
     if (state === null) return reject(`Не удалось проверить оригинал: ${change.path}`)
     const snap = manifest.get(change.path)
-    const same = state === 'missing' ? !snap : !!snap && snap.sha256 === state.sha256 && snap.size === state.size
+    const same = state === 'missing' ? !snap : state !== 'changed' && !!snap && snap.sha256 === state.sha256 && snap.size === state.size
     if (!same) { change.conflict = true; conflicts++ }
   }
   changes.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))

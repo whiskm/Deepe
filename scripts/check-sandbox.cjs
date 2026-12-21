@@ -783,3 +783,33 @@ test('Windows: команда удаляет файлы копии через AP
     t.diagnostic(`${command}: ${d.r.ok ? 'exit ' + d.r.exit + ', ' + d.r.output.trim() : d.r.detail}; ${target} ${d.has(target) ? 'остался' : 'удалён'}`)
   }
 })
+
+test('просмотр отклоняет замену корня оригинала', () => {
+  const { src, copy, at } = reviewCopy('root-changed')
+  writeFileSync(at('new.txt'), 'new')
+  require('node:fs').renameSync(src, src + '-old')
+  mkdirSync(src)
+  assert.equal(sb.reviewSandboxCopy(copy).ok, false)
+})
+
+test('новый файл за подменённой родительской папкой не считается безопасным', () => {
+  const { src, copy, at } = reviewCopy('changed-parent')
+  mkdirSync(at('new'))
+  writeFileSync(at('new/file.txt'), 'new')
+  const outside = join(base, 'outside-new')
+  mkdirSync(outside)
+  symlinkSync(outside, join(src, 'new'), IS_WIN ? 'junction' : 'dir')
+  assert.equal(sb.reviewSandboxCopy(copy).ok, false)
+})
+
+test('очистка отказывает при ссылке вместо корня и не трогает вложенные ссылки цели', () => {
+  const dir = join(base, 'real-folder')
+  const alias = join(base, 'alias-folder')
+  mkdirSync(dir)
+  mkdirSync(join(base, 'real-target'))
+  symlinkSync(dir, alias, IS_WIN ? 'junction' : 'dir')
+  symlinkSync(join(base, 'real-target'), join(dir, 'keep'), IS_WIN ? 'junction' : 'dir')
+  assert.equal(sb.removeTree(alias), false)
+  assert.ok(existsSync(join(dir, 'keep')))
+  require('node:fs').unlinkSync(join(dir, 'keep'))
+})
