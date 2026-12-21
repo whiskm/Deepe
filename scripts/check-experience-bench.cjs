@@ -262,3 +262,17 @@ test('модель видит только исполняемые на стен�
   }
   assert.ok(rows.some(row => row.advertised.includes('experience_get')))
 })
+
+test('виртуальная среда заменяет только блок чата, сохраняет защиту, опыт и запрос', () => {
+  const session = 'Папка проекта и требование записать заметки'
+  const input = [
+    { role: 'system', content: 'Правила безопасности\n' + session + '\nОпыт проекта' },
+    { role: 'user', content: session },
+    { role: 'tool', content: session }
+  ]
+  const out = virtualMessages(input, 'TEMP_DIR', 'TEMP_PROJECT', session)
+  assert.match(out[0].content, /^Правила безопасности\nПапка проекта: C:\/Project.*недоступны\.\nОпыт проекта$/)
+  assert.deepEqual(out.slice(1), input.slice(1))
+  assert.deepEqual(virtualMessages(input, 'TEMP_DIR', 'TEMP_PROJECT'), input)
+  assert.ok(input[0].content.includes(session))
+})
