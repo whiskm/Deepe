@@ -1010,7 +1010,7 @@ export class ChatLog {
     }
   }
 
-  private systemBubble(cls: string, text: string): void {
+  private systemBubble(cls: string, text: string): HTMLDivElement {
     const row = document.createElement('div')
     row.className = 'msg msg-system'
     const bubble = document.createElement('div')
@@ -1018,10 +1018,11 @@ export class ChatLog {
     bubble.textContent = text
     row.append(bubble)
     this.append(row, true)
+    return row
   }
 
-  addNotice(text: string): void {
-    this.systemBubble('bubble-notice', text)
+  addNotice(text: string, transfers?: StoredChatMessage['transfers']): void {
+    this.attachTransfers(this.systemBubble('bubble-notice', text), transfers)
   }
 
   addError(text: string): void {
@@ -1599,7 +1600,7 @@ export class ChatLog {
   private renderMessages(visible: StoredChatMessage[], results: Map<string, string>, busy: boolean): void {
     for (const m of visible) {
       if (m.notice) {
-        this.systemBubble('bubble-notice', m.content)
+        this.addNotice(m.content, m.transfers)
         continue
       }
       if (m.role === 'user') this.addUser(m.content, Boolean(m.image), true, m.files ?? [], m.origin, m.ts)
@@ -1706,7 +1707,7 @@ export class ChatLog {
         const message = payload.message as StoredChatMessage
         // служебная заметка (плагин выключен, правки откачены): та же плашка, что после перезагрузки ленты
         if (message.notice) {
-          this.addNotice(message.content ?? '')
+          this.addNotice(message.content ?? '', message.transfers)
           break
         }
         if (!message.tool_calls?.length || message.content?.trim()) this.hideThinking()

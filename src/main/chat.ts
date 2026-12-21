@@ -2204,6 +2204,7 @@ async function compactIfNeeded(
 }
 
 export interface TurnState {
+  transfersSaved?: boolean
   sessionId: string
   /** Для телефона и расписания действуют свои сроки подтверждения. */
   origin?: 'phone' | 'schedule'
@@ -2239,6 +2240,16 @@ function experienceHint(first: boolean): string {
 export function closeTurn(turn: TurnState, channel: 'chat:done' | 'chat:error', payload: Record<string, unknown>): void {
   if (turn.closed) return
   turn.closed = true
+  // Запись уже состоялась, даже если ответ после инструмента сорвался.
+  const transfers = !turn.transfersSaved && appliedInTurn(turn)
+  if (transfers) {
+    const message: StoredMessage = {
+      role: 'assistant', notice: true, ts: Date.now(), out: null, transfers,
+      content: 'Ход завершился без итогового ответа. Перенос уже выполнен.'
+    }
+    appendMessage(turn.sessionId, message)
+    emit('chat:assistant', { sessionId: turn.sessionId, message })
+  }
   if (background?.sessionId === turn.sessionId && channel === 'chat:error') background.error = String(payload.message || 'Ошибка ответа')
   emit(channel, { sessionId: turn.sessionId, ...payload, ...(turn.origin ? { origin: turn.origin } : {}) })
 }
@@ -3080,7 +3091,7 @@ async function runSteps(
       if (changes) assistant.changes = changes
       // переносы из изолированной копии в этом ходе: строка «Откатить перенос»
       const transfers = appliedInTurn(turn)
-      if (transfers) assistant.transfers = transfers
+      if (transfers && assistant.content.trim()) assistant.transfers = transfers
     }
     // «исправлено» только когда ответ изменился: тот же ответ после замечаний не проверен и не исправлен
     if (result.toolCalls.length === 0 && review === 'fixing') {
@@ -3108,6 +3119,7 @@ async function runSteps(
     }
 
     appendMessage(sessionId, assistant)
+    if (assistant.transfers) turn.transfersSaved = true
     emit('chat:assistant', { sessionId, message: assistant, usage: result.usage })
     if (result.finishReason === 'length') {
       noticeOnce(turn, 'Ответ обрезан лимитом токенов (Настройки → Модель → Максимум токенов ответа).')

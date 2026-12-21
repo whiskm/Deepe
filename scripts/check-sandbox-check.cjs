@@ -327,3 +327,48 @@ test('Windows: заявленные правки проходят тесты в 
   assert.match(f.text, /TESTS FAILED/)
   assert.equal(f.plan, undefined)
 })
+
+for (const [name, output, truncated, late] of [
+  ['substring', '10 failed', false, false],
+  ['cut', '0 failed', true, false],
+  ['late', '0 failed', false, true]
+]) test('нет подтверждения и плана при ' + name, async () => {
+  let now = 0
+  const r = await ck.runSandboxCheck({ files: FILES, command: 'test.cmd', expect: '0 failed' },
+    { ...env('proof-' + name), deadline: 300000, now: () => now },
+    fakeRun(() => { if (late) now = 300001; return { output, truncated } }))
+  assert.notEqual(r.status, 'passed')
+  assert.equal(r.plan, undefined)
+})
+
+test('исправление в том же ходе: чистая копия, дубль не запущен, четвёртая попытка запрещена', async () => {
+  const e = env('retry')
+  const before = treeHash(e.source)
+  const turn = {}
+  const dirs = new Set()
+  const run = fakeRun((at, copy) => {
+    dirs.add(copy.dir)
+    assert.equal(existsSync(at('leftover.txt')), false)
+    if (readFileSync(at('config.txt'), 'utf8').trim() === 'VALUE=43') return { output: 'TESTS PASSED' }
+    writeFileSync(at('leftover.txt'), 'failed attempt')
+    return { exit: 1, output: 'TESTS FAILED' }
+  })
+  const attempt = async value => {
+    const req = { files: [{ path: 'config.txt', text: 'VALUE=' + value }], command: 'test.cmd', expect: 'TESTS PASSED', transfer: true }
+    const slot = ck.reserveAttempt(turn, ck.requestKey(req), 3)
+    if (!slot.ok) return slot
+    return ck.runExclusive(() => ck.runSandboxCheck(req, { ...e, deadline: slot.deadline }, run))
+  }
+  const first = await attempt(40)
+  assert.equal(first.status, 'failed')
+  assert.equal(first.plan, undefined)
+  assert.match((await attempt(40)).reason, /уже проверялись/)
+  assert.equal((await attempt(41)).status, 'failed')
+  const fixed = await attempt(43)
+  assert.equal(fixed.status, 'passed', fixed.text)
+  assert.deepEqual(fixed.plan.artifacts, [])
+  assert.match((await attempt(44)).reason, /3 из 3/)
+  assert.equal(dirs.size, 3)
+  assert.deepEqual(readdirSync(e.root), [])
+  assert.equal(treeHash(e.source), before)
+})

@@ -241,4 +241,18 @@ test('опыт в обычном чате, с расширенной памят�
   projectChat(projectA)
   await ask('Сделай презентацию')
   assert.doesNotMatch(JSON.stringify(requests), /HINT_ONLY|experience_get/)
+
+  // После записи возможны остановка, сбой модели или лимит шагов без финального ответа.
+  const { noteApplied } = require('../src/main/sandboxTransferGate.ts')
+  for (const channel of ['chat:done', 'chat:error']) {
+    const turn = { sessionId: projectChat().id, closed: false }
+    noteApplied(turn, 'transfer-a', 2)
+    noteApplied(turn, 'transfer-b', 1)
+    chat.closeTurn(turn, channel, { aborted: true })
+    chat.closeTurn(turn, 'chat:done', {})
+    const saved = chat.readSession(turn.sessionId)
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].notice, true)
+    assert.deepEqual(saved[0].transfers, [{ id: 'transfer-a', files: 2 }, { id: 'transfer-b', files: 1 }])
+  }
 })

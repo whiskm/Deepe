@@ -427,3 +427,15 @@ test('Windows: проверка помощником, карточка, пере
   assert.deepEqual([rb.ok, rb.kept], [true, []])
   assert.equal(treeHash(source), before)
 })
+
+test('смена проекта сразу после клика отменяет запись', async () => {
+  const { source, before, report, journal } = await checked('switch-after')
+  const w = answering(source, (c, id) => {
+    gate.answerTransfer({ windowId: id, phone: false }, c.planId, c.digest, true)
+    w.projects.delete('s1')
+  })
+  const text = await gate.offerTransfer(report, 'test.cmd', { windowId: 7, sessionId: 's1', source },
+    new AbortController().signal, { journalRoot: journal, turn: {} })
+  assert.equal(treeHash(source), before)
+  assert.equal(text, gate.OUTCOME_TEXT.project_changed)
+})

@@ -278,15 +278,18 @@ export async function runSandboxCheck(req: CheckRequest, env: CheckEnv, run: typ
     verdict = result.timedOut ? `не пройдено: остановлено по времени (${wallSeconds} с)`
       : result.limit ? `не пройдено: сработал лимит (${result.limit === 'cpu' ? 'процессорное время' : result.limit === 'memory' ? 'память' : 'число процессов'})`
         : `не пройдено: код выхода ${result.exit}`
+  } else if (result.truncated || now() >= env.deadline) {
+    status = 'unconfirmed'
+    verdict = result.truncated ? 'не подтверждено: вывод обрезан' : 'не подтверждено: истекло время проверки'
   } else if (req.expect === undefined) {
     status = 'unconfirmed'
     verdict = 'не подтверждено: код 0, ожидаемая строка expect не задана. Код 0 сам по себе не доказывает, что тесты прошли'
-  } else if (result.output.includes(req.expect)) {
+  } else if (result.output.split(/\r?\n/).some(line => line.trim() === req.expect?.trim())) {
     status = 'passed'
     verdict = `подтверждено: код 0, вывод содержит «${req.expect}»`
   } else {
     status = 'failed'
-    verdict = `не пройдено: код 0, но в выводе нет «${req.expect}»${result.truncated ? ' (вывод обрезан по лимиту)' : ''}`
+    verdict = `не пройдено: код 0, но в выводе нет «${req.expect}»`
   }
   const { declared, plan } = state
   const artifacts = result.review.changes.filter(c => !declared?.has(c.path) && c.kind === 'created').map(c => c.path)

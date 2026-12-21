@@ -165,6 +165,7 @@ export async function offerTransfer(
   const outcome = await requestTransfer(card, binding, signal)
   if (outcome !== 'approved') return OUTCOME_TEXT[outcome]
   if (signal.aborted) return OUTCOME_TEXT.aborted
+  if (deps?.projectDir(binding.sessionId) !== plan.source) return OUTCOME_TEXT.project_changed
   const r = (opts.apply ?? applyTransfer)(plan, { digest: plan.digest }, { journalRoot: opts.journalRoot })
   if (r.ok) {
     noteApplied(opts.turn, r.id, r.applied)
