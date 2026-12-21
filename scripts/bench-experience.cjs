@@ -304,7 +304,7 @@ function parseArgs() {
 
 // ---------- плечо: один сценарий в одном профиле ----------
 
-async function runArm(scenarioId, arm, live) {
+async function runArm(scenarioId, arm, live, offlineSteps = 8) {
   const { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, rmSync, mkdirSync } = require('node:fs')
   const { tmpdir } = require('node:os')
   const { join } = require('node:path')
@@ -361,7 +361,7 @@ async function runArm(scenarioId, arm, live) {
   require('../src/main/secrets.ts').getApiKey = () => apiKey
   settings.setValue('model.baseUrl', live ? 'https://api.deepseek.com' : 'http://127.0.0.1:1')
   settings.setValue('model.chatModel', 'deepseek-flash')
-  settings.setValue('agent.maxSteps', live ? 20 : 8)
+  settings.setValue('agent.maxSteps', live ? 20 : offlineSteps)
   settings.setValue('tokens.summary', false)
   settings.setValue('memory.learn', arm === 'with')
   settings.setValue('memory.autoLearn', arm === 'with')
@@ -435,6 +435,23 @@ async function runArm(scenarioId, arm, live) {
     }
   }
 
+  // При исчерпании шагов нет финального сообщения со spent. Сохраняем usage
+  // каждого ответа чата. Фоновые разборы идут отдельно через jobs.
+  const { estimateCost } = require('../src/main/pricing.ts')
+  const complete = llm.streamCompletion
+  let observed
+  llm.streamCompletion = async opts => {
+    const reply = await complete(opts)
+    if (observed && !opts.jsonOutput) {
+      const usage = reply.usage ?? {}
+      observed.calls++
+      observed.tokensIn += Number(usage.prompt_tokens ?? 0)
+      observed.tokensOut += Number(usage.completion_tokens ?? 0)
+      observed.costUsd += estimateCost(opts.model, usage)
+    }
+    return reply
+  }
+
   // итог фонового разбора эпизода: причины отклонения черновиков идут в метрики
   const jobs = []
   const schedule = exp.experienceLearner.schedule.bind(exp.experienceLearner)
@@ -481,6 +498,7 @@ async function runArm(scenarioId, arm, live) {
       const jobsBefore = jobs.length
       const startLen = chat.readSession(sessionId).length
       const finished = new Promise(resolve => { done = resolve })
+      observed = { calls: 0, tokensIn: 0, tokensOut: 0, costUsd: 0 }
       chat.sendMessage(ep.question)
       if (!await finished) throw Error('Ошибка чата в ' + scenario.id + '/' + arm + '/' + (index + 1))
       await exp.experienceLearner.idle()
@@ -501,6 +519,7 @@ async function runArm(scenarioId, arm, live) {
       const score = scoreTask(episode.world, tried, attempts.map(a => a.ok))
       const analyses = await Promise.all(jobs.slice(jobsBefore))
       const final = turn.filter(m => m.role === 'assistant' && !m.tool_calls?.length).pop()
+      const spent = final?.spent ?? observed
       const cardIds = final?.experience?.cards ?? []
       const shown = []
       for (const ref of cardIds) {
@@ -524,10 +543,10 @@ async function runArm(scenarioId, arm, live) {
         actions: commands.length,
         commands,
         attempts: tried,
-        mainCalls: final?.spent?.calls ?? 0,
-        tokens: (final?.spent?.tokensIn ?? 0) + (final?.spent?.tokensOut ?? 0) +
+        mainCalls: spent.calls,
+        tokens: spent.tokensIn + spent.tokensOut +
           analyses.reduce((n, job) => n + job.tokensIn + job.tokensOut, 0),
-        costUsd: Number(((final?.spent?.costUsd ?? 0) + analyses.reduce((n, job) => n + job.costUsd, 0)).toFixed(8)),
+        costUsd: Number((spent.costUsd + analyses.reduce((n, job) => n + job.costUsd, 0)).toFixed(8)),
         shown: shown.length,
         applied: applied.length,
         helped: shown.filter(s => s.state === 'helped').length,
@@ -688,7 +707,7 @@ function runAll({ live = false } = {}) {
   return rows
 }
 
-module.exports = { runAll, table, SCENARIOS, scoreTask, worldShell, splitShell, virtualMessages, canonicalAction }
+module.exports = { runArm, runAll, table, SCENARIOS, scoreTask, worldShell, splitShell, virtualMessages, canonicalAction }
 
 if (require.main === module) {
   const args = parseArgs()
