@@ -675,7 +675,7 @@ test('Windows: изменения команды попадают в просм�
   const root = join(base, 'root-rv-win')
   const r = await sb.sandboxRun({ enabled: true, helper: HELPER, root, source: src,
     // del из cmd в контейнере отказывает (Access is denied), удаление через API работает: см. тест ниже.
-    command: 'echo VALUE=43> config.txt & echo new> src\\new.txt & powershell -NoProfile -NonInteractive -Command "[IO.File]::Delete(\'src\\app.txt\')" & echo TESTS PASSED' })
+    command: '(echo VALUE=43)> config.txt & (echo new)> src\\new.txt & powershell -NoProfile -NonInteractive -Command "[IO.File]::Delete(\'src\\app.txt\')" & echo TESTS PASSED' })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.equal(r.exit, 0)
   assert.deepEqual(r.review.changes.map(c => c.path + ':' + c.kind), ['config.txt:modified', 'src/app.txt:deleted', 'src/new.txt:created'],
