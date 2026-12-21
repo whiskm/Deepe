@@ -233,3 +233,18 @@ test('мир оболочки: npm run, node build.js и --ключ=значен
   assert.deepEqual(run('npm run build -- --profile amber').attempts, [{ cmd: 'npm run build -- --profile amber', ok: false }])
   assert.match(run('Get-Item dist\\web.js').out, /Name {3}: web\.js/)
 })
+
+test('лимит шагов без итогового ответа: первый вызов каждого эпизода учитывается один раз', () => {
+  const { execFileSync } = require('node:child_process')
+  const script = `require('./bench-experience.cjs').runArm('S1', 'without', false, 1)
+    .then(rows => console.log('COST ' + JSON.stringify(rows)))`
+  const lines = execFileSync(process.execPath, ['-e', script], { cwd: __dirname, encoding: 'utf8', timeout: 30000 })
+  const limited = JSON.parse(lines.split('\n').find(l => l.startsWith('COST ')).slice(5))
+  assert.equal(limited.length, 3)
+  for (const row of limited) {
+    assert.equal(row.actions, 1)
+    assert.equal(row.mainCalls, 1)
+    assert.ok(row.tokens > 40)
+    assert.ok(row.costUsd > 0)
+  }
+})
