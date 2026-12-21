@@ -82,7 +82,15 @@ function splitShell(command) {
 }
 
 // В том числе в системном сообщении и вложенном JSON заменяем временные пути.
-function virtualMessages(messages, dir, projectDir) {
+function virtualMessages(messages, dir, projectDir, session = '') {
+  // Временный проект стенда не содержит заметок. Обычная инструкция требует
+  // записать их и приложить файлы из рабочей папки, которой нет в worldShell.
+  // Меняем только сгенерированный блок в системной инструкции основного чата.
+  if (session) {
+    const environment = 'Папка проекта: C:/Project. shell_run работает в ней. Это виртуальная оболочка для просмотра проекта и запуска команд сборки и проверки. Запись заметок, произвольных файлов и отправка вложений недоступны.'
+    messages = messages.map(m => m.role === 'system' && typeof m.content === 'string' && m.content.includes(session)
+      ? { ...m, content: m.content.replace(session, environment) } : m)
+  }
   return JSON.parse(JSON.stringify(messages, (_, value) => {
     if (typeof value !== 'string') return value
     for (const [path, alias] of [[projectDir, 'C:/Project'], [dir, 'C:/Bench']]) {
@@ -426,7 +434,7 @@ async function runArm(scenarioId, arm, live, offlineSteps = 8) {
     llm.streamCompletion = opts => {
       if (opts.model !== 'deepseek-flash' || opts.baseUrl !== 'https://api.deepseek.com') throw Error('Unexpected model or endpoint')
       // Текст ошибки сервера может содержать часть ключа. В журнал чата передаём только статус.
-      return real({ ...opts, messages: virtualMessages(opts.messages, dir, dirs[episode.project]) }).catch(err => {
+      return real(opts).catch(err => {
         if (err instanceof llm.LlmError) throw new llm.LlmError(err.status, 'Flash HTTP ' + err.status)
         throw err
       })
@@ -434,6 +442,7 @@ async function runArm(scenarioId, arm, live, offlineSteps = 8) {
   } else {
     llm.streamCompletion = async opts => {
       const system = typeof opts.messages[0]?.content === 'string' ? opts.messages[0].content : ''
+      if (!opts.jsonOutput && (!system.includes('Это виртуальная оболочка') || system.includes('допиши это коротко'))) throw Error('Некорректная инструкция стенда')
       const prompt = Math.ceil(JSON.stringify(opts.messages).length / 4)
       const reply = opts.jsonOutput && system.includes('фоновый аналитик опыта') ? analyst(opts) : opts.jsonOutput ? null : policy(opts)
       if (!reply) throw Error('Unexpected offline request')
@@ -449,7 +458,9 @@ async function runArm(scenarioId, arm, live, offlineSteps = 8) {
   let observed
   llm.streamCompletion = async opts => {
     for (const t of opts.tools ?? []) advertised.add(t.function.name)
-    const reply = await complete(opts)
+    const session = opts.jsonOutput ? '' : chat.sessionPrompt(sessionId)
+    const messages = virtualMessages(opts.messages, dir, dirs[episode.project], session)
+    const reply = await complete({ ...opts, messages })
     if (observed && !opts.jsonOutput) {
       const usage = reply.usage ?? {}
       observed.calls++
