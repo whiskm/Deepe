@@ -21,7 +21,7 @@ import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
 import { contextProvenance, RETOLD_SOURCE, MEMORY_SOURCE, answerTaints, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
 import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
-import { hasUntrustedExperienceSources, learningCommand, learningShownCommand, reportedFailure, shellReadsExternal, usesPriorShellOutput, type LearningToolStep } from '../shared/experienceLearn'
+import { hasUntrustedExperienceSources, learningCommand, learningShownCommand, reportedFailure, shellNonProof, shellReadsExternal, usesPriorShellOutput, type LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
 import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
@@ -627,6 +627,7 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
   const commands = new Map<string, string>()
   const shown = new Map<string, string>()
   const reads = new Set<string>()
+  const nonProof = new Set<string>()
   const out: LearningToolStep[] = []
   for (const m of messages) {
     if (m.role === 'assistant' && m.tool_calls?.length) {
@@ -636,9 +637,12 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
         commands.delete(call.id)
         shown.delete(call.id)
         reads.delete(call.id)
+        nonProof.delete(call.id)
         if (call.function.name === 'shell_run' || call.function.name === 'shell_job') {
           // Сам текст команды не сохраняем: только признак чтения файла или сети.
-          if (shellReadsExternal(toolArgs(call.function.arguments).command)) reads.add(call.id)
+          const raw = toolArgs(call.function.arguments).command
+          if (shellReadsExternal(raw)) reads.add(call.id)
+          if (shellNonProof(raw)) nonProof.add(call.id)
         }
         if (call.function.name === 'shell_run') {
           const command = learningCommand(call.function.arguments)
@@ -667,6 +671,7 @@ export function extractLearningTools(messages: StoredMessage[]): LearningToolSte
         ...(name === 'shell_run' && commands.has(m.tool_call_id) ? { command: commands.get(m.tool_call_id) } : {}),
         ...(name === 'shell_run' && Number.isInteger(m.exit) ? { exit: m.exit } : {}),
         ...(reads.has(m.tool_call_id) ? { reads: true } : {}),
+        ...(nonProof.has(m.tool_call_id) ? { nonProof: true } : {}),
         ...(name === 'shell_run' && shown.has(m.tool_call_id) ? { shown: shown.get(m.tool_call_id) } : {}),
         output: content,
         failed: reportedFailure({ name, failed: toolFailed(content), exit: m.exit })
