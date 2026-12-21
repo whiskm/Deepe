@@ -17,7 +17,7 @@ const names: Record<string, string> = {
   files: 'list_dir read_file send_file write_file edit_file file_search file_manage undo project',
   archive: 'archive', office: 'office_edit', convert: 'convert', web: 'web_search web_fetch deep_research browser',
   mcp: 'mcp', system: 'window_list window_close open wait clipboard ui_move ui_click ui_drag ui_type ui_key ui_scroll screen_capture screen_text',
-  code: 'shell_run shell_job run_code', app: 'app_control memory show_animation source plugins plugin_control', schedule: 'schedule'
+  code: 'shell_run shell_job run_code sandbox_check', app: 'app_control memory show_animation source plugins plugin_control', schedule: 'schedule'
 }
 const mapping = new Map(Object.entries(names).flatMap(([g, list]) => list.split(' ').map(n => [n, g] as const)))
 const group = (n: string) => n.startsWith('mcp_') ? 'mcp' : mapping.get(n) ?? 'other'

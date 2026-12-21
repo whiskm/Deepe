@@ -355,7 +355,7 @@ function clipOneLine(text: string, max: number): string {
 
 /* ----------------------- подсказка продолжения и обрезка ----------------------- */
 
-const CODE_TOOLS = new Set(['shell_run', 'shell_job', 'run_code'])
+const CODE_TOOLS = new Set(['shell_run', 'shell_job', 'run_code', 'sandbox_check'])
 const LIST_TOOLS = new Set(['list_dir', 'file_search'])
 
 export interface TruncateResult {

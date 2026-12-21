@@ -33,6 +33,10 @@ export interface ToolContext {
    * Не вызывается при остановке, таймауте и ошибке запуска.
    */
   onExit?: (code: number) => void
+  /** ход чата: ключ лимитов на ход (sandbox_check) */
+  turn?: object
+  /** откуда ход: ПК, телефон или расписание */
+  origin?: 'pc' | 'phone' | 'schedule'
 }
 
 const REQUEST_USD = 0.00075

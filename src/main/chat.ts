@@ -562,6 +562,8 @@ const EXTERNAL_TOOLS: Record<string, (args: Record<string, unknown>) => string> 
   archive: (a) => (a.action === 'read' ? `файл ${String(a.name ?? '?')} из архива` : `архив ${basename(String(a.path ?? '')) || '?'}`),
   // программа печатает прочитанные файлы и ответы сайтов
   run_code: () => 'вывод кода',
+  // тесты в копии печатают файлы проекта и всё, что напишет команда
+  sandbox_check: () => 'вывод проверки в копии',
   // отчёты помощников пересказывают прочитанные ими файлы и страницы
   delegate: () => 'отчёты помощников',
   // страницы в браузере Дипи пишут сайты
@@ -2372,7 +2374,7 @@ async function runReadBatch(
     if (signal.aborted) return INTERRUPTED_TOOL
     emit('chat:tool', { sessionId, id: call.id, status: 'start', name, args })
     let output = await untilStopped(runTool(name, args, signal, {
-      sessionId, sources: opts.sources, ...opts.toolContext, onExit: code => exits.set(call.id, code)
+      sessionId, sources: opts.sources, ...opts.toolContext, turn, origin: turn.origin ?? 'pc', onExit: code => exits.set(call.id, code)
     }), signal)
     const first = noteTrouble(turn, output)
     // чужой текст помечаем, как у одиночного вызова
@@ -2602,7 +2604,7 @@ export async function executeToolCalls(
     const callStarted = Date.now()
     let exit: number | undefined
     let output = await untilStopped(runTool(toolName, callArgs, signal, {
-      sessionId, sources: opts.sources, ...opts.toolContext, onExit: code => { exit = code }
+      sessionId, sources: opts.sources, ...opts.toolContext, turn, origin: turn.origin ?? 'pc', onExit: code => { exit = code }
     }), signal)
     const firstTrouble = noteTrouble(turn, output)
     // исходящие файлы (send_file): событие чата и привязка к ответу Дипи в этом ходе
