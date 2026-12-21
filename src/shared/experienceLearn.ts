@@ -617,6 +617,101 @@ export function evaluateLearningWorthiness(input: LearningTurnInput): Worthiness
   return { worth: true, triggers, reason: 'ok' }
 }
 
+// ---------- Локальная подсказка о способе проверки (без аналитика) ----------
+
+/** Причины отказа оценки, при которых смешанный ход ещё может дать локальную подсказку. */
+export const LOCAL_HINT_REASONS: ReadonlySet<string> = new Set(['derived_param', 'mixed_unconfirmed'])
+
+/** Метка подсказки. По ней же находим её после ручной правки или архивации. */
+export const LOCAL_HINT_TAG = 'проверка-профиля'
+const LOCAL_HINT_TITLE = 'Сверить профиль или конфигурацию с настройками проекта'
+const LOCAL_HINT_ERROR = 'Команда завершилась с ошибкой: не найдена конфигурация или профиль.'
+const PROFILE_CATEGORY = 'не найдена конфигурация или профиль'
+
+// Одна операция: та же команда без флага профиля или с другим значением одного флага.
+function profileOperation(command: string | undefined): { base: string; value?: string } | undefined {
+  if (!command) return
+  const m = command.match(/^(npm run build)(?: -- --(?:profile|config)[ =]([a-z][\w.-]{0,31}))?$/) ??
+    command.match(/^([a-z][\w-]{0,31} (?:build|export|test|check|compile|validate))(?: --(?:profile|config|configuration|preset|target)[ =]([a-z][\w.-]{0,31}))?$/i)
+  return m ? { base: m[1], ...(m[2] ? { value: m[2] } : {}) } : undefined
+}
+
+// Чтение файлов проекта без сети, путей и операторов. Остальные команды делают ход неоднозначным.
+const LOCAL_READ = /^(?:type|cat|more|head|tail|gc|get-content|dir|ls|tree|findstr|select-string|grep|rg)(?: |$)/i
+const LOCAL_READ_TOOLS = new Set(['read_file', 'list_dir'])
+
+export type LocalCheckHint = { draft: ExperienceDraft } | { reason: string }
+
+/**
+ * Подсказка о способе проверки после исправленной ошибки выбора профиля в смешанном ходе.
+ * Все поля карточки берутся из закрытого набора готовых текстов: ни команд, ни значений,
+ * ни строк вывода или прочитанных файлов. Подтверждение только по коду ОС и итогу сборки.
+ */
+export function localCheckHint(input: LearningTurnInput): LocalCheckHint {
+  if (input.aborted || input.incomplete || input.origin === 'schedule') return { reason: 'gate' }
+  if (!input.question.trim() || !input.answer.trim()) return { reason: 'empty' }
+  const admission = learningAdmission(input)
+  if (admission.mode !== 'mixed') return { reason: 'not_mixed' }
+  if (input.presentedExperiences?.length) return { reason: 'presented' }
+  if (input.tools.some(t => t.name === 'sandbox_check')) return { reason: 'sandbox_check' }
+  // Независимая команда уже разбирается аналитиком: подсказка его не заменяет.
+  if (mixedProof(input).length) return { reason: 'independent' }
+  // Прочитанное в ходе: только файлы и папки, без сайтов, поиска, архивов и вывода программ.
+  const own = input.sources.filter(s => s !== SHELL_SOURCE && s !== RETOLD_SOURCE && !(input.priorSources ?? []).includes(s))
+  if (own.some(s => !/^(?:файл|папка) /u.test(s) || / из архива$/u.test(s))) return { reason: 'source' }
+
+  const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
+  const proof = steps.at(-1)
+  const op = profileOperation(proof?.command)
+  if (!proof || proof.name !== 'shell_run' || proof.reads || proof.nonProof || shellNonProof(proof.command) ||
+      !op?.value || !confirmedCommand(proof)) return { reason: 'no_proof' }
+
+  let failures = 0
+  for (const step of steps.slice(0, -1)) {
+    if (LOCAL_READ_TOOLS.has(step.name)) {
+      if (failedStep(step)) return { reason: 'uncertain' }
+      continue
+    }
+    if (step.name !== 'shell_run' || !Number.isInteger(step.exit) || step.nonProof || shellNonProof(stepCommand(step))) {
+      return { reason: 'uncertain' }
+    }
+    const cmd = stepCommand(step)
+    const same = profileOperation(cmd)
+    if (same && !step.reads) {
+      // Другие значения того же флага — только как подтверждённые ошибки профиля.
+      if (same.base !== op.base || same.value === op.value || step.exit === 0 ||
+          shellCategory(step) !== PROFILE_CATEGORY) return { reason: 'other_operation' }
+      failures++
+      continue
+    }
+    if (!cmd || !LOCAL_READ.test(cmd) || step.exit !== 0 || failedStep(step)) return { reason: 'uncertain' }
+  }
+  if (!failures) return { reason: 'no_failure' }
+
+  const project = namedProject(input.question)
+  const situation = (project ? 'Проект ' + project + '. ' : '') +
+    'Сборка или тесты зависят от профиля или конфигурации, которые включены в настройках проекта.'
+  const draft: ExperienceDraft = {
+    kind: 'repair',
+    title: LOCAL_HINT_TITLE,
+    situation,
+    error: LOCAL_HINT_ERROR,
+    cause: '',
+    attempts: [],
+    fix: 'Перед запуском посмотри в файлах проекта, какой профиль или конфигурация сейчас включены, и укажи их явно. ' +
+      'Значение из прошлых чатов не подставляй: настройки могли измениться.',
+    check: 'Команда завершается с кодом 0 и сообщает об успехе.',
+    tags: [LOCAL_HINT_TAG, 'конфигурация']
+  }
+  if (unsafeDraft(draft)) return { reason: 'unsafe_input' }
+  return { draft }
+}
+
+/** Карточка подсказки, в том числе изменённая вручную или в архиве. */
+export function isLocalCheckHint(card: Pick<Experience, 'title' | 'error' | 'tags'>): boolean {
+  return card.title === LOCAL_HINT_TITLE || card.error === LOCAL_HINT_ERROR || card.tags.includes(LOCAL_HINT_TAG)
+}
+
 /** Короткий поисковый запрос для подбора существующих записей перед фоновым анализом. */
 export function learningSearchQuery(input: LearningTurnInput): string {
   const parts: string[] = [clip(input.question, 400)]

@@ -32,7 +32,7 @@ const codes = new Set(`
   revision_mismatch invalid_eval_state unverified_helped unverified_failed ambiguous_evidence rejected
   invalid secret link duplicate missing conflict full unreadable version pinned user_edited unsafe_update
   ok superseded evaluated nothing_saved eval_duplicate eval_stale eval_missing
-  mixed_source mixed_unconfirmed derived_param external_text
+  mixed_source mixed_unconfirmed derived_param external_text local_hint
 `.trim().split(/\s+/))
 
 export type LearningDiagnostic = {

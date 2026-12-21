@@ -281,3 +281,8 @@ test('контроль через чат: перенос исправления,
   const { execFileSync } = require('node:child_process')
   execFileSync(process.execPath, [join(__dirname, 'experience-controls.cjs')], { timeout: 60000 })
 })
+
+test('контроль через чат: локальная подсказка о проверке профиля без значения и только в своей области', () => {
+  const { execFileSync } = require('node:child_process')
+  execFileSync(process.execPath, [join(__dirname, 'experience-hint-controls.cjs')], { timeout: 60000 })
+})
