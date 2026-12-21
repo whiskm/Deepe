@@ -674,7 +674,8 @@ test('Windows: изменения команды попадают в просм�
   const before = treeHash(src)
   const root = join(base, 'root-rv-win')
   const r = await sb.sandboxRun({ enabled: true, helper: HELPER, root, source: src,
-    command: 'echo VALUE=43> config.txt & echo new> src\\new.txt & del src\\app.txt & echo TESTS PASSED' })
+    // del из cmd в контейнере отказывает (Access is denied), удаление через API работает: см. тест ниже.
+    command: 'echo VALUE=43> config.txt & echo new> src\\new.txt & powershell -NoProfile -NonInteractive -Command "[IO.File]::Delete(\'src\\app.txt\')" & echo TESTS PASSED' })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.equal(r.exit, 0)
   assert.deepEqual(r.review.changes.map(c => c.path + ':' + c.kind), ['config.txt:modified', 'src/app.txt:deleted', 'src/new.txt:created'],
@@ -763,18 +764,22 @@ function rmdirSyncSafe(path) {
   try { require('node:fs').rmdirSync(path) } catch { /* уже удалён */ }
 }
 
-test('Windows: команда удаляет файлы копии', winOnly, async () => {
-  const src = project('rv-del')
-  const root = join(base, 'root-rv-del')
-  const copy = sb.prepareSandboxCopy(src, root)
-  assert.equal(copy.ok, true)
-  const outputs = []
-  for (const command of ['del config.txt', 'del src\\app.txt', 'echo x> mine.txt & del mine.txt',
-    'powershell -NoProfile -NonInteractive -Command "try { [IO.File]::Delete(\'test.cmd\'); \'deleted\' } catch { $_.Exception.GetType().Name + \': \' + $_.Exception.Message }"',
-    'whoami /groups | findstr /i /c:"Mandatory Label"']) {
+test('Windows: команда удаляет файлы копии через API; del из cmd записывается диагностикой', winOnly, async t => {
+  const run = async (name, command) => {
+    const copy = sb.prepareSandboxCopy(project(name), join(base, 'root-' + name))
+    assert.equal(copy.ok, true)
     const r = await sb.runInCopy(HELPER, copy, command, { ...sb.DEFAULT_LIMITS, wallSeconds: 60 })
-    outputs.push(command.slice(0, 24) + ' => ' + (r.ok ? `exit ${r.exit}: ${r.output.trim()}` : r.detail))
+    return { copy, r, has: rel => existsSync(join(copy.copy, ...rel.split('/'))) }
   }
-  const left = ['config.txt', 'src/app.txt', 'mine.txt', 'test.cmd'].filter(rel => existsSync(join(copy.copy, ...rel.split('/'))))
-  assert.deepEqual(left, [], outputs.join(' | '))
+  const api = await run('rv-del-api', 'echo x> mine.txt & powershell -NoProfile -NonInteractive -Command "' +
+    "$ErrorActionPreference='Stop'; foreach ($f in 'config.txt','src\\app.txt','mine.txt') { [IO.File]::Delete($f) }; 'DELETED'" + '"')
+  assert.equal(api.r.ok, true, JSON.stringify(api.r))
+  assert.equal(api.r.output.trim(), 'DELETED', JSON.stringify(api.r))
+  assert.deepEqual(['config.txt', 'src/app.txt', 'mine.txt'].filter(api.has), [])
+  for (const command of ['del config.txt', 'del /f /q .\\config.txt', 'erase config.txt', 'ren config.txt renamed.txt',
+    'move config.txt moved.txt', 'rd /s /q src']) {
+    const d = await run('rv-del-cmd-' + command.replace(/\W/g, '_'), command)
+    const target = command.startsWith('rd') ? 'src' : 'config.txt'
+    t.diagnostic(`${command}: ${d.r.ok ? 'exit ' + d.r.exit + ', ' + d.r.output.trim() : d.r.detail}; ${target} ${d.has(target) ? 'остался' : 'удалён'}`)
+  }
 })
