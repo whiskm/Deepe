@@ -116,6 +116,11 @@ test('мир оболочки: просмотр файлов и версий о�
     assert.ok(!run('pwd').out.includes(root))
     assert.equal(run('cat src/app.py').out, project.get('src/app.py'))
     assert.equal(run('type build.py').out, project.get('build.py'))
+    assert.deepEqual(run('dir C:\\Project'), run('dir'))
+    assert.deepEqual(run('dir C:/Project/SRC'), run('dir src'))
+    assert.deepEqual(run('type C:/Project/build.py'), run('type build.py'))
+    assert.equal(run('type C:/ProjectOther/build.py').exit, 1)
+    assert.equal(run('type C:/Project/../build.py').exit, 1)
     project.set('package.json', '{"name":"new"}')
     assert.equal(run('cat package.json').out, '{"name":"new"}')
     project.set('package.json', '{"name":"app"}')
@@ -247,4 +252,13 @@ test('лимит шагов без итогового ответа: первый
     assert.ok(row.tokens > 40)
     assert.ok(row.costUsd > 0)
   }
+})
+
+test('модель видит только исполняемые на стенде инструменты, включая доступный опыт', () => {
+  for (const row of rows) {
+    assert.ok(row.advertised.includes('shell_run'))
+    const allowed = row.arm === 'with' ? ['shell_run', 'experience_search', 'experience_get'] : ['shell_run']
+    assert.deepEqual(row.advertised.filter(name => !allowed.includes(name)), [])
+  }
+  assert.ok(rows.some(row => row.advertised.includes('experience_get')))
 })
