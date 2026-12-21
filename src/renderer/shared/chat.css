@@ -666,6 +666,42 @@
 }
 
 /* «Изменено N файлов · Откатить» под ответом, в котором Дипи меняла файлы */
+.transfer-file {
+  font-size: calc(11px * var(--font-scale, 1));
+}
+
+.transfer-file summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.transfer-diff {
+  max-height: 260px;
+  overflow: auto;
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: calc(11px * var(--font-scale, 1));
+  line-height: 1.4;
+  white-space: pre;
+}
+
+.transfer-diff .add {
+  color: var(--ok-text);
+}
+
+.transfer-diff .del {
+  color: var(--bad-text);
+}
+
+.transfer-note {
+  font-size: calc(11px * var(--font-scale, 1));
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .msg-changes {
   display: flex;
   flex-wrap: wrap;

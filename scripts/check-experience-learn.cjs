@@ -1551,7 +1551,7 @@ test('смешанный ход: режим зависит от того, ког
     assert.deepEqual(learningAdmission(mixedTurn({ priorSources: prior })), { mode: 'refused', reason: 'untrusted' }, prior[0])
   }
   // в ходе прочитано то, что сверить нельзя
-  for (const source of ['память из внешнего текста', 'снимок экрана', 'отчёты помощников', 'данные плагина x', 'сервер MCP «x»']) {
+  for (const source of ['вывод проверки в копии', 'память из внешнего текста', 'снимок экрана', 'отчёты помощников', 'данные плагина x', 'сервер MCP «x»']) {
     assert.deepEqual(learningAdmission(mixedTurn({ sources: ['вывод команды', 'файл NOTES.md', source] })), { mode: 'refused', reason: 'mixed_source' }, source)
   }
   // пересказ без прочитанного в ходе текста
