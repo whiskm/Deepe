@@ -1,4 +1,7 @@
-import type { ChangesState, ChatAttachmentInfo, OutFileInfo, SettingDuration, SettingRequest, StoredChatMessage, TurnSpent } from '../../shared/api'
+import type {
+  ChangesState, ChatAttachmentInfo, OutFileInfo, SandboxTransferCard, SandboxTransferResolved, SandboxTransferState, SettingDuration, SettingRequest,
+  StoredChatMessage, TurnSpent
+} from '../../shared/api'
 import type { ChatExperienceCardRef, ChatExperienceMeta, ExperienceUserFeedbackRating } from '../../shared/experienceUi'
 import { ensureAttachmentStyles, fileTags } from './attachments'
 import { icon, setIcon, type IconName } from './icons'
@@ -154,6 +157,11 @@ export class ChatLog {
   private shownFiles = new Set<string>()
   /** точки отката открытого чата: пометки «Изменено N файлов · Откатить» под ответами */
   private changeStates: Record<string, ChangesState> = {}
+  /** карточки переноса из изолированной копии, ждущие ответа: planId → карточка (этап 6) */
+  private transferWaiting = new Map<string, SandboxTransferCard>()
+  private transferEls = new Map<string, HTMLElement>()
+  /** состояния журналов переноса открытого чата: строки «Перенесено N файлов · Откатить перенос» */
+  private transferStates: Record<string, SandboxTransferState | null> = {}
 
   constructor(private readonly opts: ChatLogOptions) {
     ensureAttachmentStyles()
@@ -168,6 +176,9 @@ export class ChatLog {
     this.jump.hidden = true
     this.jump.addEventListener('click', () => this.el.scrollTo({ top: this.el.scrollHeight, behavior: 'smooth' }))
     opts.container.addEventListener('scroll', () => this.scheduleJump(), { passive: true })
+    // карточку переноса главный процесс шлёт только этому окну ПК; на телефоне событий нет
+    window.deepe.onSandboxTransfer?.(card => this.addTransferCard(card))
+    window.deepe.onSandboxTransferResolved?.(r => this.resolveTransfer(r))
   }
 
   /** Кнопка «вниз»: видна, когда лента прокручена вверх; число показывает новые сообщения ниже. */
@@ -683,6 +694,226 @@ export class ChatLog {
     }
   }
 
+  /* ------------------- перенос из изолированной копии (этап 6) ------------------- */
+
+  /**
+   * Карточка подтверждения: команда, итог проверки, каждый файл с полным diff, артефакты и начало digest.
+   * Ответ уходит только по нажатию кнопки, с planId и полным digest.
+   */
+  private addTransferCard(card: SandboxTransferCard): void {
+    if (!card || typeof card.planId !== 'string' || this.transferEls.has(card.planId)) return
+    this.transferWaiting.set(card.planId, card)
+    if (card.sessionId !== this.sessionId) return
+    const el = document.createElement('div')
+    el.className = 'confirm-card transfer-card guarded'
+    const title = document.createElement('div')
+    title.className = 'confirm-title'
+    title.textContent = `Перенести проверенные правки в проект: ${plural(card.files.length, 'файл', 'файла', 'файлов')}?`
+    el.append(title)
+    const body = document.createElement('div')
+    body.className = 'confirm-body'
+    const row = (key: string, value: string): void => {
+      const r = document.createElement('div')
+      r.className = 'confirm-row'
+      const k = document.createElement('span')
+      k.className = 'confirm-key'
+      k.textContent = key
+      const v = document.createElement('span')
+      v.className = 'confirm-value'
+      v.textContent = value
+      r.append(k, v)
+      body.append(r)
+    }
+    row('Команда', card.command)
+    row('Проверка', card.verdict)
+    row('План', card.digest.slice(0, 8))
+    el.append(body)
+    const kinds = { created: 'новый', modified: 'изменён', deleted: 'удаляется' } as const
+    for (const f of card.files) {
+      const details = document.createElement('details')
+      details.className = 'transfer-file'
+      details.open = card.files.length <= 3
+      const summary = document.createElement('summary')
+      summary.textContent = `${kinds[f.kind]}: ${f.path}${f.kind === 'deleted' && f.before ? ` (${f.before.size} байт)` : ''}`
+      details.append(summary)
+      if (f.diff) {
+        const pre = document.createElement('pre')
+        pre.className = 'transfer-diff'
+        for (const line of f.diff.split('\n')) {
+          const span = document.createElement('span')
+          span.className = line.startsWith('+') && !line.startsWith('+++') ? 'add' : line.startsWith('-') && !line.startsWith('---') ? 'del' : ''
+          span.textContent = line + '\n'
+          pre.append(span)
+        }
+        details.append(pre)
+      }
+      el.append(details)
+    }
+    if (card.artifacts.length) {
+      const note = document.createElement('div')
+      note.className = 'transfer-note'
+      note.textContent = `Созданы тестами и не переносятся: ${card.artifacts.slice(0, 20).join(', ')}${card.artifacts.length > 20 ? ', …' : ''}`
+      el.append(note)
+    }
+    const warn = document.createElement('div')
+    warn.className = 'confirm-warn'
+    warn.textContent = 'Файлы проекта будут заменены этими версиями. Прежние версии сохранятся: под ответом появится «Откатить перенос».'
+    el.append(warn)
+    const actions = document.createElement('div')
+    actions.className = 'confirm-actions'
+    const yes = document.createElement('button')
+    yes.className = 'confirm-yes'
+    yes.textContent = 'Перенести'
+    const no = document.createElement('button')
+    no.className = 'confirm-no'
+    no.textContent = 'Не переносить'
+    actions.append(yes, no)
+    el.append(actions)
+    const answer = (approved: boolean): void => {
+      yes.disabled = true
+      no.disabled = true
+      window.deepe.sandboxTransferAnswer(card.planId, card.digest, approved)
+    }
+    yes.addEventListener('click', () => answer(true))
+    no.addEventListener('click', () => answer(false))
+    this.transferEls.set(card.planId, el)
+    this.hideThinking()
+    this.append(el, true)
+  }
+
+  private resolveTransfer(r: SandboxTransferResolved): void {
+    if (!r || typeof r.planId !== 'string') return
+    this.transferWaiting.delete(r.planId)
+    const el = this.transferEls.get(r.planId)
+    if (!el) return
+    this.transferEls.delete(r.planId)
+    const text: Record<SandboxTransferResolved['outcome'], string> = {
+      approved: '✓ перенос подтверждён',
+      declined: '✕ перенос отклонён',
+      timeout: '✕ нет ответа, перенос отменён',
+      aborted: '✕ задача остановлена, перенос отменён',
+      closed: '✕ окно закрыто, перенос отменён',
+      project_changed: '✕ папка проекта сменилась, перенос отменён',
+      mismatch: '✕ подтверждение не совпало с планом, перенос отменён',
+      unavailable: '✕ перенос недоступен'
+    }
+    el.classList.add('resolved', r.outcome === 'approved' ? 'approved' : 'declined')
+    el.replaceChildren()
+    const line = document.createElement('div')
+    line.className = 'confirm-resolved-title'
+    line.textContent = text[r.outcome] ?? '✕ перенос отменён'
+    el.append(line)
+  }
+
+  /** После перерисовки ленты: заново показать ждущие карточки этого чата (и после перезагрузки окна). */
+  private async restoreTransferCards(): Promise<void> {
+    const session = this.sessionId
+    let cards: SandboxTransferCard[] = []
+    try {
+      cards = (await window.deepe.sandboxTransferPending?.()) ?? []
+    } catch {
+      return
+    }
+    if (session !== this.sessionId) return
+    const live = new Set(cards.map(c => c.planId))
+    for (const id of [...this.transferWaiting.keys()]) if (!live.has(id)) this.transferWaiting.delete(id)
+    for (const card of cards) this.addTransferCard(card)
+  }
+
+  /** Строка под ответом с переносом: «Перенесено N файлов · Откатить перенос». */
+  private attachTransfers(row: HTMLDivElement | null, transfers: StoredChatMessage['transfers']): void {
+    if (!row || !transfers?.length || onPhone()) return
+    row.querySelectorAll('.msg-transfer').forEach(n => n.remove())
+    const usage = row.querySelector('.msg-usage')
+    for (const t of transfers) {
+      if (typeof t?.id !== 'string') continue
+      const line = document.createElement('div')
+      line.className = 'msg-changes msg-transfer'
+      line.dataset.transfer = t.id
+      line.dataset.files = String(t.files)
+      this.fillTransfer(line)
+      if (usage) row.insertBefore(line, usage)
+      else row.append(line)
+    }
+    const ids = transfers.map(t => t.id).filter(id => !(id in this.transferStates))
+    if (ids.length) void this.loadTransferStates(ids)
+  }
+
+  private async loadTransferStates(ids: string[]): Promise<void> {
+    try {
+      Object.assign(this.transferStates, await window.deepe.sandboxTransferStates(ids))
+    } catch {
+      return
+    }
+    for (const line of this.el.querySelectorAll<HTMLElement>('.msg-transfer')) {
+      if (ids.includes(line.dataset.transfer ?? '')) this.fillTransfer(line)
+    }
+  }
+
+  private fillTransfer(line: HTMLElement, note?: { text: string; error: boolean }): void {
+    const id = line.dataset.transfer ?? ''
+    const files = Number(line.dataset.files) || 0
+    const state = this.transferStates[id]
+    line.replaceChildren()
+    const rolled = state?.state === 'rolled_back' || state?.state === 'rolled_back_partial'
+    line.classList.toggle('restored', rolled)
+    const label = document.createElement('span')
+    label.className = 'msg-changes-label'
+    label.append(icon(rolled ? 'undo' : 'file', 13))
+    const text = document.createElement('span')
+    label.append(text)
+    line.append(label)
+    if (state === undefined) {
+      text.textContent = `Перенесено из проверки: ${plural(files, 'файл', 'файла', 'файлов')}`
+    } else if (state === null) {
+      text.textContent = `Перенесено из проверки: ${plural(files, 'файл', 'файла', 'файлов')}`
+      line.title = 'Журнал переноса удалён (хранится 7 дней): откатить отсюда нельзя.'
+    } else if (state.state === 'committed') {
+      text.textContent = `Перенесено из проверки: ${plural(files, 'файл', 'файла', 'файлов')}`
+      line.title = 'Прежние версии сохранены в журнале переноса. Файлы, которые после переноса правили вручную, откат не тронет.'
+      line.append(this.changesButton('Откатить перенос', () => this.askTransferRollback(line, id, files)))
+    } else if (rolled) {
+      text.textContent = state.kept.length ? `Перенос откачен частично, оставлены: ${state.kept.join(', ')}` : 'Перенос откачен'
+      line.title = state.kept.length ? 'Эти файлы правили после переноса: откат оставил их как есть.' : ''
+    } else {
+      text.textContent = 'Перенос не завершён: откат повторится при следующем запуске Deepe'
+    }
+    if (note) {
+      const out = document.createElement('span')
+      out.className = `msg-changes-note${note.error ? ' error' : ''}`
+      out.textContent = note.text
+      out.title = note.text
+      line.append(out)
+    }
+  }
+
+  private askTransferRollback(line: HTMLElement, id: string, files: number): void {
+    line.replaceChildren()
+    const question = document.createElement('span')
+    question.className = 'msg-changes-question'
+    question.textContent = `Вернуть ${plural(files, 'файл', 'файла', 'файлов')} к виду до переноса? Файлы, изменённые после переноса, останутся как есть.`
+    const yes = this.changesButton('Откатить', () => void this.runTransferRollback(line, id))
+    yes.classList.add('primary')
+    const no = this.changesButton('Отмена', () => this.fillTransfer(line))
+    line.append(question, yes, no)
+    yes.focus()
+  }
+
+  private async runTransferRollback(line: HTMLElement, id: string): Promise<void> {
+    for (const b of line.querySelectorAll('button')) b.disabled = true
+    line.classList.add('pending')
+    let note: { text: string; error: boolean } | undefined
+    try {
+      const r = await window.deepe.sandboxTransferRollback(id)
+      if (!r.ok) note = { text: r.error, error: true }
+      Object.assign(this.transferStates, await window.deepe.sandboxTransferStates([id]))
+    } catch (err) {
+      note = { text: err instanceof Error ? err.message : String(err), error: true }
+    }
+    line.classList.remove('pending')
+    this.fillTransfer(line, note)
+  }
+
   /* ------------------------- файлы от Дипи (send_file) ------------------------- */
 
   /** Одна карточка: иконка по виду, имя, размер и кнопки «Сохранить» / «Показать в папке». */
@@ -779,7 +1010,7 @@ export class ChatLog {
     }
   }
 
-  private systemBubble(cls: string, text: string): void {
+  private systemBubble(cls: string, text: string): HTMLDivElement {
     const row = document.createElement('div')
     row.className = 'msg msg-system'
     const bubble = document.createElement('div')
@@ -787,10 +1018,11 @@ export class ChatLog {
     bubble.textContent = text
     row.append(bubble)
     this.append(row, true)
+    return row
   }
 
-  addNotice(text: string): void {
-    this.systemBubble('bubble-notice', text)
+  addNotice(text: string, transfers?: StoredChatMessage['transfers']): void {
+    this.attachTransfers(this.systemBubble('bubble-notice', text), transfers)
   }
 
   addError(text: string): void {
@@ -1281,6 +1513,8 @@ export class ChatLog {
     this.lastUserText = ''
     this.chips.clear()
     this.cards.clear()
+    this.transferEls.clear()
+    this.transferStates = {}
     this.shownFiles.clear()
     this.pendingFiles = []
     this.streamingBubble = null
@@ -1311,6 +1545,8 @@ export class ChatLog {
       this.bulk = false
     }
     if (busy) this.showThinking()
+    // карточки переноса этого чата, ждущие ответа, рисуются заново (смена чата, перезагрузка окна)
+    if (busy || this.transferWaiting.size) void this.restoreTransferCards()
     this.opts.onRender?.()
     this.scrollToBottom()
     this.unseen = 0
@@ -1364,7 +1600,7 @@ export class ChatLog {
   private renderMessages(visible: StoredChatMessage[], results: Map<string, string>, busy: boolean): void {
     for (const m of visible) {
       if (m.notice) {
-        this.systemBubble('bubble-notice', m.content)
+        this.addNotice(m.content, m.transfers)
         continue
       }
       if (m.role === 'user') this.addUser(m.content, Boolean(m.image), true, m.files ?? [], m.origin, m.ts)
@@ -1380,6 +1616,7 @@ export class ChatLog {
         }
         this.attachOut(row, m.out ?? null)
         this.attachChanges(row, m.changes)
+        this.attachTransfers(row, m.transfers)
         this.attachExperience(row, m.experience)
         this.attachSpent(row, m.spent)
       }
@@ -1470,7 +1707,7 @@ export class ChatLog {
         const message = payload.message as StoredChatMessage
         // служебная заметка (плагин выключен, правки откачены): та же плашка, что после перезагрузки ленты
         if (message.notice) {
-          this.addNotice(message.content ?? '')
+          this.addNotice(message.content ?? '', message.transfers)
           break
         }
         if (!message.tool_calls?.length || message.content?.trim()) this.hideThinking()
@@ -1489,6 +1726,7 @@ export class ChatLog {
           this.changeStates[message.changes.checkpoint] ??= { restored: false, later: 0 }
           this.attachChanges(row, message.changes)
         }
+        if (message.role === 'assistant' && message.transfers) this.attachTransfers(row, message.transfers)
         if (message.role === 'assistant' && message.experience) {
           this.attachExperience(row, message.experience)
         }

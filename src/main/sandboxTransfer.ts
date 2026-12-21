@@ -603,3 +603,30 @@ export function transferState(journalRoot: string, id: string): { state: Journal
   const j = readJournal(journalRoot, id)
   return j ? { state: j.state, kept: j.kept ?? [] } : null
 }
+
+/**
+ * Хранение журналов: завершённые (committed, rolled_back) живут 7 дней, но 40 самых новых остаются всегда.
+ * Незавершённые, частично откатанные и нечитаемые журналы не удаляются: в них данные для восстановления.
+ * Возвращает число удалённых журналов.
+ */
+export function pruneTransfers(journalRoot: string, now = Date.now(), opts: { maxAgeMs?: number, keep?: number } = {}): number {
+  const maxAge = opts.maxAgeMs ?? 7 * 24 * 60 * 60 * 1000
+  const keep = opts.keep ?? 40
+  const st = lstatSync(journalRoot, { throwIfNoEntry: false })
+  if (!st || !st.isDirectory() || st.isSymbolicLink()) return 0
+  const done: Array<{ id: string, at: number }> = []
+  for (const id of readdirSync(journalRoot)) {
+    if (!ID.test(id)) continue
+    const journal = readJournal(journalRoot, id)
+    if (!journal || (journal.state !== 'committed' && journal.state !== 'rolled_back')) continue
+    const at = lstatSync(join(journalRoot, id, 'journal.json'), { throwIfNoEntry: false })?.mtimeMs
+    if (at !== undefined) done.push({ id, at })
+  }
+  done.sort((a, b) => b.at - a.at)
+  let removed = 0
+  for (const [i, { id, at }] of done.entries()) {
+    if (i < keep || now - at <= maxAge) continue
+    if (removeTree(join(journalRoot, id))) removed++
+  }
+  return removed
+}

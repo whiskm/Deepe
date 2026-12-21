@@ -26,6 +26,10 @@ import type {
   PluginOpResult,
   PluginsView,
   RestoreChangesResult,
+  SandboxTransferCard,
+  SandboxTransferResolved,
+  SandboxTransferRollbackResult,
+  SandboxTransferState,
   ShowcaseItem,
   Presence,
   WalkState,
@@ -161,6 +165,16 @@ export function createDeepeApi(t: ApiTransport): DeepeApi {
       t.invoke('chat:saveFile', id) as Promise<{ ok: boolean; canceled?: boolean; error?: string }>,
     chatShowFile: (id) => t.invoke('chat:showFile', id) as Promise<{ ok: boolean; error?: string }>,
     chatRestoreChanges: (checkpoint) => t.invoke('chat:restoreChanges', checkpoint) as Promise<RestoreChangesResult>,
+    sandboxTransferAnswer: (planId, digest, approved) => t.send('sandbox:transferAnswer', String(planId), String(digest), approved === true),
+    sandboxTransferRollback: (id) => t.invoke('sandbox:transferRollback', String(id)) as Promise<SandboxTransferRollbackResult>,
+    sandboxTransferStates: (ids) => t.invoke('sandbox:transferStates', (Array.isArray(ids) ? ids : []).map(String)) as Promise<Record<string, SandboxTransferState | null>>,
+    sandboxTransferPending: () => t.invoke('sandbox:transferPending') as Promise<SandboxTransferCard[]>,
+    onSandboxTransfer: (cb) => {
+      t.on('sandbox:transfer', (card: SandboxTransferCard) => cb(card))
+    },
+    onSandboxTransferResolved: (cb) => {
+      t.on('sandbox:transferResolved', (r: SandboxTransferResolved) => cb(r))
+    },
     chatProject: (op) =>
       t.invoke('chat:project', op) as Promise<{ ok: boolean; canceled?: boolean; project: ChatProject | null; error?: string }>,
     chatExport: (id) =>

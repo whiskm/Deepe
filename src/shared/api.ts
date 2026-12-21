@@ -239,6 +239,8 @@ interface StoredChatMessageBase {
   check?: 'ok' | 'fixed'
   /** у итогового ответа хода: Дипи меняла файлы, точка отката и число путей */
   changes?: { checkpoint: string; files: number }
+  /** у итогового ответа хода: переносы из изолированной копии в проект (этап 6) */
+  transfers?: Array<{ id: string; files: number }>
   /** компактные метаданные использованного опыта (без текста карточек) */
   experience?: ChatExperienceMeta
   ts: number
@@ -262,6 +264,35 @@ export interface ChatProject {
   /** файл заметок проекта (DEEPE.md, AGENTS.md или CLAUDE.md), если есть */
   notes?: string
 }
+
+/** Карточка переноса из изолированной копии в проект (этап 6): уходит одному окну ПК. */
+export interface SandboxTransferCard {
+  planId: string
+  /** полный digest плана: окно возвращает его при подтверждении */
+  digest: string
+  sessionId: string
+  command: string
+  verdict: string
+  files: Array<{ path: string; kind: 'created' | 'modified' | 'deleted'; diff: string; before?: { size: number; sha256: string }; after?: { size: number; sha256: string } }>
+  /** созданы командой, не переносятся */
+  artifacts: string[]
+}
+
+export interface SandboxTransferResolved {
+  planId: string
+  sessionId: string
+  outcome: 'approved' | 'declined' | 'timeout' | 'aborted' | 'closed' | 'project_changed' | 'mismatch' | 'unavailable'
+}
+
+/** Состояние журнала переноса для строки «Откатить перенос». */
+export interface SandboxTransferState {
+  state: 'prepared' | 'applying' | 'committed' | 'rolling_back' | 'rolled_back' | 'rolled_back_partial'
+  kept: string[]
+}
+
+export type SandboxTransferRollbackResult =
+  | { ok: true; restored: number; kept: string[] }
+  | { ok: false; error: string }
 
 /** Итог кнопки «Откатить» или «Вернуть» под ответом. */
 export interface RestoreChangesResult {
@@ -478,6 +509,14 @@ export interface DeepeApi {
   chatShowFile(id: string): Promise<{ ok: boolean; error?: string; download?: RemoteDownloadRef }>
   /** «Откатить» под ответом Дипи (или «Вернуть» точкой «до отката»): файлы текущего чата к прежнему виду */
   chatRestoreChanges(checkpoint: string): Promise<RestoreChangesResult>
+  /** перенос из изолированной копии: ответ на карточку (только окно ПК, из которого отправлено сообщение) */
+  sandboxTransferAnswer(planId: string, digest: string, approved: boolean): void
+  sandboxTransferRollback(id: string): Promise<SandboxTransferRollbackResult>
+  sandboxTransferStates(ids: string[]): Promise<Record<string, SandboxTransferState | null>>
+  /** карточки этого окна, ожидающие ответа (после перезагрузки окна) */
+  sandboxTransferPending(): Promise<SandboxTransferCard[]>
+  onSandboxTransfer(cb: (card: SandboxTransferCard) => void): void
+  onSandboxTransferResolved(cb: (r: SandboxTransferResolved) => void): void
   /**
    * Папка проекта текущего чата. pick: диалог выбора папки (папка становится разрешённой Дипи);
    * show: открыть в Проводнике; clear: убрать. Ответ: папка после действия.
