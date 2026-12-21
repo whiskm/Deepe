@@ -17,7 +17,7 @@
  */
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readSync, type Stats, readFileSync, realpathSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readSync, type Stats, readFileSync, realpathSync, existsSync, lstatSync, mkdirSync, readdirSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { release } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { DEFAULT_DIFF_LIMITS, type DiffLimits, isText, unifiedDiff } from './sandboxDiff'
@@ -113,6 +113,61 @@ function separateRoots(source: string, root: string): boolean {
   return outside(relative(src, dst)) && outside(relative(dst, src))
 }
 
+/**
+ * lstat на Windows отмечает не каждый junction как ссылку: junction, созданный mklink /J в контейнере,
+ * lstat показал обычной папкой (Windows CI). Поэтому каждый путь сверяется с реальным путём:
+ * он должен совпасть с реальным путём корня плюс относительный путь. Ошибка проверки считается перенаправлением.
+ */
+function redirected(path: string, rootReal: string, rel: string): boolean {
+  try {
+    const real = realpathSync.native(path)
+    const expected = join(rootReal, ...rel.split('/'))
+    return process.platform === 'win32' ? real.toLowerCase() !== expected.toLowerCase() : real !== expected
+  } catch {
+    return true
+  }
+}
+
+function realRoot(path: string): string | null {
+  try { return realpathSync.native(path) } catch { return null }
+}
+
+/**
+ * Удаляет дерево, не заходя за ссылки и junction: сначала удаляются сами ссылки (rmdir для junction,
+ * unlink для ссылок на файлы), затем остальное. rmSync зашёл бы в junction, который lstat не опознал.
+ * false: дерево оставлено, потому что ссылку убрать не удалось.
+ */
+export function removeTree(dir: string): boolean {
+  const rootReal = realRoot(dir)
+  if (rootReal === null) return !existsSync(dir)
+  let safe = true
+  const strip = (current: string, rel: string) => {
+    let names: string[]
+    try { names = readdirSync(current) } catch { safe = false; return }
+    for (const name of names) {
+      const path = join(current, name)
+      const childRel = rel ? rel + '/' + name : name
+      let st: Stats
+      try { st = lstatSync(path) } catch { safe = false; continue }
+      if (st.isSymbolicLink() || (st.isDirectory() && redirected(path, rootReal, childRel))) {
+        try {
+          if (st.isDirectory() || process.platform === 'win32') rmdirSync(path)
+          else unlinkSync(path)
+        } catch {
+          try { unlinkSync(path) } catch { safe = false }
+        }
+        continue
+      }
+      if (st.isDirectory()) strip(path, childRel)
+    }
+  }
+  strip(dir, '')
+  // Ссылку не удалось убрать: копия остаётся до следующей очистки, содержимое за ссылкой не трогаем.
+  if (!safe) return false
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  return true
+}
+
 // Проверяем именно открытый файл до чтения и после. Рост файла не увеличивает буфер.
 export function readPlannedFile(path: string, expected: Stats): Buffer | null {
   const same = (st: Stats) => st.isFile() && st.nlink === 1 && st.dev === expected.dev &&
@@ -153,12 +208,14 @@ export function prepareSandboxCopy(source: string, root: string, limits: Pick<Sa
   const plan: { from: string, rel: string, dir: boolean, stat: import('node:fs').Stats }[] = []
   const skipped: string[] = []
   let bytes = 0
+  const sourceReal = realRoot(source)
+  if (sourceReal === null) return { ok: false, reason: 'link', detail: 'Папка проекта не найдена' }
   const walk = (dir: string): SandboxRefusal | null => {
     for (const name of readdirSync(dir).sort()) {
       const from = join(dir, name)
       const rel = relative(source, from).split(sep).join('/')
       const st = lstatSync(from)
-      if (st.isSymbolicLink()) return { ok: false, reason: 'link', detail: `Ссылка не раскрывается: ${rel}` }
+      if (st.isSymbolicLink() || redirected(from, sourceReal, rel)) return { ok: false, reason: 'link', detail: `Ссылка не раскрывается: ${rel}` }
       if (plan.length + skipped.length >= limits.maxFiles) return { ok: false, reason: 'too_large', detail: 'Слишком много элементов' }
       if (st.isDirectory()) {
         if (SKIP_DIR.test(name) || (dir === source && name.toLowerCase() === SERVICE_TMP)) { skipped.push(rel + '/'); continue }
@@ -193,10 +250,10 @@ export function prepareSandboxCopy(source: string, root: string, limits: Pick<Sa
     mkdirSync(copy)
     for (const item of plan) {
       const current = lstatSync(item.from)
-      if (current.isSymbolicLink() || current.dev !== item.stat.dev || current.ino !== item.stat.ino ||
+      if (current.isSymbolicLink() || redirected(item.from, sourceReal, item.rel) || current.dev !== item.stat.dev || current.ino !== item.stat.ino ||
           current.size !== item.stat.size || current.mtimeMs !== item.stat.mtimeMs ||
           (!item.dir && (!current.isFile() || current.nlink !== 1))) {
-        rmSync(dir, { recursive: true, force: true })
+        removeTree(dir)
         return { ok: false, reason: 'link', detail: 'Проект изменился при копировании' }
       }
       const to = join(copy, ...item.rel.split('/'))
@@ -205,7 +262,7 @@ export function prepareSandboxCopy(source: string, root: string, limits: Pick<Sa
         // Проверяем и записываем один и тот же буфер. Содержимое не журналируем.
         const data = readPlannedFile(item.from, item.stat)
         if (data === null) {
-          rmSync(dir, { recursive: true, force: true })
+          removeTree(dir)
           return { ok: false, reason: 'link', detail: 'Не удалось подтвердить исходный файл при чтении' }
         }
         const text = data.toString('utf8').replace(/(\0|\p{Cf})/gu, '')
@@ -223,7 +280,7 @@ export function prepareSandboxCopy(source: string, root: string, limits: Pick<Sa
       }
     }
   } catch (err) {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+    removeTree(dir)
     throw err
   }
   return { ok: true, id, dir, copy, source, skipped, manifest: { files, texts, binaries } }
@@ -350,8 +407,7 @@ export async function sweepSandboxes(helper: string, root: string): Promise<numb
       const result = await helperCall(helper, ['delete-profile', '--name', name], 15000).catch(() => null)
       if (!result?.ok) continue
     }
-    rmSync(join(root, id), { recursive: true, force: true, maxRetries: 5 })
-    removed++
+    if (removeTree(join(root, id))) removed++
   }
   return removed
 }
@@ -408,7 +464,7 @@ function reject(detail: string): SandboxRefusal {
 }
 
 /** Состояние файла оригинала: хеш, отсутствие или null, если его нельзя надёжно прочитать. */
-function originalState(source: string, rel: string): ManifestEntry | 'missing' | null {
+function originalState(source: string, sourceReal: string, rel: string): ManifestEntry | 'missing' | null {
   const path = join(source, ...rel.split('/'))
   let st: Stats
   try {
@@ -416,7 +472,7 @@ function originalState(source: string, rel: string): ManifestEntry | 'missing' |
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'ENOENT' || (err as NodeJS.ErrnoException).code === 'ENOTDIR' ? 'missing' : null
   }
-  if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) return null
+  if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1 || redirected(path, sourceReal, rel)) return null
   const data = readPlannedFile(path, st)
   return data ? { size: data.length, sha256: sha256(data) } : null
 }
@@ -432,6 +488,9 @@ export function reviewSandboxCopy(copy: SandboxCopy, limits: ReviewLimits = DEFA
   const excluded = copy.skipped
   const top = lstatSync(copy.copy, { throwIfNoEntry: false })
   if (!top || !top.isDirectory() || top.isSymbolicLink()) return reject('Копия заменена или удалена')
+  const dirReal = realRoot(copy.dir)
+  const copyReal = realRoot(copy.copy)
+  if (dirReal === null || copyReal === null || redirected(copy.copy, dirReal, 'project')) return reject('Копия заменена или удалена')
   const current = new Map<string, { path: string, stat: Stats }>()
   const folded = new Map<string, string>()
   const service: string[] = []
@@ -445,7 +504,7 @@ export function reviewSandboxCopy(copy: SandboxCopy, limits: ReviewLimits = DEFA
       const rel = relative(copy.copy, path).split(sep).join('/')
       if (dir === copy.copy && name.toLowerCase() === SERVICE_TMP) {
         const st = lstatSync(path)
-        if (st.isSymbolicLink() || !st.isDirectory()) return reject(`Служебная папка подменена: ${name}`)
+        if (st.isSymbolicLink() || !st.isDirectory() || redirected(path, copyReal, rel)) return reject(`Служебная папка подменена: ${name}`)
         continue
       }
       if (WIN_DEVICE.test(name) || WIN_BAD_CHAR.test(name) || /[. ]$/.test(name)) return reject(`Недопустимое имя Windows: ${rel}`)
@@ -455,7 +514,7 @@ export function reviewSandboxCopy(copy: SandboxCopy, limits: ReviewLimits = DEFA
       if (++entries > limits.maxFiles) return reject('Слишком много элементов после команды')
       let st: Stats
       try { st = lstatSync(path) } catch { return reject(`Не удалось проверить: ${rel}`) }
-      if (st.isSymbolicLink()) return reject(`Ссылка или junction в копии: ${rel}`)
+      if (st.isSymbolicLink() || redirected(path, copyReal, rel)) return reject(`Ссылка или junction в копии: ${rel}`)
       if (st.isDirectory()) {
         if (underExcluded(rel + '/', excluded) || underExcluded(rel, excluded)) return reject(`Подстановка по исключённому пути: ${rel}`)
         if (SKIP_DIR.test(name)) { service.push(rel + '/'); continue }
@@ -522,9 +581,10 @@ export function reviewSandboxCopy(copy: SandboxCopy, limits: ReviewLimits = DEFA
   if (changes.length > limits.maxFiles) return reject('Слишком много изменений')
   // Конфликт: оригинал по изменённому пути уже не совпадает со снимком.
   let conflicts = 0
+  const sourceReal = realRoot(copy.source)
   for (const change of changes) {
     if (change.path.endsWith('/')) continue
-    const state = originalState(copy.source, change.path)
+    const state = sourceReal === null ? null : originalState(copy.source, sourceReal, change.path)
     if (state === null) return reject(`Не удалось проверить оригинал: ${change.path}`)
     const snap = manifest.get(change.path)
     const same = state === 'missing' ? !snap : !!snap && snap.sha256 === state.sha256 && snap.size === state.size
@@ -558,6 +618,6 @@ export async function sandboxRun(opts: {
     return { ...result, skipped: copy.skipped, review }
   } finally {
     await helperCall(opts.helper, ['delete-profile', '--name', containerName(copy.id)], 15000).catch(() => null)
-    rmSync(copy.dir, { recursive: true, force: true, maxRetries: 5 })
+    removeTree(copy.dir)
   }
 }

@@ -725,3 +725,56 @@ test('Windows: junction и подстановка секрета в копии �
   assert.deepEqual(readdirSync(outside), ['keep.txt'])
   assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), TOKEN)
 })
+
+test('очистка копии не заходит за ссылку', () => {
+  const outside = join(base, 'rm-outside')
+  mkdirSync(outside, { recursive: true })
+  writeFileSync(join(outside, 'keep.txt'), TOKEN)
+  const c = reviewCopy('rm-link')
+  symlinkSync(outside, c.at('esc'), IS_WIN ? 'junction' : 'dir')
+  assert.equal(sb.removeTree(c.copy.dir ?? c.copy), true)
+  assert.ok(!existsSync(c.copy.copy))
+  assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), TOKEN)
+})
+
+test('Windows: junction из mklink на хосте отвергает копию и просмотр, очистка не трогает цель', winOnly, () => {
+  const outside = join(base, 'mk-outside')
+  mkdirSync(outside, { recursive: true })
+  writeFileSync(join(outside, 'keep.txt'), TOKEN)
+  const mklink = (link, target) => execFileSync('cmd.exe', ['/d', '/c', 'mklink', '/J', link, target], { stdio: 'ignore' })
+  const src = project('mk-source')
+  mklink(join(src, 'esc'), outside)
+  const refused = sb.prepareSandboxCopy(src, join(base, 'root-mk-source'))
+  assert.equal(refused.ok, false, JSON.stringify(refused))
+  assert.equal(refused.reason, 'link')
+  rmdirSyncSafe(join(src, 'esc'))
+  const c = reviewCopy('mk-copy')
+  mklink(c.at('esc'), outside)
+  const r = sb.reviewSandboxCopy(c.copy)
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.match(r.detail, /junction/)
+  assert.ok(!JSON.stringify(r).includes(TOKEN))
+  assert.equal(sb.removeTree(c.copy.dir), true)
+  assert.ok(!existsSync(c.copy.dir))
+  assert.equal(readFileSync(join(outside, 'keep.txt'), 'utf8'), TOKEN)
+})
+
+function rmdirSyncSafe(path) {
+  try { require('node:fs').rmdirSync(path) } catch { /* уже удалён */ }
+}
+
+test('Windows: команда удаляет файлы копии', winOnly, async () => {
+  const src = project('rv-del')
+  const root = join(base, 'root-rv-del')
+  const copy = sb.prepareSandboxCopy(src, root)
+  assert.equal(copy.ok, true)
+  const outputs = []
+  for (const command of ['del config.txt', 'del src\\app.txt', 'echo x> mine.txt & del mine.txt',
+    'powershell -NoProfile -NonInteractive -Command "try { [IO.File]::Delete(\'test.cmd\'); \'deleted\' } catch { $_.Exception.GetType().Name + \': \' + $_.Exception.Message }"',
+    'whoami /groups | findstr /i /c:"Mandatory Label"']) {
+    const r = await sb.runInCopy(HELPER, copy, command, { ...sb.DEFAULT_LIMITS, wallSeconds: 60 })
+    outputs.push(command.slice(0, 24) + ' => ' + (r.ok ? `exit ${r.exit}: ${r.output.trim()}` : r.detail))
+  }
+  const left = ['config.txt', 'src/app.txt', 'mine.txt', 'test.cmd'].filter(rel => existsSync(join(copy.copy, ...rel.split('/'))))
+  assert.deepEqual(left, [], outputs.join(' | '))
+})
