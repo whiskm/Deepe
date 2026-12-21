@@ -257,8 +257,8 @@ function syncDir(path: string): void {
 }
 
 function writeJournal(dir: string, journal: Journal): void {
-  const tmp = join(dir, 'journal.json.tmp')
-  writeDurable(tmp, Buffer.from(JSON.stringify(journal), 'utf8'), 'w')
+  const tmp = join(dir, 'journal-' + randomBytes(8).toString('hex') + '.tmp')
+  writeDurable(tmp, Buffer.from(JSON.stringify(journal), 'utf8'))
   renameSync(tmp, join(dir, 'journal.json'))
   syncDir(dir)
 }
@@ -372,6 +372,7 @@ export function applyTransfer(plan: TransferPlan, approval: { digest: string }, 
       if (item.after) writeDurable(abs(plan.source, tmp), data.get(item.path)!)
       if (item.kind !== 'created') {
         // Отодвигаем и сверяем именно отодвинутый файл: правка между проверкой и записью не теряется.
+        if (fileState(plan.source, sourceReal, aside).kind !== 'missing') throw new Abort('Занят путь временной копии')
         renameSync(abs(plan.source, item.path), abs(plan.source, aside))
         if (!is(fileState(plan.source, sourceReal, aside), item.before)) {
           restoreAside(plan.source, aside, item.path)
@@ -436,6 +437,9 @@ export function rollbackTransfer(journalRoot: string, id: string, hooks: { after
   const journal = readJournal(journalRoot, id)
   if (!journal) return refuse('Журнал переноса не найден или повреждён')
   const dir = join(journalRoot, id)
+  if (journal.state === 'rolled_back' || journal.state === 'rolled_back_partial') {
+    return { ok: true, id, restored: 0, kept: journal.kept ?? [] }
+  }
   const { source } = journal
   const sourceReal = checkOrigin(source, journal.origin)
   if (sourceReal === null) return refuse('Папка оригинала заменена или недоступна: откат не выполняется')
@@ -466,7 +470,12 @@ export function rollbackTransfer(journalRoot: string, id: string, hooks: { after
       const tmp = name('new')
       const tmpSt = lstatSync(abs(source, tmp), { throwIfNoEntry: false })
       if (tmpSt) {
-        if (!tmpSt.isFile() || tmpSt.isSymbolicLink()) { kept.push(tmp); continue }
+        // После сбоя между link и unlink обе записи могут указывать на один файл.
+        const dest = lstatSync(abs(source, rel), { throwIfNoEntry: false })
+        const linked = tmpSt.isFile() && tmpSt.nlink === 2 && dest?.isFile() &&
+          tmpSt.dev === dest.dev && tmpSt.ino === dest.ino
+        const stage = fileState(source, sourceReal, tmp)
+        if (!linked && !is(stage, item.before) && !is(stage, item.after)) { kept.push(tmp, rel); continue }
         unlinkSync(abs(source, tmp))
       }
       // Резервная копия проверяется до того, как версия переноса убрана: без неё файл не трогается.
@@ -477,8 +486,9 @@ export function rollbackTransfer(journalRoot: string, id: string, hooks: { after
       }
       // Убирает версию переноса: отодвигает и сверяет отодвинутый файл, чужое содержимое возвращает на место.
       const takeOurs = (entry: ManifestEntry): boolean => {
+        if (fileState(source, sourceReal, name('undo')).kind !== 'missing') return false
         renameSync(abs(source, rel), abs(source, name('undo')))
-        if (is(fileState(source, sourceReal, name('undo')), entry)) { unlinkSync(abs(source, name('undo'))); return true }
+        if (is(fileState(source, sourceReal, name('undo')), entry)) return true
         restoreAside(source, name('undo'), rel)
         return false
       }

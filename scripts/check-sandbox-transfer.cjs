@@ -455,3 +455,35 @@ test('Windows: команда в копии, план после успешны�
   assert.deepEqual([rb.ok, rb.kept], [true, []])
   assert.equal(treeHash(src), before)
 })
+
+test('повторный откат не удаляет заново созданный пользователем файл с тем же содержимым', () => {
+  const { src, journal, plan } = planned('repeat-user')
+  assert.ok(tr.applyTransfer(plan, plan, { journalRoot: journal }).ok)
+  assert.ok(tr.rollbackTransfer(journal, plan.id).ok)
+  writeFileSync(join(src, 'notes.txt'), 'n\n')
+  assert.equal(tr.rollbackTransfer(journal, plan.id).restored, 0)
+  assert.equal(read(src, 'notes.txt'), 'n\n')
+})
+
+test('ошибка восстановления после отодвигания файла не оставляет его удалённым', t => {
+  const { src, journal, plan } = planned('rollback-write')
+  assert.ok(tr.applyTransfer(plan, plan, { journalRoot: journal }).ok)
+  const fs = require('node:fs')
+  const open = fs.openSync
+  t.mock.method(fs, 'openSync', (path, ...args) => {
+    if (String(path).endsWith('-' + plan.items.findIndex(i => i.path === 'config.txt') + '.new')) throw new Error('disk full')
+    return open(path, ...args)
+  })
+  assert.ok(tr.rollbackTransfer(journal, plan.id).kept.includes('config.txt'))
+  assert.equal(read(src, 'config.txt'), 'VALUE=43\r\n')
+})
+
+test('откат не уничтожает чужое содержимое под служебными именами', () => {
+  const { src, journal, plan } = planned('foreign-stage')
+  assert.ok(tr.applyTransfer(plan, plan, { journalRoot: journal }).ok)
+  const tmp = '.deepe-transfer-' + plan.id + '-' + plan.items.findIndex(i => i.path === 'config.txt') + '.new'
+  writeFileSync(join(src, tmp), 'mine')
+  const r = tr.rollbackTransfer(journal, plan.id)
+  assert.ok(r.kept.includes(tmp))
+  assert.equal(read(src, tmp), 'mine')
+})
