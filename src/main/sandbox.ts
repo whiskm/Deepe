@@ -430,6 +430,8 @@ export interface ReviewLimits {
   maxTotalDiffBytes: number
   /** пределы diff одного файла */
   diff: DiffLimits
+  /** только эти пути получают diff и тратят бюджет; остальные помечаются diffTruncated (артефакты тестов) */
+  diffFor?: (path: string) => boolean
 }
 
 export const DEFAULT_REVIEW_LIMITS: ReviewLimits = {
@@ -565,6 +567,7 @@ export function reviewSandboxCopy(copy: SandboxCopy, limits: ReviewLimits = DEFA
   const addDiff = (change: SandboxChange, before: Buffer | undefined, after: Buffer | undefined, binary: boolean) => {
     change.binary = binary
     if (binary) return
+    if (limits.diffFor && !limits.diffFor(change.path)) { change.diffTruncated = true; return }
     const beforeText = change.kind === 'created' ? null : before
     const afterText = change.kind === 'deleted' ? null : after
     // Нет текста в снимке (бюджет) или файл больше предела: только хеши, diff помечен как неполный.
@@ -623,6 +626,10 @@ export function reviewSandboxCopy(copy: SandboxCopy, limits: ReviewLimits = DEFA
 /** Полный цикл: проверка доступности, копия, проба изоляции, команда, просмотр изменений, удаление копии. */
 export async function sandboxRun(opts: {
   enabled: boolean, helper: string, root: string, source: string, command: string, limits?: Partial<SandboxLimits>
+  /** до пробы и команды: запись заявленных файлов в копию (sandboxCheck.ts); отказ прекращает запуск */
+  prepare?: (copy: SandboxCopy) => SandboxRefusal | null
+  /** выбор путей для diff в просмотре */
+  diffFor?: (path: string) => boolean
   /** вызывается после успешного просмотра, пока копия на месте (план переноса, sandboxTransfer.ts) */
   onReviewed?: (copy: SandboxCopy, result: SandboxResult, review: SandboxReview, limits: ReviewLimits) => void
 }): Promise<(SandboxResult & { skipped: string[], review: SandboxReview }) | SandboxRefusal> {
@@ -636,12 +643,14 @@ export async function sandboxRun(opts: {
   const copy = prepareSandboxCopy(opts.source, opts.root, limits)
   if (!copy.ok) return copy
   try {
+    const prepared = opts.prepare?.(copy)
+    if (prepared) return prepared
     const probe = await probeIsolation(opts.helper, copy)
     if (probe) return probe
     const result = await runInCopy(opts.helper, copy, opts.command, limits)
     if (!result.ok) return result
     // Помощник вернулся после TerminateJobObject: дерево процессов остановлено, копия ещё на месте.
-    const reviewLimits = { ...DEFAULT_REVIEW_LIMITS, maxFiles: limits.maxFiles, maxBytes: limits.maxBytes }
+    const reviewLimits: ReviewLimits = { ...DEFAULT_REVIEW_LIMITS, maxFiles: limits.maxFiles, maxBytes: limits.maxBytes, ...(opts.diffFor ? { diffFor: opts.diffFor } : {}) }
     const review = reviewSandboxCopy(copy, reviewLimits)
     if (!review.ok) return review
     opts.onReviewed?.(copy, result, review, reviewLimits)

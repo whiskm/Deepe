@@ -35,6 +35,7 @@ import { allowedDirs, installDir, isAllowed, isReadable, realPath, startsWithPat
 import { beforeChange, sealChanges } from './checkpoints'
 import { FILE_TOOLS } from './fileTools'
 import { CODE_TOOLS } from './runCode'
+import { sandboxCheck, sandboxCheckVisible } from './sandboxCheckTool'
 import { CONVERT_TOOLS } from './convert'
 import { DELEGATE_TOOLS } from './delegate'
 import { scheduleTool } from './scheduleTool'
@@ -1738,6 +1739,7 @@ export const TOOLS: ToolDef[] = [
   },
   ...FILE_TOOLS,
   ...CODE_TOOLS,
+  sandboxCheck,
   ...CONVERT_TOOLS,
   ...DELEGATE_TOOLS,
   ...MCP_TOOLS,
@@ -2657,6 +2659,8 @@ export function toolsSchema(include: (name: string) => boolean = () => true): un
     .filter(tool => include(tool.name))
     .filter((tool) => tool.name !== 'memory' || memoryEnabled())
     .filter((tool) => tool.name !== 'deep_research' || deepseekWeb)
+    // проверка в копии: только если пользователь включил её и есть помощник изоляции
+    .filter((tool) => tool.name !== 'sandbox_check' || sandboxCheckVisible())
     .map((tool) => {
       let description = tool.description
       let parameters = tool.parameters

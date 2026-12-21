@@ -45,6 +45,8 @@ export interface TransferPlan {
   excluded: readonly string[]
   /** порядок записи: удаления, изменения, новые файлы */
   items: readonly TransferItem[]
+  /** файлы, созданные командой вне заявленного набора: только в сводку, не переносятся */
+  artifacts: readonly string[]
 }
 
 export interface TransferRollback {
@@ -95,7 +97,7 @@ function parentRel(rel: string): string {
 }
 
 /** Относительный путь без особых сегментов: устройства Windows, точка или пробел в конце, .git, служебные имена. */
-function safeRel(rel: unknown): rel is string {
+export function safeRel(rel: unknown): rel is string {
   if (typeof rel !== 'string' || !rel || rel.length > 1024) return false
   const parts = rel.split('/')
   if (parts[0].toLowerCase() === SERVICE_TMP) return false
@@ -159,11 +161,11 @@ function checkOrigin(source: string, origin: TransferPlan['origin']): string | n
   } catch { return null }
 }
 
-function planDigest(p: Pick<TransferPlan, 'id' | 'source' | 'origin' | 'excluded' | 'items'>): string {
+function planDigest(p: Pick<TransferPlan, 'id' | 'source' | 'origin' | 'excluded' | 'items' | 'artifacts'>): string {
   const e = (x?: ManifestEntry) => x ? [x.size, x.sha256] : null
   return sha256(Buffer.from(JSON.stringify({
     v: 1, id: p.id, source: p.source, origin: [p.origin.real, p.origin.dev, p.origin.ino], excluded: [...p.excluded],
-    items: p.items.map(i => [i.path, i.kind, e(i.before), e(i.after)])
+    items: p.items.map(i => [i.path, i.kind, e(i.before), e(i.after)]), artifacts: [...p.artifacts]
   }), 'utf8'))
 }
 
@@ -176,18 +178,52 @@ function sameChanges(a: SandboxChange[], b: SandboxChange[]): boolean {
 }
 
 /**
- * План переноса из копии, пока она на месте. result и review: тот же запуск, что видел пользователь.
- * limits: те же пределы, что у показанного просмотра.
+ * Заявленный набор: путь и ожидаемая версия (null: файл удалён). Остальные изменения копии сделала команда:
+ * новые файлы идут в сводку артефактов, изменение или удаление существующего файла отвергает перенос.
  */
-export function planTransfer(copy: SandboxCopy, review: SandboxReview, result: SandboxResult, limits: ReviewLimits = DEFAULT_REVIEW_LIMITS): TransferPlan | SandboxRefusal {
+function declaredChanges(copy: SandboxCopy, changes: SandboxChange[], declared: ReadonlyMap<string, ManifestEntry | null>): { moved: SandboxChange[], artifacts: string[] } | SandboxRefusal {
+  const moved: SandboxChange[] = []
+  const artifacts: string[] = []
+  const byPath = new Map(changes.map(c => [c.path, c]))
+  for (const c of changes) {
+    if (declared.has(c.path)) continue
+    if (c.kind !== 'created') return refuse(`Тесты изменили или удалили незаявленный файл: ${c.path}`)
+    artifacts.push(c.path)
+  }
+  for (const [path, entry] of declared) {
+    const c = byPath.get(path)
+    const ok = c
+      ? entry === null ? c.kind === 'deleted' : c.kind !== 'deleted' && !c.withheld && sameEntry(c.after, entry)
+      : entry === null ? !copy.manifest.files.has(path) : sameEntry(copy.manifest.files.get(path), entry)
+    if (!ok) return refuse(`Заявленный файл после команды не совпадает с заявленным содержимым: ${path}`)
+    if (c) moved.push(c)
+  }
+  return { moved, artifacts }
+}
+
+/**
+ * План переноса из копии, пока она на месте. result и review: тот же запуск, что видел пользователь.
+ * limits: те же пределы, что у показанного просмотра. declared: переносится только заявленный набор.
+ */
+export function planTransfer(copy: SandboxCopy, review: SandboxReview, result: SandboxResult, limits: ReviewLimits = DEFAULT_REVIEW_LIMITS,
+  opts: { declared?: ReadonlyMap<string, ManifestEntry | null> } = {}): TransferPlan | SandboxRefusal {
   if (!result || result.ok !== true || result.exit !== 0 || result.timedOut !== false || result.limit !== null || result.truncated !== false) {
     return refuse('Перенос только после успешных тестов: команда завершилась с ошибкой, по лимиту или с обрезанным выводом')
   }
   if (!review || review.ok !== true) return refuse('Нет успешного просмотра изменений')
-  if (review.conflicts !== 0 || review.changes.some(c => c.conflict)) return refuse('Оригинал изменён вручную по путям из набора: перенос не выполняется')
-  if (!review.changes.length) return refuse('Нет изменений для переноса')
+  let changes = review.changes
+  let artifacts: string[] = []
+  if (opts.declared) {
+    const split = declaredChanges(copy, review.changes, opts.declared)
+    if ('reason' in split) return split
+    changes = split.moved
+    artifacts = split.artifacts
+  }
+  if (changes.some(c => c.conflict)) return refuse('Оригинал изменён вручную по путям из набора: перенос не выполняется')
+  if (!opts.declared && review.conflicts !== 0) return refuse('Оригинал изменён вручную по путям из набора: перенос не выполняется')
+  if (!changes.length) return refuse('Нет изменений для переноса')
   const folded = new Map<string, string>()
-  for (const c of review.changes) {
+  for (const c of changes) {
     if (c.withheld || c.path.endsWith('/')) return refuse(`Секрет или служебные данные не переносятся: ${c.path}`)
     if (c.binary) return refuse(`Двоичный файл не переносится: ${c.path}`)
     if (c.diffTruncated || c.diff === undefined) return refuse(`Diff показан не полностью: ${c.path}`)
@@ -207,11 +243,11 @@ export function planTransfer(copy: SandboxCopy, review: SandboxReview, result: S
   }
   const again = reviewSandboxCopy(copy, limits)
   if (!again.ok) return refuse('Повторный просмотр копии: ' + again.detail)
-  if (again.conflicts !== 0 || !sameChanges(review.changes, again.changes)) return refuse('Копия или оригинал изменились после просмотра')
+  if ((!opts.declared && again.conflicts !== 0) || !sameChanges(review.changes, again.changes)) return refuse('Копия или оригинал изменились после просмотра')
   const copyReal = realRoot(copy.copy)
   if (copyReal === null) return refuse('Копия недоступна')
   const data = new Map<string, Buffer>()
-  for (const c of review.changes) {
+  for (const c of changes) {
     if (c.kind === 'deleted') continue
     const st = fileState(copy.copy, copyReal, c.path)
     if (st.kind !== 'file' || !sameEntry(st.entry, c.after)) return refuse(`Файл копии изменился после просмотра: ${c.path}`)
@@ -219,12 +255,12 @@ export function planTransfer(copy: SandboxCopy, review: SandboxReview, result: S
     data.set(c.path, Buffer.from(st.data))
   }
   const order = { deleted: 0, modified: 1, created: 2 }
-  const items = review.changes
+  const items = changes
     .map(c => Object.freeze({ path: c.path, kind: c.kind, ...(c.before ? { before: Object.freeze({ ...c.before }) } : {}), ...(c.after ? { after: Object.freeze({ ...c.after }) } : {}) }))
     .sort((a, b) => order[a.kind] - order[b.kind] || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   const base = {
     id: randomBytes(8).toString('hex'), source: copy.source, origin: Object.freeze({ ...copy.origin }),
-    excluded: Object.freeze([...copy.skipped]), items: Object.freeze(items)
+    excluded: Object.freeze([...copy.skipped]), items: Object.freeze(items), artifacts: Object.freeze([...artifacts].sort())
   }
   const plan: TransferPlan = Object.freeze({ ok: true as const, ...base, digest: planDigest(base) })
   planData.set(plan, data)

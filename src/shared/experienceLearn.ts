@@ -169,7 +169,9 @@ const META_TOOLS = new Set([
   'experience_search',
   'experience_get',
   'ask_user',
-  'load_tools'
+  'load_tools',
+  // вывод тестов в копии недоверенный: в опыт не идёт (этап 6)
+  'sandbox_check'
 ])
 
 /** Команды оболочки: их вывод аналитик не видит, только факты, собранные Дипи. */

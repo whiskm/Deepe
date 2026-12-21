@@ -685,6 +685,11 @@ export const SCHEMA: SectionDef[] = [
         { value: 'sandbox', label: 'Только JavaScript в песочнице' },
         { value: 'full', label: 'JavaScript, Python и PowerShell' }
       ], agent: 'guarded', help: 'Инструмент run_code: Дипи пишет и запускает короткие скрипты для расчётов, таблиц и пакетной обработки файлов. JavaScript идёт в песочнице Node: читает разрешённые папки, пишет только в рабочую папку чата и не запускает программы, поэтому без вопросов. Python и PowerShell работают как обычные программы на ПК: с подтверждением и только если командная строка не запрещена' },
+      { key: 'agent.sandboxCheck', label: 'Проверка в изолированной копии', type: 'select', default: 'off', options: [
+        { value: 'off', label: 'Выключена' },
+        { value: 'on', label: 'Включена' }
+      ], help: 'Только Windows 10 1809 и новее. Инструмент sandbox_check: Дипи копирует папку проекта чата без секретов и .git, записывает в копию свои правки и запускает тесты в контейнере без сети и с лимитами. Проект не меняется. Недоступна в запусках по расписанию и с телефона' },
+      { key: 'agent.sandboxAttempts', label: 'Попыток проверки за ход', type: 'number', min: 1, max: 5, step: 1, default: 3, help: 'Сколько раз за ответ Дипи может запустить проверку в копии. Все проверки ответа укладываются в 5 минут' },
       { key: 'agent.allowedDirs', label: 'Разрешённые папки', type: 'textarea', default: 'D:\\AI Work Region', help: 'По одной папке на строку', agent: 'guarded' },
       { key: 'agent.webSearch', label: 'Поиск в интернете', type: 'select', default: 'auto', options: [
         { value: 'auto', label: 'Авто' },
