@@ -10,7 +10,7 @@
  * - Снимок: при копировании хеши и текст файлов берутся из тех же байтов, что записаны в копию,
  *   и хранятся в памяти процесса, вне доступа команды. После команды reviewSandboxCopy строит список
  *   созданных, изменённых и удалённых файлов с ограниченным diff. Любая неполная проверка отвергает результат.
- * - Правки из копии в проект не переносятся. Копия и профиль контейнера удаляются после запуска
+ * - Сам модуль правки в проект не переносит: перенос подтверждённого набора в sandboxTransfer.ts. Копия и профиль контейнера удаляются после запуска
  *   и при следующем запуске, если прошлый процесс упал.
  *
  * Модуль без Electron: проверяется scripts/check-sandbox.cjs.
@@ -40,7 +40,7 @@ export const DEFAULT_LIMITS: SandboxLimits = {
 
 export type SandboxRefusalReason =
   | 'disabled' | 'platform' | 'helper_missing' | 'link' | 'too_large' | 'isolation_unavailable' | 'helper_error'
-  | 'review_rejected'
+  | 'review_rejected' | 'transfer_rejected'
 
 export interface SandboxRefusal { ok: false, reason: SandboxRefusalReason, detail: string }
 
@@ -74,12 +74,12 @@ export interface SandboxResult {
 /** Имена файлов с секретами: в копию не попадают. Проверка по имени, содержимое не читается. */
 const SECRET_FILE = /^(?:\.env.*|.+\.(?:pem|pfx|p12|key|keystore|jks)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|secrets?\.(?:json|txt)|credentials(?:\.json)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials)$/i
 /** Каталоги, которые не копируются: история и настройки git могут содержать токены. */
-const SKIP_DIR = /^\.git$/i
+export const SKIP_DIR = /^\.git$/i
 // Эвристика для известных форматов, не гарантия отсутствия секретов.
 const CREDENTIAL = /(?:api[_ -]?key|token|токен|парол[ья]|secret|passw(?:or)?d)["']?\s*[:=]|\bbearer\s+\S+|\bsk-[A-Za-z0-9_-]{16,}|\b(?:gh[pousr]_|github_pat_|xox[baprs]-)[\w-]+|-----BEGIN [\w ]*PRIVATE KEY-----/iu
 const OWNER = '.deepe-sandbox-owner'
 /** Служебная папка помощника в корне копии (TEMP). Из проекта не копируется, в просмотре не показывается. */
-const SERVICE_TMP = '.tmp'
+export const SERVICE_TMP = '.tmp'
 /** Текст для diff в снимке: на файл и на весь снимок. */
 const SNAPSHOT_TEXT_FILE = 1024 * 1024
 const SNAPSHOT_TEXT_TOTAL = 32 * 1024 * 1024
@@ -87,6 +87,11 @@ const NAME = /^Deepe\.Sandbox\.[0-9a-f]{16}$/
 
 export function isSecretFile(name: string): boolean {
   return SECRET_FILE.test(name)
+}
+
+/** Эвристика учётных данных в содержимом: нулевые байты и невидимые символы формата не мешают поиску. */
+export function hasCredential(data: Buffer): boolean {
+  return CREDENTIAL.test(data.toString('utf8').replace(/(\0|\p{Cf})/gu, ''))
 }
 
 /** Почему запуск невозможен ещё до копии. null: можно готовить копию. */
@@ -99,7 +104,7 @@ export function sandboxAvailability(opts: { enabled: boolean, helper: string, pl
   return null
 }
 
-function separateRoots(source: string, root: string): boolean {
+export function separateRoots(source: string, root: string): boolean {
   const src = realpathSync(source)
   let ancestor = resolve(root)
   while (!existsSync(ancestor)) {
@@ -118,7 +123,7 @@ function separateRoots(source: string, root: string): boolean {
  * lstat показал обычной папкой (Windows CI). Поэтому каждый путь сверяется с реальным путём:
  * он должен совпасть с реальным путём корня плюс относительный путь. Ошибка проверки считается перенаправлением.
  */
-function redirected(path: string, rootReal: string, rel: string): boolean {
+export function redirected(path: string, rootReal: string, rel: string): boolean {
   try {
     const real = realpathSync.native(path)
     const expected = join(rootReal, ...rel.split('/'))
@@ -128,7 +133,7 @@ function redirected(path: string, rootReal: string, rel: string): boolean {
   }
 }
 
-function realRoot(path: string): string | null {
+export function realRoot(path: string): string | null {
   try { return realpathSync.native(path) } catch { return null }
 }
 
@@ -271,8 +276,7 @@ export function prepareSandboxCopy(source: string, root: string, limits: Pick<Sa
           removeTree(dir)
           return { ok: false, reason: 'link', detail: 'Не удалось подтвердить исходный файл при чтении' }
         }
-        const text = data.toString('utf8').replace(/(\0|\p{Cf})/gu, '')
-        if (CREDENTIAL.test(text)) {
+        if (hasCredential(data)) {
           skipped.push(item.rel)
           continue
         }
@@ -297,7 +301,7 @@ function isBinary(data: Buffer): boolean {
   return data.length <= SNAPSHOT_TEXT_FILE ? !isText(data) : data.includes(0)
 }
 
-function sha256(data: Buffer): string {
+export function sha256(data: Buffer): string {
   return createHash('sha256').update(data).digest('hex')
 }
 
@@ -450,14 +454,14 @@ export interface SandboxChange {
 export interface SandboxReview { ok: true, changes: SandboxChange[], unchanged: number, conflicts: number }
 
 // Имена, которые Windows трактует особо: устройства, точка или пробел в конце, запрещённые символы.
-const WIN_DEVICE = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(?:\..*)?$/i
-const WIN_BAD_CHAR = /[\u0000-\u001f<>:"|?*\\/]/
+export const WIN_DEVICE = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(?:\..*)?$/i
+export const WIN_BAD_CHAR = /[\u0000-\u001f<>:"|?*\\/]/
 
-function foldName(rel: string): string {
+export function foldName(rel: string): string {
   return rel.normalize('NFC').toLowerCase()
 }
 
-function underExcluded(rel: string, excluded: readonly string[]): boolean {
+export function underExcluded(rel: string, excluded: readonly string[]): boolean {
   const key = foldName(rel)
   return excluded.some(e => {
     const x = foldName(e)
@@ -578,7 +582,7 @@ export function reviewSandboxCopy(copy: SandboxCopy, limits: ReviewLimits = DEFA
     const after = { size: data.length, sha256: sha256(data) }
     const before = manifest.get(rel)
     if (before && before.sha256 === after.sha256 && before.size === after.size) { unchanged++; continue }
-    const withheld = isSecretFile(basename(rel)) || CREDENTIAL.test(data.toString('utf8').replace(/(\0|\p{Cf})/gu, ''))
+    const withheld = isSecretFile(basename(rel)) || hasCredential(data)
     const change: SandboxChange = { path: rel, kind: before ? 'modified' : 'created', withheld, conflict: false }
     if (!withheld) {
       if (before) change.before = before
@@ -619,6 +623,8 @@ export function reviewSandboxCopy(copy: SandboxCopy, limits: ReviewLimits = DEFA
 /** Полный цикл: проверка доступности, копия, проба изоляции, команда, просмотр изменений, удаление копии. */
 export async function sandboxRun(opts: {
   enabled: boolean, helper: string, root: string, source: string, command: string, limits?: Partial<SandboxLimits>
+  /** вызывается после успешного просмотра, пока копия на месте (план переноса, sandboxTransfer.ts) */
+  onReviewed?: (copy: SandboxCopy, result: SandboxResult, review: SandboxReview, limits: ReviewLimits) => void
 }): Promise<(SandboxResult & { skipped: string[], review: SandboxReview }) | SandboxRefusal> {
   const refusal = sandboxAvailability({ enabled: opts.enabled, helper: opts.helper })
   if (refusal) return refusal
@@ -635,8 +641,10 @@ export async function sandboxRun(opts: {
     const result = await runInCopy(opts.helper, copy, opts.command, limits)
     if (!result.ok) return result
     // Помощник вернулся после TerminateJobObject: дерево процессов остановлено, копия ещё на месте.
-    const review = reviewSandboxCopy(copy, { ...DEFAULT_REVIEW_LIMITS, maxFiles: limits.maxFiles, maxBytes: limits.maxBytes })
+    const reviewLimits = { ...DEFAULT_REVIEW_LIMITS, maxFiles: limits.maxFiles, maxBytes: limits.maxBytes }
+    const review = reviewSandboxCopy(copy, reviewLimits)
     if (!review.ok) return review
+    opts.onReviewed?.(copy, result, review, reviewLimits)
     return { ...result, skipped: copy.skipped, review }
   } finally {
     await helperCall(opts.helper, ['delete-profile', '--name', containerName(copy.id)], 15000).catch(() => null)
