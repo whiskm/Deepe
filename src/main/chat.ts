@@ -20,7 +20,7 @@ import { learningTrace } from './experienceDiagnostics'
 import { learningGate } from '../shared/experienceDiagnostics'
 import { contextProvenance, RETOLD_SOURCE, MEMORY_SOURCE, answerTaints, PROVENANCE_VERSION, type Taint } from '../shared/experienceProvenance'
 import type { ChatExperienceMeta, ExperienceUserFeedbackRating } from '../shared/experienceUi'
-import { hasUntrustedExperienceSources, learningCommand, learningShownCommand, reportedFailure, shellReadsExternal, type LearningToolStep } from '../shared/experienceLearn'
+import { hasUntrustedExperienceSources, learningCommand, learningShownCommand, reportedFailure, shellReadsExternal, usesPriorShellOutput, type LearningToolStep } from '../shared/experienceLearn'
 import { selection } from './toolCatalog'
 import { collectOutputs, controlsComputer, isPluginTool, pluginControlConfirmText, resetInputMemory, resumeAfterPause, runTool, setTurnResultLimit, takeScreenshot, toolIsDangerous, toolsSchema, type Screenshot } from './tools'
 import type { ToolContext } from './deepseekWeb'
@@ -2813,6 +2813,7 @@ async function runSteps(
   const seenSources = new Set<string>()
   /** что из этого модель видела до первого инструмента хода: история, пересказ, сводка, память, вложения */
   const priorSources = new Set<string>(previousRetold ? [RETOLD_SOURCE] : [])
+  const priorIndexes = new Set<number>()
   let seenTaint: Taint = 0
   const autoSignals = (): EffortSignals => ({ ...ask, troubles: turn.troubles ?? 0, fixing: review === 'fixing' })
   for (let step = progress?.step ?? 0; step < maxSteps; step++) {
@@ -2833,6 +2834,8 @@ async function runSteps(
     for (const source of seen.sources) seenSources.add(source)
     // Та же оценка по сообщениям до хода включительно: ответы хода сюда не входят.
     if (turnStartIndex >= 0) {
+      for (let i = window.start; i < turnStartIndex; i++) priorIndexes.add(i)
+      for (const i of window.also) if (i < turnStartIndex) priorIndexes.add(i)
       const before = contextProvenance(all.slice(0, turnStartIndex + 1), window.start, externalSourcesOf, {
         also: window.also,
         summaryUpTo: summary ? record?.summaryUpTo : undefined
@@ -3111,6 +3114,11 @@ async function runSteps(
       if (willEvaluate) {
         const snapshot = readSession(sessionId)
         const turnSlice = snapshot.slice(turnStartIndex)
+        const learningTools = extractLearningTools(turnSlice)
+        if (priorSources.has('вывод команды')) {
+          const history = initialMessages.slice(0, turnStartIndex).filter((_, i) => priorIndexes.has(i))
+          if (usesPriorShellOutput(learningTools, extractLearningTools(history), ask.text)) priorSources.add(RETOLD_SOURCE)
+        }
         const job = scheduleExperienceLearning({
           sessionId,
           scope: initialExperienceScope,
@@ -3119,7 +3127,7 @@ async function runSteps(
           question: ask.text,
           previousAssistant,
           answer: parsed.text,
-          tools: extractLearningTools(turnSlice),
+          tools: learningTools,
           sources: [...seenSources, ...externalSourcesOf(turnSlice), ...(previousRetold ? [RETOLD_SOURCE] : [])],
           priorSources: [...priorSources, ...externalSourcesOf(turnSlice.filter(m => m.role !== 'tool'))],
           presentedExperiences: presented,

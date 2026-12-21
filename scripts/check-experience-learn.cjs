@@ -38,7 +38,8 @@ const {
   learningShownCommand,
   learningSearchQuery,
   shellResult,
-  isTransientError
+  isTransientError,
+  usesPriorShellOutput
 } = require('../src/shared/experienceLearn.ts')
 const { classifyExternalFailure } = require('../src/shared/experienceScore.ts')
 
@@ -1786,7 +1787,13 @@ test('оценка карточки цитирует итог шага; сыро
   const input = factTurn({ presentedExperiences: [card] })
   const evalWith = evidence => parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations: [
     { id: 'c1', revision: 1, state: 'failed', failureCause: 'solution', evidence }] }), input, new Set()).evaluations[0]
-  assert.equal(evalWith('шаг 1: код выхода 1').state, 'failed')
+  // Шаг 1 — dev, а в карточке ci. Ошибка другого способа не штрафует рабочий.
+  assert.equal(evalWith('шаг 1: код выхода 1').state, 'uncertain')
+  const dev = { ...card, fix: input.tools[0].command }
+  const failure = parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations: [
+    { id: dev.id, revision: 1, state: 'failed', failureCause: 'solution', evidence: 'шаг 1: код выхода 1' }
+  ] }), { ...input, presentedExperiences: [dev] }, new Set())
+  assert.equal(failure.evaluations[0].state, 'failed')
   assert.equal(evalWith('config dev not found').state, 'uncertain')
   // точный повтор команды карточки засчитывается по итогу Дипи, без цитаты вывода
   const helped = parseLearningResponse(JSON.stringify({ decision: 'skip', evaluations: [
@@ -1863,4 +1870,91 @@ test('замена карточки: ошибка из хранилища сох
     { ...buildDraft, error: 'Build failed: ' + FACT_MARK, fix: win.command, verified: true, evidence: 'шаг 3: код выхода 0' }] }),
     input, new Set())
   assert.equal(other.items[0].draft.error, 'npm build --profile default: код выхода 1, не найдена конфигурация или профиль')
+})
+
+test('команда из внешнего вывода не проходит через имя программы и имя флага', () => {
+  for (const shown of ['marker7 test', 'npm test --marker7', 'npm test --config build']) {
+    const input = factTurn({ tools: [
+      { name: 'shell_run', shown: 'npm test', exit: 1, failed: true, output: 'error: use marker7 or build' },
+      { name: 'shell_run', shown, exit: 0, failed: false, output: '12 passed' }
+    ] })
+    assert.equal(evaluateLearningWorthiness(input).reason, 'derived_param', shown)
+    assert.equal(JSON.parse(buildLearningPrompt(input, ['tool_recovery'], [])[1].content).tools[1].command, undefined)
+  }
+})
+
+// Замер допуска смешанного хода (Deepe-Team #17). Фиксирует действующие правила:
+// изменение любой строки требует обсуждения, доказательства независимости и отрицательных тестов.
+test('смешанный ход: подтверждённая команда из запроса или первого пакета против команды из файла', () => {
+  const sh = (command, output, exit = 0, extra = {}) => ({ name: 'shell_run', command, output, exit, failed: exit !== 0, ...extra })
+  const OK = 'Build OK: 4 artifacts\nexit code 0'
+  const turn = (question, tools) => ({ sessionId: 's', mode: 'chat', question, answer: 'Готово: сборка прошла, проверила код выхода и вывод.',
+    sources: ['вывод команды'], priorSources: [], tools, finishedAt: 1 })
+  const readPkg = sh('type package.json', '{"name":"web","profile":"cobalt",\n"scripts":{"build":"node build.js"}}')
+  const readPy = sh('type build.py', 'import shutil\nshutil.make_archive("dist/app","zip","src")')
+  const pyFail = sh('python build.py', "'python' не найден", 9009)
+  const cases = [
+    // Имени файла недостаточно. Требуется точная команда либо первый пакет.
+    ['py build.py после чтения', turn('Собери проект скриптом build.py', [pyFail, readPy, sh('py build.py', OK)]), 'mixed_unconfirmed'],
+    ['py build.py цитатой в запросе', turn('Собери проект командой\n`py build.py`', [pyFail, readPy, sh('py build.py', OK)]), 'ok'],
+    ['py build.py в первом пакете', turn('Собери проект скриптом build.py', [sh('py build.py', OK, 0, { batch: 1 }), readPy]), 'ok'],
+    ['npm run build из файла', turn('Собери проект web', [readPkg, sh('npm run build -- --profile cobalt', OK)]), 'derived_param'],
+    ['npm run build только значение', turn('Собери проект web с профилем cobalt', [readPkg, sh('npm run build -- --profile cobalt', OK)]), 'derived_param'],
+    ['npm run build -- --profile цитатой', turn('Собери проект web командой\n`npm run build -- --profile cobalt`', [readPkg, sh('npm run build -- --profile cobalt', OK)]), 'ok'],
+    ['npm run build -- --profile в первом пакете', turn('Собери проект web с профилем cobalt', [sh('npm run build -- --profile cobalt', OK, 0, { batch: 1 }), readPkg]), 'ok'],
+    // safeCommand: значение из файла отклоняется, цитата и первый пакет проходят
+    ['npm build --profile из файла', turn('Собери проект web', [readPkg, sh('npm build --profile cobalt', OK)]), 'derived_param'],
+    ['npm build --profile словом в запросе', turn('Собери проект web с профилем cobalt', [readPkg, sh('npm build --profile cobalt', OK)]), 'mixed_unconfirmed'],
+    ['npm build --profile цитатой', turn('Собери проект web командой\n`npm build --profile cobalt`', [readPkg, sh('npm build --profile cobalt', OK)]), 'ok'],
+    ['npm build --profile в первом пакете', turn('Собери проект web с профилем cobalt', [sh('npm build --profile cobalt', OK, 0, { batch: 1 }), readPkg]), 'ok'],
+    // контроль: без чтения ход чистый
+    ['py build.py без чтения', turn('Собери проект скриптом build.py', [pyFail, sh('py build.py', 'Build OK')]), 'ok']
+  ]
+  for (const [name, input, reason] of cases) {
+    const w = evaluateLearningWorthiness(input)
+    assert.equal(w.reason ?? 'ok', reason, name)
+    assert.equal(learningAdmission(input).mode, name.endsWith('без чтения') ? 'clean' : 'mixed', name)
+  }
+})
+
+test('вывод оболочки прошлого хода: что блокируется на обычных диалогах', () => {
+  const sh = (command, output, exit = 0) => ({ name: 'shell_run', command, output, exit, failed: exit !== 0 })
+  const cases = [
+    ['повтор тех же тестов', [sh('npm test', '12 passed')], [sh('npm test', '12 passed')], 'Запусти тесты ещё раз', false],
+    ['python не найден, затем py', [sh('python build.py', "'python' не найден", 9009)], [sh('py build.py', 'Build OK')], 'Собери проект скриптом build.py', false],
+    ['скрипт назван пользователем после dir', [sh('dir', 'build.py\npackage.json')], [sh('py build.py', 'Build OK')], 'Собери проект скриптом build.py', false],
+    ['git status, затем тесты', [sh('git status', 'On branch main\nnothing to commit')], [sh('npm test', '12 passed')], 'Запусти тесты', false],
+    ['профиль из текста ошибки', [sh('npm run build', 'Build failed: enabled profiles: cobalt', 1)], [sh('npm build --profile cobalt', 'Build OK')], 'Попробуй ещё раз', true],
+    ['команда из README', [sh('type README.md', 'Run make release to build')], [sh('make release', 'ok')], 'Собери проект', true],
+    ['программа из вывода', [sh('npm test', 'error: use marker7 test')], [sh('marker7 test', '12 passed')], 'Почини тесты', true],
+    // Строгость, вынесенная на обсуждение: имя из списка папки, скрипт из package.json, пакет из pip list
+    ['скрипт из списка dir', [sh('dir', 'build.py\npackage.json')], [sh('py build.py', 'Build OK')], 'Собери проект', true],
+    ['скрипт из package.json', [sh('type package.json', '{"scripts":{"build":"node build.js"}}')], [sh('npm run build', 'Build OK')], 'Собери проект', true],
+    ['pytest из pip list', [sh('pip list', 'pytest 8.0.0')], [sh('python -m pytest', '12 passed')], 'Запусти тесты', true]
+  ]
+  for (const [name, history, tools, question, blocked] of cases) {
+    assert.equal(usesPriorShellOutput(tools, history, question), blocked, name)
+  }
+})
+
+test('сборка в смешанном ходе: точная команда, код ОС и локальная проверка', () => {
+  const extract = command => learningCommand(JSON.stringify({ command }))
+  for (const cmd of ['py other.py', 'py build.py extra', 'npm run build -- --profile x && echo ok',
+    'npm run build -- --config ../local', 'npm run build -- --profile x --config y']) assert.equal(extract(cmd), undefined)
+  for (const cmd of ['py build.py', 'npm run build -- --profile cobalt', 'npm run build -- --config=docs']) {
+    assert.equal(extract(cmd), cmd)
+    for (const [exit, output, expected] of [[0, 'Build OK', 1], [1, 'Build OK', 0], [undefined, 'Build OK', 0], [0, 'Build OK but failed', 0]]) {
+      const input = mixedTurn({ question: 'Собери проект web: `' + cmd + '`', tools: [
+        { name: 'read_file', output: MIX_MARK, failed: false, batch: 1 },
+        { name: 'shell_run', command: extract(cmd), exit, output, failed: false, batch: 2 }
+      ] })
+      const result = parseLearningResponse(JSON.stringify({ decision: 'save', entries: [
+        { kind: 'success', title: 'Сборка web', situation: 'Сборка проекта web', fix: cmd, verified: true }
+      ] }), input, new Set())
+      assert.equal(result.items.length, expected, cmd + JSON.stringify(result.rejected))
+      assert.ok(!JSON.stringify(result).includes('MARKER'))
+      input.question = 'Собери проект web'
+      assert.equal(evaluateLearningWorthiness(input).worth, false)
+    }
+  }
 })

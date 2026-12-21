@@ -371,6 +371,19 @@ test('происхождение текста: отказ при перенос�
     assert.equal(r.row.reason, 'derived_param')
   })
 
+  await t.test('параметр из вывода оболочки прошлого хода не передаётся аналитику', async () => {
+    chat.createSession()
+    await turn('Прочитай заметки', [
+      () => toolCall('old-read', 'shell_run', { command: 'type NOTES.txt' }),
+      () => okCompletion(ANSWER)
+    ])
+    const result = await turn('Запусти тесты проекта web', [
+      () => toolCall('new-use', 'shell_run', { command: 'npm test --target prod' }),
+      () => okCompletion(ANSWER)
+    ])
+    assert.equal(result.payloads.length, 0)
+  })
+
   await t.test('смешанный ход: чтение через оболочку отмечено без текста команды', async () => {
     chat.createSession()
     const r = await turn('Посмотри заметки и запусти тесты проекта web: `npm test --config ci`', [
@@ -688,8 +701,8 @@ test('происхождение текста: отказ при перенос�
         { role: 'assistant', content: '', out: null, tool_calls: [{ id: 'y', type: 'function', function: { name: 'shell_run', arguments: JSON.stringify({ command }) } }], ts: 1 },
         { role: 'tool', tool_call_id: 'y', name: 'shell_run', content: 'ok', ts: 2 }
       ])[0]
-      assert.equal(shownOf('py build.py').shown, 'py build.py')
-      assert.equal(shownOf('py build.py').command, undefined)
+      assert.equal(shownOf('py build.py').shown, undefined)
+      assert.equal(shownOf('py build.py').command, 'py build.py')
       assert.equal(shownOf('npm test --config ci').shown, undefined)
       assert.equal(shownOf('npm test --config ci').command, 'npm test --config ci')
       for (const command of ['py C:\\work\\build.py', 'node -e "x"', 'npm test && del x']) assert.equal(shownOf(command).shown, undefined, command)
