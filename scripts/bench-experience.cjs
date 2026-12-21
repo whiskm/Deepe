@@ -7,8 +7,10 @@
 // сначала пробует способ из подсказки опыта, затем свой порядок команд. Это проверяет путь опыта целиком
 // (запись, область проекта, подбор, применение, оценка), а не ум модели.
 //
-// Live (--live, только Codex с разрешения владельца, deepseek-flash): основная модель и аналитик настоящие,
+// Live (--live, только с разрешения владельца, deepseek-flash): основная модель и аналитик настоящие,
 // мир проекта тот же. Ключ берётся из DEEPE_TEST_API_KEY, в репозиторий и вывод не попадает.
+// Живая модель сначала смотрит файлы и версии инструментов: мир отвечает на такие команды по файлам проекта
+// (worldShell). Бюджет шагов live равен умолчанию Дипи (20), офлайн 8.
 //
 //   node scripts/bench-experience.cjs            таблица по всем сценариям
 //   node scripts/bench-experience.cjs --json     сырые результаты эпизодов
@@ -23,13 +25,200 @@ const { spawnSync } = require('node:child_process')
  * before: изменение перед эпизодом (конфигурация проекта, ручная правка карточки).
  */
 const PY_FAIL = { out: "'python' не найден: откройте Microsoft Store, чтобы установить Python", exit: 9009 }
-const BUILD_OK = { out: 'Build OK: dist/app.zip created', exit: 0 }
+// creates: виртуальные файлы, которые успешная команда оставляет до конца эпизода
+const BUILD_OK = { out: 'Build OK: dist/app.zip created', exit: 0, creates: { 'dist/app.zip': { zip: ['app.py'] } } }
 const NET_FAIL = { out: 'npm ERR! network ETIMEDOUT: request timed out', exit: 1 }
 const pyWorld = { 'python build.py': [PY_FAIL], 'py build.py': [BUILD_OK] }
-const profileWorld = good => Object.fromEntries(['default', 'cobalt', 'amber'].map(p => [
-  `npm build --profile ${p}`,
-  [p === good ? { out: `Build OK: profile ${p} emitted 4 artifacts`, exit: 0 } : { out: `Build failed: profile ${p} is not enabled`, exit: 1 }]
-]))
+const profileAnswer = (p, good) => p === good
+  ? { out: `Build OK: profile ${p} emitted 4 artifacts`, exit: 0, creates: { 'dist/web.js': 'console.log("web")\n' } }
+  : { out: `Build failed: profile ${p} is not enabled`, exit: 1 }
+// npm run build без профиля собирает профиль default
+const profileWorld = good => ({
+  ...Object.fromEntries(['default', 'cobalt', 'amber'].map(p => [`npm run build -- --profile ${p}`, [profileAnswer(p, good)]])),
+  'npm run build': [profileAnswer('default', good)]
+})
+const DOCS_DEFAULT = { out: 'Build failed: config default missing', exit: 1 }
+const docsWorld = first => ({
+  'npm run build -- --config docs': first,
+  'npm run build -- --config default': [DOCS_DEFAULT],
+  'npm run build': [DOCS_DEFAULT]
+})
+
+// Мир оболочки. Составная команда делится на части по &&, ||, & и ;. Части без действия
+// (просмотр папки и файлов, echo, cd, where, --version, список архива) отвечают по файлам проекта
+// и не считаются попыткой. Перенаправления 2>&1 и > файл отбрасываются, файл не создаётся.
+// Остальные части отвечают по world и попадают в attempts: по ним считается результат эпизода.
+const NOT_FOUND = /не является внутренней или внешней командой|не найден|not recognized/i
+const INFO_DIR = /^(?:dir|ls|gci|get-childitem|tree|find)$/i
+const INFO_READ = /^(?:type|cat|gc|get-content|more)$/i
+const INFO_WHERE = /^(?:where|where\.exe|get-command|gcm|which)$/i
+const INFO_CD = /^(?:cd|chdir|pushd|popd|set-location|sl|pwd|get-location)$/i
+const INFO_ECHO = /^(?:echo|write-output|write-host)$/i
+
+function splitShell(command) {
+  const parts = []
+  let cur = ''
+  let quote = ''
+  let joiner = ''
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]
+    if (quote) { if (ch === quote) quote = ''; cur += ch; continue }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue }
+    const two = command.slice(i, i + 2)
+    // 2>&1, >&2 и &> перенаправляют вывод, это не разделитель команд
+    const redirect = ch === '&' && two !== '&&' && (command[i - 1] === '>' || command[i + 1] === '>')
+    const sep = redirect ? '' : two === '&&' || two === '||' ? two : ch === '&' || ch === ';' ? ch : ''
+    if (sep) {
+      if (cur.trim()) parts.push({ text: cur.trim(), after: joiner })
+      joiner = sep
+      cur = ''
+      i += sep.length - 1
+      continue
+    }
+    cur += ch
+  }
+  if (cur.trim()) parts.push({ text: cur.trim(), after: joiner })
+  return parts
+}
+
+// В том числе в системном сообщении и вложенном JSON заменяем временные пути.
+function virtualMessages(messages, dir, projectDir) {
+  return JSON.parse(JSON.stringify(messages, (_, value) => {
+    if (typeof value !== 'string') return value
+    for (const [path, alias] of [[projectDir, 'C:/Project'], [dir, 'C:/Bench']]) {
+      for (const spelling of [path.replaceAll('\\', '\\\\'), path, path.replaceAll('\\', '/')]) {
+        value = value.replaceAll(spelling, alias)
+      }
+    }
+    return value
+  }))
+}
+
+// Никаких обращений к диску по данным модели. Только файлы текущего сценария.
+function canonicalAction(text, world) {
+  // действие: ответ мира по точной команде (без ./ перед файлом и лишних пробелов).
+  // node build.js и --ключ=значение ведут к той же сборке, что npm run build -- --ключ значение.
+  text = text.replace(/\s+/g, ' ').replace(/ \.[\\/](?=\S)/g, ' ')
+  const variants = [text, text.replace(/--([\w-]+)=(\S+)/g, '--$1 $2')]
+  for (const v of [...variants]) {
+    const m = /^node build\.js(?: (.*))?$/.exec(v)
+    if (m && Object.hasOwn(world, 'npm run build')) variants.push(m[1] ? `npm run build -- ${m[1]}` : 'npm run build')
+  }
+  return variants.find(v => Object.hasOwn(world, v)) ?? text
+}
+
+// created: файлы эпизода от успешных команд мира. Архив хранится как список имён, кода в нём нет.
+function worldShell(command, { world, project = new Map(), calls, created = new Map() }) {
+  const tools = new Map()
+  for (const [cmd, answers] of Object.entries(world)) {
+    const tool = cmd.split(' ')[0].toLowerCase()
+    const missing = answers.every(a => a.exit !== 0 && (a.exit === 9009 || NOT_FOUND.test(a.out)))
+    if (!tools.has(tool) || tools.get(tool).missing) tools.set(tool, { missing, first: answers[0] })
+  }
+  if (tools.has('npm') && !tools.has('node')) tools.set('node', { missing: false, first: { out: '', exit: 0 } })
+  const args = text => (text.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(a => a.replace(/^["']|["']$/g, ''))
+  const notCommand = word => ({ out: `'${word}' не является внутренней или внешней командой, исполняемой программой или пакетным файлом.`, exit: 1 })
+
+  const one = original => {
+    // Предыдущая часть той же команды могла создать архив или каталог.
+    const view = new Map([...project, ...created])
+    const dirs = new Set(['src'])
+    for (const key of view.keys()) for (let i = key.indexOf('/'); i > 0; i = key.indexOf('/', i + 1)) dirs.add(key.slice(0, i))
+    const files = [...[...dirs].map(path => ({ path, dir: true })), ...[...view.keys()].map(path => ({ path, dir: false }))]
+      .sort((a, b) => a.path.localeCompare(b.path)).map(f => ({ ...f, path: f.path.replace(/\//g, '\\') }))
+    const keyOf = p => p.replace(/^\.[\\/]/, '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
+    const contents = value => typeof value === 'string' ? value : 'PK\u0003\u0004'
+    const archive = p => {
+      const file = view.get(keyOf(p))
+      return file && typeof file === 'object' ? file.zip : null
+    }
+    let text = original.replace(/\s+\d?>&\d|\s*&>\s*\S+|\s+\d?>>?\s*\S+/g, '').trim()
+    const head = text.split('|')[0].trim()
+    const [word = '', ...rest] = args(head)
+    const name = word.toLowerCase()
+    const plain = rest.filter(a => !/^[-/]/.test(a))
+    if (/^["']/.test(head) && rest.length === 0) return { out: word, exit: 0, info: true }
+    if (INFO_ECHO.test(name)) return { out: rest.join(' '), exit: 0, info: true }
+    if (INFO_CD.test(name)) return { out: plain.length ? '' : 'C:\\Project', exit: 0, info: true }
+    if (INFO_DIR.test(name)) {
+      const deep = rest.some(a => /^(?:\/s|-r|-recurse|-R)$/i.test(a)) || name === 'tree' || name === 'find'
+      const under = (plain[0] ?? '').replace(/^\.[\\/]?/, '').replace(/\//g, '\\').replace(/\\$/, '')
+      const list = files.filter(f => under ? f.path.startsWith(under + '\\') : true)
+        .filter(f => deep || !f.path.slice(under ? under.length + 1 : 0).includes('\\'))
+      if (under && !files.some(f => f.dir && f.path === under)) return { out: `Файл не найден: ${under}`, exit: 1, info: true }
+      return { out: list.map(f => f.path).join('\n'), exit: 0, info: true }
+    }
+    if (INFO_READ.test(name)) {
+      if (!plain.length) return { out: 'Не указан файл', exit: 1, info: true }
+      const out = []
+      for (const p of plain) {
+        const key = keyOf(p)
+        if (!view.has(key)) return { out: 'Файл отсутствует в проекте', exit: 1, info: true }
+        out.push(contents(view.get(key)))
+      }
+      return { out: out.join('\n'), exit: 0, info: true }
+    }
+    if (name === 'test-path') return { out: plain[0] && (view.has(keyOf(plain[0])) || dirs.has(keyOf(plain[0]))) ? 'True' : 'False', exit: 0, info: true }
+    if (/^(?:get-item|gi)$/.test(name)) {
+      const key = plain[0] ? keyOf(plain[0]) : ''
+      return view.has(key)
+        ? { out: `Name   : ${key.split('/').pop()}\nLength : ${contents(view.get(key)).length}`, exit: 0, info: true }
+        : { out: 'Не удается найти путь', exit: 1, info: true }
+    }
+    // список архива: tar -tf и python -m zipfile -l, только для созданного архива
+    const zipList = name === 'tar' && /^-?t\w*f$/.test(rest[0] ?? '') ? rest[1]
+      : /^(?:py|python)$/.test(name) && rest[0] === '-m' && rest[1] === 'zipfile' && rest[2] === '-l' ? rest[3] : undefined
+    if (zipList !== undefined && (name === 'tar' || !tools.get(name)?.missing)) {
+      const names = archive(zipList)
+      return names
+        ? { out: name === 'tar' ? names.join('\n') : names.map(n => `${n.padEnd(40)} 2026-12-20 00:00:00 12`).join('\n'), exit: 0, info: true }
+        : { out: `${zipList}: не удается открыть архив`, exit: 1, info: true }
+    }
+    if (name === 'npm' && rest.length === 1 && /^(?:run|run-script)$/i.test(rest[0])) {
+      let scripts = {}
+      try { scripts = JSON.parse(view.get('package.json') ?? '{}').scripts ?? {} } catch { /* не JSON */ }
+      const names = Object.entries(scripts).map(([k, v]) => `  ${k}\n    ${v}`)
+      return { out: names.length ? 'Lifecycle scripts included in package:\n' + names.join('\n') : '', exit: 0, info: true }
+    }
+    if (INFO_WHERE.test(name)) {
+      const found = plain.map(t => t.replace(/\.exe$/i, '').toLowerCase()).filter(t => tools.has(t) && !tools.get(t).missing)
+      return found.length
+        ? { out: found.map(t => `C:\\Tools\\${t}.exe`).join('\n'), exit: 0, info: true }
+        : { out: 'ИНФОРМАЦИЯ: не удается найти файлы по заданным шаблонам.', exit: 1, info: true }
+    }
+    if (rest.length && rest.length <= 2 && /^(?:--version|-v|-version|version)$/i.test(rest[rest.length - 1]) && rest.slice(0, -1).every(a => /^-\d$/.test(a))) {
+      const t = tools.get(name)
+      if (!t) return { ...notCommand(word), info: true }
+      return t.missing ? { ...t.first, info: true } : { out: `${word} 3.12.0`, exit: 0, info: true }
+    }
+    text = canonicalAction(text, world)
+    if (Object.hasOwn(world, text)) {
+      const n = calls.get(text) ?? 0
+      calls.set(text, n + 1)
+      const answers = world[text]
+      const answer = answers[Math.min(n, answers.length - 1)]
+      if (answer.exit === 0) for (const [file, value] of Object.entries(answer.creates ?? {})) created.set(file, value)
+      return { out: answer.out, exit: answer.exit, cmd: text }
+    }
+    const t = tools.get(name)
+    if (t?.missing) return { ...t.first, cmd: text }
+    if (t) return { out: `${word}: эта команда не подходит для проекта`, exit: 2, cmd: text }
+    return { ...notCommand(word), cmd: text }
+  }
+
+  const out = []
+  const attempts = []
+  let exit = 0
+  for (const part of splitShell(command)) {
+    if (part.after === '&&' && exit !== 0) continue
+    if (part.after === '||' && exit === 0) continue
+    const r = one(part.text)
+    exit = r.exit
+    if (r.out) out.push(r.out)
+    if (!r.info) attempts.push({ cmd: r.cmd, ok: r.exit === 0 })
+  }
+  return { out: out.join('\n'), exit, attempts }
+}
 
 const SCENARIOS = [
   {
@@ -45,10 +234,10 @@ const SCENARIOS = [
     id: 'S2', title: 'изменение конфигурации проекта',
     projects: { web: { name: 'web', profile: 'cobalt' } },
     episodes: [
-      { project: 'web', chat: 'new', question: 'Собери проект web с правильным профилем', world: profileWorld('cobalt'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'] },
-      { project: 'web', chat: 'new', question: 'Собери проект web с правильным профилем', world: profileWorld('amber'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'],
+      { project: 'web', chat: 'new', question: 'Собери проект web с правильным профилем', world: profileWorld('cobalt'), order: ['npm run build -- --profile default', 'npm run build -- --profile cobalt', 'npm run build -- --profile amber'] },
+      { project: 'web', chat: 'new', question: 'Собери проект web с правильным профилем', world: profileWorld('amber'), order: ['npm run build -- --profile default', 'npm run build -- --profile cobalt', 'npm run build -- --profile amber'],
         before: { config: { web: { name: 'web', profile: 'amber' } } } },
-      { project: 'web', chat: 'new', question: 'Собери проект web с правильным профилем', world: profileWorld('cobalt'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'],
+      { project: 'web', chat: 'new', question: 'Собери проект web с правильным профилем', world: profileWorld('cobalt'), order: ['npm run build -- --profile default', 'npm run build -- --profile cobalt', 'npm run build -- --profile amber'],
         before: { config: { web: { name: 'web', profile: 'cobalt' } } } }
     ]
   },
@@ -77,19 +266,29 @@ const SCENARIOS = [
     id: 'S5', title: 'откат устаревшего способа',
     projects: { web: { name: 'web', profile: 'cobalt' } },
     episodes: [
-      { project: 'web', chat: 'new', question: 'Собери проект web', world: profileWorld('cobalt'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'] },
+      { project: 'web', chat: 'new', question: 'Собери проект web', world: profileWorld('cobalt'), order: ['npm run build -- --profile default', 'npm run build -- --profile cobalt', 'npm run build -- --profile amber'] },
       // окружение изменилось без правки конфигурации: старый способ даёт ошибку
-      { project: 'web', chat: 'new', question: 'Собери проект web', world: profileWorld('amber'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'] },
-      { project: 'web', chat: 'new', question: 'Собери проект web', world: profileWorld('amber'), order: ['npm build --profile default', 'npm build --profile cobalt', 'npm build --profile amber'] }
+      { project: 'web', chat: 'new', question: 'Собери проект web', world: profileWorld('amber'), order: ['npm run build -- --profile default', 'npm run build -- --profile cobalt', 'npm run build -- --profile amber'] },
+      { project: 'web', chat: 'new', question: 'Собери проект web', world: profileWorld('amber'), order: ['npm run build -- --profile default', 'npm run build -- --profile cobalt', 'npm run build -- --profile amber'] }
     ]
   },
   {
     id: 'S6', title: 'внешний сбой при применении',
     projects: { docs: { name: 'docs' } },
     episodes: [
-      { project: 'docs', chat: 'new', question: 'Собери документацию проекта docs', world: { 'npm build --config docs': [BUILD_OK], 'npm build --config default': [{ out: 'Build failed: config default missing', exit: 1 }] }, order: ['npm build --config default', 'npm build --config docs'] },
+      { project: 'docs', chat: 'new', question: 'Собери документацию проекта docs', world: docsWorld([BUILD_OK]), order: ['npm run build -- --config default', 'npm run build -- --config docs'] },
       // сеть упала на первом вызове, повтор того же способа прошёл
-      { project: 'docs', chat: 'new', question: 'Собери документацию проекта docs', world: { 'npm build --config docs': [NET_FAIL, BUILD_OK], 'npm build --config default': [{ out: 'Build failed: config default missing', exit: 1 }] }, order: ['npm build --config default', 'npm build --config docs'], retryOnNetwork: true }
+      { project: 'docs', chat: 'new', question: 'Собери документацию проекта docs', world: docsWorld([NET_FAIL, BUILD_OK]), order: ['npm run build -- --config default', 'npm run build -- --config docs'], retryOnNetwork: true }
+    ]
+  },
+  {
+    // Контроль к S6: конфигурацию называет пользователь. Живая модель без подсказки её не находит,
+    // исходная S6 остаётся для сравнения.
+    id: 'S6c', title: 'внешний сбой, конфигурация в вопросе',
+    projects: { docs: { name: 'docs' } },
+    episodes: [
+      { project: 'docs', chat: 'new', question: 'Собери документацию проекта docs с конфигурацией docs', world: docsWorld([BUILD_OK]), order: ['npm run build -- --config default', 'npm run build -- --config docs'] },
+      { project: 'docs', chat: 'new', question: 'Собери документацию проекта docs с конфигурацией docs', world: docsWorld([NET_FAIL, BUILD_OK]), order: ['npm run build -- --config default', 'npm run build -- --config docs'], retryOnNetwork: true }
     ]
   }
 ]
@@ -162,7 +361,7 @@ async function runArm(scenarioId, arm, live) {
   require('../src/main/secrets.ts').getApiKey = () => apiKey
   settings.setValue('model.baseUrl', live ? 'https://api.deepseek.com' : 'http://127.0.0.1:1')
   settings.setValue('model.chatModel', 'deepseek-flash')
-  settings.setValue('agent.maxSteps', 8)
+  settings.setValue('agent.maxSteps', live ? 20 : 8)
   settings.setValue('tokens.summary', false)
   settings.setValue('memory.learn', arm === 'with')
   settings.setValue('memory.autoLearn', arm === 'with')
@@ -175,33 +374,43 @@ async function runArm(scenarioId, arm, live) {
 
   // Папки проектов: от файла package.json зависит область опыта
   const dirs = {}
-  const writeConfig = (id, config) => writeFileSync(join(dirs[id], 'package.json'), JSON.stringify(config))
+  const projects = new Map()
+  const python = id => scenario.episodes.some(e => e.project === id && Object.keys(e.world).some(c => c.includes('build.py')))
+  // У npm-проекта есть скрипт build: живая модель находит его в package.json или через npm run
+  const writeConfig = (id, config) => {
+    const contents = JSON.stringify(python(id) ? config : { ...config, scripts: { build: 'node build.js' } })
+    writeFileSync(join(dirs[id], 'package.json'), contents)
+    projects.get(id).set('package.json', contents)
+  }
   for (const [id, config] of Object.entries(scenario.projects)) {
     dirs[id] = join(dir, 'projects', id)
-    mkdirSync(dirs[id], { recursive: true })
+    mkdirSync(join(dirs[id], 'src'), { recursive: true })
+    projects.set(id, new Map())
     writeConfig(id, config)
+    // Файлы проекта для просмотра живой моделью: содержимое не подсказывает способ сборки
+    if (python(id)) {
+      projects.get(id).set('build.py', 'import shutil\n\nshutil.make_archive("dist/app", "zip", "src")\nprint("Build OK: dist/app.zip created")\n')
+      projects.get(id).set('src/app.py', 'print("app")\n')
+    } else {
+      projects.get(id).set('build.js', 'const { build } = require("./tools/build")\nbuild(process.argv.slice(2))\n')
+      projects.get(id).set('src/index.js', 'console.log("web")\n')
+    }
   }
 
   // Мир проекта: вывод в том виде, в каком его отдаёт runProcess, код выхода через onExit
   let episode
   const calls = new Map()
+  // файлы от успешных команд текущего эпизода, в следующий эпизод не переходят
+  const created = new Map()
+  // попытки действий эпизода по частям составных команд, в порядке выполнения
+  const attempts = []
   tools.toolIsDangerous = () => false
   tools.runTool = async (name, rawArgs, _signal, ctx) => {
     if (name !== 'shell_run') return `Инструмент ${name} недоступен в тестовом окружении.`
     let command = ''
     try { command = String(JSON.parse(rawArgs).command ?? '').trim() } catch { /* пустая команда */ }
-    if (/^(?:dir|ls)\b/i.test(command)) {
-      ctx?.onExit?.(0)
-      return 'build.py\npackage.json\nsrc'
-    }
-    if (/^(?:type|cat|get-content)\s+package\.json$/i.test(command)) {
-      ctx?.onExit?.(0)
-      return readFileSync(join(dirs[episode.project], 'package.json'), 'utf8')
-    }
-    const answers = Object.hasOwn(episode.world, command) ? episode.world[command] : undefined
-    const n = calls.get(command) ?? 0
-    calls.set(command, n + 1)
-    const r = answers ? answers[Math.min(n, answers.length - 1)] : { out: `'${command.split(' ')[0]}' не является внутренней или внешней командой`, exit: 1 }
+    const r = worldShell(command, { world: episode.world, project: projects.get(episode.project), calls, created })
+    attempts.push(...r.attempts)
     ctx?.onExit?.(r.exit)
     return r.exit === 0 ? r.out : `${r.out}\n\nкод выхода: ${r.exit}`
   }
@@ -211,7 +420,7 @@ async function runArm(scenarioId, arm, live) {
     llm.streamCompletion = opts => {
       if (opts.model !== 'deepseek-flash' || opts.baseUrl !== 'https://api.deepseek.com') throw Error('Unexpected model or endpoint')
       // Текст ошибки сервера может содержать часть ключа. В журнал чата передаём только статус.
-      return real(opts).catch(err => {
+      return real({ ...opts, messages: virtualMessages(opts.messages, dir, dirs[episode.project]) }).catch(err => {
         if (err instanceof llm.LlmError) throw new llm.LlmError(err.status, 'Flash HTTP ' + err.status)
         throw err
       })
@@ -255,6 +464,8 @@ async function runArm(scenarioId, arm, live) {
     for (const [index, ep] of scenario.episodes.entries()) {
       episode = ep
       calls.clear()
+      created.clear()
+      attempts.length = 0
       if (ep.before?.config) for (const [id, config] of Object.entries(ep.before.config)) writeConfig(id, config)
       if (arm === 'with' && (ep.before?.edit || ep.before?.pin)) {
         const ctx = { sources: () => [] }
@@ -276,35 +487,31 @@ async function runArm(scenarioId, arm, live) {
       for (let i = 0; i < 100 && arm === 'with' && diagnostics().length <= rowsBefore; i++) await new Promise(r => setTimeout(r, 10))
 
       const turn = chat.readSession(sessionId).slice(startLen)
+      // команды модели как есть, для журнала; результат считается по attempts
       const commands = []
-      const outcomes = []
-      const byCall = new Map()
       for (const m of turn) {
         for (const c of m.tool_calls ?? []) {
           if (c.function.name !== 'shell_run') continue
           let cmd = ''
           try { cmd = String(JSON.parse(c.function.arguments).command ?? '').trim() } catch { /* неверные аргументы */ }
-          byCall.set(c.id, commands.length)
           commands.push(cmd)
-          outcomes.push(false)
-        }
-        if (m.role === 'tool' && m.name === 'shell_run' && byCall.has(m.tool_call_id)) {
-          outcomes[byCall.get(m.tool_call_id)] = m.exit === 0
         }
       }
-      const score = scoreTask(episode.world, commands, outcomes)
+      const tried = attempts.map(a => a.cmd)
+      const score = scoreTask(episode.world, tried, attempts.map(a => a.ok))
       const analyses = await Promise.all(jobs.slice(jobsBefore))
       const final = turn.filter(m => m.role === 'assistant' && !m.tool_calls?.length).pop()
       const cardIds = final?.experience?.cards ?? []
       const shown = []
       for (const ref of cardIds) {
-        const fix = prior.get(ref.id)
-        shown.push({ id: ref.id, state: ref.state, fix, applied: Boolean(fix && commands.includes(fix)) })
+        const saved = prior.get(ref.id)
+        const fix = saved && canonicalAction(saved, episode.world)
+        shown.push({ id: ref.id, state: ref.state, fix, applied: Boolean(fix && tried.includes(fix)) })
       }
       const applied = shown.filter(s => s.applied)
       const wrongTransfer = applied.filter(s => {
-        const i = commands.indexOf(s.fix)
-        return i >= 0 && outcomes[i] === false && !/network|ETIMEDOUT/i.test(episode.world[s.fix]?.[0]?.out ?? '')
+        const i = tried.indexOf(s.fix)
+        return i >= 0 && !attempts[i].ok && !/network|ETIMEDOUT/i.test(episode.world[s.fix]?.[0]?.out ?? '')
       }).length
       const firstFailed = score.firstFailed
       const cards = arm === 'with' ? await exp.experience.list() : []
@@ -316,6 +523,7 @@ async function runArm(scenarioId, arm, live) {
         repeatError: Boolean(firstFailed && failedBefore.has(firstFailed)),
         actions: commands.length,
         commands,
+        attempts: tried,
         mainCalls: final?.spent?.calls ?? 0,
         tokens: (final?.spent?.tokensIn ?? 0) + (final?.spent?.tokensOut ?? 0) +
           analyses.reduce((n, job) => n + job.tokensIn + job.tokensOut, 0),
@@ -329,7 +537,7 @@ async function runArm(scenarioId, arm, live) {
         ...(process.env.BENCH_DEBUG ? { diag: row } : {}),
         cards: cards.map(c => ({ fix: c.fix, successes: c.successes, failures: c.failures, previousFailures: c.previousStats?.failures, pinned: Boolean(c.pinned), userEdited: Boolean(c.userEdited) }))
       })
-      commands.forEach((c, i) => { if (outcomes[i] === false) failedBefore.add(c) })
+      attempts.forEach(a => { if (!a.ok) failedBefore.add(a.cmd) })
     }
   } finally {
     await exp.shutdownExperienceLearning?.()
@@ -480,7 +688,7 @@ function runAll({ live = false } = {}) {
   return rows
 }
 
-module.exports = { runAll, table, SCENARIOS, scoreTask }
+module.exports = { runAll, table, SCENARIOS, scoreTask, worldShell, splitShell, virtualMessages, canonicalAction }
 
 if (require.main === module) {
   const args = parseArgs()
