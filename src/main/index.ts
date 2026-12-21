@@ -123,6 +123,8 @@ import { cleanupOutFiles, outFilePath, saveOutFile, showOutFile } from './outFil
 import { flushCheckpoints } from './checkpoints'
 import { realPath, samePath } from './access'
 import { probeSandbox } from './runCode'
+import { noteSendingWindow, answerTransfer, pendingCards } from './sandboxTransferGate'
+import { rollbackTransferById, startSandboxTransfers, transferStates } from './sandboxCheckTool'
 import { exportChat, exportChatToDir } from './chatExport'
 import { bindIpc, callRoute, phoneRoute, PHONE_DENIED, routeInvoke, routeSend } from './apiRoutes'
 import { addDownload, downloadPath, inboxFile, remoteInboxDir } from './remoteFiles'
@@ -3928,10 +3930,15 @@ function registerIpc(): void {
       chibiMode(turnReaction)
     }
     try {
+      // карточка переноса этапа 6 уходит только окну ленты чата на ПК, из которого отправлено сообщение;
+      // ход забирает окно синхронно в sendMessage, остаток сбрасывается, чтобы его не взял другой ход
+      noteSendingWindow(!origin && ctx.win && (ctx.win === panel || ctx.win === popup) ? ctx.win.id : null)
       const result = sendMessage(value, { origin, voice: dictation })
       return result.quiet ? { ok: true, sessionId: result.sessionId, quiet: true } : { ok: true, sessionId: result.sessionId }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      noteSendingWindow(null)
     }
   })
   routeInvoke('chat:current', () => currentView())
@@ -3940,6 +3947,15 @@ function registerIpc(): void {
   routeInvoke('chat:showFile', (_ctx, id: string) => showOutFile(String(id ?? '')))
   // «Откатить» / «Вернуть» под ответом: точка текущего чата по id, путь из окна не приходит
   routeInvoke('chat:restoreChanges', (_ctx, checkpoint: string) => restoreChanges(String(checkpoint ?? '')))
+  // перенос из изолированной копии (этап 6): только окна ПК, телефону эти каналы закрыты (phoneRules)
+  routeSend('sandbox:transferAnswer', (ctx, planId: unknown, digest: unknown, approved: unknown) => {
+    answerTransfer({ windowId: ctx.win?.id ?? null, phone: ctx.origin === 'phone' }, planId, digest, approved)
+  })
+  routeInvoke('sandbox:transferRollback', (ctx, id: unknown) => ctx.origin === 'phone' || !ctx.win
+    ? { ok: false, error: 'Откат переноса только в окне на ПК' }
+    : rollbackTransferById(String(id ?? '')))
+  routeInvoke('sandbox:transferStates', (ctx, ids: unknown) => ctx.origin === 'phone' ? {} : transferStates(Array.isArray(ids) ? ids.map(String) : []))
+  routeInvoke('sandbox:transferPending', ctx => ctx.origin === 'phone' || !ctx.win ? [] : pendingCards(ctx.win.id))
   // «Папка проекта»: путь выбирает только диалог Windows, из окна приходит одно действие
   routeInvoke('chat:project', (ctx, op: string) => chatProjectOp(String(op ?? ''), () => pickProjectDir(ctx.win)))
   routeInvoke('chat:export', (ctx, id: string) => exportChat(ctx.win, String(id ?? '')))
@@ -4461,6 +4477,21 @@ if (!gotLock) {
     void migrateLegacyLessons()
     initLimits()
     loadState()
+    // переносы этапа 6, прерванные падением, откатываются до загрузки чатов; завершённые журналы старше 7 дней удаляются
+    startSandboxTransfers({
+      send: (id, channel, payload) => {
+        const w = BrowserWindow.fromId(id)
+        if (!w || w.isDestroyed()) return false
+        w.webContents.send(channel, payload)
+        return true
+      },
+      onWindowClosed: (id, fn) => {
+        const w = BrowserWindow.fromId(id)
+        if (!w || w.isDestroyed()) { queueMicrotask(fn); return () => {} }
+        w.once('closed', fn)
+        return () => { if (!w.isDestroyed()) w.removeListener('closed', fn) }
+      }
+    })
     initChat(sendChatEvent, busy => {
       setWorking(busy)
       if (!busy) scheduleAfterTurn()

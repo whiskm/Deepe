@@ -10,6 +10,7 @@ import { get } from './settings'
 import { inWorkspacesSync, installDir } from './access'
 import { changesStates, currentTurnChanges, onCheckpointsRestored, openTurn as openCheckpointTurn, removeCheckpoints, restoreCheckpoint, restoreText, type RestoreReport } from './checkpoints'
 import { codeSandboxReady } from './runCode'
+import { appliedInTurn, takeSendingWindow } from './sandboxTransferGate'
 import { onProjectChange, projectInfo, projectPrompt, removeProject, setProjectDir } from './project'
 import { getApiKey } from './secrets'
 import { streamCompletion, incompleteReason, type ChatMessage, type ContentPart, type ToolCall, type Usage, LlmError } from './llm'
@@ -111,6 +112,8 @@ interface StoredMessageBase {
   check?: 'ok' | 'fixed'
   /** у итогового ответа хода: в ходе менялись файлы, их можно откатить (src/main/checkpoints.ts) */
   changes?: { checkpoint: string; files: number }
+  /** у итогового ответа хода: переносы из изолированной копии (журнал и число файлов) */
+  transfers?: Array<{ id: string; files: number }>
   /** компактные метаданные использованного опыта (только ID, ревизии и статусы, без текста карточек) */
   experience?: ChatExperienceMeta
   /** у ответа Дипи: метка пересказа внешнего текста (src/shared/experienceProvenance.ts) */
@@ -2212,6 +2215,8 @@ export interface TurnState {
   resume?: Progress
   /** вызовы инструментов хода со сбоем или остановленные защитой от повторов: поднимают уровень «Авто» */
   troubles?: number
+  /** окно ленты чата на ПК, из которого отправлено сообщение: туда уходит карточка переноса этапа 6 */
+  windowId?: number | null
 }
 
 /**
@@ -3073,6 +3078,9 @@ async function runSteps(
       // под итоговым ответом: сколько файлов изменено и кнопка «Откатить»
       const changes = currentTurnChanges(sessionId)
       if (changes) assistant.changes = changes
+      // переносы из изолированной копии в этом ходе: строка «Откатить перенос»
+      const transfers = appliedInTurn(turn)
+      if (transfers) assistant.transfers = transfers
     }
     // «исправлено» только когда ответ изменился: тот же ответ после замечаний не проверен и не исправлен
     if (result.toolCalls.length === 0 && review === 'fixing') {
@@ -3493,6 +3501,7 @@ function startTurn(
   const turn: TurnState = {
     sessionId: session.id,
     origin,
+    windowId: origin ? null : takeSendingWindow(),
     resume,
     startedAt: Date.now(),
     closed: false,

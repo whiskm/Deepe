@@ -114,7 +114,8 @@ test('разбор: пути, удаление, секреты, повторы �
     [{ files: [{ path: 'a.txt', text: '' }], command: 'a\nb' }, /одна строка/],
     [{ files: [{ path: 'a.txt', text: '' }], command: '' }, /одна строка/],
     [{ files: [{ path: 'a.txt', text: '' }], command: 'x', expect: 'a\nb' }, /expect/],
-    [{ files: [{ path: 'a.txt', text: '' }], command: 'x', expect: '' }, /expect/]
+    [{ files: [{ path: 'a.txt', text: '' }], command: 'x', expect: '' }, /expect/],
+    [{ files: [{ path: 'a.txt', text: '' }], command: 'x', transfer: 'yes' }, /transfer/]
   ]
   for (const [args, re] of bad) assert.match(ck.parseCheckRequest(args), re, JSON.stringify(args).slice(0, 80))
 })
@@ -125,6 +126,7 @@ test('ключ набора не зависит от порядка файлов
   assert.notEqual(a, ck.requestKey({ files: [{ path: 'a', text: '2' }, { path: 'b', delete: true }], command: 'c' }))
   assert.notEqual(a, ck.requestKey({ files: [{ path: 'a', text: '1' }, { path: 'b', delete: true }], command: 'd' }))
   assert.notEqual(a, ck.requestKey({ files: [{ path: 'a', text: '1' }, { path: 'b', delete: true }], command: 'c', expect: 'ok' }))
+  assert.notEqual(a, ck.requestKey({ files: [{ path: 'a', text: '1' }, { path: 'b', delete: true }], command: 'c', transfer: true }))
 })
 
 /* ---------------- лимиты хода ---------------- */
@@ -224,7 +226,9 @@ test('успех: подтверждено по expect, план только з
   assert.match(r.text, /- изменён: config.txt \(\+1 −1\)/)
   assert.match(r.text, /- создан: src\/new\/deep.txt \(\+1 −0\)/)
   assert.match(r.text, /Создано командой, не переносится \(1\): build\/out.txt/)
-  assert.match(r.text, /Перенос в проект в этой версии недоступен/)
+  assert.match(r.text, /Проект пока не изменён/)
+  assert.deepEqual(r.changes.map(c => c.path), ['config.txt', 'src/new/deep.txt'])
+  assert.ok(r.changes.every(c => c.diff && !c.diffTruncated))
   assert.deepEqual(r.plan.items.map(i => i.kind + ':' + i.path), ['modified:config.txt', 'created:src/new/deep.txt'])
   assert.deepEqual(r.plan.artifacts, ['build/out.txt'])
   assert.equal(treeHash(e.source), before)

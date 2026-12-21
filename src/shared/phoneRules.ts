@@ -50,6 +50,11 @@ export const PHONE_RULES: Readonly<Record<string, PhoneRule>> = {
   'chat:saveFile': 'phone',
   'chat:showFile': 'phone',
   'chat:restoreChanges': 'allow',
+  // перенос из изолированной копии: подтверждение и откат только в окне ПК
+  'sandbox:transferAnswer': 'deny',
+  'sandbox:transferRollback': 'deny',
+  'sandbox:transferStates': 'deny',
+  'sandbox:transferPending': 'deny',
   // выбор папки проекта открывает диалог Windows и даёт Дипи доступ к папке: только на ПК
   'chat:project': 'deny',
   'chat:export': 'phone',

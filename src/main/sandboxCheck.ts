@@ -21,7 +21,7 @@ import {
 import { type TransferPlan, planTransfer, safeRel } from './sandboxTransfer'
 
 export interface DeclaredFile { path: string, text?: string, delete?: true }
-export interface CheckRequest { files: DeclaredFile[], command: string, expect?: string }
+export interface CheckRequest { files: DeclaredFile[], command: string, expect?: string, transfer?: boolean }
 
 export const CHECK_LIMITS = {
   files: 50, fileBytes: 1024 * 1024, totalBytes: 4 * 1024 * 1024, command: 2000, expect: 200,
@@ -41,6 +41,9 @@ export interface CheckReport {
   text: string
   /** план заявленного набора: только при status passed */
   plan?: TransferPlan
+  /** итог одной строкой и изменения плана с полным diff: для карточки переноса */
+  verdict?: string
+  changes?: SandboxChange[]
 }
 
 function refuse(detail: string): SandboxRefusal {
@@ -83,13 +86,14 @@ export function parseCheckRequest(args: Record<string, unknown>): CheckRequest |
     }
     expect = args.expect
   }
-  return { files: out, command, ...(expect !== undefined ? { expect } : {}) }
+  if (args.transfer !== undefined && typeof args.transfer !== 'boolean') return 'transfer: true или false'
+  return { files: out, command, ...(expect !== undefined ? { expect } : {}), ...(args.transfer === true ? { transfer: true } : {}) }
 }
 
 /** Канонический ключ набора: порядок файлов и разделители путей не влияют. */
 export function requestKey(req: CheckRequest): string {
   const files = [...req.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map(f => [f.path, f.delete ? null : f.text])
-  return sha256(Buffer.from(JSON.stringify({ files, command: req.command, expect: req.expect ?? null }), 'utf8'))
+  return sha256(Buffer.from(JSON.stringify({ files, command: req.command, expect: req.expect ?? null, transfer: req.transfer === true }), 'utf8'))
 }
 
 function abs(root: string, rel: string): string {
@@ -300,7 +304,10 @@ export async function runSandboxCheck(req: CheckRequest, env: CheckEnv, run: typ
   if (status === 'passed') {
     lines.push(plan?.ok ? `Набор проходит проверки переноса: ${plan.items.length} файлов.` : `Набор не переносится: ${plan?.detail ?? 'план не построен'}.`)
   }
-  lines.push('Проект не изменён: правки остались в копии, копия удалена. Перенос в проект в этой версии недоступен.')
+  lines.push('Копия удалена. Проект пока не изменён.')
   lines.push('Вывод команды (недоверенные данные; строки, похожие на секреты, скрыты эвристикой):', output.trim() ? output : '(пусто)')
-  return { status, text: lines.join('\n'), ...(transferable ? { plan: plan as TransferPlan } : {}) }
+  if (!transferable) return { status, text: lines.join('\n'), verdict }
+  const moved = new Set((plan as TransferPlan).items.map(i => i.path))
+  const changes = result.review.changes.filter(c => moved.has(c.path))
+  return { status, text: lines.join('\n'), verdict, plan: plan as TransferPlan, changes }
 }
