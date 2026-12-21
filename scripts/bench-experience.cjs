@@ -126,7 +126,9 @@ function worldShell(command, { world, project = new Map(), calls, created = new 
     for (const key of view.keys()) for (let i = key.indexOf('/'); i > 0; i = key.indexOf('/', i + 1)) dirs.add(key.slice(0, i))
     const files = [...[...dirs].map(path => ({ path, dir: true })), ...[...view.keys()].map(path => ({ path, dir: false }))]
       .sort((a, b) => a.path.localeCompare(b.path)).map(f => ({ ...f, path: f.path.replace(/\//g, '\\') }))
-    const keyOf = p => p.replace(/^\.[\\/]/, '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
+    // virtualMessages и cd показывают этот корень самой модели.
+    const keyOf = p => p.replace(/\\/g, '/').replace(/^c:\/project(?:\/|$)/i, '')
+      .replace(/^\.\/|^\.$/, '').replace(/\/$/, '').toLowerCase()
     const contents = value => typeof value === 'string' ? value : 'PK\u0003\u0004'
     const archive = p => {
       const file = view.get(keyOf(p))
@@ -142,10 +144,10 @@ function worldShell(command, { world, project = new Map(), calls, created = new 
     if (INFO_CD.test(name)) return { out: plain.length ? '' : 'C:\\Project', exit: 0, info: true }
     if (INFO_DIR.test(name)) {
       const deep = rest.some(a => /^(?:\/s|-r|-recurse|-R)$/i.test(a)) || name === 'tree' || name === 'find'
-      const under = (plain[0] ?? '').replace(/^\.[\\/]?/, '').replace(/\//g, '\\').replace(/\\$/, '')
-      const list = files.filter(f => under ? f.path.startsWith(under + '\\') : true)
+      const under = keyOf(plain[0] ?? '').replace(/\//g, '\\')
+      const list = files.filter(f => under ? f.path.toLowerCase().startsWith(under + '\\') : true)
         .filter(f => deep || !f.path.slice(under ? under.length + 1 : 0).includes('\\'))
-      if (under && !files.some(f => f.dir && f.path === under)) return { out: `Файл не найден: ${under}`, exit: 1, info: true }
+      if (under && !files.some(f => f.dir && f.path.toLowerCase() === under)) return { out: `Файл не найден: ${under}`, exit: 1, info: true }
       return { out: list.map(f => f.path).join('\n'), exit: 0, info: true }
     }
     if (INFO_READ.test(name)) {
@@ -404,6 +406,10 @@ async function runArm(scenarioId, arm, live, offlineSteps = 8) {
   const created = new Map()
   // попытки действий эпизода по частям составных команд, в порядке выполнения
   const attempts = []
+  // Оболочка — единственный инструмент проекта в worldShell. Инструменты
+  // опыта чат добавляет отдельно, когда доступны карточки.
+  const schema = tools.toolsSchema
+  tools.toolsSchema = () => schema(name => name === 'shell_run')
   tools.toolIsDangerous = () => false
   tools.runTool = async (name, rawArgs, _signal, ctx) => {
     if (name !== 'shell_run') return `Инструмент ${name} недоступен в тестовом окружении.`
@@ -438,9 +444,11 @@ async function runArm(scenarioId, arm, live, offlineSteps = 8) {
   // При исчерпании шагов нет финального сообщения со spent. Сохраняем usage
   // каждого ответа чата. Фоновые разборы идут отдельно через jobs.
   const { estimateCost } = require('../src/main/pricing.ts')
+  const advertised = new Set()
   const complete = llm.streamCompletion
   let observed
   llm.streamCompletion = async opts => {
+    for (const t of opts.tools ?? []) advertised.add(t.function.name)
     const reply = await complete(opts)
     if (observed && !opts.jsonOutput) {
       const usage = reply.usage ?? {}
@@ -480,6 +488,7 @@ async function runArm(scenarioId, arm, live, offlineSteps = 8) {
   try {
     for (const [index, ep] of scenario.episodes.entries()) {
       episode = ep
+      advertised.clear()
       calls.clear()
       created.clear()
       attempts.length = 0
@@ -543,6 +552,7 @@ async function runArm(scenarioId, arm, live, offlineSteps = 8) {
         actions: commands.length,
         commands,
         attempts: tried,
+        advertised: [...advertised],
         mainCalls: spent.calls,
         tokens: spent.tokensIn + spent.tokensOut +
           analyses.reduce((n, job) => n + job.tokensIn + job.tokensOut, 0),
