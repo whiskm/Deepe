@@ -23,10 +23,17 @@ export type LearningTrigger =
   | 'non_trivial_success'
   | 'experience_feedback'
 
+// Печать текста и настройка оболочки могут вернуть 0 и любой маркер успеха.
+// Проверяем до разбора команды: например, echo build --profile x подходит под шаблон сборки.
+export function shellNonProof(command: unknown): boolean {
+  return typeof command === 'string' &&
+    /^\s*@?\s*(?:echo|print|printf|write-output|write-host|say|set|setx|export|title)(?:\s|$|[.(>])/i.test(command)
+}
+
 // В локальную сверку допускаем только простые команды без путей, секретов,
 // произвольных аргументов и операторов оболочки. В digest их не передаём.
 function safeCommand(command: unknown): command is string {
-  if (typeof command !== 'string' || command.length > 180 || isUnsafeExperienceText(command)) return false
+  if (typeof command !== 'string' || command.length > 180 || shellNonProof(command) || isUnsafeExperienceText(command)) return false
   // Только точные формы. В смешанном ходе дополнительно обязательны
   // independentCommand и подтверждённый результат с кодом ОС.
   if (command === 'py build.py' || /^npm run build -- --(?:profile|config)[ =][a-z][\w.-]{0,31}$/.test(command)) return true
@@ -43,7 +50,9 @@ export function learningCommand(args: string): string | undefined {
 
 // Простая команда: программа и слова без путей, кавычек, переменных и операторов оболочки.
 // Команды печати и переменных окружения не показываем: их аргумент — произвольный текст.
-const PLAIN_COMMAND = /^(?!(?:echo|print|printf|write-output|write-host|say|set|setx|export|title)(?: |$))[a-z][\w.+-]{0,31}(?: [\w.+=-]{1,48}){0,8}$/i
+function plainCommand(command: string): boolean {
+  return !shellNonProof(command) && /^[a-z][\w.+-]{0,31}(?: [\w.+=-]{1,48}){0,8}$/i.test(command)
+}
 
 /**
  * Команда для показа аналитику вместо ответа модели. Подтверждением не служит:
@@ -55,7 +64,7 @@ export function learningShownCommand(args: string): string | undefined {
     const data = JSON.parse(args)
     const command = data?.command
     if (!data?.background && typeof command === 'string' && command.length <= 120 &&
-        PLAIN_COMMAND.test(command) && !isUnsafeExperienceText(command)) return command
+        plainCommand(command) && !isUnsafeExperienceText(command)) return command
   } catch { /* Повреждённые аргументы не показываем. */ }
 }
 
@@ -74,6 +83,8 @@ export interface LearningToolStep {
   exit?: number
   /** Команда читает файл или сеть (определено локально по аргументам, сами аргументы не хранятся). */
   reads?: boolean
+  /** Вывод текста или настройка оболочки. Сохраняем только признак. */
+  nonProof?: boolean
   /** Простая команда без путей и операторов (learningShownCommand): только для показа, не доказательство. */
   shown?: string
 }
@@ -362,7 +373,7 @@ function trustedWords(input: LearningTurnInput): Set<string> {
 // с названием подкоманды. Для текстового описания решения оставляем прежний фильтр.
 function commandWords(command: string): string[] {
   const words = command.trim().split(/[\s=]+/)
-  if (safeCommand(command) || PLAIN_COMMAND.test(command)) {
+  if (safeCommand(command) || plainCommand(command)) {
     return words.filter((v, i) => !(i === 1 && COMMAND_WORDS.has(v)) && !/^--(?:config|profile|target|preset|configuration|format|schema)$|^-(?:c|m)$/.test(v)).flatMap(tokens)
   }
   return words.slice(1).filter(v => !v.startsWith('-')).flatMap(tokens).filter(v => !COMMAND_WORDS.has(v))
@@ -502,7 +513,8 @@ function proofSteps(tools: LearningToolStep[]): LearningToolStep[] {
   // Без кода ОС итог неизвестен. Не приписываем успех предыдущего шага
   // незавершённой команде и не записываем ей неудачу за одно отсутствие кода.
   while (i >= 0 && !failedStep(tools[i]) && (!SHELL_TOOLS.has(tools[i].name) || tools[i].exit === 0)) i--
-  return tools.slice(i + 1).filter(t => SUBSTANTIVE_TOOLS.has(t.name) && t.output.trim().length >= 6 &&
+  return tools.slice(i + 1).filter(t => !t.nonProof && !shellNonProof(stepCommand(t)) &&
+    SUBSTANTIVE_TOOLS.has(t.name) && t.output.trim().length >= 6 &&
     !isTransientError(t.output) && !/в фоне|в фоновом режиме/iu.test(t.output))
 }
 
@@ -864,7 +876,7 @@ function visibleCommand(step: LearningToolStep, input: LearningTurnInput, mixed:
   if (mixed) return independentCommand(step, input) ? step.command : undefined
   const cmd = stepCommand(step)
   // Те же фильтры, что при записи хода: без путей, секретов и операторов оболочки.
-  if (!cmd || step.reads || !(safeCommand(cmd) || PLAIN_COMMAND.test(cmd)) || isUnsafeExperienceText(cmd)) return undefined
+  if (!cmd || step.reads || !(safeCommand(cmd) || plainCommand(cmd)) || isUnsafeExperienceText(cmd)) return undefined
   return derivedArguments(cmd, input).length === 0 ? cmd : undefined
 }
 

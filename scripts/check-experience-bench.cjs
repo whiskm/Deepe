@@ -276,3 +276,8 @@ test('виртуальная среда заменяет только блок �
   assert.deepEqual(virtualMessages(input, 'TEMP_DIR', 'TEMP_PROJECT'), input)
   assert.ok(input[0].content.includes(session))
 })
+
+test('контроль через чат: перенос исправления, смена проекта и защита от ложного успеха', () => {
+  const { execFileSync } = require('node:child_process')
+  execFileSync(process.execPath, [join(__dirname, 'experience-controls.cjs')], { timeout: 60000 })
+})

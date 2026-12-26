@@ -1384,6 +1384,11 @@ test('локальная сверка не принимает секреты, п
     'luma build --profile x && echo hello', 'pytest -c /private/qa.ini', 'luma build --profile $ENV']) {
     assert.equal(learningCommand(JSON.stringify({ command })), undefined)
   }
+  for (const name of ['echo', 'PRINT', 'printf', 'Write-Output', 'write-host', 'say', 'set', 'setx', 'export', 'title']) {
+    const args = JSON.stringify({ command: name + ' build --profile cobalt' })
+    assert.equal(learningCommand(args), undefined)
+    assert.equal(learningShownCommand(args), undefined)
+  }
   assert.equal(learningCommand('{'), undefined)
   assert.equal(learningCommand(JSON.stringify({ command: 'pytest -c qa.ini', background: true })), undefined)
   assert.equal(learningCommand(JSON.stringify({ command: 'py -m pytest -c qa27.ini' })), 'py -m pytest -c qa27.ini')

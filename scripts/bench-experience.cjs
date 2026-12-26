@@ -314,7 +314,7 @@ function parseArgs() {
 
 // ---------- плечо: один сценарий в одном профиле ----------
 
-async function runArm(scenarioId, arm, live, offlineSteps = 8) {
+async function runArm(scenarioId, arm, live, offlineSteps = 8, offline = {}) {
   const { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, rmSync, mkdirSync } = require('node:fs')
   const { tmpdir } = require('node:os')
   const { join } = require('node:path')
@@ -444,6 +444,7 @@ async function runArm(scenarioId, arm, live, offlineSteps = 8) {
       const system = typeof opts.messages[0]?.content === 'string' ? opts.messages[0].content : ''
       if (!opts.jsonOutput && (!system.includes('Это виртуальная оболочка') || system.includes('допиши это коротко'))) throw Error('Некорректная инструкция стенда')
       const prompt = Math.ceil(JSON.stringify(opts.messages).length / 4)
+      offline.request?.(opts, episode)
       const reply = opts.jsonOutput && system.includes('фоновый аналитик опыта') ? analyst(opts) : opts.jsonOutput ? null : policy(opts)
       if (!reply) throw Error('Unexpected offline request')
       return { ...reply, usage: { prompt_tokens: prompt, completion_tokens: 40, prompt_cache_hit_tokens: 0 } }
@@ -577,6 +578,7 @@ async function runArm(scenarioId, arm, live, offlineSteps = 8) {
         ...(process.env.BENCH_DEBUG ? { diag: row } : {}),
         cards: cards.map(c => ({ fix: c.fix, successes: c.successes, failures: c.failures, previousFailures: c.previousStats?.failures, pinned: Boolean(c.pinned), userEdited: Boolean(c.userEdited) }))
       })
+      if (!live) offline.inspect?.(episode, cards)
       attempts.forEach(a => { if (!a.ok) failedBefore.add(a.cmd) })
     }
   } finally {
@@ -607,6 +609,13 @@ async function runArm(scenarioId, arm, live, offlineSteps = 8) {
       if (m.role === 'tool') results.push(String(m.content))
     }
     const ok = r => !/код выхода: (?:[1-9]\d*|-\d+)/.test(r)
+    // Контрольный сценарий может включать чтение до сборки и проверку после неё.
+    // В остальных эпизодах остаётся обычный выбор по подсказке опыта.
+    if (episode.trace) {
+      const next = episode.trace[tried.length]
+      if (next) return toolCall(next, tried.length)
+      return { content: episode.answer, reasoning: '', toolCalls: [], finishReason: 'stop' }
+    }
     const last = results[results.length - 1]
     if (last !== undefined && ok(last)) return answer(tried, results, true)
     // сетевой сбой: повтор той же команды один раз
