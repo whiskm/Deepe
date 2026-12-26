@@ -4,8 +4,11 @@ import {
   buildLearningPrompt,
   evaluateLearningWorthiness,
   isUnsafeExperienceCard,
+  isLocalCheckHint,
   isUnsafeExperienceText,
   learningAdmission,
+  localCheckHint,
+  LOCAL_HINT_REASONS,
   learningSearchQuery,
   parseLearningResponse,
   reportedFailure,
@@ -14,6 +17,7 @@ import {
   type LearningMode,
   type LearningTurnInput
 } from '../shared/experienceLearn'
+import type { ExperienceDraft } from '../shared/experience'
 import { mentionsName, redactProfilePaths } from '../shared/experienceRedact'
 import { projectMismatch } from '../shared/experienceSearch'
 import type { ExperienceStore } from './experienceStore'
@@ -210,7 +214,15 @@ export class ExperienceLearner {
     // Путь профиля обезличивается в копии хода; при неоднозначности или секрете копия не меняется и фильтр откажет.
     const redacted = redactProfilePaths(input)
     const worth = evaluateLearningWorthiness(redacted.input)
-    if (!worth.worth) return decline('skipped', worth.reason)
+    // Смешанный ход без независимого доказательства аналитику не уходит. Подсказку
+    // о способе проверки собираем локально из готовых текстов, без фонового вызова.
+    let hint: ExperienceDraft | undefined
+    if (!worth.worth) {
+      // Без области проекта подсказка перешла бы в чужие чаты.
+      const local = LOCAL_HINT_REASONS.has(worth.reason) && input.scope !== undefined ? localCheckHint(redacted.input) : undefined
+      if (!local || !('draft' in local) || cardMentions(local.draft, redacted.names)) return decline('skipped', worth.reason)
+      hint = local.draft
+    }
 
     const fp = turnFingerprint(input)
     if (this.recent.has(fp)) return decline('skipped', 'duplicate_turn')
@@ -239,7 +251,9 @@ export class ExperienceLearner {
     }
 
     const promise = this.queue
-      .then(() => this.runJob(snapshot, fp, worth.triggers, jobEpoch, controller, redacted.names))
+      .then(() => hint
+        ? this.runLocalHint(snapshot, hint, jobEpoch, controller)
+        : this.runJob(snapshot, fp, worth.triggers, jobEpoch, controller, redacted.names))
       .catch(() => emptyResult(snapshot, 'error', 'analysis_failed'))
     this.queue = promise.then(
       () => {},
@@ -263,6 +277,47 @@ export class ExperienceLearner {
     if (signal.aborted) return 'aborted'
     if (!this.options.enabled()) return 'disabled'
     return null
+  }
+
+  /** Запись локальной подсказки тем же хранилищем и с теми же проверками, что у аналитика. */
+  private async runLocalHint(
+    input: LearningTurnInput,
+    draft: ExperienceDraft,
+    jobEpoch: number,
+    controller: AbortController
+  ): Promise<LearningRunResult> {
+    const stopReason = this.alive(jobEpoch, controller.signal)
+    if (stopReason) return emptyResult(input, stopReason === 'disabled' ? 'skipped' : 'aborted', stopReason)
+    if (input.scope === undefined) return emptyResult(input, 'skipped', 'untrusted')
+    const admission = learningAdmission(input)
+    if (admission.mode !== 'mixed') return emptyResult(input, 'skipped', 'untrusted')
+    const ctx = {
+      sources: () => {
+        if (this.alive(jobEpoch, controller.signal)) throw new ExperienceError('untrusted')
+        return [...admission.sources]
+      }
+    }
+    const result = emptyResult(input, 'skipped', 'duplicate')
+    try {
+      if (!await this.options.store.canEncrypt()) return emptyResult(input, 'skipped', 'encryption')
+      // Ручную правку и архив не перекрываем новой копией: ищем и среди изменённых карточек.
+      const existing = (await this.options.store.listAll()).filter(c => c.scope === input.scope && isLocalCheckHint(c))
+      if (existing.length) {
+        return emptyResult(input, 'skipped', existing.some(c => c.userEdited) ? 'user_edited' : 'duplicate')
+      }
+      const stop = this.alive(jobEpoch, controller.signal)
+      if (stop) return emptyResult(input, stop === 'disabled' ? 'skipped' : 'aborted', stop)
+      const added = await this.options.store.add(ctx, draft, input.scope)
+      result.savedIds.push(added.id)
+    } catch (err) {
+      const stop = this.alive(jobEpoch, controller.signal)
+      if (stop) return emptyResult(input, stop === 'disabled' ? 'skipped' : 'aborted', stop)
+      return emptyResult(input, 'skipped', err instanceof ExperienceError ? err.code : 'storage')
+    }
+    await this.options.store.bumpDailyStat(ctx, input.finishedAt, {
+      created: 1, applied: 0, helped: 0, failed: 0, uncertain: 0, costUsd: 0
+    }).catch(() => {})
+    return { ...result, status: 'saved', reason: 'local_hint' }
   }
 
   private async runJob(

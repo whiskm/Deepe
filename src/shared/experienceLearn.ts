@@ -617,6 +617,120 @@ export function evaluateLearningWorthiness(input: LearningTurnInput): Worthiness
   return { worth: true, triggers, reason: 'ok' }
 }
 
+// ---------- Локальная подсказка о способе проверки (без аналитика) ----------
+
+/** Причины отказа оценки, при которых смешанный ход ещё может дать локальную подсказку. */
+export const LOCAL_HINT_REASONS: ReadonlySet<string> = new Set(['derived_param', 'mixed_unconfirmed'])
+
+/** Метка подсказки. По ней же находим её после ручной правки или архивации. */
+export const LOCAL_HINT_TAG = 'проверка-профиля'
+const LOCAL_HINT_TITLE = 'Сверить профиль или конфигурацию с настройками проекта'
+const LOCAL_HINT_ERROR = 'Команда завершилась с ошибкой: не найдена конфигурация или профиль.'
+const PROFILE_CATEGORY = 'не найдена конфигурация или профиль'
+
+// Одна операция: та же команда без флага профиля или с другим значением одного флага.
+interface ProfileOperation { base: string; flag?: string; value?: string }
+
+function profileOperation(command: string | undefined): ProfileOperation | undefined {
+  if (!command) return
+  const m = command.match(/^(npm run build)(?: -- --(profile|config)[ =]([a-z][\w.-]{0,31}))?$/) ??
+    command.match(/^([a-z][\w-]{0,31} (?:build|export|test|check|compile|validate))(?: --(profile|config|configuration|preset|target)[ =]([a-z][\w.-]{0,31}))?$/i)
+  return m ? { base: m[1], ...(m[2] ? { flag: m[2], value: m[3] } : {}) } : undefined
+}
+
+// Для записи без аналитика требуется итог именно этой операции. Код 0,
+// цитата из документации или надпись об успехе другой команды недостаточны.
+function confirmedProfileResult(step: LearningToolStep, op: ProfileOperation): boolean {
+  const out = step.output.trim()
+  if (!confirmedCommand(step) || isTransientError(out) || classifyExternalFailure(out)) return false
+  if (/^dotnet build$/i.test(op.base)) {
+    return /(?:^|\n)\s*Build succeeded\.\s+\d+ Warning\(s\)\s+0 Error\(s\)$/i.test(out)
+  }
+  const last = out.split(/\r?\n/).at(-1)?.trim() ?? ''
+  if (/ test$/i.test(op.base)) return /^(?:tests? ok:\s*)?[1-9]\d* passed(?: in \d+(?:\.\d+)?s)?[.!]?$/i.test(last)
+  const result = /^(build|export|check|compile|validate) ok(?:[.!]|:\s*(.+))?$/i.exec(last)
+  if (!result || !op.base.toLowerCase().endsWith(' ' + result[1].toLowerCase())) return false
+  if (!result[2] || /^[1-9]\d* artifacts?$/i.test(result[2])) return true
+  const detail = /^(profile|config|configuration|preset|target)\s+([\w.-]+)(?:\s+emitted\s+[1-9]\d* artifacts?)?$/i.exec(result[2])
+  return !!detail && detail[1].toLowerCase() === op.flag?.toLowerCase() && detail[2] === op.value
+}
+
+// Чтение файлов проекта без сети, путей и операторов. Остальные команды делают ход неоднозначным.
+const LOCAL_READ = /^(?:type|cat|more|head|tail|gc|get-content|dir|ls|tree|findstr|select-string|grep|rg)(?: |$)/i
+const LOCAL_READ_TOOLS = new Set(['read_file', 'list_dir'])
+
+export type LocalCheckHint = { draft: ExperienceDraft } | { reason: string }
+
+/**
+ * Подсказка о способе проверки после исправленной ошибки выбора профиля в смешанном ходе.
+ * Все поля карточки берутся из закрытого набора готовых текстов: ни команд, ни значений,
+ * ни строк вывода или прочитанных файлов. Подтверждение только по коду ОС и итогу сборки.
+ */
+export function localCheckHint(input: LearningTurnInput): LocalCheckHint {
+  if (input.aborted || input.incomplete || input.origin === 'schedule') return { reason: 'gate' }
+  if (!input.question.trim() || !input.answer.trim()) return { reason: 'empty' }
+  const admission = learningAdmission(input)
+  if (admission.mode !== 'mixed') return { reason: 'not_mixed' }
+  if (input.presentedExperiences?.length) return { reason: 'presented' }
+  if (input.tools.some(t => t.name === 'sandbox_check')) return { reason: 'sandbox_check' }
+  // Независимая команда уже разбирается аналитиком: подсказка его не заменяет.
+  if (mixedProof(input).length) return { reason: 'independent' }
+  // Прочитанное в ходе: только файлы и папки, без сайтов, поиска, архивов и вывода программ.
+  const own = input.sources.filter(s => s !== SHELL_SOURCE && s !== RETOLD_SOURCE && !(input.priorSources ?? []).includes(s))
+  if (own.some(s => !/^(?:файл|папка) /u.test(s) || / из архива$/u.test(s))) return { reason: 'source' }
+
+  const steps = input.tools.filter(t => !META_TOOLS.has(t.name))
+  const proof = steps.at(-1)
+  const op = profileOperation(proof?.command)
+  if (!proof || proof.name !== 'shell_run' || proof.reads || proof.nonProof || shellNonProof(proof.command) ||
+      !op?.value || !confirmedProfileResult(proof, op)) return { reason: 'no_proof' }
+
+  let failures = 0
+  for (const step of steps.slice(0, -1)) {
+    if (LOCAL_READ_TOOLS.has(step.name)) {
+      if (failedStep(step)) return { reason: 'uncertain' }
+      continue
+    }
+    if (step.name !== 'shell_run' || !Number.isInteger(step.exit) || step.nonProof || shellNonProof(stepCommand(step))) {
+      return { reason: 'uncertain' }
+    }
+    const cmd = stepCommand(step)
+    const same = profileOperation(cmd)
+    if (same && !step.reads) {
+      // Другие значения того же флага — только как подтверждённые ошибки профиля.
+      if (same.base !== op.base || (same.flag && same.flag !== op.flag) || same.value === op.value || step.exit === 0 ||
+          shellCategory(step) !== PROFILE_CATEGORY) return { reason: 'other_operation' }
+      failures++
+      continue
+    }
+    if (!cmd || !LOCAL_READ.test(cmd) || step.exit !== 0 || failedStep(step)) return { reason: 'uncertain' }
+  }
+  if (!failures) return { reason: 'no_failure' }
+
+  const project = namedProject(input.question)
+  const situation = (project ? 'Проект ' + project + '. ' : '') +
+    'Сборка или тесты зависят от профиля или конфигурации, которые включены в настройках проекта.'
+  const draft: ExperienceDraft = {
+    kind: 'repair',
+    title: LOCAL_HINT_TITLE,
+    situation,
+    error: LOCAL_HINT_ERROR,
+    cause: '',
+    attempts: [],
+    fix: 'Перед запуском посмотри в файлах проекта, какой профиль или конфигурация сейчас включены, и укажи их явно. ' +
+      'Значение из прошлых чатов не подставляй: настройки могли измениться.',
+    check: 'Команда завершается с кодом 0 и сообщает об успехе.',
+    tags: [LOCAL_HINT_TAG, 'конфигурация']
+  }
+  if (unsafeDraft(draft)) return { reason: 'unsafe_input' }
+  return { draft }
+}
+
+/** Карточка подсказки, в том числе изменённая вручную или в архиве. */
+export function isLocalCheckHint(card: Pick<Experience, 'title' | 'error' | 'tags'>): boolean {
+  return card.title === LOCAL_HINT_TITLE || card.error === LOCAL_HINT_ERROR || card.tags.includes(LOCAL_HINT_TAG)
+}
+
 /** Короткий поисковый запрос для подбора существующих записей перед фоновым анализом. */
 export function learningSearchQuery(input: LearningTurnInput): string {
   const parts: string[] = [clip(input.question, 400)]
@@ -803,6 +917,7 @@ const COMMAND_ERROR = /\b(?:failed|error|failure|exit code[: ]+-?[1-9]\d*)\b|о�
 
 function confirmedCommand(step: LearningToolStep): boolean {
   if (step.name !== 'shell_run' || step.exit !== 0 || reportedFailure(step) || !safeCommand(step.command)) return false
+  if (/\b(?:0 passed|not (?:build|export) ok|fail|aborted|cancelled|canceled|timed?\s*out|ETIMEDOUT)\b/i.test(step.output)) return false
   // В отчёте dotnet строка «0 Error(s)» не означает сбой. Проверяем только полный
   // итог сборки при коде 0, не игнорируя ошибки в остальной части вывода.
   if (/^dotnet build /i.test(step.command)) {
@@ -810,9 +925,16 @@ function confirmedCommand(step: LearningToolStep): boolean {
       return !COMMAND_ERROR.test(step.output.replace(DOTNET_SUMMARY, ''))
     }
   }
-  const output = clip(step.output, 500)
-  return /\b(?:exit code[: ]+0|build ok|export ok|\d+ passed)\b|код выхода[: ]+0\b/iu.test(output) &&
-    !COMMAND_ERROR.test(step.output)
+  // Код процесса уже проверен выше. Текст «exit code: 0» или цитата
+  // ожидаемого маркера сами по себе не подтверждают выполнение действия.
+  if (COMMAND_ERROR.test(step.output)) return false
+  return step.output.split(/\r?\n/).some(raw => {
+    const line = raw.trim()
+    // Jest указывает также общее число тестов. Принимаем только полный успех.
+    if (/^Tests:/i.test(line)) return /^Tests:\s+([1-9]\d*) passed,\s+\1 total$/i.test(line)
+    if (/^=/.test(line)) return /^=+ [1-9]\d* passed in \d+(?:\.\d+)?s =+$/i.test(line)
+    return /^(?:(?:build|export) ok\b|(?:tests? ok:\s*)?[1-9]\d* passed\b)/i.test(line)
+  })
 }
 
 const EXTERNAL_LABEL: Partial<Record<FailureCause, string>> = {
