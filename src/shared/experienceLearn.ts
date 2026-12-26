@@ -629,11 +629,30 @@ const LOCAL_HINT_ERROR = 'Команда завершилась с ошибко�
 const PROFILE_CATEGORY = 'не найдена конфигурация или профиль'
 
 // Одна операция: та же команда без флага профиля или с другим значением одного флага.
-function profileOperation(command: string | undefined): { base: string; value?: string } | undefined {
+interface ProfileOperation { base: string; flag?: string; value?: string }
+
+function profileOperation(command: string | undefined): ProfileOperation | undefined {
   if (!command) return
-  const m = command.match(/^(npm run build)(?: -- --(?:profile|config)[ =]([a-z][\w.-]{0,31}))?$/) ??
-    command.match(/^([a-z][\w-]{0,31} (?:build|export|test|check|compile|validate))(?: --(?:profile|config|configuration|preset|target)[ =]([a-z][\w.-]{0,31}))?$/i)
-  return m ? { base: m[1], ...(m[2] ? { value: m[2] } : {}) } : undefined
+  const m = command.match(/^(npm run build)(?: -- --(profile|config)[ =]([a-z][\w.-]{0,31}))?$/) ??
+    command.match(/^([a-z][\w-]{0,31} (?:build|export|test|check|compile|validate))(?: --(profile|config|configuration|preset|target)[ =]([a-z][\w.-]{0,31}))?$/i)
+  return m ? { base: m[1], ...(m[2] ? { flag: m[2], value: m[3] } : {}) } : undefined
+}
+
+// Для записи без аналитика требуется итог именно этой операции. Код 0,
+// цитата из документации или надпись об успехе другой команды недостаточны.
+function confirmedProfileResult(step: LearningToolStep, op: ProfileOperation): boolean {
+  const out = step.output.trim()
+  if (!confirmedCommand(step) || isTransientError(out) || classifyExternalFailure(out)) return false
+  if (/^dotnet build$/i.test(op.base)) {
+    return /(?:^|\n)\s*Build succeeded\.\s+\d+ Warning\(s\)\s+0 Error\(s\)$/i.test(out)
+  }
+  const last = out.split(/\r?\n/).at(-1)?.trim() ?? ''
+  if (/ test$/i.test(op.base)) return /^(?:tests? ok:\s*)?[1-9]\d* passed(?: in \d+(?:\.\d+)?s)?[.!]?$/i.test(last)
+  const result = /^(build|export|check|compile|validate) ok(?:[.!]|:\s*(.+))?$/i.exec(last)
+  if (!result || !op.base.toLowerCase().endsWith(' ' + result[1].toLowerCase())) return false
+  if (!result[2] || /^[1-9]\d* artifacts?$/i.test(result[2])) return true
+  const detail = /^(profile|config|configuration|preset|target)\s+([\w.-]+)(?:\s+emitted\s+[1-9]\d* artifacts?)?$/i.exec(result[2])
+  return !!detail && detail[1].toLowerCase() === op.flag?.toLowerCase() && detail[2] === op.value
 }
 
 // Чтение файлов проекта без сети, путей и операторов. Остальные команды делают ход неоднозначным.
@@ -664,7 +683,7 @@ export function localCheckHint(input: LearningTurnInput): LocalCheckHint {
   const proof = steps.at(-1)
   const op = profileOperation(proof?.command)
   if (!proof || proof.name !== 'shell_run' || proof.reads || proof.nonProof || shellNonProof(proof.command) ||
-      !op?.value || !confirmedCommand(proof)) return { reason: 'no_proof' }
+      !op?.value || !confirmedProfileResult(proof, op)) return { reason: 'no_proof' }
 
   let failures = 0
   for (const step of steps.slice(0, -1)) {
@@ -679,7 +698,7 @@ export function localCheckHint(input: LearningTurnInput): LocalCheckHint {
     const same = profileOperation(cmd)
     if (same && !step.reads) {
       // Другие значения того же флага — только как подтверждённые ошибки профиля.
-      if (same.base !== op.base || same.value === op.value || step.exit === 0 ||
+      if (same.base !== op.base || (same.flag && same.flag !== op.flag) || same.value === op.value || step.exit === 0 ||
           shellCategory(step) !== PROFILE_CATEGORY) return { reason: 'other_operation' }
       failures++
       continue
@@ -898,6 +917,7 @@ const COMMAND_ERROR = /\b(?:failed|error|failure|exit code[: ]+-?[1-9]\d*)\b|о�
 
 function confirmedCommand(step: LearningToolStep): boolean {
   if (step.name !== 'shell_run' || step.exit !== 0 || reportedFailure(step) || !safeCommand(step.command)) return false
+  if (/\b(?:0 passed|not (?:build|export) ok|fail|aborted|cancelled|canceled|timed?\s*out|ETIMEDOUT)\b/i.test(step.output)) return false
   // В отчёте dotnet строка «0 Error(s)» не означает сбой. Проверяем только полный
   // итог сборки при коде 0, не игнорируя ошибки в остальной части вывода.
   if (/^dotnet build /i.test(step.command)) {
@@ -905,9 +925,16 @@ function confirmedCommand(step: LearningToolStep): boolean {
       return !COMMAND_ERROR.test(step.output.replace(DOTNET_SUMMARY, ''))
     }
   }
-  const output = clip(step.output, 500)
-  return /\b(?:exit code[: ]+0|build ok|export ok|\d+ passed)\b|код выхода[: ]+0\b/iu.test(output) &&
-    !COMMAND_ERROR.test(step.output)
+  // Код процесса уже проверен выше. Текст «exit code: 0» или цитата
+  // ожидаемого маркера сами по себе не подтверждают выполнение действия.
+  if (COMMAND_ERROR.test(step.output)) return false
+  return step.output.split(/\r?\n/).some(raw => {
+    const line = raw.trim()
+    // Jest указывает также общее число тестов. Принимаем только полный успех.
+    if (/^Tests:/i.test(line)) return /^Tests:\s+([1-9]\d*) passed,\s+\1 total$/i.test(line)
+    if (/^=/.test(line)) return /^=+ [1-9]\d* passed in \d+(?:\.\d+)?s =+$/i.test(line)
+    return /^(?:(?:build|export) ok\b|(?:tests? ok:\s*)?[1-9]\d* passed\b)/i.test(line)
+  })
 }
 
 const EXTERNAL_LABEL: Partial<Record<FailureCause, string>> = {

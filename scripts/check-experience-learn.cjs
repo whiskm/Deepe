@@ -1295,6 +1295,9 @@ test('точное подтверждение исключает подмену,
   assert.equal(check([step, step]), false)
   assert.equal(check([{ ...step, failed: true }]), false)
   assert.equal(check([{ ...step, output: 'Build OK, exit code 1' }]), false)
+  for (const output of ['Not Build OK', 'Expected: Build OK', 'Tests: 12 passed, 13 total', '0 passed', 'exit code: 0', 'Build OK\nFAIL', 'Build OK\nETIMEDOUT']) {
+    assert.equal(check([{ ...step, output }]), false, output)
+  }
   assert.equal(check([{ ...step, command: 'luma build --profile other' }], [card],
     [{ id: 'a', revision: 1, state: 'helped', evidence: 'шаг 2: код выхода 0' }]), false)
   assert.equal(check([step], [card], [{ id: 'a', revision: 2, state: 'suggested' }]), false)
@@ -1432,11 +1435,16 @@ test('Flash live: learns two verified versions and reuses only the matching one'
   ].join('\n'))
   const q = 'Почини локальную сборку проекта: запусти сборщик с правильным профилем и проверь артефакты.'
   const run = profile => {
+    // Сырые строки вывода не передаются аналитику. Передаём только разрешённую
+    // форму реально выполненной команды, как при сборе шагов в чате.
+    const shown = learningShownCommand(JSON.stringify({ command: 'node build.cjs ' + profile }))
+    assert.ok(shown)
     try {
-      return { name: 'shell_run', exit: 0, output: execFileSync(process.execPath, [script, profile], { encoding: 'utf8', timeout: 5000 }).trim(), failed: false }
+      const output = execFileSync(process.execPath, ['build.cjs', profile], { cwd: a, encoding: 'utf8', timeout: 5000 }).trim()
+      return { name: 'shell_run', shown, exit: 0, output, failed: false }
     } catch (err) {
       assert.equal(err.status, 1)
-      return { name: 'shell_run', output: String(err.stdout).trim(), failed: true }
+      return { name: 'shell_run', shown, exit: err.status, output: String(err.stdout).trim(), failed: true }
     }
   }
   const find = async (scope) => (await recallExperience(store, q, scope)).presented()
@@ -1451,8 +1459,9 @@ test('Flash live: learns two verified versions and reuses only the matching one'
     assert.ok(result.savedIds.length, `Flash did not save a method: ${result.status}/${result.reason}`)
     await store.close()
     const learned = await find(await resolveExperienceScope(sessionId + '-new', a))
+    assert.ok(learned.some(c => result.savedIds.includes(c.id)), 'New chat did not retrieve the saved card')
     assert.ok(learned.some(c => result.savedIds.includes(c.id) && c.fix.toLowerCase().includes(right)),
-      'The new chat did not retrieve the verified profile')
+      'Retrieved card lacks the verified profile')
     return { scope, id: learned[0].id }
   }
   const first = await learn('initial-chat', 'default', 'cobalt')

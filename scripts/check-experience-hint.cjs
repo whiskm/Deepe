@@ -230,3 +230,19 @@ test('обучение: удаление, архив, выключение и о
   assert.deepEqual([noScope.status, noScope.reason, noScope.beforeQueue], ['skipped', 'derived_param', true])
   assert.equal(calls.length, 0)
 })
+
+for (const [label, failed, success] of [
+  ['подмена --config на --profile', sh('npm run build -- --config dev', 'Error: config dev not found', 1), good],
+  ['пустой итог', bad, { ...good, output: 'Build OK:' }],
+  ['другое значение в результате', bad, { ...good, output: 'Build OK: profile amber emitted 4 artifacts' }],
+  ['ноль артефактов', bad, { ...good, output: 'Build OK: profile cobalt emitted 0 artifacts' }],
+  ['отрицание успеха', bad, { ...good, output: 'Not Build OK' }],
+  ['ноль пройденных тестов', sh('npm test --config dev', 'Error: config dev not found', 1), sh('npm test --config ci', '0 passed')],
+  ['итог другой операции', bad, { ...good, output: 'Export OK' }],
+  ['маркер только в цитате', bad, { ...good, output: 'Expected: Build OK' }],
+  ['пустое подтверждение', bad, { ...good, output: 'exit code: 0' }],
+  ['посторонний сбой после маркера', bad, { ...good, output: 'Build OK\n' + 'a'.repeat(600) + '\nFAIL' }],
+  ['противоречивый отчёт', bad, { ...good, output: 'Build OK\nETIMEDOUT' }]
+]) test('без локальной подсказки: ' + label, () => {
+  assert.equal('draft' in localCheckHint(turn([readPkg, failed, success])), false)
+})
