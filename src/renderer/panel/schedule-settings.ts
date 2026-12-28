@@ -138,6 +138,10 @@ function form(fallback: ScheduleDraft['catchUp'], task?: ScheduleTask): void {
   catchUp.checked = (task?.catchUp ?? fallback) === 'once'
   const catchRow = el('label', 'pl-flag')
   catchRow.append(catchUp, 'После сна выполнить один пропущенный запуск за последние сутки')
+  const newChat = input('checkbox')
+  newChat.checked = task?.newChat === true
+  const newChatRow = el('label', 'pl-flag')
+  newChatRow.append(newChat, 'Каждый запуск в новом чате (иначе — всё время в одном чате задачи)')
   const profile = el('select')
   profile.append(new Option('Модель чата по умолчанию', ''))
   if (task?.profileId) profile.append(new Option(task.profileId, task.profileId, true, true))
@@ -152,7 +156,7 @@ function form(fallback: ScheduleDraft['catchUp'], task?: ScheduleTask): void {
   dir.placeholder = 'Полный путь к разрешённой папке'
   const profileRow = field('Модель Дипи из профиля «Погружения»', profile)
   const dirRow = field('Папка проекта (необязательно)', dir)
-  d.body.append(titleRow, promptRow, tabs, options, hint, catchRow, profileRow, dirRow)
+  d.body.append(titleRow, promptRow, tabs, options, hint, catchRow, newChatRow, profileRow, dirRow)
   title.focus()
   const save = button('Сохранить', () => void submit())
   d.actions.append(button('Отмена', d.close), save)
@@ -170,7 +174,8 @@ function form(fallback: ScheduleDraft['catchUp'], task?: ScheduleTask): void {
     save.disabled = true
     try {
       const result = await api.scheduleSave({ id: task?.id, title: title.value, prompt: prompt.value, rule,
-        enabled: task?.enabled ?? true, catchUp: catchUp.checked ? 'once' : 'skip', profileId: profile.value, projectDir: dir.value })
+        enabled: task?.enabled ?? true, catchUp: catchUp.checked ? 'once' : 'skip', newChat: newChat.checked,
+        profileId: profile.value, projectDir: dir.value })
       if (result.ok) d.close()
       else error(result.field === 'projectDir' ? dirRow : result.field === 'profileId' ? profileRow : rows[kind][0], result.error)
     } catch (err) { error(titleRow, String(err)) }
@@ -210,7 +215,8 @@ export function buildScheduleSettings(defaultCatchUp: () => ScheduleDraft['catch
     const next = nextRunAt(task, new Date())
     node.append(head, el('div', '', describeRule(task.rule)),
       el('div', 'pl-help', `Ближайший запуск — ${next ? formatTime(next) : 'нет'}`),
-      el('div', 'pl-help', `Последний запуск — ${task.lastRun ? runText(task.lastRun) : 'ещё не было'}`))
+      el('div', 'pl-help', `Последний запуск — ${task.lastRun ? runText(task.lastRun) : 'ещё не было'}`),
+      el('div', 'pl-help', task.newChat ? 'Каждый запуск — в новом чате' : 'Все запуски — в одном чате задачи'))
     const actions = el('div', 'pl-actions')
     if (!onPhone()) actions.append(button('Запустить сейчас', () => void op(api.scheduleRun(task.id), 'Запуск принят')), button('Изменить', () => form(defaultCatchUp(), task)))
     actions.append(button('История', () => {

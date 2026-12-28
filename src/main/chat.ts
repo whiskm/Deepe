@@ -3429,7 +3429,8 @@ export function answerLastPlainly(sessionId: string): void {
 }
 
 /**
- * Отдельная запись в истории без смены activeSessionId. Не забираем вложения,
+ * Ход задачи по расписанию. По умолчанию продолжает чат задачи (где её создали или где прошёл первый запуск),
+ * с newChat — каждый раз новый чат. activeSessionId не меняем: не забираем вложения,
  * отложенные снимки и ожидающий ответа вопрос «Погружения» из открытого чата.
  */
 export function runScheduledTurn(task: ScheduleTask, at: number): Promise<ScheduleRun> {
@@ -3437,13 +3438,19 @@ export function runScheduledTurn(task: ScheduleTask, at: number): Promise<Schedu
   const apiKey = getApiKey()
   if (!apiKey) throw new Error('Укажи ключ DeepSeek в настройках модели')
   ensureSession()
-  const sessionId = newId()
   const ts = Date.now()
-  const meta: SessionRecord = { id: sessionId, title: `⏰ ${task.title}`, createdAt: ts, updatedAt: ts,
-    count: 0, immersionProfileId: task.profileId ?? lastProfileId() }
-  writeFileSync(sessionPath(sessionId), '', 'utf8')
-  writeIndex([meta, ...readIndex()])
-  extensionCall('created', () => extension?.created(sessionId))
+  const index = readIndex()
+  // Задача без «каждый раз в новом чате» продолжает один и тот же чат: тот, где её создали.
+  // Чат удалили или задача создана в настройках — новый чат создаётся один раз, дальше задача живёт в нём.
+  const chat = task.newChat ? undefined : index.find((s) => s.id === task.sessionId)
+  const sessionId = chat ? chat.id : newId()
+  if (!chat) {
+    const meta: SessionRecord = { id: sessionId, title: `⏰ ${task.title}`, createdAt: ts, updatedAt: ts,
+      count: 0, immersionProfileId: task.profileId ?? lastProfileId() }
+    writeFileSync(sessionPath(sessionId), '', 'utf8')
+    writeIndex([meta, ...index])
+    extensionCall('created', () => extension?.created(sessionId))
+  }
   if (task.projectDir) setProjectDir(sessionId, task.projectDir, false)
   const content = `Задача по расписанию «${task.title}», запуск ${formatTime(at)}\n${task.prompt}`
   const message: StoredMessage = { role: 'user', origin: 'schedule', ts, content }

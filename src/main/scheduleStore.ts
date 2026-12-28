@@ -21,7 +21,10 @@ function readTask(v: unknown): ScheduleTask {
     throw new Error('Неверная запись задачи')
   }
   const history = v.history.slice(0, 20).map(readRun)
+  // чат задачи: id сессии из chat/index.json; испорченный id просто не переносим
+  const sessionId = typeof v.sessionId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(v.sessionId) ? v.sessionId : undefined
   return { ...draft, id: v.id, createdAt: v.createdAt, createdBy: v.createdBy, checkedAt: v.checkedAt,
+    ...(sessionId ? { sessionId } : {}),
     history, lastRun: v.lastRun === undefined ? history[0] : readRun(v.lastRun) }
 }
 

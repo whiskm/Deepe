@@ -57,7 +57,7 @@ export function scheduleDraft(raw: unknown): ScheduleDraft | null {
   return draftFromUnknown(raw, get('schedule.catchUp') === 'skip' ? 'skip' : 'once')
 }
 
-export function saveSchedule(raw: unknown, author: ScheduleTask['createdBy'] = 'user'): ScheduleResult {
+export function saveSchedule(raw: unknown, author: ScheduleTask['createdBy'] = 'user', session?: string): ScheduleResult {
   if (!record(raw) || (raw.id !== undefined && typeof raw.id !== 'string')) return fail('Неверные данные задачи')
   const old = typeof raw.id === 'string' ? scheduleTask(raw.id) : undefined
   if (raw.id !== undefined && !old) return fail('Задача не найдена')
@@ -69,8 +69,11 @@ export function saveSchedule(raw: unknown, author: ScheduleTask['createdBy'] = '
   if (draft.enabled && draft.rule.kind === 'once' && !nextRunAt({ ...draft, createdAt: now }, new Date(now))) {
     return fail('Укажи будущую дату и время', 'rule')
   }
+  // задача работает в одном чате: в том, где её создали (у задачи из окна настроек чата ещё нет — его создаст первый запуск)
+  const sessionId = old?.sessionId ?? (typeof session === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(session) ? session : undefined)
   const task: ScheduleTask = {
     ...draft, id: old?.id ?? randomUUID(), createdBy: old?.createdBy ?? author, createdAt: old?.createdAt ?? now,
+    ...(sessionId ? { sessionId } : {}),
     history: old?.history ?? [], lastRun: old?.lastRun, checkedAt: now
   }
   try {
@@ -114,7 +117,10 @@ export function runSchedule(id: string): ScheduleResult {
 function finish(task: ScheduleTask, run: ScheduleRun): void {
   const current = scheduleTask(task.id)
   if (current) {
+    // чат задачи мог быть удалён — тогда run.sessionId это новый чат, он и запоминается для следующих запусков
+    const sessionId = !task.newChat && run.sessionId ? run.sessionId : current.sessionId
     replace({ ...current, checkedAt: Math.max(current.checkedAt ?? 0, run.at),
+      ...(sessionId ? { sessionId } : {}),
       enabled: current.enabled && !(current.rule.kind === 'once' && current.rule === task.rule),
       lastRun: run, history: [run, ...current.history].slice(0, 20) })
   }

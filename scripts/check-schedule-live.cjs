@@ -102,6 +102,7 @@ async function main() {
   console.log('ok: create, update и enable с карточкой даже при «Не спрашивать»')
 
   const active = (await current()).meta.id
+  const chats = (await api('chatList')).length
   const waiting = await ask(create)
   await js(popup, "document.getElementById('input').value = 'мой черновик'")
   await api('scheduleRun', first.id)
@@ -110,18 +111,21 @@ async function main() {
   await respond(waiting, false)
   const done = (await history(first.id)).lastRun
   assert.equal(done.status, 'ok', done.note)
-  assert.notEqual(done.sessionId, active)
+  // задача без newChat продолжает тот же чат, где её создали: новый чат не появляется
+  assert.equal(done.sessionId, active)
+  assert.equal((await item(first.id)).sessionId, active)
+  assert.equal((await api('chatList')).length, chats)
   assert.equal((await current()).meta.id, active)
   assert.equal(await js(popup, "document.getElementById('input').value"), 'мой черновик')
-  assert.equal((await api('chatList')).filter(s => s.title === '⏰ Новости').length, 1)
   const toast = toasts.find(t => t.title === '⏰ Новости')
   assert.ok(toast && toast.silent)
   assert.equal(toast.body, done.note.slice(0, 120))
   toast.emit('click')
   const view = await current()
-  assert.equal(view.meta.id, done.sessionId)
-  assert.equal(view.messages[0].origin, 'schedule')
-  assert.match(view.messages[0].content, /^Задача по расписанию «Новости», запуск .+\nинструмент get_time \{\}$/)
+  assert.equal(view.meta.id, active)
+  const scheduled = view.messages.find(m => m.origin === 'schedule')
+  assert.ok(scheduled, 'Нет сообщения задачи в чате создания')
+  assert.match(scheduled.content, /^Задача по расписанию «Новости», запуск .+\nинструмент get_time \{\}$/)
   assert.ok(view.messages.some(m => m.role === 'tool' && m.name === 'get_time'))
   assert.match(lastSystem(), /Сейчас идёт автоматический запуск/)
   const followUp = await ask({ action: 'update', id: first.id, title: 'Новое название' })
@@ -129,7 +133,7 @@ async function main() {
   await respond(followUp, false)
   assert.equal((await item(first.id)).title, 'Новости')
   await api('chatLoad', active)
-  console.log('ok: очередь без дублей, фоновый чат, черновик и клик по уведомлению')
+  console.log('ok: очередь без дублей, чат задачи, черновик и клик по уведомлению')
 
   const loop = await save({ title: 'Самоповтор', prompt: tool(create), enabled: false, projectDir: project })
   await api('scheduleRun', loop)
@@ -140,6 +144,22 @@ async function main() {
   assert.ok(log.messages.some(m => m.role === 'tool' && m.content.includes('только читать')))
   await api('chatLoad', active)
   console.log('ok: папка проекта и запрет создания задачи из задачи')
+
+  // newChat: каждый запуск — в отдельном новом чате
+  const fresh = await save({ title: 'Новый чат', prompt: 'инструмент get_time {}', enabled: false, newChat: true })
+  await api('scheduleRun', fresh)
+  const fresh1 = (await history(fresh, 1)).lastRun
+  assert.equal(fresh1.status, 'ok', fresh1.note)
+  await api('scheduleRun', fresh)
+  const fresh2 = (await history(fresh, 2)).lastRun
+  assert.equal(fresh2.status, 'ok', fresh2.note)
+  assert.notEqual(fresh1.sessionId, fresh2.sessionId)
+  assert.notEqual(fresh1.sessionId, active)
+  assert.equal((await item(fresh)).sessionId, undefined)
+  assert.equal((await api('chatList')).filter(s => s.title === '⏰ Новый чат').length, 2)
+  await api('scheduleRemove', fresh)
+  await api('chatLoad', active)
+  console.log('ok: newChat создаёт новый чат на каждый запуск')
 
   await api('setSetting', 'agent.confirmations', 'always')
   const danger = await save({ title: 'Ожидание', prompt: 'инструмент list_dir {}', enabled: false })

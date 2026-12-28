@@ -93,6 +93,7 @@ import {
   loadImmersionConfig,
   onImmersionConfig,
   onProfileDeleted,
+  resetImmersionConfig,
   setImmersionEnabled,
   setImmersionLimits
 } from './immersionStore'
@@ -3105,6 +3106,12 @@ function startPlugins(): Promise<void> {
       return { enabled: cfg.enabled, profiles: cfg.profiles.map((p) => ({ id: p.id, name: p.name })) }
     },
     immersionRecover: () => recoverInterruptedTasks(),
+    pluginSettingsReset: (id) => {
+      // «Сбросить всё» у «Погружения»: профили, роли, черновики, лимиты и тумблер возвращаются к исходным
+      if (id !== 'deepe.immersion') return
+      loadImmersionConfig()
+      onImmersionToggled(resetImmersionConfig().enabled)
+    },
     /* «Расширенные возможности»: движок в приложении, включает только плагин */
     extendedArm: (config) => armExtended(config),
     extendedDisarm: () => disarmExtended(),

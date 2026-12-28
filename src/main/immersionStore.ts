@@ -29,6 +29,7 @@ import {
   normalizeParams,
   profileById,
   profileId,
+  resetImmersion,
   roleOpResult,
   validateProfileName,
   withDraft,
@@ -174,6 +175,26 @@ export function importImmersionConfig(raw: unknown): ImmersionConfig {
   const { config: next, legacySpend } = migrateConfig(raw)
   save(next)
   if (legacySpend) moveLegacySpend(legacySpend)
+  return next
+}
+
+/**
+ * Сброс настроек «Погружения» (кнопка «Сбросить всё» у плагина, host.settings.reset):
+ * профили, роли, черновики, лимиты и тумблер возвращаются к значениям по умолчанию,
+ * а выбор удалённых профилей в чатах переводится на «Стандартный».
+ */
+export function resetImmersionConfig(): ImmersionConfig {
+  const { next, removed } = resetImmersion(getImmersionConfig())
+  save(next)
+  for (const id of removed) {
+    for (const cb of deletedListeners) {
+      try {
+        cb(id)
+      } catch (err) {
+        console.error('[immersion] listener failed', err)
+      }
+    }
+  }
   return next
 }
 
