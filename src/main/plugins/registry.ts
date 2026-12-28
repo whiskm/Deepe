@@ -81,6 +81,8 @@ export interface PluginHostAdapters {
   immersionConfig?(): { enabled: boolean; profiles: Array<{ id: string; name: string }> }
   immersionSetEnabled?(enabled: boolean): Promise<{ enabled: boolean; profiles: Array<{ id: string; name: string }> }>
   immersionRecover?(): number
+  /** Настройки плагина сброшены к значениям по умолчанию: движок плагина (например, профили «Погружения») тоже возвращается к исходным. */
+  pluginSettingsReset?(id: string): void
   /** «Расширенные возможности»: движок в приложении, включает только официальный плагин */
   extendedArm?(settings: Record<string, string | number | boolean>): boolean
   extendedDisarm?(): void

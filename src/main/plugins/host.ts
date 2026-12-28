@@ -62,6 +62,8 @@ export function resetPluginSettings(id: string): { ok: boolean; error?: string }
   if (!p) return { ok: false, error: 'Плагин не установлен' }
   p.settings = {}
   persistEntry(id)
+  // движок плагина в приложении хранит свои данные отдельно от settings.json: сбрасывается вместе с настройками
+  registry.adapters?.pluginSettingsReset?.(p.manifest.id)
   emitPluginEvent('plugin:settings', { id: p.manifest.id, key: null, values: pluginValues(p) })
   notifyViewChange()
   return { ok: true }

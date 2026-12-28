@@ -22,12 +22,16 @@ export interface ScheduleDraft {
   catchUp: 'once' | 'skip'
   profileId?: string
   projectDir?: string
+  /** Каждый запуск в новом чате; false или нет поля — задача работает в одном чате, где её создали. */
+  newChat?: boolean
 }
 
 export interface ScheduleTask extends ScheduleDraft {
   id: string
   createdBy: 'user' | 'agent'
   createdAt: number
+  /** Чат задачи: где её создали (или где прошёл первый запуск). Не используется при newChat. */
+  sessionId?: string
   /** Нижняя граница после правки правила, паузы или уже принятого запуска. */
   checkedAt?: number
   lastRun?: ScheduleRun
@@ -91,6 +95,10 @@ export function patchFromUnknown(v: unknown): SchedulePatch | null {
   if (v.catchUp !== undefined) {
     if (v.catchUp !== 'once' && v.catchUp !== 'skip') return null
     patch.catchUp = v.catchUp
+  }
+  if (v.newChat !== undefined) {
+    if (typeof v.newChat !== 'boolean') return null
+    patch.newChat = v.newChat
   }
   return Object.keys(patch).length ? patch : null
 }

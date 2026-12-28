@@ -125,3 +125,14 @@ test('мусорный ввод, неверные даты, дни, границ
     { ...interval, minutes: 14 }, { ...interval, minutes: 10081 }, { ...interval, minutes: 30.5 }, { ...interval, from: '02:00' },
     { ...interval, from: '05:00', to: '05:00' }]) assert.equal(patchFromUnknown({ rule }), null)
 })
+
+test('чат задачи: по умолчанию один и тот же, newChat — каждый раз новый', () => {
+  const base = { title: 'Т', prompt: 'П', rule: daily }
+  assert.equal(draftFromUnknown(base).newChat, undefined)
+  assert.equal(draftFromUnknown({ ...base, newChat: true }).newChat, true)
+  assert.deepEqual(patchFromUnknown({ newChat: false }), { newChat: false })
+  assert.equal(patchFromUnknown({ newChat: 'да' }), null)
+  // sessionId — служебное поле: из окна и от модели не принимается
+  assert.equal(draftFromUnknown({ ...base, sessionId: 'abc123' }).sessionId, undefined)
+  assert.deepEqual(patchFromUnknown({ sessionId: 'abc123' }), null)
+})

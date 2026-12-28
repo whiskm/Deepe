@@ -184,6 +184,15 @@ export function defaultImmersionConfig(): ImmersionConfig {
   }
 }
 
+/**
+ * Сброс «Погружения» к значениям по умолчанию (профили, роли, черновики, лимиты и тумблер).
+ * removed — id профилей, кроме «Стандартного»: выбор таких профилей в чатах переводится на «Стандартный».
+ */
+export function resetImmersion(current: ImmersionConfig): { next: ImmersionConfig; removed: string[] } {
+  const removed = current.profiles.map((p) => p.id).filter((id) => id !== STANDARD_PROFILE_ID)
+  return { next: defaultImmersionConfig(), removed }
+}
+
 const EFFORTS: EffortChoice[] = ['inherit', 'none', 'low', 'medium', 'high', 'max']
 
 function cleanCard(raw: unknown, prefix: string): AdvisorCard | null {
